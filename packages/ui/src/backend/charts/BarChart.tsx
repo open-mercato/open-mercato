@@ -18,6 +18,8 @@ export type BarChartProps = {
   valueFormatter?: (value: number) => string
   showLegend?: boolean
   showGridLines?: boolean
+  /** Emphasize one bar (single-series only): the largest value or the last item. */
+  highlight?: 'max' | 'last'
   className?: string
   emptyMessage?: string
   categoryLabels?: Record<string, string>
@@ -57,6 +59,7 @@ export function BarChart({
   className = '',
   emptyMessage = 'No data available',
   categoryLabels,
+  highlight,
 }: BarChartProps) {
   const hasWrapper = !!title
   const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className
@@ -107,6 +110,7 @@ export function BarChart({
         showLegend={showLegend}
         showGridLines={showGridLines}
         categoryLabels={categoryLabels}
+        highlight={highlight}
       />
     </div>
   )

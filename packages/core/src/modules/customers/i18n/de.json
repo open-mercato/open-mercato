@@ -2725,6 +2725,7 @@
   "customers.widgets.common.unknownDate": "Datum nicht verfügbar",
   "customers.widgets.common.viewRecord": "Datensatz anzeigen",
   "customers.widgets.newCustomers.actions.refresh": "Aktualisieren",
+  "customers.widgets.newCustomers.badge": "Neu",
   "customers.widgets.newCustomers.empty": "Noch keine neuen Kunden.",
   "customers.widgets.newCustomers.error": "Neue Kunden konnten nicht geladen werden.",
   "customers.widgets.newCustomers.filters.all": "Alle Kunden",

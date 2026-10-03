@@ -15,6 +15,18 @@ export const features = [
     module: 'dashboards',
     dependsOn: ['dashboards.view'],
   },
+  {
+    id: 'dashboards.views.share',
+    title: 'Share dashboard views',
+    module: 'dashboards',
+    dependsOn: ['dashboards.view'],
+  },
+  {
+    id: 'dashboards.views.set-default',
+    title: 'Set shared dashboard views as recipient defaults',
+    module: 'dashboards',
+    dependsOn: ['dashboards.views.share'],
+  },
 ]
 
 export default features

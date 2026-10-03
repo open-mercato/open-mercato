@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Banknote, Receipt, ShoppingCart, Sparkles, Users } from 'lucide-react'
 import { format } from 'date-fns/format'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -22,7 +23,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type AiInsightsSettings } from './config'
-import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
+import { formatCurrency, formatCurrencyCompact, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import type { InsightMetric, InsightsResult } from '../../../lib/insights'
 
 const logger = createLogger('dashboards').child({ component: 'ai-insights-widget' })
@@ -40,6 +41,16 @@ const METRIC_FALLBACKS: Record<InsightMetric['key'], string> = {
   orders: 'Orders',
   aov: 'Average order value',
   new_customers: 'New customers',
+}
+
+// One brand accent for every metric badge; the icon shape carries identity.
+const METRIC_ACCENT = 'var(--chart-1)'
+
+const METRIC_ICONS: Record<InsightMetric['key'], typeof Banknote> = {
+  revenue: Banknote,
+  orders: ShoppingCart,
+  aov: Receipt,
+  new_customers: Users,
 }
 
 function toIsoDate(date: Date): string {
@@ -73,6 +84,12 @@ function formatMetricValue(metric: InsightMetric, value: number): string {
   if (metric.key === 'revenue') return formatCurrency(value)
   if (metric.key === 'aov') return formatCurrencyWithDecimals(value)
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
+}
+
+// The hero strip trades precision for fit; the exact value lives in the title.
+function formatMetricValueCompact(metric: InsightMetric, value: number): string {
+  if (metric.key === 'revenue' || metric.key === 'aov') return formatCurrencyCompact(value)
+  return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 }
 
 function deltaDirection(deltaPct: number): 'up' | 'down' | 'unchanged' {
@@ -213,37 +230,51 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
 
   return (
     <div className="space-y-4">
-      <div className="space-y-2">
-        {data.metrics.map((metric) => (
-          <div key={metric.key} className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-foreground">
-                {t(metric.label, METRIC_FALLBACKS[metric.key])}
-              </p>
-              {metric.previousValue !== null ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('dashboards.widgets.aiInsights.previousValue', 'Previous: {value}', {
+      <div className="relative overflow-hidden rounded-xl">
+        <div className="absolute inset-0 bg-gradient-to-br from-brand-lime/50 via-brand-lime/15 to-brand-violet/50" aria-hidden="true" />
+        <div className="relative p-3">
+          <span className="absolute right-3 top-1/2 -translate-y-1/2" title={t('dashboards.widgets.aiInsights.aiLabel', 'AI-generated')}>
+            <Sparkles className="size-5 text-brand-violet" aria-hidden="true" />
+            <span className="sr-only">{t('dashboards.widgets.aiInsights.aiLabel', 'AI-generated')}</span>
+          </span>
+          <div className="grid grid-cols-2 gap-3 pr-9 sm:grid-cols-4">
+            {data.metrics.map((metric) => {
+              const MetricIcon = METRIC_ICONS[metric.key] ?? Sparkles
+              const exactValue = formatMetricValue(metric, metric.value)
+              const valueTitle = metric.previousValue !== null
+                ? `${exactValue}, ${t('dashboards.widgets.aiInsights.previousValue', 'Previous: {value}', {
                     value: formatMetricValue(metric, metric.previousValue),
-                  })}
-                </p>
-              ) : null}
-            </div>
-            <div className="flex flex-col items-end gap-1">
-              <span className="text-sm font-semibold text-foreground">{formatMetricValue(metric, metric.value)}</span>
-              {metric.deltaPct !== null ? (
-                <DeltaBadge
-                  direction={deltaDirection(metric.deltaPct)}
-                  value={metric.deltaPct * 100}
-                  title={t('dashboards.widgets.aiInsights.deltaTitle', 'Compared with the selected window')}
-                />
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  {t('dashboards.widgets.aiInsights.noComparison', 'No comparison')}
-                </span>
-              )}
-            </div>
+                  })}`
+                : exactValue
+              return (
+                <div key={metric.key} className="flex min-w-0 flex-col rounded-lg bg-card p-4 shadow-sm">
+                  <span
+                    className="flex size-9 items-center justify-center rounded-full"
+                    style={{ backgroundColor: `color-mix(in oklab, ${METRIC_ACCENT} 18%, transparent)`, color: METRIC_ACCENT }}
+                    aria-hidden="true"
+                  >
+                    <MetricIcon className="size-4" />
+                  </span>
+                  <p className="mt-3 text-sm font-medium leading-snug text-foreground" title={t(metric.label, METRIC_FALLBACKS[metric.key])}>
+                    {t(metric.label, METRIC_FALLBACKS[metric.key])}
+                  </p>
+                  <div className="mt-auto flex items-end justify-between gap-2 pt-6">
+                    <p className="min-w-0 truncate text-3xl font-semibold tracking-tight tabular-nums text-foreground" title={valueTitle}>
+                      {formatMetricValueCompact(metric, metric.value)}
+                    </p>
+                    {metric.deltaPct !== null ? (
+                      <DeltaBadge
+                        direction={deltaDirection(metric.deltaPct)}
+                        value={metric.deltaPct * 100}
+                        title={t('dashboards.widgets.aiInsights.deltaTitle', 'Compared with the selected window')}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })}
           </div>
-        ))}
+        </div>
       </div>
 
       {data.digest ? (
@@ -269,8 +300,8 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
         </div>
       ) : null}
 
-      {!data.aiAvailable ? (
-        <p className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      {!data.aiAvailable && context.editing ? (
+        <p className="text-xs text-muted-foreground">
           {t('dashboards.widgets.aiInsights.noProvider', 'Connect an AI provider to show a generated digest.')}
         </p>
       ) : null}

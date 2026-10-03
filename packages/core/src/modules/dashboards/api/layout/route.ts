@@ -276,6 +276,7 @@ export async function PUT(req: Request) {
       order: index,
       priority: index,
       size: item.size ?? DEFAULT_SIZE,
+      height: item.height,
       accent: item.accent,
       settings: item.settings,
     }))
@@ -288,7 +289,7 @@ export async function PUT(req: Request) {
 
   const sanitizePresetItems = (rawItems: typeof payloadItems) =>
     rawItems
-      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, accent: item.accent, settings: item.settings }))
+      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, height: item.height, accent: item.accent, settings: item.settings }))
       .filter((item) => allowedSet.has(item.widgetId))
 
   const sanitizedPresets = parsed.data.presets?.map((preset) => ({

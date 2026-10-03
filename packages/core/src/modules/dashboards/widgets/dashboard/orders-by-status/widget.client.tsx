@@ -172,7 +172,7 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
           loading={loading}
           error={error}
           variant={hydrated.variant}
-          colors={['blue', 'emerald', 'amber', 'rose', 'violet', 'cyan']}
+          colors={['indigo', 'teal', 'orange', 'cyan', 'rose', 'violet']}
           emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
         />
       </div>

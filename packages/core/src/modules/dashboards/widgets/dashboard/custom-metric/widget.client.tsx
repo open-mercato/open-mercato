@@ -10,6 +10,7 @@ import { DEFAULT_SETTINGS, hydrateSettings, type CustomMetricSettings } from './
 import { buildRequest, findField, normalizeSettings, useCustomMetricCatalog } from './lib'
 import type { DateGranularity } from '../../../lib/aggregations'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
+import { resolveKpiDelta } from '../../../lib/kpiRequests'
 
 type ChartRow = Record<string, string | number | null | undefined>
 type TableRow = Record<string, unknown> & { rank: number; label: string; value: number }
@@ -115,19 +116,19 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
   const comparisonLabel = context.dateRange?.compare === 'previous_year'
     ? t('dashboards.analytics.comparison.vsLastYear')
     : t('dashboards.analytics.comparison.vsPreviousPeriod')
-  const delta = data?.comparison ? { value: data.comparison.change, direction: data.comparison.direction } : undefined
+  const delta = resolveKpiDelta(data?.comparison)
 
   if (normalized.visualization === 'kpi') {
     return <KpiCard title={displayTitle} value={data?.value ?? null} loading={loading} error={error} delta={delta} comparisonLabel={delta ? comparisonLabel : undefined} formatValue={formatNumber} />
   }
   if (normalized.visualization === 'line') {
-    return <LineChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['blue']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
+    return <LineChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
   }
   if (normalized.visualization === 'bar') {
-    return <BarChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['blue']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
+    return <BarChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} highlight="last" categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
   }
   if (normalized.visualization === 'donut') {
-    return <PieChart title={displayTitle} data={tableRows.map((row) => ({ name: row.label, value: row.value }))} loading={loading} error={error} variant="donut" colors={['blue', 'emerald', 'amber', 'violet', 'cyan']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
+    return <PieChart title={displayTitle} data={tableRows.map((row) => ({ name: row.label, value: row.value }))} loading={loading} error={error} variant="donut" colors={['indigo', 'teal', 'orange', 'cyan', 'rose']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
   }
   return <TopNTable title={displayTitle} data={tableRows} columns={tableColumns} loading={loading} error={error} emptyMessage={t('dashboards.widgets.customMetric.description')} />
 }

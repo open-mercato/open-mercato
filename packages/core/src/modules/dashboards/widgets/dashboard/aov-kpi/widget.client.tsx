@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Receipt } from 'lucide-react'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -22,7 +23,7 @@ import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { DEFAULT_SETTINGS, hydrateSettings, type AovKpiSettings } from './config'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
 import { formatCurrencyWithDecimals } from '../../../lib/formatters'
-import { buildKpiWidgetRequests, mapKpiSeriesToTrend } from '../../../lib/kpiRequests'
+import { buildKpiWidgetRequests, mapKpiSeriesToTrend, resolveKpiDelta } from '../../../lib/kpiRequests'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'aov-kpi' })
@@ -97,15 +98,15 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
       const { data, trend, compare, usesDashboardDateRange } = await fetchAovData(hydrated, context, fetchWidgetData)
       setValue(data.value)
       setSparkline(trend)
-      setComparisonLabel(getComparisonLabel(compare, hydrated, usesDashboardDateRange, t))
-      if (data.comparison) {
-        setDelta({
-          value: data.comparison.change,
-          direction: data.comparison.direction,
-        })
-      } else {
-        setDelta(undefined)
-      }
+      const resolvedDelta = resolveKpiDelta(data.comparison)
+      setDelta(resolvedDelta)
+      setComparisonLabel(
+        resolvedDelta
+          ? getComparisonLabel(compare, hydrated, usesDashboardDateRange, t)
+          : compare === 'none'
+            ? undefined
+            : t('dashboards.analytics.comparison.noComparison', 'No comparison'),
+      )
     } catch (err) {
       logger.error('Failed to load AOV KPI data', { err })
       setError(t('dashboards.analytics.widgets.aovKpi.error', 'Failed to load data'))
@@ -159,6 +160,9 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
 
   return (
     <KpiCard
+      title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')}
+      icon={<Receipt className="size-5" />}
+      accent="var(--chart-1)"
       value={value}
       trend={sparkline}
       delta={delta}

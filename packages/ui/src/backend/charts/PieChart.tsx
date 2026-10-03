@@ -119,6 +119,10 @@ export function PieChart({
               aria-hidden="true"
             />
             <span className="max-w-40 truncate text-xs text-muted-foreground" title={item.name}>{item.name}</span>
+            <span className="text-xs font-medium tabular-nums text-foreground">
+              {valueFormatter(item.value)}
+              {total > 0 ? ` (${Math.round((item.value / total) * 100)}%)` : ''}
+            </span>
           </li>
         ))}
       </ul>

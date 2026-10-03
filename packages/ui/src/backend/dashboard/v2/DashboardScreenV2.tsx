@@ -1,16 +1,17 @@
 "use client"
 
 import * as React from 'react'
-import { Plus, Sparkles, Wand2 } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { InjectionSpot } from '../../injection/InjectionSpot'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
 import { WidgetDataBatchProvider } from '../widgetData'
@@ -18,12 +19,26 @@ import type { DashboardGlobalDateRange, DashboardLayoutItem, DashboardWidgetModu
 import { DashboardHeader } from './DashboardHeader'
 import { GridLayout, sizeToSpanClass } from './GridLayout'
 import { defaultGlobalRange, GLOBAL_RANGE_PRESETS, resolveGlobalDateRange, type DashboardDateRangeCompare, type DashboardDateRangePreset } from './dateRange'
+import { emptyLayoutHistory, pushLayoutHistory, redoLayoutHistory, undoLayoutHistory, type LayoutHistory } from './layoutHistory'
+import { AddWidgetDrawer } from './AddWidgetDrawer'
+import { ShareViewDialog } from './ShareViewDialog'
+import { sharedViewKey } from './PresetSwitcher'
 import { WidgetCardV2, type DashboardWidgetCatalogItem } from './WidgetCardV2'
 
 const logger = createLogger('ui').child({ component: 'DashboardScreenV2' })
 
 type LayoutPreferences = { dateRange?: Partial<DashboardGlobalDateRange> | null }
 export type DashboardPreset = { id: string; name: string; items: DashboardLayoutItem[]; preferences?: LayoutPreferences | null }
+export type SharedDashboardView = {
+  ownerUserId: string
+  ownerLabel: string | null
+  presetId: string
+  name: string
+  items: DashboardLayoutItem[]
+  preferences?: LayoutPreferences | null
+  isDefault: boolean
+  hidden: boolean
+}
 type LayoutEnvelope = { items?: DashboardLayoutItem[]; preferences?: LayoutPreferences | null; presets?: DashboardPreset[]; activePresetId?: string | null }
 type LayoutResponse = { layout?: LayoutEnvelope | DashboardLayoutItem[]; preferences?: LayoutPreferences | null; widgets?: DashboardWidgetCatalogItem[]; allowedWidgetIds?: string[]; canConfigure?: boolean; context?: DashboardWidgetRenderContext | null }
 
@@ -80,7 +95,7 @@ function normalizeLayout(data: LayoutResponse) {
 }
 
 function serializeItems(items: DashboardLayoutItem[]) {
-  return items.map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, ...(item.accent ? { accent: item.accent } : {}), settings: item.settings ?? null }))
+  return items.map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, ...(item.height ? { height: item.height } : {}), ...(item.accent ? { accent: item.accent } : {}), settings: item.settings ?? null }))
 }
 
 function serializeDateRange(dateRange: DashboardGlobalDateRange) {
@@ -127,6 +142,17 @@ export function DashboardScreenV2() {
   const [refreshToken, setRefreshToken] = React.useState(0)
   const [presets, setPresets] = React.useState<DashboardPreset[]>([])
   const [activePresetId, setActivePresetId] = React.useState<string | null>(null)
+  const [sharedViews, setSharedViews] = React.useState<SharedDashboardView[]>([])
+  const [viewingShared, setViewingShared] = React.useState<SharedDashboardView | null>(null)
+  const [shareOpen, setShareOpen] = React.useState(false)
+  const appliedSharedDefaultRef = React.useRef(false)
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  // Draft editing session: while `editing` is true nothing is persisted — operations
+  // stack onto the history and only Save flushes them; Cancel restores the baseline.
+  const historyRef = React.useRef<LayoutHistory>(emptyLayoutHistory())
+  const historyTagRef = React.useRef<string | null>(null)
+  const draftBaselineRef = React.useRef<DashboardLayoutItem[] | null>(null)
+  const [historyVersion, setHistoryVersion] = React.useState(0)
   const saveQueueRef = React.useRef(Promise.resolve())
   const layoutRef = React.useRef(layout)
   const dateRangeRef = React.useRef(dateRange)
@@ -225,32 +251,51 @@ export function DashboardScreenV2() {
 
   React.useEffect(() => {
     const ids = new Set(layout.map((item) => item.widgetId))
+    for (const item of viewingShared?.items ?? []) ids.add(item.widgetId)
     for (const meta of catalog) if (ids.has(meta.id) || editing || addOpen) loadModule(meta)
-  }, [addOpen, catalog, editing, layout, loadModule])
+  }, [addOpen, catalog, editing, layout, loadModule, viewingShared])
 
-  const resolveWidgetTitle = React.useCallback((meta: DashboardWidgetCatalogItem): string => {
-    const keys = [`${meta.id}.title`, `dashboard.widgets.${meta.id}.title`]
+  const resolveWidgetText = React.useCallback((meta: DashboardWidgetCatalogItem, field: 'title' | 'description', fallback: string | null): string | null => {
+    const keys = [`${meta.id}.${field}`, `dashboard.widgets.${meta.id}.${field}`]
     if (meta.id.includes('.')) {
       const parts = meta.id.split('.')
       const last = parts.pop()
-      keys.unshift(`${parts.join('.')}.widgets.${last}.title`)
+      keys.unshift(`${parts.join('.')}.widgets.${last}.${field}`)
     }
     for (const key of keys) {
       const translated = t(key)
       if (translated !== key) return translated
     }
-    return meta.title
+    return fallback
   }, [t])
 
-  const updateLayout = React.useCallback((producer: (prev: DashboardLayoutItem[]) => DashboardLayoutItem[]) => {
+  const resolveWidgetTitle = React.useCallback((meta: DashboardWidgetCatalogItem): string => {
+    return resolveWidgetText(meta, 'title', meta.title) ?? meta.title
+  }, [resolveWidgetText])
+
+  const resolveWidgetDescription = React.useCallback((meta: DashboardWidgetCatalogItem): string | null => {
+    return resolveWidgetText(meta, 'description', meta.description ?? null)
+  }, [resolveWidgetText])
+
+  const updateLayout = React.useCallback((producer: (prev: DashboardLayoutItem[]) => DashboardLayoutItem[], historyTag: string | null = null) => {
     // Compute from the ref and queue the save OUTSIDE the state updater — React
     // StrictMode double-invokes updaters in dev, which would double the PUT.
     const prev = layoutRef.current
     const produced = producer(prev)
     if (produced === prev) return
     const next = sortLayout(produced)
+    if (editingRef.current) {
+      // Consecutive operations sharing a tag (e.g. typing through one widget's
+      // settings form) coalesce into a single undo step.
+      if (historyTag === null || historyTag !== historyTagRef.current) {
+        historyRef.current = pushLayoutHistory(historyRef.current, prev)
+      }
+      historyTagRef.current = historyTag
+      setHistoryVersion((value) => value + 1)
+    } else {
+      queueLayoutSave(next)
+    }
     layoutRef.current = next
-    queueLayoutSave(next)
     setLayout(next)
   }, [queueLayoutSave])
 
@@ -264,8 +309,8 @@ export function DashboardScreenV2() {
     }
     const newId = generateId()
     updateLayout((prev) => [...prev, { id: newId, widgetId: meta.id, order: prev.length, priority: prev.length, size: meta.defaultSize ?? DEFAULT_SIZE, settings: meta.defaultSettings ?? null }])
+    // The drawer stays open so several widgets can be added in one pass.
     setPendingScrollId(newId)
-    setAddOpen(false)
   }, [modules, updateLayout])
 
   const moduleForWidget = React.useCallback((widgetId: string) => {
@@ -308,7 +353,8 @@ export function DashboardScreenV2() {
     setDateRange(next)
     dateRangeRef.current = next
     setRefreshToken((value) => value + 1)
-    queueLayoutSave(layoutRef.current, next)
+    // Persisting mid-draft would flush unsaved layout items; Save picks the range up.
+    if (!editingRef.current) queueLayoutSave(layoutRef.current, next)
   }, [queueLayoutSave])
 
   const handleResetLayout = React.useCallback(() => {
@@ -316,17 +362,108 @@ export function DashboardScreenV2() {
     const allowed = new Set(allowedWidgetIds)
     const next = catalog.filter((meta) => meta.defaultEnabled && (!allowed.size || allowed.has(meta.id))).map((meta, index) => ({ id: generateId(), widgetId: meta.id, order: index, priority: index, size: meta.defaultSize ?? DEFAULT_SIZE, settings: meta.defaultSettings ?? null }))
     setSettingsId(null)
+    if (editingRef.current) {
+      // Inside a draft session a reset is just another undoable operation.
+      updateLayout(() => next)
+      return
+    }
     dateRangeTouchedRef.current = false
     const freshDefault = defaultGlobalRange()
     setDateRange(freshDefault)
     dateRangeRef.current = freshDefault
+    layoutRef.current = next
     setLayout(next)
     queueLayoutSave(next, freshDefault)
-  }, [allowedWidgetIds, canConfigure, catalog, queueLayoutSave])
+  }, [allowedWidgetIds, canConfigure, catalog, queueLayoutSave, updateLayout])
 
   const handleReorder = React.useCallback((activeId: string, overId: string) => {
     updateLayout((prev) => reorderLayoutItems(prev, activeId, overId))
   }, [updateLayout])
+
+  const resetEditingSession = React.useCallback(() => {
+    draftBaselineRef.current = null
+    historyRef.current = emptyLayoutHistory()
+    historyTagRef.current = null
+    setHistoryVersion((value) => value + 1)
+  }, [])
+
+  const handleStartEditing = React.useCallback(() => {
+    if (!canConfigure || viewingShared) return
+    draftBaselineRef.current = layoutRef.current
+    historyRef.current = emptyLayoutHistory()
+    historyTagRef.current = null
+    setHistoryVersion((value) => value + 1)
+    setEditing(true)
+  }, [canConfigure, viewingShared])
+
+  const isDraftDirty = React.useCallback(() => {
+    const baseline = draftBaselineRef.current
+    return baseline !== null && baseline !== layoutRef.current
+  }, [])
+
+  const handleSaveDraft = React.useCallback(() => {
+    const dirty = isDraftDirty()
+    if (dirty) queueLayoutSave(layoutRef.current)
+    setEditing(false)
+    setSettingsId(null)
+    resetEditingSession()
+    if (dirty) flash(t('dashboard.v2.edit.saved'), 'success')
+  }, [isDraftDirty, queueLayoutSave, resetEditingSession, t])
+
+  const handleCancelEditing = React.useCallback(async () => {
+    const baseline = draftBaselineRef.current
+    if (isDraftDirty() && baseline) {
+      const confirmed = await confirm({
+        title: t('dashboard.v2.edit.discardTitle'),
+        text: t('dashboard.v2.edit.discardText'),
+        confirmText: t('dashboard.v2.edit.discardConfirm'),
+        cancelText: t('dashboard.v2.edit.discardCancel'),
+        variant: 'destructive',
+      })
+      if (!confirmed) return
+      layoutRef.current = baseline
+      setLayout(baseline)
+    }
+    setEditing(false)
+    setSettingsId(null)
+    resetEditingSession()
+  }, [confirm, isDraftDirty, resetEditingSession, t])
+
+  const handleUndo = React.useCallback(() => {
+    const result = undoLayoutHistory(historyRef.current, layoutRef.current)
+    if (!result) return
+    historyRef.current = result.history
+    historyTagRef.current = null
+    layoutRef.current = result.items
+    setLayout(result.items)
+    setHistoryVersion((value) => value + 1)
+  }, [])
+
+  const handleRedo = React.useCallback(() => {
+    const result = redoLayoutHistory(historyRef.current, layoutRef.current)
+    if (!result) return
+    historyRef.current = result.history
+    historyTagRef.current = null
+    layoutRef.current = result.items
+    setLayout(result.items)
+    setHistoryVersion((value) => value + 1)
+  }, [])
+
+  React.useEffect(() => {
+    if (!editing) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      if (event.shiftKey) handleRedo()
+      else handleUndo()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [editing, handleRedo, handleUndo])
+
 
   // The live layout is the source of truth for the active preset; snapshot it back into
   // the preset list before any switch/save/delete so nothing edited in place is lost.
@@ -351,6 +488,8 @@ export function DashboardScreenV2() {
   }, [])
 
   const handleSelectPreset = React.useCallback((id: string) => {
+    if (editingRef.current) return
+    setViewingShared(null)
     if (activePresetIdRef.current === id) return
     const synced = presetsWithLiveActive()
     const target = synced.find((preset) => preset.id === id)
@@ -364,7 +503,7 @@ export function DashboardScreenV2() {
   }, [applyPresetContent, presetsWithLiveActive, queueLayoutSave])
 
   const handleSavePreset = React.useCallback((rawName: string) => {
-    if (!canConfigure) return
+    if (!canConfigure || editingRef.current) return
     const name = rawName.trim().slice(0, 80)
     if (!name || presetsRef.current.length >= MAX_DASHBOARD_PRESETS) return
     const id = generateId()
@@ -379,7 +518,7 @@ export function DashboardScreenV2() {
   }, [canConfigure, presetsWithLiveActive, queueLayoutSave])
 
   const handleDeletePreset = React.useCallback((id: string) => {
-    if (!canConfigure) return
+    if (!canConfigure || editingRef.current) return
     const nextPresets = presetsWithLiveActive().filter((preset) => preset.id !== id)
     presetsRef.current = nextPresets
     setPresets(nextPresets)
@@ -394,31 +533,143 @@ export function DashboardScreenV2() {
     queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, nextActive)
   }, [applyPresetContent, canConfigure, presetsWithLiveActive, queueLayoutSave])
 
-  const availableWidgets = React.useMemo(() => {
-    const currentIds = new Set(layout.map((item) => item.widgetId))
-    return catalog.filter((meta) => {
-      const repeatable = meta.supportsMultipleInstances ?? modules[meta.loaderKey]?.module?.metadata.supportsMultipleInstances ?? false
-      return repeatable || !currentIds.has(meta.id)
-    })
-  }, [catalog, layout, modules])
+  const loadSharedViews = React.useCallback(async () => {
+    try {
+      const call = await apiCall<{ views?: SharedDashboardView[] }>('/api/dashboards/views/shared')
+      if (!call.ok || !call.result) return
+      setSharedViews((call.result.views ?? []).filter((view) => !view.hidden).map((view) => ({ ...view, items: sortLayout(view.items ?? []) })))
+    } catch (err) {
+      logger.error('Failed to load shared dashboard views', { err })
+    }
+  }, [])
 
-  const widgetContext = React.useMemo<DashboardWidgetRenderContext>(() => ({ userId: context?.userId ?? '', tenantId: context?.tenantId ?? null, organizationId: context?.organizationId ?? null, userName: context?.userName ?? null, userEmail: context?.userEmail ?? null, userLabel: context?.userLabel ?? null, dateRange }), [context, dateRange])
+  React.useEffect(() => { void loadSharedViews() }, [loadSharedViews, organizationScopeVersion])
+
+  const handleSelectShared = React.useCallback((view: SharedDashboardView) => {
+    if (editingRef.current) return
+    setViewingShared(view)
+    setSettingsId(null)
+    const nextRange = normalizeDateRange(view.preferences?.dateRange ?? undefined)
+    dateRangeTouchedRef.current = true
+    dateRangeRef.current = nextRange
+    setDateRange(nextRange)
+    setRefreshToken((value) => value + 1)
+  }, [])
+
+  // A shared default view greets users who have not picked a view of their own.
+  React.useEffect(() => {
+    if (loading || appliedSharedDefaultRef.current) return
+    if (sharedViews.length === 0) return
+    appliedSharedDefaultRef.current = true
+    if (activePresetIdRef.current || editingRef.current) return
+    const defaultView = sharedViews.find((view) => view.isDefault)
+    if (defaultView) handleSelectShared(defaultView)
+  }, [handleSelectShared, loading, sharedViews])
+
+  const handleExitShared = React.useCallback(() => {
+    setViewingShared(null)
+    setRefreshToken((value) => value + 1)
+  }, [])
+
+  const handleSaveSharedAsMine = React.useCallback(() => {
+    const view = viewingShared
+    if (!view || !canConfigure) return
+    if (presetsRef.current.length >= MAX_DASHBOARD_PRESETS) {
+      flash(t('dashboard.v2.presets.limitReached'), 'error')
+      return
+    }
+    const id = generateId()
+    const base = presetsWithLiveActive()
+    const preset: DashboardPreset = {
+      id,
+      name: view.name,
+      items: sortLayout(view.items),
+      preferences: view.preferences ?? { dateRange: dateRangeRef.current },
+    }
+    const nextPresets = [...base, preset]
+    presetsRef.current = nextPresets
+    setPresets(nextPresets)
+    activePresetIdRef.current = id
+    setActivePresetId(id)
+    setViewingShared(null)
+    applyPresetContent(preset)
+    queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, id)
+    flash(t('dashboard.v2.share.savedCopy', { name: view.name }), 'success')
+  }, [applyPresetContent, canConfigure, presetsWithLiveActive, queueLayoutSave, t, viewingShared])
+
+  const handleHideShared = React.useCallback(async (view: SharedDashboardView) => {
+    const payload = { ownerUserId: view.ownerUserId, presetId: view.presetId }
+    try {
+      await runMutation({
+        operation: async () => {
+          const call = await apiCall('/api/dashboards/views/shared', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          if (!call.ok) throw new Error(`[internal] hide failed with status ${call.status}`)
+          return call
+        },
+        context: { entityId: 'dashboards.viewShareVisibility', operation: 'update', retryLastMutation },
+        mutationPayload: payload,
+      })
+      setSharedViews((prev) => prev.filter((candidate) => sharedViewKey(candidate) !== sharedViewKey(view)))
+      setViewingShared((current) => current && sharedViewKey(current) === sharedViewKey(view) ? null : current)
+      flash(t('dashboard.v2.share.hiddenFlash', { name: view.name }), 'info')
+    } catch (err) {
+      logger.error('Failed to hide shared dashboard view', { err })
+      flash(t('dashboard.v2.share.failed'), 'error')
+    }
+  }, [retryLastMutation, runMutation, t])
+
+  // Every widget may be added multiple times — layout items are keyed by item.id,
+  // so two revenue KPIs with different settings are a supported configuration.
+  const availableWidgets = catalog
+
+  const widgetContext = React.useMemo<DashboardWidgetRenderContext>(() => ({ userId: context?.userId ?? '', tenantId: context?.tenantId ?? null, organizationId: context?.organizationId ?? null, userName: context?.userName ?? null, userEmail: context?.userEmail ?? null, userLabel: context?.userLabel ?? null, dateRange, editing: editing && canConfigure }), [canConfigure, context, dateRange, editing])
   const injectionContext = React.useMemo(() => ({ layout, widgetCatalog: catalog, allowedWidgetIds, canConfigure, editing, userContext: widgetContext, dateRange }), [allowedWidgetIds, canConfigure, catalog, dateRange, editing, layout, widgetContext])
 
   if (loading) return <SkeletonGrid />
   if (error && layout.length === 0) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={load}>{t('dashboard.v2.refreshAll')}</Button>} />
 
+  const canUndo = historyRef.current.past.length > 0
+  const canRedo = historyRef.current.future.length > 0
+  const draftDirty = editing && draftBaselineRef.current !== null && draftBaselineRef.current !== layout
+  const activePresetName = presets.find((preset) => preset.id === activePresetId)?.name ?? null
+  const gridItems = viewingShared ? viewingShared.items : layout
+  void historyVersion
+
   return (
     <div className="space-y-6">
-      <DashboardHeader context={context} dateRange={dateRange} canConfigure={canConfigure} editing={editing} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} onSelectPreset={handleSelectPreset} onSavePreset={handleSavePreset} onDeletePreset={handleDeletePreset} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} onResetLayout={handleResetLayout} onToggleCustomize={() => canConfigure && setEditing((value) => !value)} />
+      <DashboardHeader dateRange={dateRange} canConfigure={canConfigure && !viewingShared} editing={editing} dirty={draftDirty} canUndo={canUndo} canRedo={canRedo} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} canShare={canConfigure && !viewingShared} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onOpenShare={() => setShareOpen(true)} onSavePreset={handleSavePreset} onDeletePreset={handleDeletePreset} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} onResetLayout={handleResetLayout} onStartEditing={handleStartEditing} onCancelEditing={() => { void handleCancelEditing() }} onSaveDraft={handleSaveDraft} onUndo={handleUndo} onRedo={handleRedo} />
       {error ? <ErrorMessage label={error} /> : null}
+      {viewingShared ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
+          <p className="min-w-0 text-sm text-muted-foreground">
+            {t('dashboard.v2.share.viewingBanner', { name: viewingShared.name, owner: viewingShared.ownerLabel ?? t('dashboard.v2.share.unknownOwner') })}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {canConfigure ? (
+              <Button type="button" variant="outline" size="sm" onClick={handleSaveSharedAsMine}>
+                {t('dashboard.v2.share.saveAsMine')}
+              </Button>
+            ) : null}
+            <Button type="button" variant="ghost" size="sm" onClick={() => { void handleHideShared(viewingShared) }}>
+              {t('dashboard.v2.share.hideFromList')}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={handleExitShared}>
+              {t('dashboard.v2.share.backToMine')}
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <InjectionSpot spotId="dashboard:before" context={injectionContext} />
       {editing && canConfigure ? <Button type="button" variant="outline" onClick={() => setAddOpen(true)}><Plus className="size-4" />{t('dashboard.v2.addWidget')}</Button> : null}
-      {layout.length === 0 ? (
-        <EmptyState title={t('dashboard.v2.emptyTitle')} actions={canConfigure ? <Button type="button" onClick={() => setAddOpen(true)}>{t('dashboard.v2.emptyCta')}</Button> : undefined} />
+      {gridItems.length === 0 ? (
+        <EmptyState title={t('dashboard.v2.emptyTitle')} actions={canConfigure && !viewingShared ? <Button type="button" onClick={() => setAddOpen(true)}>{t('dashboard.v2.emptyCta')}</Button> : undefined} />
       ) : (
         <WidgetDataBatchProvider>
-          <GridLayout items={layout} editing={editing && canConfigure} onReorder={handleReorder} onResize={handleResize} renderItem={(item, dragHandle, dragging) => {
+          <GridLayout items={gridItems} editing={editing && canConfigure && !viewingShared} onReorder={handleReorder} onResize={handleResize} renderItem={(item, dragHandle, dragging) => {
             const meta = metaById.get(item.widgetId)
             if (!meta) return null
             const state = modules[meta.loaderKey] ?? { loading: true, module: null, error: null }
@@ -426,13 +677,17 @@ export function DashboardScreenV2() {
             const hasWizard = !!state.module?.SetupWizard
             const wizardInitial = state.module?.hydrateSettings ? state.module.hydrateSettings(item.settings ?? meta.defaultSettings ?? null) : (item.settings ?? meta.defaultSettings ?? null)
             return (
-              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetTitle(effectiveMeta)} description={effectiveMeta.description ?? null} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => updateLayout((prev) => prev.filter((entry) => entry.id !== item.id))} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry))} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onEditWizard={hasWizard ? () => setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings: wizardInitial }) : undefined} />
+              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetTitle(effectiveMeta)} description={resolveWidgetDescription(effectiveMeta)} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => { const removedTitle = resolveWidgetTitle(effectiveMeta); updateLayout((prev) => prev.filter((entry) => entry.id !== item.id)); flash(t('dashboard.v2.edit.removedWidget', { title: removedTitle }), 'info') }} onDuplicate={() => { const newId = generateId(); updateLayout((prev) => { const index = prev.findIndex((entry) => entry.id === item.id); if (index === -1) return prev; const copy = { ...prev[index], id: newId }; const next = [...prev]; next.splice(index + 1, 0, copy); return next.map((entry, position) => ({ ...entry, order: position, priority: position })) }); setPendingScrollId(newId) }} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onHeightChange={(height) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, height } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry), `settings:${item.id}`)} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onEditWizard={hasWizard ? () => setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings: wizardInitial }) : undefined} />
             )
           }} />
         </WidgetDataBatchProvider>
       )}
       <InjectionSpot spotId="dashboard:after" context={injectionContext} />
-      <AddWidgetDialog open={addOpen} widgets={availableWidgets} titleFor={resolveWidgetTitle} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
+      {ConfirmDialogElement}
+      {activePresetId && activePresetName ? (
+        <ShareViewDialog open={shareOpen} presetId={activePresetId} presetName={activePresetName} onOpenChange={setShareOpen} onShared={() => { void loadSharedViews() }} />
+      ) : null}
+      <AddWidgetDrawer open={addOpen} widgets={availableWidgets} titleFor={resolveWidgetTitle} descriptionFor={resolveWidgetDescription} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
       {wizard ? (() => {
         const wizardModule = moduleForWidget(wizard.widgetId)
         const Wizard = wizardModule?.SetupWizard
@@ -457,70 +712,5 @@ function SkeletonGrid() {
         </div>
       ))}
     </div>
-  )
-}
-
-const FEATURED_WIDGET_IDS = new Set(['dashboards.analytics.customMetric', 'dashboards.analytics.aiInsights'])
-const FEATURED_WIDGET_ICON: Record<string, typeof Sparkles> = {
-  'dashboards.analytics.customMetric': Wand2,
-  'dashboards.analytics.aiInsights': Sparkles,
-}
-
-function AddWidgetDialog({ open, widgets, titleFor, onOpenChange, onAdd }: { open: boolean; widgets: DashboardWidgetCatalogItem[]; titleFor: (meta: DashboardWidgetCatalogItem) => string; onOpenChange: (open: boolean) => void; onAdd: (meta: DashboardWidgetCatalogItem) => void }) {
-  const t = useT()
-  const [selectedId, setSelectedId] = React.useState<string | null>(null)
-  React.useEffect(() => { if (open) setSelectedId(widgets[0]?.id ?? null) }, [open, widgets])
-  const featured = widgets.filter((widget) => FEATURED_WIDGET_IDS.has(widget.id))
-  const rest = widgets.filter((widget) => !FEATURED_WIDGET_IDS.has(widget.id))
-  const selected = widgets.find((widget) => widget.id === selectedId) ?? null
-  const apply = React.useCallback(() => { if (selected) onAdd(selected) }, [onAdd, selected])
-  const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault()
-      apply()
-    }
-    if (event.key === 'Escape') onOpenChange(false)
-  }, [apply, onOpenChange])
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="lg" onKeyDown={handleKeyDown}>
-        <DialogHeader><DialogTitle>{t('dashboard.v2.addWidget')}</DialogTitle></DialogHeader>
-        {featured.length > 0 ? (
-          <div className="space-y-2">
-            <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('dashboard.v2.featuredWidgets')}</p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {featured.map((widget) => {
-                const Icon = FEATURED_WIDGET_ICON[widget.id] ?? Sparkles
-                const active = widget.id === selectedId
-                return (
-                  <Button
-                    key={widget.id}
-                    type="button"
-                    variant="outline"
-                    className={`h-auto flex-col items-start gap-2 whitespace-normal p-3 text-left ${active ? 'border-brand-violet ring-1 ring-brand-violet/40' : 'hover:border-brand-violet/50'}`}
-                    onClick={() => setSelectedId(widget.id)}
-                    onDoubleClick={() => onAdd(widget)}
-                  >
-                    <span className="flex items-center gap-2 font-semibold">
-                      <span className="flex size-8 items-center justify-center rounded-md bg-brand-violet/10 text-brand-violet"><Icon className="size-4" /></span>
-                      {titleFor(widget)}
-                    </span>
-                    {widget.description ? <span className="text-sm font-normal text-muted-foreground">{widget.description}</span> : null}
-                  </Button>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
-        {rest.length > 0 ? (
-          <div className="space-y-2">
-            {featured.length > 0 ? <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('dashboard.v2.allWidgets')}</p> : null}
-            <div className="grid gap-2">{rest.map((widget) => <Button key={widget.id} type="button" variant={widget.id === selectedId ? 'secondary' : 'outline'} className="justify-start" onClick={() => setSelectedId(widget.id)}>{titleFor(widget)}</Button>)}</div>
-          </div>
-        ) : null}
-        {widgets.length === 0 ? <p className="text-sm text-muted-foreground">{t('dashboard.v2.noWidgetsToAdd')}</p> : null}
-        <DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('dashboard.v2.dateRange.cancel')}</Button><Button type="button" disabled={!selected} onClick={apply}>{t('dashboard.v2.addWidget')}</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

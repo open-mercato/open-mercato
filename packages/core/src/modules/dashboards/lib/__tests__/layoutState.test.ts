@@ -98,6 +98,21 @@ describe('dashboard layout state', () => {
     expect(normalizeLayoutState(serialized).items[0]?.accent).toBe('success')
   })
 
+  it('whitelists a valid card height and drops an invalid one', () => {
+    const state = normalizeLayoutState({
+      items: [
+        { id: firstId, widgetId: 'revenue', order: 0, height: 'lg' },
+        { id: secondId, widgetId: 'orders', order: 1, height: 'full' },
+      ],
+    })
+
+    expect(state.items[0]?.height).toBe('lg')
+    expect(state.items[1]?.height).toBeUndefined()
+
+    const serialized = serializeLayoutStateForStoredShape({ items: [] }, state)
+    expect(normalizeLayoutState(serialized).items[0]?.height).toBe('lg')
+  })
+
   it('keeps a valid accent on a legacy array item', () => {
     const state = normalizeLayoutState([
       { id: firstId, widgetId: 'revenue', order: 0, size: 'sm', accent: 'info' },

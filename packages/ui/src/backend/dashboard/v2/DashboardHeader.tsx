@@ -1,103 +1,137 @@
 "use client"
 
 import * as React from 'react'
-import { MoreHorizontal, RefreshCw, RotateCcw, Settings2 } from 'lucide-react'
+import { MoreHorizontal, RefreshCw, Redo2, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
-import type {
-  DashboardGlobalDateRange,
-  DashboardWidgetRenderContext,
-} from '@open-mercato/shared/modules/dashboard/widgets'
+import { Tag } from '@open-mercato/ui/primitives/tag'
+import type { DashboardGlobalDateRange } from '@open-mercato/shared/modules/dashboard/widgets'
 import { DateRangePicker } from './DateRangePicker'
 import { PresetSwitcher } from './PresetSwitcher'
-import type { DashboardPreset } from './DashboardScreenV2'
-
-type GreetingPeriod = 'morning' | 'afternoon' | 'evening'
+import type { DashboardPreset, SharedDashboardView } from './DashboardScreenV2'
 
 export type DashboardHeaderProps = {
-  context: DashboardWidgetRenderContext | null
   dateRange: DashboardGlobalDateRange
   canConfigure: boolean
   editing: boolean
+  dirty: boolean
+  canUndo: boolean
+  canRedo: boolean
+  editingName: string | null
   presets: DashboardPreset[]
   activePresetId: string | null
   maxPresets: number
+  sharedViews: SharedDashboardView[]
+  activeSharedKey: string | null
+  canShare: boolean
   onSelectPreset: (id: string) => void
+  onSelectShared: (view: SharedDashboardView) => void
+  onOpenShare: () => void
   onSavePreset: (name: string) => void
   onDeletePreset: (id: string) => void
   onDateRangeChange: (next: DashboardGlobalDateRange) => void
   onRefreshAll: () => void
   onResetLayout: () => void
-  onToggleCustomize: () => void
-}
-
-export function getDashboardGreetingPeriod(date: Date = new Date()): GreetingPeriod {
-  const hour = date.getHours()
-  if (hour < 12) return 'morning'
-  if (hour < 18) return 'afternoon'
-  return 'evening'
-}
-
-function resolveUserDisplayName(context: DashboardWidgetRenderContext | null): string {
-  return context?.userName ?? context?.userLabel ?? context?.userEmail ?? ''
+  onStartEditing: () => void
+  onCancelEditing: () => void
+  onSaveDraft: () => void
+  onUndo: () => void
+  onRedo: () => void
 }
 
 export function DashboardHeader({
-  context,
   dateRange,
   canConfigure,
   editing,
+  dirty,
+  canUndo,
+  canRedo,
+  editingName,
   presets,
   activePresetId,
   maxPresets,
+  sharedViews,
+  activeSharedKey,
+  canShare,
   onSelectPreset,
+  onSelectShared,
+  onOpenShare,
   onSavePreset,
   onDeletePreset,
   onDateRangeChange,
   onRefreshAll,
   onResetLayout,
-  onToggleCustomize,
+  onStartEditing,
+  onCancelEditing,
+  onSaveDraft,
+  onUndo,
+  onRedo,
 }: DashboardHeaderProps) {
   const t = useT()
-  const greetingPeriod = getDashboardGreetingPeriod()
-  const name = resolveUserDisplayName(context)
-  // The render context carries raw org/tenant UUIDs, not display names — showing them
-  // would print an id to the user (the org switcher in the top bar owns that context).
-  const subline = `${dateRange.from} - ${dateRange.to}`
+
+  if (editing) {
+    return (
+      <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="truncate text-2xl font-bold tracking-tight">
+            {editingName
+              ? t('dashboard.v2.edit.editingView', { name: editingName })
+              : t('dashboard.v2.edit.editingDashboard')}
+          </h1>
+          <Tag variant="neutral">{t('dashboard.v2.edit.draft')}</Tag>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <IconButton type="button" variant="outline" size="lg" disabled={!canUndo} onClick={onUndo} aria-label={t('dashboard.v2.edit.undo')} title={t('dashboard.v2.edit.undo')}>
+            <Undo2 className="size-4" />
+          </IconButton>
+          <IconButton type="button" variant="outline" size="lg" disabled={!canRedo} onClick={onRedo} aria-label={t('dashboard.v2.edit.redo')} title={t('dashboard.v2.edit.redo')}>
+            <Redo2 className="size-4" />
+          </IconButton>
+          <Button type="button" variant="outline" onClick={onCancelEditing}>
+            {t('dashboard.v2.edit.cancel')}
+          </Button>
+          <Button type="button" onClick={onSaveDraft} disabled={!dirty}>
+            {t('dashboard.v2.edit.save')}
+          </Button>
+          <OverflowMenu onResetLayout={onResetLayout} canConfigure={canConfigure} />
+        </div>
+      </header>
+    )
+  }
 
   return (
-    <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-      <div className="min-w-0 space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight">
-          {t(`dashboard.v2.greeting.${greetingPeriod}`, { name })}
-        </h1>
-        <p className="text-sm text-muted-foreground">{subline}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <PresetSwitcher
-          presets={presets}
-          activePresetId={activePresetId}
-          canConfigure={canConfigure}
-          maxPresets={maxPresets}
-          onSelect={onSelectPreset}
-          onSave={onSavePreset}
-          onDelete={onDeletePreset}
-        />
-        <DateRangePicker value={dateRange} onChange={onDateRangeChange} />
-        <Button type="button" variant="outline" onClick={onRefreshAll}>
-          <RefreshCw className="size-4" />
-          {t('dashboard.v2.refreshAll')}
+    <header className="flex flex-wrap items-center justify-end gap-2">
+      <PresetSwitcher
+        presets={presets}
+        activePresetId={activePresetId}
+        canConfigure={canConfigure}
+        maxPresets={maxPresets}
+        sharedViews={sharedViews}
+        activeSharedKey={activeSharedKey}
+        onSelect={onSelectPreset}
+        onSave={onSavePreset}
+        onDelete={onDeletePreset}
+        onSelectShared={onSelectShared}
+      />
+      <DateRangePicker value={dateRange} onChange={onDateRangeChange} />
+      <IconButton type="button" variant="outline" size="lg" onClick={onRefreshAll} aria-label={t('dashboard.v2.refreshAll')} title={t('dashboard.v2.refreshAll')}>
+        <RefreshCw className="size-4" />
+      </IconButton>
+      {canShare && activePresetId ? (
+        <Button type="button" variant="outline" onClick={onOpenShare}>
+          <Share2 className="size-4" />
+          {t('dashboard.v2.share.button')}
         </Button>
-        {canConfigure ? (
-          <Button type="button" variant={editing ? 'secondary' : 'outline'} onClick={onToggleCustomize}>
-            <Settings2 className="size-4" />
-            {editing ? t('dashboard.v2.done') : t('dashboard.v2.customize')}
-          </Button>
-        ) : null}
-        <OverflowMenu onResetLayout={onResetLayout} canConfigure={canConfigure} />
-      </div>
+      ) : null}
+      {canConfigure ? (
+        <Button type="button" variant="outline" onClick={onStartEditing}>
+          <Settings2 className="size-4" />
+          {t('dashboard.v2.customize')}
+        </Button>
+      ) : null}
+      <OverflowMenu onResetLayout={onResetLayout} canConfigure={canConfigure} />
     </header>
   )
 }

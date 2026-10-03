@@ -233,7 +233,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
         error={error}
         showArea={hydrated.showArea}
         valueFormatter={formatCurrencyCompact}
-        colors={['blue']}
+        colors={['indigo']}
         emptyMessage={t('dashboards.analytics.widgets.revenueTrend.empty', 'No revenue data for this period')}
       />
     </div>

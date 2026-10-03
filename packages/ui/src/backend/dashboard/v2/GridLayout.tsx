@@ -21,6 +21,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type {
   DashboardLayoutItem,
+  DashboardWidgetHeight,
   DashboardWidgetSize,
 } from '@open-mercato/shared/modules/dashboard/widgets'
 import { fractionToSize } from './sizeSnap'
@@ -40,6 +41,19 @@ type GridLayoutProps = {
 }
 
 export { fractionToSize, sizeToFraction } from './sizeSnap'
+
+export function heightToClass(height: DashboardWidgetHeight | undefined): string | null {
+  switch (height) {
+    case 'sm':
+      return 'min-h-48'
+    case 'md':
+      return 'min-h-80'
+    case 'lg':
+      return 'min-h-112'
+    default:
+      return null
+  }
+}
 
 export function sizeToSpanClass(size: DashboardWidgetSize | undefined): string {
   switch (size) {
@@ -172,6 +186,7 @@ function SortableGridItem({
       className={cn(
         'relative min-w-0',
         sizeToSpanClass(previewSize ?? item.size),
+        heightToClass(item.height),
         previewSize ? 'rounded-xl ring-2 ring-brand-violet' : null,
       )}
     >

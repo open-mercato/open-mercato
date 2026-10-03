@@ -15,6 +15,7 @@ const widget: DashboardWidgetModule<AovKpiSettings> = {
     category: 'analytics',
     icon: 'trending-up',
     supportsRefresh: true,
+    hideCardHeader: true,
     respectsDashboardDateRange: true,
   },
   Widget: AovKpiWidget,

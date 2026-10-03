@@ -186,6 +186,17 @@ export function buildKpiWidgetRequests(
   }
 }
 
+export type KpiDelta = { value: number; direction: 'up' | 'down' | 'unchanged' }
+
+// A zero-valued comparison period has no meaningful percentage baseline
+// (calculatePercentageChange pins it to 100), so treat it as "no comparison"
+// instead of rendering a misleading +100% badge.
+export function resolveKpiDelta(comparison: WidgetDataResponse['comparison']): KpiDelta | undefined {
+  if (!comparison) return undefined
+  if (comparison.value === 0) return undefined
+  return { value: comparison.change, direction: comparison.direction }
+}
+
 export function mapKpiSeriesToTrend(response: WidgetDataResponse): number[] {
   return [...response.data]
     .sort((a, b) => {

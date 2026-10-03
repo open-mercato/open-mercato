@@ -1,19 +1,21 @@
 "use client"
 
 import * as React from 'react'
-import { GripVertical, LayoutGrid, Loader2, Palette, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
+import { Copy, GripVertical, LayoutGrid, MoreHorizontal, Settings2, Trash2, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { resolveRegisteredLucideIcon } from '@open-mercato/ui/backend/icons/lucideRegistry'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type {
   DashboardLayoutItem,
   DashboardWidgetAccent,
   DashboardWidgetComponentProps,
+  DashboardWidgetHeight,
   DashboardWidgetMetadata,
   DashboardWidgetModule,
   DashboardWidgetRenderContext,
@@ -50,7 +52,9 @@ type WidgetCardV2Props = {
   dragging?: boolean
   onRetry: () => void
   onRemove: () => void
+  onDuplicate: () => void
   onSizeChange: (size: DashboardWidgetSize) => void
+  onHeightChange: (height: DashboardWidgetHeight | undefined) => void
   onAccentChange: (accent: DashboardWidgetAccent | undefined) => void
   onSettingsChange: (next: unknown) => void
   onToggleSettings: () => void
@@ -100,6 +104,7 @@ class WidgetErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBound
 }
 
 const SIZE_OPTIONS: DashboardWidgetSize[] = ['sm', 'md', 'lg', 'full']
+const HEIGHT_OPTIONS: (DashboardWidgetHeight | undefined)[] = [undefined, 'sm', 'md', 'lg']
 const ACCENT_OPTIONS: DashboardWidgetAccent[] = ['neutral', 'info', 'success', 'warning', 'error', 'brand']
 
 // Ambient identity: a faint surface wash + accent border, anchored by a solid
@@ -144,20 +149,16 @@ export function WidgetCardV2({
   dragging,
   onRetry,
   onRemove,
+  onDuplicate,
   onSizeChange,
+  onHeightChange,
   onAccentChange,
   onSettingsChange,
   onToggleSettings,
   onEditWizard,
 }: WidgetCardV2Props) {
   const t = useT()
-  const [localRefreshToken, setLocalRefreshToken] = React.useState(0)
-  const [refreshing, setRefreshing] = React.useState(false)
   const [renderResetKey, setRenderResetKey] = React.useState(0)
-
-  React.useEffect(() => {
-    if (!meta.supportsRefresh || settingsOpen || loading || loadError) setRefreshing(false)
-  }, [loadError, loading, meta.supportsRefresh, settingsOpen])
 
   const hydratedSettings = React.useMemo(() => {
     const raw = layout.settings ?? meta.defaultSettings ?? null
@@ -187,25 +188,56 @@ export function WidgetCardV2({
     onRetry()
   }, [onRetry])
 
-  const triggerRefresh = React.useCallback(() => {
-    if (loading || loadError) return
-    setRefreshing(true)
-    setLocalRefreshToken((value) => value + 1)
-  }, [loadError, loading])
-
   const WidgetComponent = widgetModule?.Widget as React.ComponentType<DashboardWidgetComponentProps<any>> | undefined
-  const mode = settingsOpen ? 'settings' : 'view'
+  const mode = settingsOpen && !onEditWizard ? 'settings' : 'view'
+  const showHeader = editing || !meta.hideCardHeader
+  // A widget that owns its identity (hero panels) renders without the card chrome
+  // in view mode; editing restores it so the drag handle and title have a frame.
+  const chromeless = !editing && !!meta.chromelessCard
   const dragAttributes = dragHandle.attributes as React.ButtonHTMLAttributes<HTMLButtonElement>
   const dragListeners = dragHandle.listeners as React.ButtonHTMLAttributes<HTMLButtonElement> | undefined
+
+  const renderWidgetBody = () => {
+    if (loading) return <WidgetSkeleton />
+    if (loadError || !WidgetComponent) {
+      return (
+        <ErrorMessage
+          label={loadError ?? t('dashboard.v2.widgetLoadFailed')}
+          action={<Button type="button" variant="outline" size="sm" onClick={onRetry}>{t('dashboard.widget.refresh')}</Button>}
+        />
+      )
+    }
+    return (
+      <WidgetErrorBoundary
+        errorLabel={t('dashboard.v2.widgetLoadFailed')}
+        retryLabel={t('dashboard.widget.refresh')}
+        resetKey={renderResetKey + refreshToken}
+        onRetry={handleRetry}
+      >
+        <React.Suspense fallback={<WidgetSkeleton />}>
+          <WidgetComponent
+            mode={mode}
+            layout={layout}
+            settings={hydratedSettings}
+            context={context}
+            onSettingsChange={handleSettingsChange}
+            refreshToken={refreshToken}
+          />
+        </React.Suspense>
+      </WidgetErrorBoundary>
+    )
+  }
 
   return (
     <section
       className={cn(
-        'flex h-full min-h-40 flex-col rounded-xl border border-border bg-card p-4 shadow-sm',
-        layout.accent && ACCENT_CLASS[layout.accent],
+        'flex h-full flex-col rounded-xl',
+        !chromeless && 'min-h-40 border border-border bg-card p-4 shadow-sm',
+        !chromeless && layout.accent && ACCENT_CLASS[layout.accent],
         dragging && 'opacity-70',
       )}
     >
+      {showHeader ? (
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           {layout.accent ? (
@@ -214,142 +246,147 @@ export function WidgetCardV2({
             </span>
           ) : null}
           <div className="min-w-0 space-y-1">
-            <h2 className="truncate text-sm font-semibold text-foreground">{title}</h2>
+            <h2 className="truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
             {description ? <p className="line-clamp-2 text-xs text-muted-foreground">{description}</p> : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {editing ? (
-            <>
-              <IconButton
-                ref={dragHandle.setActivatorNodeRef as React.Ref<HTMLButtonElement>}
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="cursor-grab touch-none active:cursor-grabbing"
-                aria-label={t('dashboard.v2.dragWidget')}
-                {...dragAttributes}
-                {...dragListeners}
-              >
-                <GripVertical className="size-4" />
-              </IconButton>
-              <SizeMenu size={layout.size ?? meta.defaultSize ?? 'md'} onSizeChange={onSizeChange} />
-              <ColorMenu accent={layout.accent} onAccentChange={onAccentChange} />
-              <IconButton
-                type="button"
-                variant={settingsOpen && !onEditWizard ? 'outline' : 'ghost'}
-                size="sm"
-                onClick={onEditWizard ?? onToggleSettings}
-                aria-label={t('dashboard.v2.widgetSettings')}
-              >
-                {onEditWizard ? <Settings2 className="size-4" /> : settingsOpen ? <X className="size-4" /> : <Settings2 className="size-4" />}
-              </IconButton>
-              <IconButton type="button" variant="ghost" size="sm" onClick={onRemove} aria-label={t('dashboard.v2.removeWidget')}>
-                <Trash2 className="size-4" />
-              </IconButton>
-            </>
-          ) : meta.supportsRefresh ? (
+        {editing ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton
+              ref={dragHandle.setActivatorNodeRef as React.Ref<HTMLButtonElement>}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-grab touch-none active:cursor-grabbing"
+              aria-label={t('dashboard.v2.dragWidget')}
+              {...dragAttributes}
+              {...dragListeners}
+            >
+              <GripVertical className="size-4" />
+            </IconButton>
             <IconButton
               type="button"
               variant="ghost"
               size="sm"
-              disabled={refreshing || loading || !!loadError}
-              onClick={triggerRefresh}
-              aria-label={t('dashboard.v2.refreshAll')}
+              className={cn(settingsOpen && 'bg-muted text-foreground')}
+              aria-label={t('dashboard.v2.customizeCard.title')}
+              title={t('dashboard.v2.customizeCard.title')}
+              onClick={onToggleSettings}
             >
-              {refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+              <Settings2 className="size-4" />
             </IconButton>
-          ) : null}
-        </div>
+            <WidgetActionsMenu onDuplicate={onDuplicate} onRemove={onRemove} />
+          </div>
+        ) : null}
       </div>
-      <div className="mt-4 flex min-h-0 flex-1 flex-col">
-        {loading ? (
-          <WidgetSkeleton />
-        ) : loadError || !WidgetComponent ? (
-          <ErrorMessage
-            label={loadError ?? t('dashboard.v2.widgetLoadFailed')}
-            action={<Button type="button" variant="outline" size="sm" onClick={onRetry}>{t('dashboard.v2.refreshAll')}</Button>}
-          />
-        ) : (
-          <WidgetErrorBoundary
-            errorLabel={t('dashboard.v2.widgetLoadFailed')}
-            retryLabel={t('dashboard.v2.refreshAll')}
-            resetKey={renderResetKey + refreshToken + localRefreshToken}
-            onRetry={handleRetry}
-          >
-            <React.Suspense fallback={<WidgetSkeleton />}>
-              <WidgetComponent
-                mode={mode}
-                layout={layout}
-                settings={hydratedSettings}
-                context={context}
-                onSettingsChange={handleSettingsChange}
-                refreshToken={refreshToken + localRefreshToken}
-                onRefreshStateChange={setRefreshing}
+      ) : null}
+      <div className={cn('flex min-h-0 flex-1 flex-col', showHeader && 'mt-4')}>
+        {settingsOpen ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">{t('dashboard.v2.customizeCard.content')}</p>
+              {onEditWizard ? (
+                <Button type="button" variant="outline" size="sm" onClick={onEditWizard}>
+                  <Settings2 className="size-4" />
+                  {t('dashboard.v2.customizeCard.editContent')}
+                </Button>
+              ) : (
+                renderWidgetBody()
+              )}
+            </div>
+            <div className="space-y-3 border-t border-border pt-4">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">{t('dashboard.v2.customizeCard.appearance')}</p>
+              <AppearanceControls
+                size={layout.size ?? meta.defaultSize ?? 'md'}
+                height={layout.height}
+                accent={layout.accent}
+                onSizeChange={onSizeChange}
+                onHeightChange={onHeightChange}
+                onAccentChange={onAccentChange}
               />
-            </React.Suspense>
-          </WidgetErrorBoundary>
+            </div>
+            <div className="flex justify-end border-t border-border pt-3">
+              <Button type="button" size="sm" onClick={onToggleSettings}>
+                {t('dashboard.v2.settingsDone')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          renderWidgetBody()
         )}
       </div>
     </section>
   )
 }
 
-function SizeMenu({ size, onSizeChange }: { size: DashboardWidgetSize; onSizeChange: (size: DashboardWidgetSize) => void }) {
-  const t = useT()
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm">
-          {t('dashboard.v2.sizeLabel')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-40 p-1">
-        <div className="space-y-1">
-          {SIZE_OPTIONS.map((option) => (
-            <Button
-              key={option}
-              type="button"
-              variant={option === size ? 'secondary' : 'ghost'}
-              size="sm"
-              className="w-full justify-start"
-              onClick={() => onSizeChange(option)}
-            >
-              {t(`dashboard.v2.size.${option}`)}
-            </Button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-function ColorMenu({
+function AppearanceControls({
+  size,
+  height,
   accent,
+  onSizeChange,
+  onHeightChange,
   onAccentChange,
 }: {
+  size: DashboardWidgetSize
+  height?: DashboardWidgetHeight
   accent?: DashboardWidgetAccent
+  onSizeChange: (size: DashboardWidgetSize) => void
+  onHeightChange: (height: DashboardWidgetHeight | undefined) => void
   onAccentChange: (accent: DashboardWidgetAccent | undefined) => void
 }) {
   const t = useT()
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <IconButton type="button" variant="ghost" size="sm" aria-label={t('dashboard.v2.accent.label')}>
-          <Palette className="size-4" />
-        </IconButton>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-44 space-y-2 p-2">
-        <Button
-          type="button"
-          variant={accent ? 'ghost' : 'secondary'}
+    <div className="max-w-sm space-y-3">
+      <div className="space-y-1.5">
+        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.sizeLabel')}</p>
+        <SegmentedControl
           size="sm"
-          className="w-full justify-start"
-          onClick={() => onAccentChange(undefined)}
+          className="w-full"
+          value={size}
+          onValueChange={(value) => onSizeChange(value as DashboardWidgetSize)}
+          aria-label={t('dashboard.v2.sizeLabel')}
         >
-          {t('dashboard.v2.accent.none')}
-        </Button>
-        <div className="grid grid-cols-6 gap-1">
+          {SIZE_OPTIONS.map((option) => (
+            <SegmentedControlItem key={option} value={option} className="flex-1" title={t(`dashboard.v2.size.${option}`)}>
+              {t(`dashboard.v2.sizeShort.${option}`)}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+      </div>
+      <div className="space-y-1.5">
+        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.heightLabel')}</p>
+        <SegmentedControl
+          size="sm"
+          className="w-full"
+          value={height ?? 'auto'}
+          onValueChange={(value) => onHeightChange(value === 'auto' ? undefined : (value as DashboardWidgetHeight))}
+          aria-label={t('dashboard.v2.heightLabel')}
+        >
+          {HEIGHT_OPTIONS.map((option) => (
+            <SegmentedControlItem
+              key={option ?? 'auto'}
+              value={option ?? 'auto'}
+              className="flex-1"
+              title={t(`dashboard.v2.height.${option ?? 'auto'}`)}
+            >
+              {t(`dashboard.v2.heightShort.${option ?? 'auto'}`)}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+      </div>
+      <div className="space-y-1.5">
+        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.accent.label')}</p>
+        <div className="flex items-center gap-1">
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={t('dashboard.v2.accent.none')}
+            className={cn(!accent && 'ring-2 ring-ring')}
+            onClick={() => onAccentChange(undefined)}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </IconButton>
           {ACCENT_OPTIONS.map((option) => (
             <IconButton
               key={option}
@@ -364,6 +401,34 @@ function ColorMenu({
             </IconButton>
           ))}
         </div>
+      </div>
+    </div>
+  )
+}
+
+function WidgetActionsMenu({ onDuplicate, onRemove }: { onDuplicate: () => void; onRemove: () => void }) {
+  const t = useT()
+  const [open, setOpen] = React.useState(false)
+  const closeAnd = (action: () => void) => () => {
+    setOpen(false)
+    action()
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <IconButton type="button" variant="ghost" size="sm" aria-label={t('dashboard.v2.widgetActions')} title={t('dashboard.v2.widgetActions')}>
+          <MoreHorizontal className="size-4" />
+        </IconButton>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-56 space-y-1 p-1">
+        <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={closeAnd(onDuplicate)}>
+          <Copy className="size-4" />
+          {t('dashboard.v2.duplicateWidget')}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" className="w-full justify-start text-destructive hover:text-destructive" onClick={closeAnd(onRemove)}>
+          <Trash2 className="size-4" />
+          {t('dashboard.v2.removeWidget')}
+        </Button>
       </PopoverContent>
     </Popover>
   )

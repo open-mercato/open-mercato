@@ -5,6 +5,9 @@ const logger = createLogger('dashboard').child({ component: 'widgets' })
 
 export type DashboardWidgetSize = 'sm' | 'md' | 'lg' | 'full'
 
+/** Minimum card height step; absent means auto (natural content height). */
+export type DashboardWidgetHeight = 'sm' | 'md' | 'lg'
+
 export type DashboardWidgetAccent = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'brand'
 
 export type DashboardDateRangeCompare = 'previous_period' | 'previous_year' | 'none'
@@ -45,6 +48,10 @@ export type DashboardWidgetMetadata = {
   category?: string
   icon?: string
   supportsRefresh?: boolean
+  /** Skip the generic card title/description in view mode; the widget body carries its own identity. */
+  hideCardHeader?: boolean
+  /** Drop the card border/background in view mode; the widget body renders its own surface. */
+  chromelessCard?: boolean
   respectsDashboardDateRange?: boolean
   supportsMultipleInstances?: boolean
 }
@@ -55,6 +62,7 @@ export type DashboardLayoutItem = {
   order: number
   priority?: number
   size?: DashboardWidgetSize
+  height?: DashboardWidgetHeight
   accent?: DashboardWidgetAccent
   settings?: unknown
 }
@@ -69,6 +77,8 @@ export type DashboardWidgetRenderContext = {
   userEmail?: string | null
   userLabel?: string | null
   dateRange?: DashboardGlobalDateRange
+  /** True while the dashboard is in customize mode; lets widgets surface configuration hints only there. */
+  editing?: boolean
 }
 
 export type DashboardWidgetComponentProps<TSettings = unknown> = {

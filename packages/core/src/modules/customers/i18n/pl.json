@@ -2725,6 +2725,7 @@
   "customers.widgets.common.unknownDate": "Brak daty",
   "customers.widgets.common.viewRecord": "Zobacz rekord",
   "customers.widgets.newCustomers.actions.refresh": "Odśwież",
+  "customers.widgets.newCustomers.badge": "Nowy",
   "customers.widgets.newCustomers.empty": "Brak nowych klientów.",
   "customers.widgets.newCustomers.error": "Nie udało się załadować nowych klientów.",
   "customers.widgets.newCustomers.filters.all": "Wszyscy klienci",

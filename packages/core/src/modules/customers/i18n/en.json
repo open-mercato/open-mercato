@@ -2725,6 +2725,7 @@
   "customers.widgets.common.unknownDate": "Date unavailable",
   "customers.widgets.common.viewRecord": "View record",
   "customers.widgets.newCustomers.actions.refresh": "Refresh",
+  "customers.widgets.newCustomers.badge": "New",
   "customers.widgets.newCustomers.empty": "No new customers yet.",
   "customers.widgets.newCustomers.error": "Unable to load new customers.",
   "customers.widgets.newCustomers.filters.all": "All customers",

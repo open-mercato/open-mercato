@@ -15,6 +15,7 @@ const widget: DashboardWidgetModule<OrdersKpiSettings> = {
     category: 'analytics',
     icon: 'shopping-cart',
     supportsRefresh: true,
+    hideCardHeader: true,
     respectsDashboardDateRange: true,
   },
   Widget: OrdersKpiWidget,

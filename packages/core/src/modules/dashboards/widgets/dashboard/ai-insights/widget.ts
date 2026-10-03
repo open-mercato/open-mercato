@@ -16,6 +16,8 @@ const widget: DashboardWidgetModule<AiInsightsSettings> = {
     category: 'analytics',
     icon: 'sparkles',
     supportsRefresh: true,
+    hideCardHeader: true,
+    chromelessCard: true,
     respectsDashboardDateRange: true,
   },
   Widget: AiInsightsWidget,

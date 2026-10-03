@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Input } from '@open-mercato/ui/primitives/input'
+import { WidgetPageSizeField } from '@open-mercato/ui/backend/dashboard'
 import {
   Select,
   SelectContent,
@@ -139,25 +139,11 @@ const SalesNewQuotesWidget: React.FC<DashboardWidgetComponentProps<SalesNewQuote
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5">
-          <label htmlFor="sales-new-quotes-page-size" className="text-xs font-semibold uppercase text-muted-foreground">
-            {translate('sales.widgets.newQuotes.settings.pageSize', 'Number of Quotes')}
-          </label>
-          <Input
-            id="sales-new-quotes-page-size"
-            type="number"
-            min={1}
-            max={20}
-            className="w-24"
-            value={hydrated.pageSize}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              if (!Number.isFinite(next)) return
-              const clamped = Math.min(20, Math.max(1, Math.floor(next)))
-              onSettingsChange?.({ ...hydrated, pageSize: clamped })
-            }}
-          />
-        </div>
+        <WidgetPageSizeField
+          label={translate('sales.widgets.newQuotes.settings.pageSize', 'Number of Quotes')}
+          value={hydrated.pageSize}
+          onChange={(pageSize) => onSettingsChange?.({ ...hydrated, pageSize })}
+        />
 
         <div className="space-y-1.5">
           <label htmlFor="sales-new-quotes-date-period" className="text-xs font-semibold uppercase text-muted-foreground">

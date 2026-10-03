@@ -15,6 +15,7 @@ const widget: DashboardWidgetModule<NewCustomersKpiSettings> = {
     category: 'analytics',
     icon: 'user-plus',
     supportsRefresh: true,
+    hideCardHeader: true,
     respectsDashboardDateRange: true,
   },
   Widget: NewCustomersKpiWidget,

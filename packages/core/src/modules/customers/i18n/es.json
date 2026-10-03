@@ -2725,6 +2725,7 @@
   "customers.widgets.common.unknownDate": "Fecha no disponible",
   "customers.widgets.common.viewRecord": "Ver registro",
   "customers.widgets.newCustomers.actions.refresh": "Actualizar",
+  "customers.widgets.newCustomers.badge": "Nuevo",
   "customers.widgets.newCustomers.empty": "Aún no hay nuevos clientes.",
   "customers.widgets.newCustomers.error": "No se pudieron cargar los nuevos clientes.",
   "customers.widgets.newCustomers.filters.all": "Todos los clientes",

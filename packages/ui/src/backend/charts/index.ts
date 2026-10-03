@@ -5,3 +5,4 @@ export { LineChart, type LineChartProps, type LineChartDataItem } from './LineCh
 export { PieChart, type PieChartProps, type PieChartDataItem } from './PieChart'
 export { TopNTable, type TopNTableProps, type TopNTableColumn } from './TopNTable'
 export { ChartContainer, ChartTooltipContent, CHART_COLORS, getChartColor, type ChartConfig } from './ChartUtils'
+export { StackedFlowChart, type StackedFlowChartProps, type StackedFlowChartBucket } from './StackedFlowChart'

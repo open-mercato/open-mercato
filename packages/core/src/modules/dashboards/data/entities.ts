@@ -30,6 +30,47 @@ export class DashboardLayout {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'dashboard_view_shares' })
+export class DashboardViewShare {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'owner_user_id', type: 'uuid' })
+  ownerUserId!: string
+
+  @Property({ name: 'preset_id', type: 'text' })
+  presetId!: string
+
+  @Property({ name: 'recipient_user_id', type: 'uuid', nullable: true })
+  recipientUserId?: string | null
+
+  @Property({ name: 'recipient_role_id', type: 'uuid', nullable: true })
+  recipientRoleId?: string | null
+
+  @Property({ name: 'is_default', type: 'boolean', default: false })
+  isDefault = false
+
+  // A row with hidden_at set and recipient_user_id = viewer acts as a per-user
+  // "hide this view" marker, covering role-delivered shares as well.
+  @Property({ name: 'hidden_at', type: Date, nullable: true })
+  hiddenAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
 @Entity({ tableName: 'dashboard_role_widgets' })
 @Unique({ properties: ['roleId', 'tenantId', 'organizationId'] })
 export class DashboardRoleWidgets {

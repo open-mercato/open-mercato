@@ -3,6 +3,7 @@ import type {
   DashboardDateRangePreset,
   DashboardLayoutItem,
   DashboardWidgetAccent,
+  DashboardWidgetHeight,
   DashboardWidgetSize,
 } from '@open-mercato/shared/modules/dashboard/widgets'
 
@@ -34,6 +35,7 @@ const MAX_PRESET_NAME_LENGTH = 80
 
 const WIDGET_SIZES = ['sm', 'md', 'lg', 'full'] as const satisfies readonly DashboardWidgetSize[]
 const WIDGET_ACCENTS = ['neutral', 'info', 'success', 'warning', 'error', 'brand'] as const satisfies readonly DashboardWidgetAccent[]
+const WIDGET_HEIGHTS = ['sm', 'md', 'lg'] as const satisfies readonly DashboardWidgetHeight[]
 const DATE_RANGE_PRESETS = [
   'today',
   'yesterday',
@@ -63,6 +65,10 @@ function isDashboardWidgetSize(value: unknown): value is DashboardWidgetSize {
 
 function isDashboardWidgetAccent(value: unknown): value is DashboardWidgetAccent {
   return typeof value === 'string' && WIDGET_ACCENTS.some((accent) => accent === value)
+}
+
+function isDashboardWidgetHeight(value: unknown): value is DashboardWidgetHeight {
+  return typeof value === 'string' && WIDGET_HEIGHTS.some((height) => height === value)
 }
 
 function isDashboardDateRangePreset(value: unknown): value is DashboardDateRangePreset {
@@ -110,6 +116,7 @@ export function normalizeLayoutItems(raw: unknown): DashboardLayoutItem[] {
       order: integerOrUndefined(item.order),
       priority: integerOrUndefined(item.priority),
       size: isDashboardWidgetSize(item.size) ? item.size : undefined,
+      height: isDashboardWidgetHeight(item.height) ? item.height : undefined,
       accent: isDashboardWidgetAccent(item.accent) ? item.accent : undefined,
       settings: item.settings,
     }))

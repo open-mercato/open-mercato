@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Users } from 'lucide-react'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -21,7 +22,7 @@ import {
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { DEFAULT_SETTINGS, hydrateSettings, type NewCustomersKpiSettings } from './config'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
-import { buildKpiWidgetRequests, mapKpiSeriesToTrend } from '../../../lib/kpiRequests'
+import { buildKpiWidgetRequests, mapKpiSeriesToTrend, resolveKpiDelta } from '../../../lib/kpiRequests'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'new-customers-kpi' })
@@ -96,15 +97,15 @@ const NewCustomersKpiWidget: React.FC<DashboardWidgetComponentProps<NewCustomers
       const { data, trend, compare, usesDashboardDateRange } = await fetchNewCustomersData(hydrated, context, fetchWidgetData)
       setValue(data.value)
       setSparkline(trend)
-      setComparisonLabel(getComparisonLabel(compare, hydrated, usesDashboardDateRange, t))
-      if (data.comparison) {
-        setDelta({
-          value: data.comparison.change,
-          direction: data.comparison.direction,
-        })
-      } else {
-        setDelta(undefined)
-      }
+      const resolvedDelta = resolveKpiDelta(data.comparison)
+      setDelta(resolvedDelta)
+      setComparisonLabel(
+        resolvedDelta
+          ? getComparisonLabel(compare, hydrated, usesDashboardDateRange, t)
+          : compare === 'none'
+            ? undefined
+            : t('dashboards.analytics.comparison.noComparison', 'No comparison'),
+      )
     } catch (err) {
       logger.error('Failed to load new customers KPI data', { err })
       setError(t('dashboards.analytics.widgets.newCustomersKpi.error', 'Failed to load data'))
@@ -158,6 +159,9 @@ const NewCustomersKpiWidget: React.FC<DashboardWidgetComponentProps<NewCustomers
 
   return (
     <KpiCard
+      title={t('dashboards.analytics.widgets.newCustomersKpi.title', 'New customers')}
+      icon={<Users className="size-5" />}
+      accent="var(--chart-1)"
       value={value}
       trend={sparkline}
       delta={delta}

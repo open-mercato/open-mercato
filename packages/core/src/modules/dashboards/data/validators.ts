@@ -6,6 +6,7 @@ export const MAX_DASHBOARD_WIDGET_ASSIGNMENTS = 200
 
 export const dashboardWidgetIdSchema = z.string().min(1)
 export const dashboardWidgetSizeSchema = z.enum(['sm', 'md', 'lg', 'full'])
+export const dashboardWidgetHeightSchema = z.enum(['sm', 'md', 'lg'])
 export const dashboardWidgetAccentSchema = z.enum(['neutral', 'info', 'success', 'warning', 'error', 'brand'])
 export const dashboardDateRangeCompareSchema = z.enum(['previous_period', 'previous_year', 'none'])
 export const dashboardDateRangePresetSchema = z.enum([
@@ -50,6 +51,7 @@ export const dashboardLayoutItemSchema = z.object({
   order: z.number().int().min(0),
   priority: z.number().int().min(0).optional(),
   size: dashboardWidgetSizeSchema.optional(),
+  height: dashboardWidgetHeightSchema.optional(),
   accent: dashboardWidgetAccentSchema.optional(),
   settings: z.unknown().optional(),
 })
@@ -98,6 +100,7 @@ export const dashboardLayoutSchema = z.object({
 export const dashboardLayoutItemPatchSchema = z.object({
   id: z.string().uuid(),
   size: dashboardWidgetSizeSchema.optional(),
+  height: dashboardWidgetHeightSchema.optional(),
   accent: dashboardWidgetAccentSchema.optional(),
   settings: z.unknown().optional(),
 })
@@ -111,6 +114,21 @@ export const userWidgetSettingsSchema = z.object({
   userId: z.string().uuid(),
   mode: z.enum(['inherit', 'override']).default('inherit'),
   widgetIds: z.array(dashboardWidgetIdSchema).max(MAX_DASHBOARD_WIDGET_ASSIGNMENTS),
+})
+
+export const MAX_DASHBOARD_VIEW_SHARE_USERS = 200
+export const MAX_DASHBOARD_VIEW_SHARE_ROLES = 50
+
+export const dashboardViewShareUpdateSchema = z.object({
+  presetId: z.string().min(1).max(120),
+  userIds: z.array(z.string().uuid()).max(MAX_DASHBOARD_VIEW_SHARE_USERS).default([]),
+  roleIds: z.array(z.string().uuid()).max(MAX_DASHBOARD_VIEW_SHARE_ROLES).default([]),
+  isDefault: z.boolean().default(false),
+})
+
+export const dashboardViewHideSchema = z.object({
+  ownerUserId: z.string().uuid(),
+  presetId: z.string().min(1).max(120),
 })
 
 export type DashboardLayoutPayload = z.infer<typeof dashboardLayoutSchema>

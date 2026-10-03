@@ -217,11 +217,13 @@ TODO: Fix that latter to have reference by the package names
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  /* Categorical chart palette, OM order: indigo, teal, orange, cyan, rose.
+     Fixed order — never cycled; CVD/contrast validated per mode. */
+  --chart-1: oklch(0.511 0.262 276.966);
+  --chart-2: oklch(0.627 0.134 175.001);
+  --chart-3: oklch(0.705 0.213 47.604);
+  --chart-4: oklch(0.715 0.143 215.221);
+  --chart-5: oklch(0.645 0.246 16.439);
   /* Chart named colors - light theme */
   --chart-blue: oklch(0.546 0.245 262.881);
   --chart-emerald: oklch(0.596 0.145 163.225);
@@ -342,10 +344,10 @@ TODO: Fix that latter to have reference by the package names
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-1: oklch(0.585 0.233 277.117);
+  --chart-2: oklch(0.627 0.134 175.001);
+  --chart-3: oklch(0.646 0.222 41.116);
+  --chart-4: oklch(0.609 0.126 221.723);
   --chart-5: oklch(0.645 0.246 16.439);
   /* Chart named colors - dark theme (increased lightness) */
   --chart-blue: oklch(0.623 0.214 259.815);

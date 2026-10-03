@@ -12,6 +12,10 @@ export type KpiTrend = {
 
 export type KpiCardProps = {
   title?: string
+  /** Rendered inside a tinted circular badge above the title. */
+  icon?: React.ReactNode
+  /** CSS color driving the icon badge tint (e.g. 'var(--chart-1)'). */
+  accent?: string
   value: number | null
   trend?: KpiTrend | number[]
   delta?: KpiTrend
@@ -52,7 +56,7 @@ type BadgeDeltaProps = {
   title?: string
 }
 
-function BadgeDelta({ direction, value, unit = '%', className = '', title = 'Compared to previous period' }: BadgeDeltaProps) {
+function BadgeDelta({ direction, value, unit = '%', className = '', title }: BadgeDeltaProps) {
   const baseClasses = 'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium'
 
   const directionClasses = {
@@ -82,6 +86,8 @@ export const DeltaBadge = BadgeDelta
 
 export function KpiCard({
   title,
+  icon,
+  accent,
   value,
   trend,
   comparisonLabel,
@@ -97,15 +103,29 @@ export function KpiCard({
   delta,
   trendAriaLabel,
 }: KpiCardProps) {
-  const hasWrapper = !!title
-  const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className
+  const wrapperClass = className
   const sparklineValues = Array.isArray(trend) ? trend : undefined
   const deltaTrend = delta ?? (Array.isArray(trend) ? undefined : trend)
 
-  const headerRow = (title || headerAction) ? (
-    <div className="flex items-center justify-between gap-2 mb-2">
+  const iconBadge = icon ? (
+    <span
+      className="flex size-10 flex-none items-center justify-center rounded-full bg-muted text-muted-foreground"
+      style={accent ? { backgroundColor: `color-mix(in oklab, ${accent} 12%, transparent)`, color: accent } : undefined}
+      aria-hidden="true"
+    >
+      {icon}
+    </span>
+  ) : null
+
+  const headerRow = (iconBadge || title || headerAction) ? (
+    <div className="mb-2 space-y-3">
+      {(iconBadge || headerAction) ? (
+        <div className="flex items-start justify-between gap-2">
+          {iconBadge ?? <span />}
+          {headerAction}
+        </div>
+      ) : null}
       {title && <p className={titleClassName ?? 'text-sm font-medium text-muted-foreground'}>{title}</p>}
-      {headerAction}
     </div>
   ) : null
 
@@ -141,15 +161,20 @@ export function KpiCard({
   return (
     <div className={wrapperClass}>
       {headerRow}
-      <div className="flex items-baseline gap-3">
-        <p className="flex items-baseline gap-1.5 text-2xl sm:text-3xl font-semibold tracking-tight text-card-foreground">
-          <span>{prefix}{formatValue(value)}</span>
-          {suffix ? <span className="text-sm font-medium text-muted-foreground">{suffix}</span> : null}
-        </p>
-        {deltaTrend && (
-          <BadgeDelta direction={deltaTrend.direction} value={deltaTrend.value} />
-        )}
-      </div>
+      <p className="flex items-baseline gap-1.5 text-3xl sm:text-4xl font-semibold tracking-tight text-card-foreground">
+        <span>{prefix}{formatValue(value)}</span>
+        {suffix ? <span className="text-sm font-medium text-muted-foreground">{suffix}</span> : null}
+      </p>
+      {(deltaTrend || comparisonLabel) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          {deltaTrend && (
+            <BadgeDelta direction={deltaTrend.direction} value={deltaTrend.value} title={comparisonLabel} />
+          )}
+          {comparisonLabel && (
+            <p className="text-xs text-muted-foreground">{comparisonLabel}</p>
+          )}
+        </div>
+      )}
       {sparklineValues && sparklineValues.length > 0 && (
         <Sparkline
           values={sparklineValues}
@@ -158,9 +183,6 @@ export function KpiCard({
           width={160}
           height={32}
         />
-      )}
-      {deltaTrend && comparisonLabel && (
-        <p className="mt-1 text-xs text-muted-foreground">{comparisonLabel}</p>
       )}
       {footer != null && <div className="mt-3">{footer}</div>}
     </div>

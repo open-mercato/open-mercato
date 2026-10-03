@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
@@ -39,9 +39,6 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 
 const dict = {
-  'dashboard.v2.greeting.morning': 'Morning {name}',
-  'dashboard.v2.greeting.afternoon': 'Afternoon {name}',
-  'dashboard.v2.greeting.evening': 'Evening {name}',
   'dashboard.v2.customize': 'Customize',
   'dashboard.v2.done': 'Done',
   'dashboard.v2.refreshAll': 'Refresh all',
@@ -56,6 +53,18 @@ const dict = {
   'dashboard.v2.saveFailed': 'Save failed',
   'dashboard.v2.dateRange.preset.last_30_days': 'Last 30 days',
   'dashboard.widgets.foo.title': 'Widget Foo',
+  'dashboard.widget.refresh': 'Refresh widget',
+  'dashboard.v2.edit.draft': 'Draft',
+  'dashboard.v2.edit.editingDashboard': 'Editing dashboard',
+  'dashboard.v2.edit.editingView': 'Editing: {name}',
+  'dashboard.v2.edit.undo': 'Undo',
+  'dashboard.v2.edit.redo': 'Redo',
+  'dashboard.v2.edit.cancel': 'Cancel',
+  'dashboard.v2.edit.save': 'Save',
+  'dashboard.v2.edit.saved': 'Layout saved',
+  'dashboard.v2.edit.removedWidget': 'Removed widget {title}',
+  'dashboard.v2.widgetActions': 'Widget actions',
+  'dashboard.v2.duplicateWidget': 'Duplicate',
 }
 
 const range = {
@@ -131,15 +140,70 @@ describe('DashboardScreenV2', () => {
     })
   })
 
-  it.each([
-    [9, 'Morning Ada'],
-    [13, 'Afternoon Ada'],
-    [19, 'Evening Ada'],
-  ])('selects the greeting key for local hour %i', (hour, expected) => {
-    jest.useFakeTimers().setSystemTime(new Date(2026, 6, 2, hour))
+  it('keeps draft edits local until Save flushes them in one PUT, with working undo', async () => {
+    function MockWidget() {
+      return <div data-testid="widget-body">Widget body</div>
+    }
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: MockWidget,
+    })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Widget actions' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove widget' }))
+    await waitFor(() => {
+      expect(screen.queryByText('Widget Foo')).not.toBeInTheDocument()
+    })
+    const putCalls = () => (apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')
+    expect(putCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    await waitFor(() => {
+      expect(screen.queryByText('Widget Foo')).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    const [, putInit] = putCalls()[0]
+    expect(JSON.parse(putInit.body as string).items).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+  })
+
+  it('cancel without changes exits editing without a confirmation or a save', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: () => null,
+    })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+    })
+    expect((apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
+  })
+
+  it('renders the toolbar without a greeting header', () => {
     renderWithProviders(
       <DashboardHeader
-        context={layoutResponse.context}
         dateRange={{ ...range }}
         canConfigure
         editing={false}
@@ -152,13 +216,26 @@ describe('DashboardScreenV2', () => {
         onDateRangeChange={jest.fn()}
         onRefreshAll={jest.fn()}
         onResetLayout={jest.fn()}
-        onToggleCustomize={jest.fn()}
+        onStartEditing={jest.fn()}
+        onCancelEditing={jest.fn()}
+        onSaveDraft={jest.fn()}
+        onUndo={jest.fn()}
+        onRedo={jest.fn()}
+        dirty={false}
+        canUndo={false}
+        canRedo={false}
+        editingName={null}
+        sharedViews={[]}
+        activeSharedKey={null}
+        canShare={false}
+        onSelectShared={jest.fn()}
+        onOpenShare={jest.fn()}
       />,
       { dict },
     )
 
-    expect(screen.getByText(expected)).toBeInTheDocument()
-    jest.useRealTimers()
+    expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 })
 

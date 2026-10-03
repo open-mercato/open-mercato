@@ -200,6 +200,7 @@ const TopProductsWidget: React.FC<DashboardWidgetComponentProps<TopProductsSetti
           layout={hydrated.layout}
           valueFormatter={formatCurrencyCompact}
           colors={['emerald']}
+          highlight="max"
           showLegend={false}
           emptyMessage={t('dashboards.analytics.widgets.topProducts.empty', 'No product sales data for this period')}
         />

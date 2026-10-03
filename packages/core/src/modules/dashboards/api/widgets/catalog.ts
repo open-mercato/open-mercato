@@ -35,6 +35,8 @@ export async function GET(req: Request) {
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,
+      hideCardHeader: !!widget.metadata.hideCardHeader,
+      chromelessCard: !!widget.metadata.chromelessCard,
     })),
   })
 }

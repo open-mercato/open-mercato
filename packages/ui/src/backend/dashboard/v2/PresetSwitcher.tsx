@@ -1,29 +1,39 @@
 "use client"
 
 import * as React from 'react'
-import { Check, ChevronDown, LayoutDashboard, Plus, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, LayoutDashboard, Lock, Plus, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
-import type { DashboardPreset } from './DashboardScreenV2'
+import type { DashboardPreset, SharedDashboardView } from './DashboardScreenV2'
 
 type PresetSwitcherProps = {
   presets: DashboardPreset[]
   activePresetId: string | null
   canConfigure: boolean
   maxPresets: number
+  sharedViews: SharedDashboardView[]
+  activeSharedKey: string | null
   onSelect: (id: string) => void
   onSave: (name: string) => void
   onDelete: (id: string) => void
+  onSelectShared: (view: SharedDashboardView) => void
 }
 
-export function PresetSwitcher({ presets, activePresetId, canConfigure, maxPresets, onSelect, onSave, onDelete }: PresetSwitcherProps) {
+export function sharedViewKey(view: Pick<SharedDashboardView, 'ownerUserId' | 'presetId'>): string {
+  return `${view.ownerUserId}:${view.presetId}`
+}
+
+export function PresetSwitcher({ presets, activePresetId, canConfigure, maxPresets, sharedViews, activeSharedKey, onSelect, onSave, onDelete, onSelectShared }: PresetSwitcherProps) {
   const t = useT()
   const [open, setOpen] = React.useState(false)
   const [name, setName] = React.useState('')
-  const activeName = presets.find((preset) => preset.id === activePresetId)?.name ?? t('dashboard.v2.presets.defaultView')
+  const activeSharedView = activeSharedKey ? sharedViews.find((view) => sharedViewKey(view) === activeSharedKey) ?? null : null
+  const activeName = activeSharedView?.name
+    ?? presets.find((preset) => preset.id === activePresetId)?.name
+    ?? t('dashboard.v2.presets.defaultView')
   const atLimit = presets.length >= maxPresets
 
   const save = React.useCallback(() => {
@@ -73,6 +83,39 @@ export function PresetSwitcher({ presets, activePresetId, canConfigure, maxPrese
             ))
           )}
         </div>
+        {sharedViews.length > 0 ? (
+          <div className="mt-2 border-t border-border pt-2">
+            <p className="px-2 pb-1 text-overline font-semibold uppercase tracking-widest text-muted-foreground">
+              {t('dashboard.v2.share.sharedGroup')}
+            </p>
+            <div className="space-y-1" role="menu">
+              {sharedViews.map((view) => {
+                const key = sharedViewKey(view)
+                const active = key === activeSharedKey
+                return (
+                  <Button
+                    key={key}
+                    type="button"
+                    variant={active ? 'secondary' : 'ghost'}
+                    size="sm"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    className="w-full min-w-0 justify-start"
+                    onClick={() => { onSelectShared(view); setOpen(false) }}
+                  >
+                    {active ? <Check className="size-4 shrink-0" /> : <Lock className="size-4 shrink-0 text-muted-foreground" />}
+                    <span className="truncate">{view.name}</span>
+                    {view.isDefault ? (
+                      <span className="ml-auto shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                        {t('dashboard.v2.share.defaultBadge')}
+                      </span>
+                    ) : null}
+                  </Button>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
         {canConfigure ? (
           <div className="mt-2 border-t border-border pt-2">
             {atLimit ? (

@@ -15,6 +15,7 @@ const widget: DashboardWidgetModule<RevenueKpiSettings> = {
     category: 'analytics',
     icon: 'dollar-sign',
     supportsRefresh: true,
+    hideCardHeader: true,
     respectsDashboardDateRange: true,
   },
   Widget: RevenueKpiWidget,

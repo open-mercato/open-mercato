@@ -50,6 +50,7 @@ export function Sparkline({
   width = 96,
   height = 28,
 }: SparklineProps) {
+  const gradientId = React.useId().replace(/:/g, '')
   if (!values || values.length === 0) {
     return null
   }
@@ -71,7 +72,13 @@ export function Sparkline({
       preserveAspectRatio="none"
       className={className}
     >
-      <path d={areaPath} fill="currentColor" fillOpacity={0.12} stroke="none" />
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity={0.22} />
+          <stop offset="100%" stopColor="currentColor" stopOpacity={0.02} />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${gradientId})`} stroke="none" />
       <path
         d={linePath}
         fill="none"
