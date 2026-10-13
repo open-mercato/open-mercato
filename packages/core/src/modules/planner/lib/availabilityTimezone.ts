@@ -26,15 +26,15 @@ export function isResolvableTimeZone(value: string | null | undefined): value is
 }
 
 /**
- * The replace endpoints anchor `DTSTART` in the declared zone, so an
- * unresolvable value is persisted as a UTC-anchored instant under a label
- * nothing can resolve. Rejecting it with a 400 would narrow the replace
- * schemas (a `data/validators.ts` contract surface), so for now the write is
- * accepted and flagged; the 400 is announced in UPGRADE_NOTES.md.
+ * Every availability write persists `timezone` as given, and everything that
+ * reads it back (`resolveTimeZone`) degrades an unresolvable value to UTC — the
+ * replace endpoints even anchor `DTSTART` there. Rejecting it with a 400 would
+ * narrow the write schemas (a `data/validators.ts` contract surface), so for now
+ * the write is accepted and flagged; the 400 is announced in UPGRADE_NOTES.md.
  */
 export function warnOnUnresolvableTimeZone(value: string, commandId: string): void {
   if (isResolvableTimeZone(value)) return
-  logger.warn('[deprecated] Unresolvable availability timezone anchored to UTC; this will be rejected with 400 in a future minor release', {
+  logger.warn('[deprecated] Unresolvable availability timezone falls back to UTC; this will be rejected with 400 in a future minor release', {
     commandId,
     timezone: value,
     fallback: FALLBACK_TIME_ZONE,
