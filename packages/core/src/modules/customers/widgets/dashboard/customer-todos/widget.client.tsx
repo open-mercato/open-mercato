@@ -11,6 +11,8 @@ import { DEFAULT_SETTINGS, hydrateCustomerTodoSettings, type CustomerTodoWidgetS
 import { resolveExampleIntegrationHref } from '../../../lib/interactionCompatibility'
 import { resolveTodoHref } from '../../../components/detail/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { ListTodo } from 'lucide-react'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('customers')
 
@@ -145,7 +147,7 @@ const CustomerTodosWidget: React.FC<DashboardWidgetComponentProps<CustomerTodoWi
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.widgets.todos.empty')}</p>
+        <EmptyState variant="subtle" size="sm" icon={<ListTodo className="size-5" aria-hidden="true" />} title={t('customers.widgets.todos.empty')} />
       ) : (
         <ul className="space-y-2">
           {items.map((item) => {

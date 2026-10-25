@@ -40,7 +40,6 @@ type WidgetCardV2Props = {
   layout: DashboardLayoutItem
   meta: DashboardWidgetCatalogItem
   title: string
-  description?: string | null
   widgetModule: DashboardWidgetModule<any> | null
   loading: boolean
   loadError?: string | null
@@ -137,7 +136,6 @@ export function WidgetCardV2({
   layout,
   meta,
   title,
-  description,
   widgetModule,
   loading,
   loadError,
@@ -239,16 +237,13 @@ export function WidgetCardV2({
     >
       {showHeader ? (
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           {layout.accent ? (
             <span className={cn('flex size-8 flex-none items-center justify-center rounded-lg text-white', ACCENT_SWATCH[layout.accent])}>
               <WidgetAccentIcon name={meta.icon} className="size-4" />
             </span>
           ) : null}
-          <div className="min-w-0 space-y-1">
-            <h2 className="truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
-            {description ? <p className="line-clamp-2 text-xs text-muted-foreground">{description}</p> : null}
-          </div>
+          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         </div>
         {editing ? (
           <div className="flex shrink-0 items-center gap-1">

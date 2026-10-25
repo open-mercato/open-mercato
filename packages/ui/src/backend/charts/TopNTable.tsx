@@ -2,6 +2,8 @@
 
 import * as React from 'react'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import { Table2 } from 'lucide-react'
+import { EmptyState } from '../../primitives/empty-state'
 
 export type TopNTableColumn<T = Record<string, unknown>> = {
   key: keyof T | string
@@ -82,7 +84,7 @@ export function TopNTable<T extends Record<string, unknown>>({
       <div className={`rounded-lg border bg-card p-4 ${className}`}>
         {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
         <div className="flex h-48 items-center justify-center">
-          <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+          <EmptyState variant="subtle" size="sm" icon={<Table2 className="size-5" aria-hidden="true" />} title={emptyMessage} />
         </div>
       </div>
     )

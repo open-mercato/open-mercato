@@ -14,6 +14,8 @@ import {
 } from './config'
 import { renderDictionaryColor, renderDictionaryIcon } from '../../../lib/dictionaries'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { CalendarClock } from 'lucide-react'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('customers')
 
@@ -152,7 +154,7 @@ const CustomerNextInteractionsWidget: React.FC<DashboardWidgetComponentProps<Cus
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : data.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.widgets.nextInteractions.empty')}</p>
+        <EmptyState variant="subtle" size="sm" icon={<CalendarClock className="size-5" aria-hidden="true" />} title={t('customers.widgets.nextInteractions.empty')} />
       ) : (
         <ul className="space-y-2">
           {data.map((item) => {

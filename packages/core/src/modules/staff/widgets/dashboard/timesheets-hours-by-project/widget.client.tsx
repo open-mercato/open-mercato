@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/ui/backend/date-range'
 import { DEFAULT_SETTINGS, hydrateSettings, type HoursByProjectSettings } from './config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { Clock } from 'lucide-react'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('staff')
 
@@ -125,9 +127,7 @@ const HoursByProjectWidget: React.FC<DashboardWidgetComponentProps<HoursByProjec
       </div>
 
       {data.length === 0 ? (
-        <p className="py-4 text-center text-sm text-muted-foreground">
-          {t('staff.timesheets.widgets.hoursByProject.empty', 'No hours tracked in this period.')}
-        </p>
+        <EmptyState variant="subtle" size="sm" icon={<Clock className="size-5" aria-hidden="true" />} title={t('staff.timesheets.widgets.hoursByProject.empty', 'No hours tracked in this period.')} />
       ) : (
         <div className="space-y-2.5">
           {data.map((item) => {

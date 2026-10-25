@@ -4,6 +4,8 @@ import * as React from 'react'
 import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { resolveChartColor } from './ChartUtils'
+import { ChartPie } from 'lucide-react'
+import { EmptyState } from '../../primitives/empty-state'
 
 export type PieChartDataItem = {
   name: string
@@ -90,7 +92,7 @@ export function PieChart({
       <div className={wrapperClass}>
         {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
         <div className="flex h-48 items-center justify-center">
-          <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+          <EmptyState variant="subtle" size="sm" icon={<ChartPie className="size-5" aria-hidden="true" />} title={emptyMessage} />
         </div>
       </div>
     )

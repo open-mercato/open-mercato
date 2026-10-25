@@ -19,6 +19,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewOrdersSettings, type DatePeriodOption, type SalesNewOrdersSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { ShoppingCart } from 'lucide-react'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('sales')
 
@@ -214,7 +216,7 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
   }
 
   if (!items.length) {
-    return <p className="text-sm text-muted-foreground">{translate('sales.widgets.newOrders.empty', 'No orders found')}</p>
+    return <EmptyState variant="subtle" size="sm" icon={<ShoppingCart className="size-5" aria-hidden="true" />} title={translate('sales.widgets.newOrders.empty', 'No orders found')} />
   }
 
   return (

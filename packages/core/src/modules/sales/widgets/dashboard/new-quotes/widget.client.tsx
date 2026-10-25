@@ -19,6 +19,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewQuotesSettings, type DatePeriodOption, type SalesNewQuotesSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { FileText } from 'lucide-react'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('sales')
 
@@ -220,7 +222,7 @@ const SalesNewQuotesWidget: React.FC<DashboardWidgetComponentProps<SalesNewQuote
   }
 
   if (!items.length) {
-    return <p className="text-sm text-muted-foreground">{translate('sales.widgets.newQuotes.empty', 'No quotes found')}</p>
+    return <EmptyState variant="subtle" size="sm" icon={<FileText className="size-5" aria-hidden="true" />} title={translate('sales.widgets.newQuotes.empty', 'No quotes found')} />
   }
 
   return (

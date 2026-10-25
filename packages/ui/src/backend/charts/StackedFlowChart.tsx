@@ -3,6 +3,8 @@
 import * as React from 'react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { getChartColor } from './ChartUtils'
+import { ChartColumn } from 'lucide-react'
+import { EmptyState } from '../../primitives/empty-state'
 
 export type StackedFlowChartBucket = {
   /** X-axis label, e.g. a month name. */
@@ -86,8 +88,8 @@ export function StackedFlowChart({
 
   if (data.length === 0 || maxTotal <= 0) {
     return (
-      <div className={cn('flex items-center justify-center text-sm text-muted-foreground', className)} style={{ height }}>
-        {emptyMessage ?? null}
+      <div className={cn('flex items-center justify-center', className)} style={{ height }}>
+        {emptyMessage ? <EmptyState variant="subtle" size="sm" icon={<ChartColumn className="size-5" aria-hidden="true" />} title={emptyMessage} /> : null}
       </div>
     )
   }

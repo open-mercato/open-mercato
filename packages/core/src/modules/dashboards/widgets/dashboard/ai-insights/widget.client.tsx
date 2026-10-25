@@ -25,6 +25,7 @@ import {
 import { DEFAULT_SETTINGS, hydrateSettings, type AiInsightsSettings } from './config'
 import { formatCurrency, formatCurrencyCompact, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import type { InsightMetric, InsightsResult } from '../../../lib/insights'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 
 const logger = createLogger('dashboards').child({ component: 'ai-insights-widget' })
 
@@ -222,9 +223,7 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
 
   if (!data || data.metrics.length === 0) {
     return (
-      <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-        {t('dashboards.widgets.aiInsights.empty', 'No insights are available for this range.')}
-      </p>
+      <EmptyState variant="subtle" size="sm" icon={<Sparkles className="size-5" aria-hidden="true" />} title={t('dashboards.widgets.aiInsights.empty', 'No insights are available for this range.')} />
     )
   }
 
