@@ -3,7 +3,7 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { StackedFlowChart, type StackedFlowChartBucket } from '@open-mercato/ui/backend/charts'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { DateRangeSelect, resolveDateRange, type DateRangePreset } from '@open-mercato/ui/backend/date-range'
@@ -17,7 +17,8 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type SalesByRegionSettings } from './config'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
-import { formatCurrencyCompact } from '../../../lib/formatters'
+import { createCurrencyFormatters } from '../../../lib/formatters'
+import { UnlabelledAmountNotice } from '../../../components/UnlabelledAmountNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'sales-by-region' })
@@ -96,6 +97,14 @@ function buildTimeBuckets(from: string, to: string, locale?: string): TimeBucket
   return buckets
 }
 
+// Every bucket is one widget-data request, so the amount label is only trustworthy when all of
+// them resolved the same base currency; a mixed or missing label degrades to "unlabelled".
+function resolveUniformCurrency(responses: WidgetDataResponse[]): string | null {
+  const codes = new Set(responses.map((response) => response.metadata?.currency ?? null))
+  if (codes.size !== 1) return null
+  return codes.values().next().value ?? null
+}
+
 async function fetchBucketData(
   bucket: TimeBucket,
   settings: SalesByRegionSettings,
@@ -124,15 +133,13 @@ const SalesByRegionWidget: React.FC<DashboardWidgetComponentProps<SalesByRegionS
   onRefreshStateChange,
 }) => {
   const t = useT()
+  const locale = useLocale()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [chart, setChart] = React.useState<{ buckets: StackedFlowChartBucket[]; series: string[] }>({ buckets: [], series: [] })
+  const [currency, setCurrency] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [locale, setLocale] = React.useState<string | undefined>(undefined)
-
-  React.useEffect(() => {
-    if (typeof navigator !== 'undefined') setLocale(navigator.language)
-  }, [])
+  const money = React.useMemo(() => createCurrencyFormatters(currency, '--', locale), [currency, locale])
 
   const fetchWidgetData = useWidgetData()
   const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
@@ -186,6 +193,7 @@ const SalesByRegionWidget: React.FC<DashboardWidgetComponentProps<SalesByRegionS
       while (lastFilled > firstFilled && bucketTotal(buckets[lastFilled]) === 0) lastFilled -= 1
 
       setChart({ buckets: buckets.slice(firstFilled, lastFilled + 1), series })
+      setCurrency(resolveUniformCurrency(responses))
     } catch (err) {
       logger.error('Failed to load sales by region data', { err })
       setError(t('dashboards.analytics.widgets.salesByRegion.error', 'Failed to load data'))
@@ -266,13 +274,18 @@ const SalesByRegionWidget: React.FC<DashboardWidgetComponentProps<SalesByRegionS
   const otherLabel = t('dashboards.analytics.labels.other', 'Other')
 
   return (
-    <StackedFlowChart
-      data={chart.buckets}
-      series={chart.series}
-      colors={{ [otherLabel]: 'var(--muted-foreground)' }}
-      valueFormatter={formatCurrencyCompact}
-      emptyMessage={t('dashboards.analytics.widgets.salesByRegion.empty', 'No regional sales data for this period')}
-    />
+    <div className="flex flex-col h-full">
+      <div className="flex-1 min-h-0">
+        <StackedFlowChart
+          data={chart.buckets}
+          series={chart.series}
+          colors={{ [otherLabel]: 'var(--muted-foreground)' }}
+          valueFormatter={money.formatCompact}
+          emptyMessage={t('dashboards.analytics.widgets.salesByRegion.empty', 'No regional sales data for this period')}
+        />
+      </div>
+      <UnlabelledAmountNotice currency={currency} loading={loading} error={error} />
+    </div>
   )
 }
 
