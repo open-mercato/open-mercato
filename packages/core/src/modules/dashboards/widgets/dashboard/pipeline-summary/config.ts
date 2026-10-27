@@ -69,6 +69,7 @@ export function hydrateSettings(raw: unknown): PipelineSummarySettings {
 
 export function dehydrateSettings(settings: PipelineSummarySettings): Record<string, unknown> {
   return {
+    dateRangeMode: settings.dateRangeMode,
     dateRange: settings.dateRange,
     statusScope: settings.statusScope,
   }

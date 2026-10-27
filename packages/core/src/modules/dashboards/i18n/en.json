@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Valid from",
   "dashboards.catalog.fields.validUntil": "Valid until",
   "dashboards.catalog.fields.valueAmount": "Value",
+  "dashboards.errors.forbidden_scope": "Requested scope is not accessible",
   "dashboards.errors.organization_required": "Organization context is required",
   "dashboards.errors.tenant_required": "Tenant context is required",
   "dashboards.errors.unauthorized": "Unauthorized",

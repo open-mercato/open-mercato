@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Válido desde",
   "dashboards.catalog.fields.validUntil": "Válido hasta",
   "dashboards.catalog.fields.valueAmount": "Valor",
+  "dashboards.errors.forbidden_scope": "El ámbito solicitado no es accesible",
   "dashboards.errors.organization_required": "Se requiere contexto de organización",
   "dashboards.errors.tenant_required": "Se requiere contexto de inquilino",
   "dashboards.errors.unauthorized": "No autorizado",

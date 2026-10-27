@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Gültig ab",
   "dashboards.catalog.fields.validUntil": "Gültig bis",
   "dashboards.catalog.fields.valueAmount": "Wert",
+  "dashboards.errors.forbidden_scope": "Angeforderter Bereich ist nicht zugänglich",
   "dashboards.errors.organization_required": "Organisationskontext ist erforderlich",
   "dashboards.errors.tenant_required": "Mandantenkontext ist erforderlich",
   "dashboards.errors.unauthorized": "Nicht autorisiert",
