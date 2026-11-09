@@ -15,6 +15,7 @@ import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widget
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['dashboards.view'] },
@@ -29,7 +30,7 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
-  const rbac = container.resolve('rbacService') as { loadAcl: (sub: string, scope: Record<string, unknown>) => Promise<{ isSuperAdmin?: boolean; features?: string[] }> }
+  const rbac = container.resolve('rbacService') as RbacService
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   const viewerId = String(auth.sub)
 
@@ -89,7 +90,7 @@ export async function GET(req: Request) {
   const layoutByOwner = new Map(ownerLayouts.map((layout) => [layout.userId, layout]))
   const ownerById = new Map(owners.map((owner) => [owner.id, owner]))
 
-  const acl = await rbac.loadAcl(viewerId, { tenantId: scope.tenantId, organizationId: scope.organizationId })
+  const effectiveFeatures = await rbac.getEffectiveFeatures(viewerId, { tenantId: scope.tenantId, organizationId: scope.organizationId })
   const widgets = await loadAllWidgets()
   const allowedIds = new Set(await resolveAllowedWidgetIds(
     em,
@@ -97,8 +98,8 @@ export async function GET(req: Request) {
       userId: viewerId,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-      features: acl.features ?? [],
-      isSuperAdmin: !!acl.isSuperAdmin,
+      features: effectiveFeatures,
+      isSuperAdmin: false,
     },
     widgets,
   ))

@@ -229,6 +229,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
         </div>
       )}
       <LineChart
+        bare
         data={data}
         index="date"
         categories={['Revenue']}

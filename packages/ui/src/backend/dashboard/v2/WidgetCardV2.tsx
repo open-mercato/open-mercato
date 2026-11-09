@@ -22,6 +22,8 @@ import type {
   DashboardWidgetSize,
 } from '@open-mercato/shared/modules/dashboard/widgets'
 import type { DashboardSortableHandle } from './GridLayout'
+import { humanizeModuleId } from './AddWidgetDrawer'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 
 const logger = createLogger('ui').child({ component: 'DashboardWidgetCardV2' })
 
@@ -58,6 +60,10 @@ type WidgetCardV2Props = {
   onSettingsChange: (next: unknown) => void
   onToggleSettings: () => void
   onEditWizard?: () => void
+  /** View-mode entry point into customizing this card (enters draft mode with its settings open). */
+  onEdit?: () => void
+  /** Why the composer placed this card; shown under the title while editing a composed draft. */
+  editorNote?: string | null
 }
 
 type ErrorBoundaryProps = {
@@ -154,6 +160,8 @@ export function WidgetCardV2({
   onSettingsChange,
   onToggleSettings,
   onEditWizard,
+  onEdit,
+  editorNote,
 }: WidgetCardV2Props) {
   const t = useT()
   const [renderResetKey, setRenderResetKey] = React.useState(0)
@@ -229,21 +237,22 @@ export function WidgetCardV2({
   return (
     <section
       className={cn(
-        'flex h-full flex-col rounded-xl',
-        !chromeless && 'min-h-40 border border-border bg-card p-4 shadow-sm',
-        !chromeless && layout.accent && ACCENT_CLASS[layout.accent],
+        'flex h-full flex-col rounded-2xl',
+        !chromeless && 'min-h-40 bg-card p-5 shadow-xs',
+        !chromeless && layout.accent && cn('border', ACCENT_CLASS[layout.accent]),
         dragging && 'opacity-70',
       )}
     >
       {showHeader ? (
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          {layout.accent ? (
-            <span className={cn('flex size-8 flex-none items-center justify-center rounded-lg text-white', ACCENT_SWATCH[layout.accent])}>
-              <WidgetAccentIcon name={meta.icon} className="size-4" />
-            </span>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn('flex size-8 flex-none items-center justify-center rounded-lg', layout.accent ? cn('text-white', ACCENT_SWATCH[layout.accent]) : 'bg-muted text-muted-foreground')}>
+            <WidgetAccentIcon name={meta.icon} className="size-4" />
+          </span>
+          <h2 className="min-w-0 truncate text-base leading-tight text-muted-foreground" title={title}>{title}</h2>
+          {meta.moduleId && editing ? (
+            <Tag variant="default" className="shrink-0">{t(`dashboard.v2.catalog.module.${meta.moduleId}`, humanizeModuleId(meta.moduleId))}</Tag>
           ) : null}
-          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         </div>
         {editing ? (
           <div className="flex shrink-0 items-center gap-1">
@@ -272,25 +281,36 @@ export function WidgetCardV2({
             </IconButton>
             <WidgetActionsMenu onDuplicate={onDuplicate} onRemove={onRemove} />
           </div>
+        ) : onEdit ? (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0 text-muted-foreground"
+            aria-label={t('dashboard.v2.customizeCard.title')}
+            title={t('dashboard.v2.customizeCard.title')}
+            onClick={onEdit}
+          >
+            <MoreHorizontal className="size-4" />
+          </IconButton>
         ) : null}
       </div>
       ) : null}
+      {editing && editorNote ? <p className="mt-1 text-xs text-muted-foreground">{editorNote}</p> : null}
       <div className={cn('flex min-h-0 flex-1 flex-col', showHeader && 'mt-4')}>
         {settingsOpen ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-4">
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase text-muted-foreground">{t('dashboard.v2.customizeCard.content')}</p>
+          <div className="flex min-h-0 flex-1 flex-col gap-3" data-slot="widget-properties">
+            <PropertyGroup title={t('dashboard.v2.customizeCard.content')}>
               {onEditWizard ? (
                 <Button type="button" variant="outline" size="sm" onClick={onEditWizard}>
                   <Settings2 className="size-4" />
                   {t('dashboard.v2.customizeCard.editContent')}
                 </Button>
               ) : (
-                renderWidgetBody()
+                <div className="text-sm">{renderWidgetBody()}</div>
               )}
-            </div>
-            <div className="space-y-3 border-t border-border pt-4">
-              <p className="text-xs font-semibold uppercase text-muted-foreground">{t('dashboard.v2.customizeCard.appearance')}</p>
+            </PropertyGroup>
+            <PropertyGroup title={t('dashboard.v2.customizeCard.appearance')}>
               <AppearanceControls
                 size={layout.size ?? meta.defaultSize ?? 'md'}
                 height={layout.height}
@@ -299,8 +319,8 @@ export function WidgetCardV2({
                 onHeightChange={onHeightChange}
                 onAccentChange={onAccentChange}
               />
-            </div>
-            <div className="flex justify-end border-t border-border pt-3">
+            </PropertyGroup>
+            <div className="flex justify-end">
               <Button type="button" size="sm" onClick={onToggleSettings}>
                 {t('dashboard.v2.settingsDone')}
               </Button>
@@ -311,6 +331,25 @@ export function WidgetCardV2({
         )}
       </div>
     </section>
+  )
+}
+
+/** A properties-panel group: a small heading above compact label and control rows. */
+function PropertyGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-3 rounded-xl bg-muted/40 p-4">
+      <h3 className="text-sm text-foreground">{title}</h3>
+      {children}
+    </section>
+  )
+}
+
+function PropertyRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+      <span className="w-20 shrink-0 text-sm text-muted-foreground">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
   )
 }
 
@@ -331,73 +370,66 @@ function AppearanceControls({
 }) {
   const t = useT()
   return (
-    <div className="max-w-sm space-y-3">
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.sizeLabel')}</p>
+    <div className="space-y-2.5">
+      <PropertyRow label={t('dashboard.v2.sizeLabel')}>
         <SegmentedControl
           size="sm"
-          className="w-full"
           value={size}
           onValueChange={(value) => onSizeChange(value as DashboardWidgetSize)}
           aria-label={t('dashboard.v2.sizeLabel')}
         >
           {SIZE_OPTIONS.map((option) => (
-            <SegmentedControlItem key={option} value={option} className="flex-1" title={t(`dashboard.v2.size.${option}`)}>
+            <SegmentedControlItem key={option} value={option} className="min-w-10" title={t(`dashboard.v2.size.${option}`)}>
               {t(`dashboard.v2.sizeShort.${option}`)}
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
-      </div>
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.heightLabel')}</p>
+      </PropertyRow>
+      <PropertyRow label={t('dashboard.v2.heightLabel')}>
         <SegmentedControl
           size="sm"
-          className="w-full"
           value={height ?? 'auto'}
           onValueChange={(value) => onHeightChange(value === 'auto' ? undefined : (value as DashboardWidgetHeight))}
           aria-label={t('dashboard.v2.heightLabel')}
         >
           {HEIGHT_OPTIONS.map((option) => (
-            <SegmentedControlItem
-              key={option ?? 'auto'}
-              value={option ?? 'auto'}
-              className="flex-1"
-              title={t(`dashboard.v2.height.${option ?? 'auto'}`)}
-            >
+            <SegmentedControlItem key={option ?? 'auto'} value={option ?? 'auto'} className="min-w-10" title={t(`dashboard.v2.height.${option ?? 'auto'}`)}>
               {t(`dashboard.v2.heightShort.${option ?? 'auto'}`)}
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
-      </div>
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-muted-foreground">{t('dashboard.v2.accent.label')}</p>
-        <div className="flex items-center gap-1">
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label={t('dashboard.v2.accent.none')}
-            className={cn(!accent && 'ring-2 ring-ring')}
-            onClick={() => onAccentChange(undefined)}
-          >
-            <X className="size-4" aria-hidden="true" />
-          </IconButton>
+      </PropertyRow>
+      <PropertyRow label={t('dashboard.v2.accent.label')}>
+        <div className="flex items-center gap-1.5" role="radiogroup" aria-label={t('dashboard.v2.accent.label')}>
+          <SwatchButton label={t('dashboard.v2.accent.none')} selected={!accent} onClick={() => onAccentChange(undefined)}>
+            <X className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          </SwatchButton>
           {ACCENT_OPTIONS.map((option) => (
-            <IconButton
-              key={option}
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label={t(`dashboard.v2.accent.${option}`)}
-              className={cn(accent === option && 'ring-2 ring-ring')}
-              onClick={() => onAccentChange(option)}
-            >
+            <SwatchButton key={option} label={t(`dashboard.v2.accent.${option}`)} selected={accent === option} onClick={() => onAccentChange(option)}>
               <span className={cn('size-4 rounded-full', ACCENT_SWATCH[option])} aria-hidden="true" />
-            </IconButton>
+            </SwatchButton>
           ))}
         </div>
-      </div>
+      </PropertyRow>
     </div>
+  )
+}
+
+function SwatchButton({ label, selected, onClick, children }: { label: string; selected: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <IconButton
+      type="button"
+      variant="ghost"
+      size="sm"
+      role="radio"
+      aria-checked={selected}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn('rounded-full bg-card', selected ? 'ring-2 ring-foreground' : 'ring-1 ring-border hover:ring-muted-foreground/50')}
+    >
+      {children}
+    </IconButton>
   )
 }
 

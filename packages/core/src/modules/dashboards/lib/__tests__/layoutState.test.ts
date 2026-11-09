@@ -81,6 +81,16 @@ describe('dashboard layout state', () => {
     expect(state.activePresetId).toBe('view-a')
   })
 
+  it('keeps homeDefault only when it is the brief or a saved view', () => {
+    const presets = [{ id: 'view-a', name: 'Sales', items: [] }]
+    expect(normalizeLayoutState({ items: [], presets, homeDefault: 'view-a' }).homeDefault).toBe('view-a')
+    expect(normalizeLayoutState({ items: [], presets, homeDefault: 'brief' }).homeDefault).toBe('brief')
+    expect(normalizeLayoutState({ items: [], presets, homeDefault: 'missing' }).homeDefault).toBeUndefined()
+    expect(normalizeLayoutState({ items: [], homeDefault: 'view-a' }).homeDefault).toBeUndefined()
+    const state = normalizeLayoutState({ items: [], presets, homeDefault: 'view-a' })
+    expect(serializeLayoutStateForStoredShape({ items: [] }, state)).toEqual(state)
+  })
+
   it('whitelists a valid widget accent and drops an invalid one across shapes and presets', () => {
     const state = normalizeLayoutState({
       items: [

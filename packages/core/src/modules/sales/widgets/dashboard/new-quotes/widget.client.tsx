@@ -19,8 +19,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewQuotesSettings, type DatePeriodOption, type SalesNewQuotesSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { FileText } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('sales')
 
@@ -222,17 +222,17 @@ const SalesNewQuotesWidget: React.FC<DashboardWidgetComponentProps<SalesNewQuote
   }
 
   if (!items.length) {
-    return <EmptyState variant="subtle" size="sm" icon={<FileText className="size-5" aria-hidden="true" />} title={translate('sales.widgets.newQuotes.empty', 'No quotes found')} />
+    return <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-files" className="size-24" />} title={translate('sales.widgets.newQuotes.empty', 'No quotes found')} />
   }
 
   return (
-    <ul className="space-y-3">
+    <ul className="divide-y divide-border">
       {items.map((item) => {
         const detailHref = resolveDetailHref(item)
         const amountLabel = formatAmount(item.grossAmount, item.currency, locale)
         const createdLabel = formatRelativeTime(item.createdAt) ?? ''
         return (
-          <li key={item.id} className="rounded-md border p-3">
+          <li key={item.id} className="py-2.5 first:pt-0 last:pb-0">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">

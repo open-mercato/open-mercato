@@ -1,15 +1,18 @@
 import { type DateRangePreset, isValidDateRangePreset } from '@open-mercato/ui/backend/date-range'
+import { isKpiSignalMode, type KpiSignalMode } from '../../../lib/kpiSignal'
 
 export type NewCustomersKpiSettings = {
   dateRangeMode: 'global' | 'custom'
   dateRange: DateRangePreset
   showComparison: boolean
+  signalMode: KpiSignalMode
 }
 
 export const DEFAULT_SETTINGS: NewCustomersKpiSettings = {
   dateRangeMode: 'global',
   dateRange: 'this_month',
   showComparison: true,
+  signalMode: 'xmr',
 }
 
 export function hydrateSettings(raw: unknown): NewCustomersKpiSettings {
@@ -19,5 +22,6 @@ export function hydrateSettings(raw: unknown): NewCustomersKpiSettings {
     dateRangeMode: obj.dateRangeMode === 'custom' ? 'custom' : 'global',
     dateRange: isValidDateRangePreset(obj.dateRange) ? obj.dateRange : DEFAULT_SETTINGS.dateRange,
     showComparison: typeof obj.showComparison === 'boolean' ? obj.showComparison : DEFAULT_SETTINGS.showComparison,
+    signalMode: isKpiSignalMode(obj.signalMode) ? obj.signalMode : DEFAULT_SETTINGS.signalMode,
   }
 }

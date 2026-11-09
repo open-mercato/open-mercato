@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
@@ -57,9 +57,9 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
-  const rbac = container.resolve('rbacService') as { loadAcl: (sub: string, scope: Record<string, unknown>) => Promise<{ isSuperAdmin?: boolean; features?: string[] }> }
-  const acl = await rbac.loadAcl(String(auth.sub), { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!acl.isSuperAdmin && !hasFeature(acl.features ?? [], SHARE_FEATURE)) {
+  const rbac = container.resolve('rbacService') as RbacService
+  const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
+  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -70,7 +70,7 @@ export async function GET(req: Request) {
     userIds: rows.map((row) => row.recipientUserId).filter((value): value is string => !!value),
     roleIds: rows.map((row) => row.recipientRoleId).filter((value): value is string => !!value),
     isDefault: rows.some((row) => row.isDefault),
-    canSetDefault: !!acl.isSuperAdmin || hasFeature(acl.features ?? [], SET_DEFAULT_FEATURE),
+    canSetDefault: await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope),
   })
 }
 
@@ -86,9 +86,9 @@ export async function PUT(req: Request) {
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
-  const rbac = container.resolve('rbacService') as { loadAcl: (sub: string, scope: Record<string, unknown>) => Promise<{ isSuperAdmin?: boolean; features?: string[] }> }
-  const acl = await rbac.loadAcl(String(auth.sub), { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!acl.isSuperAdmin && !hasFeature(acl.features ?? [], SHARE_FEATURE)) {
+  const rbac = container.resolve('rbacService') as RbacService
+  const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
+  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -99,7 +99,7 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'View not found' }, { status: 404 })
   }
 
-  const canSetDefault = !!acl.isSuperAdmin || hasFeature(acl.features ?? [], SET_DEFAULT_FEATURE)
+  const canSetDefault = await rbac.userHasAllFeatures(ownerUserId, [SET_DEFAULT_FEATURE], rbacScope)
   const isDefault = canSetDefault ? parsed.data.isDefault : false
 
   const guardResult = await validateCrudMutationGuard(container, {

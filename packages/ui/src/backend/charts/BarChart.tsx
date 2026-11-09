@@ -3,8 +3,8 @@
 import * as React from 'react'
 import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { ChartColumn } from 'lucide-react'
 import { EmptyState } from '../../primitives/empty-state'
+import { EmptyStateIllustration } from '../../primitives/empty-state-illustration'
 
 export type BarChartDataItem = Record<string, string | number | null | undefined>
 
@@ -93,7 +93,7 @@ export function BarChart({
       <div className={wrapperClass}>
         {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
         <div className="flex h-40 sm:h-48 items-center justify-center">
-          <EmptyState variant="subtle" size="sm" icon={<ChartColumn className="size-5" aria-hidden="true" />} title={emptyMessage} />
+          <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={emptyMessage} />
         </div>
       </div>
     )

@@ -7,7 +7,7 @@ import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/enti
 import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
-import { normalizeLayoutState, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import { normalizeLayoutState, resolveHomeDefault, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -119,6 +119,7 @@ export async function GET(req: Request) {
       .map((item, index) => ({ ...item, order: index, priority: index })),
   }))
   const activePresetId = presets?.some((preset) => preset.id === layoutState.activePresetId) ? layoutState.activePresetId : undefined
+  const homeDefault = resolveHomeDefault(layoutState.homeDefault, presets)
   let hasChanged = false
 
   if (!layout) {
@@ -159,6 +160,7 @@ export async function GET(req: Request) {
       ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
       ...(presets ? { presets } : {}),
       ...(activePresetId ? { activePresetId } : {}),
+      ...(homeDefault ? { homeDefault } : {}),
     })
     layout = existingLayout
   }
@@ -196,6 +198,7 @@ export async function GET(req: Request) {
       ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
       ...(presets ? { presets } : {}),
       ...(activePresetId ? { activePresetId } : {}),
+      ...(homeDefault ? { homeDefault } : {}),
     },
     allowedWidgetIds: allowedIds,
     canConfigure,
@@ -217,6 +220,7 @@ export async function GET(req: Request) {
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,
+      visualization: widget.metadata.visualization ?? null,
     })),
   }
 
@@ -336,12 +340,14 @@ export async function PUT(req: Request) {
     }
   }
   const activePresetId = sanitizedPresets?.some((preset) => preset.id === parsed.data.activePresetId) ? parsed.data.activePresetId : undefined
+  const homeDefault = resolveHomeDefault(parsed.data.homeDefault, sanitizedPresets)
 
   const storedLayout = {
     items: sanitized,
     ...(parsed.data.preferences ? { preferences: parsed.data.preferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
   }
 
   let layout = await loadScopeLayout(em, scope)
@@ -378,6 +384,7 @@ export async function PUT(req: Request) {
     ...(parsed.data.preferences ? { preferences: parsed.data.preferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
   })
 }
 

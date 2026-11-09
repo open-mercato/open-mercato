@@ -21,13 +21,16 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { DEFAULT_SETTINGS, hydrateSettings, type RevenueKpiSettings } from './config'
-import type { WidgetDataResponse } from '../../../services/widgetDataService'
-import { createCurrencyFormatters } from '../../../lib/formatters'
+import type { WidgetDataRequest, WidgetDataResponse } from '../../../services/widgetDataService'
+import { createCurrencyFormatters, formatShortDate } from '../../../lib/formatters'
 import { UnlabelledAmountNotice } from '../../../components/UnlabelledAmountNotice'
 import { buildKpiWidgetRequests, mapKpiSeriesToTrend, resolveKpiDelta } from '../../../lib/kpiRequests'
+import { resolveKpiSignal, type KpiSignalMode } from '../../../lib/kpiSignal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'revenue-kpi' })
+
+type SeriesSource = { response: WidgetDataResponse; request: WidgetDataRequest }
 
 function getWidgetCompare(settings: RevenueKpiSettings): DashboardDateRangeCompare {
   return settings.showComparison ? 'previous_period' : 'none'
@@ -54,7 +57,7 @@ async function fetchRevenueData(
   settings: RevenueKpiSettings,
   context: DashboardWidgetComponentProps<RevenueKpiSettings>['context'],
   fetchWidgetData: WidgetDataFetcher,
-): Promise<{ data: WidgetDataResponse; trend?: number[]; compare: DashboardDateRangeCompare; usesDashboardDateRange: boolean }> {
+): Promise<{ data: WidgetDataResponse; series?: SeriesSource; compare: DashboardDateRangeCompare; usesDashboardDateRange: boolean }> {
   const requests = buildKpiWidgetRequests('revenue', {
     dateRangeMode: settings.dateRangeMode,
     dateRange: settings.dateRange,
@@ -62,16 +65,16 @@ async function fetchRevenueData(
     dashboardDateRange: context.dateRange,
   })
   const seriesPromise = fetchWidgetData<WidgetDataResponse>(requests.seriesRequest)
-    .then(mapKpiSeriesToTrend)
+    .then((response): SeriesSource => ({ response, request: requests.seriesRequest }))
     .catch((err) => {
       logger.error('Failed to load revenue KPI sparkline data', { err })
       return undefined
     })
-  const [data, trend] = await Promise.all([
+  const [data, series] = await Promise.all([
     fetchWidgetData<WidgetDataResponse>(requests.valueRequest),
     seriesPromise,
   ])
-  return { data, trend, compare: requests.compare, usesDashboardDateRange: requests.usesDashboardDateRange }
+  return { data, series, compare: requests.compare, usesDashboardDateRange: requests.usesDashboardDateRange }
 }
 
 const RevenueKpiWidget: React.FC<DashboardWidgetComponentProps<RevenueKpiSettings>> = ({
@@ -87,12 +90,19 @@ const RevenueKpiWidget: React.FC<DashboardWidgetComponentProps<RevenueKpiSetting
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [value, setValue] = React.useState<number | null>(null)
   const [delta, setDelta] = React.useState<KpiTrend | undefined>(undefined)
-  const [sparkline, setSparkline] = React.useState<number[] | undefined>(undefined)
+  const [series, setSeries] = React.useState<SeriesSource | undefined>(undefined)
   const [comparisonLabel, setComparisonLabel] = React.useState<string | undefined>(undefined)
   const [currency, setCurrency] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const money = React.useMemo(() => createCurrencyFormatters(currency, '--', locale), [currency, locale])
+  const resolvedSignal = React.useMemo(
+    () => hydrated.signalMode === 'xmr' && series
+      ? resolveKpiSignal(series.response, series.request, { fillMissing: true, t, formatValue: money.format })
+      : undefined,
+    [hydrated.signalMode, series, t, money.format],
+  )
+  const sparkline = resolvedSignal?.values ?? (series ? mapKpiSeriesToTrend(series.response) : undefined)
 
   const fetchWidgetData = useWidgetData()
   const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
@@ -101,10 +111,10 @@ const RevenueKpiWidget: React.FC<DashboardWidgetComponentProps<RevenueKpiSetting
     setLoading(true)
     setError(null)
     try {
-      const { data, trend, compare, usesDashboardDateRange } = await fetchRevenueData(hydrated, context, fetchWidgetData)
+      const { data, series: nextSeries, compare, usesDashboardDateRange } = await fetchRevenueData(hydrated, context, fetchWidgetData)
       setValue(data.value)
       setCurrency(data.metadata?.currency ?? null)
-      setSparkline(trend)
+      setSeries(nextSeries)
       const resolvedDelta = resolveKpiDelta(data.comparison)
       setDelta(resolvedDelta)
       setComparisonLabel(
@@ -161,17 +171,36 @@ const RevenueKpiWidget: React.FC<DashboardWidgetComponentProps<RevenueKpiSetting
           onCheckedChange={(checked) => onSettingsChange({ ...hydrated, showComparison: checked === true })}
           label={t('dashboards.analytics.settings.showComparison', 'Show comparison')}
         />
+        <div className="space-y-1.5">
+          <label htmlFor="revenue-kpi-signal-mode" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.analytics.settings.signalMode', 'Change indicator')}
+          </label>
+          <Select
+            value={hydrated.signalMode}
+            onValueChange={(signalMode) => onSettingsChange({ ...hydrated, signalMode: signalMode as KpiSignalMode })}
+          >
+            <SelectTrigger id="revenue-kpi-signal-mode" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="xmr">{t('dashboards.analytics.settings.signalMode.xmr', 'Signal or noise (typical range)')}</SelectItem>
+              <SelectItem value="delta">{t('dashboards.analytics.settings.signalMode.delta', 'Percent change vs previous period')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     )
   }
 
   return (
-    <KpiCard
+    <KpiCard appearance="minimal"
+      axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
       title={t('dashboards.analytics.widgets.revenueKpi.title', 'Revenue')}
       icon={<Banknote className="size-5" />}
       accent="var(--chart-1)"
       value={value}
       trend={sparkline}
+      signal={resolvedSignal?.signal}
       delta={delta}
       comparisonLabel={comparisonLabel}
       loading={loading}

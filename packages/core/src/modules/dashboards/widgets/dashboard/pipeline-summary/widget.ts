@@ -5,6 +5,15 @@ const PipelineSummaryWidget = lazyDashboardWidget(() => import('./widget.client'
 const widget: DashboardWidgetModule<PipelineSummarySettings> = {
   metadata: {
     id: 'dashboards.analytics.pipelineSummary',
+    visualization: 'bar',
+    intent: {
+      answers: ['How much deal value sits in each pipeline stage?', 'Is the sales pipeline healthy?'],
+      whenToUse: 'CRM and sales-team goals about deals, forecast or pipeline.',
+      whenNotToUse: 'E-commerce goals without a deals process.',
+      pairsWith: ['customers.dashboard.newDeals', 'dashboards.analytics.newCustomersKpi'],
+      maxPerView: 1,
+      placement: 'middle',
+    },
     title: 'Pipeline Summary',
     description: 'Deal value by pipeline stage',
     features: ['analytics.view', 'customers.deals.view'],

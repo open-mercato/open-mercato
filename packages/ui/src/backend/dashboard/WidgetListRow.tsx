@@ -77,7 +77,7 @@ export function WidgetListRow({
         {trailingAccessory}
         {href ? (
           <ChevronRight
-            className="size-4 flex-none text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+            className="size-4 flex-none text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
             aria-hidden="true"
           />
         ) : null}
@@ -85,10 +85,10 @@ export function WidgetListRow({
     </>
   )
 
-  const rowClass = 'group flex items-center gap-3 p-3'
+  const rowClass = 'group flex items-center gap-3 rounded-md px-2 py-2'
 
   return (
-    <li className="overflow-hidden rounded-md border border-border bg-card">
+    <li className="-mx-2">
       {href ? (
         <Link href={href} className={cn(rowClass, 'transition-colors hover:bg-muted/50')}>
           {body}
@@ -96,7 +96,7 @@ export function WidgetListRow({
       ) : (
         <div className={rowClass}>{body}</div>
       )}
-      {footer ? <div className="border-t border-border px-3 py-2 text-xs">{footer}</div> : null}
+      {footer ? <div className="px-2 pb-2 text-xs">{footer}</div> : null}
     </li>
   )
 }

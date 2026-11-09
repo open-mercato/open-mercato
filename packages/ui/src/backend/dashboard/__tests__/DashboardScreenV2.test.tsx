@@ -8,6 +8,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
 import { DashboardHeader } from '../v2/DashboardHeader'
+import { DashboardToolbar } from '../v2/DashboardToolbar'
 import { DashboardScreenV2, reorderLayoutItems } from '../v2/DashboardScreenV2'
 import { sizeToSpanClass } from '../v2/GridLayout'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
@@ -40,11 +41,11 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 
 const dict = {
   'dashboard.v2.customize': 'Customize',
+  'dashboard.v2.moreOptions': 'More options',
   'dashboard.v2.done': 'Done',
   'dashboard.v2.refreshAll': 'Refresh all',
   'dashboard.v2.addWidget': 'Add widget',
   'dashboard.v2.resetLayout': 'Reset layout',
-  'dashboard.v2.legacyLink': 'Switch to legacy dashboard',
   'dashboard.v2.emptyTitle': 'No widgets',
   'dashboard.v2.emptyCta': 'Add widgets',
   'dashboard.v2.removeWidget': 'Remove widget',
@@ -65,6 +66,12 @@ const dict = {
   'dashboard.v2.edit.removedWidget': 'Removed widget {title}',
   'dashboard.v2.widgetActions': 'Widget actions',
   'dashboard.v2.duplicateWidget': 'Duplicate',
+  'dashboard.v2.toolbar.label': 'View tools',
+  'dashboard.v2.toolbar.editLayout': 'Edit layout',
+  'dashboard.v2.views.setDefault': 'Open by default',
+  'dashboard.v2.views.isDefault': 'Opens by default',
+  'dashboard.v2.views.label': 'Views',
+  'dashboard.v2.views.add': 'New view',
 }
 
 const range = {
@@ -153,7 +160,7 @@ describe('DashboardScreenV2', () => {
     renderWithProviders(<DashboardScreenV2 />, { dict })
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     expect(screen.getByText('Draft')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Widget actions' }))
@@ -179,7 +186,7 @@ describe('DashboardScreenV2', () => {
     })
     const [, putInit] = putCalls()[0]
     expect(JSON.parse(putInit.body as string).items).toHaveLength(0)
-    expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+    expect(screen.queryByText('Draft')).not.toBeInTheDocument()
   })
 
   it('cancel without changes exits editing without a confirmation or a save', async () => {
@@ -192,16 +199,16 @@ describe('DashboardScreenV2', () => {
     renderWithProviders(<DashboardScreenV2 />, { dict })
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+      expect(screen.queryByText('Draft')).not.toBeInTheDocument()
     })
     expect((apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
   })
 
-  it('renders the toolbar without a greeting header', () => {
+  it('renders the view header without a greeting or view actions', () => {
     renderWithProviders(
       <DashboardHeader
         dateRange={{ ...range }}
@@ -211,31 +218,36 @@ describe('DashboardScreenV2', () => {
         activePresetId={null}
         maxPresets={12}
         onSelectPreset={jest.fn()}
-        onSavePreset={jest.fn()}
-        onDeletePreset={jest.fn()}
+        onCreateView={jest.fn()}
         onDateRangeChange={jest.fn()}
         onRefreshAll={jest.fn()}
-        onResetLayout={jest.fn()}
-        onStartEditing={jest.fn()}
-        onCancelEditing={jest.fn()}
-        onSaveDraft={jest.fn()}
-        onUndo={jest.fn()}
-        onRedo={jest.fn()}
-        dirty={false}
-        canUndo={false}
-        canRedo={false}
         editingName={null}
         sharedViews={[]}
         activeSharedKey={null}
-        canShare={false}
         onSelectShared={jest.fn()}
-        onOpenShare={jest.fn()}
       />,
       { dict },
     )
 
-    expect(screen.getByRole('button', { name: 'Customize' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Refresh all' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit layout' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
+  })
+
+  it('offers view tools in the toolbar and editing tools while a draft is open', () => {
+    const onStartEditing = jest.fn()
+    const { rerender } = renderWithProviders(
+      <DashboardToolbar mode="view" isDefault={false} onStartEditing={onStartEditing} onAddWidget={jest.fn()} onSetDefault={jest.fn()} />,
+      { dict },
+    )
+    expect(screen.getByRole('toolbar', { name: 'View tools' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(onStartEditing).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Open by default' })).toBeEnabled()
+
+    rerender(<DashboardToolbar mode="edit" isDefault={false} dirty={false} canUndo={false} canRedo={false} onSaveDraft={jest.fn()} onCancelEditing={jest.fn()} />)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Edit layout' })).not.toBeInTheDocument()
   })
 })
 

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { LayoutGrid, Sparkles, Wand2 } from 'lucide-react'
+import { Check, LayoutGrid, Sparkles, Wand2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -14,7 +14,12 @@ import {
 } from '@open-mercato/ui/primitives/drawer'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { resolveRegisteredLucideIcon } from '@open-mercato/ui/backend/icons/lucideRegistry'
+import { VisualizationIllustration, type VisualizationKind, type WidgetIllustrationKind } from '@open-mercato/ui/backend/charts'
 import type { DashboardWidgetCatalogItem } from './WidgetCardV2'
+
+export const CUSTOM_METRIC_WIDGET_ID = 'dashboards.analytics.customMetric'
+const CUSTOM_VISUALIZATIONS: VisualizationKind[] = ['kpi', 'line', 'bar', 'donut', 'table']
+const ADDED_FEEDBACK_MS = 1500
 
 export const FEATURED_WIDGET_IDS = new Set(['dashboards.analytics.customMetric', 'dashboards.analytics.aiInsights'])
 const FEATURED_WIDGET_ICON: Record<string, typeof Sparkles> = {
@@ -30,10 +35,18 @@ type AddWidgetDrawerProps = {
   descriptionFor: (meta: DashboardWidgetCatalogItem) => string | null
   onOpenChange: (open: boolean) => void
   onAdd: (meta: DashboardWidgetCatalogItem) => void
+  /** Thumbnail kind for a ready-made widget; widgets without one fall back to their icon. */
+  illustrationFor?: (meta: DashboardWidgetCatalogItem) => WidgetIllustrationKind | null
+  /** Starts the custom-metric wizard with the chosen chart type; enables the "New chart" section. */
+  onCreateCustom?: (kind: VisualizationKind) => void
 }
 
-function humanizeModuleId(moduleId: string): string {
+export function humanizeModuleId(moduleId: string): string {
   return moduleId.replace(/[_-]+/g, ' ').replace(/^\w/, (letter) => letter.toUpperCase())
+}
+
+function widgetGlyph(meta: DashboardWidgetCatalogItem) {
+  return FEATURED_WIDGET_ICON[meta.id] ?? resolveRegisteredLucideIcon(meta.icon ?? undefined) ?? LayoutGrid
 }
 
 function WidgetIconTile({ meta, featured }: { meta: DashboardWidgetCatalogItem; featured: boolean }) {
@@ -43,8 +56,8 @@ function WidgetIconTile({ meta, featured }: { meta: DashboardWidgetCatalogItem; 
     <span
       className={
         featured
-          ? 'flex size-9 flex-none items-center justify-center rounded-md bg-brand-violet/10 text-brand-violet'
-          : 'flex size-9 flex-none items-center justify-center rounded-md bg-muted text-muted-foreground'
+          ? 'flex size-9 flex-none items-center justify-center rounded-md bg-card text-foreground'
+          : 'flex size-9 flex-none items-center justify-center rounded-md bg-card text-muted-foreground'
       }
     >
       <Resolved className="size-4" aria-hidden="true" />
@@ -52,13 +65,22 @@ function WidgetIconTile({ meta, featured }: { meta: DashboardWidgetCatalogItem; 
   )
 }
 
-export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpenChange, onAdd }: AddWidgetDrawerProps) {
+export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpenChange, onAdd, illustrationFor, onCreateCustom }: AddWidgetDrawerProps) {
   const t = useT()
   const [query, setQuery] = React.useState('')
+  const [justAdded, setJustAdded] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     if (open) setQuery('')
   }, [open])
+
+  React.useEffect(() => {
+    if (!justAdded) return
+    const handle = setTimeout(() => setJustAdded(null), ADDED_FEEDBACK_MS)
+    return () => clearTimeout(handle)
+  }, [justAdded])
+
+  const customMeta = onCreateCustom ? widgets.find((meta) => meta.id === CUSTOM_METRIC_WIDGET_ID) ?? null : null
 
   const normalizedQuery = query.trim().toLowerCase()
   const matches = React.useCallback((meta: DashboardWidgetCatalogItem) => {
@@ -67,7 +89,10 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
     return haystack.includes(normalizedQuery)
   }, [descriptionFor, normalizedQuery, titleFor])
 
-  const visible = widgets.filter(matches)
+  const visible = widgets.filter((meta) => matches(meta) && !(customMeta && meta.id === CUSTOM_METRIC_WIDGET_ID))
+  const customKinds = customMeta
+    ? CUSTOM_VISUALIZATIONS.filter((kind) => !normalizedQuery || t(`dashboard.v2.catalog.visualization.${kind}`).toLowerCase().includes(normalizedQuery) || titleFor(customMeta).toLowerCase().includes(normalizedQuery))
+    : []
   const featured = visible.filter((meta) => FEATURED_WIDGET_IDS.has(meta.id))
   const rest = visible.filter((meta) => !FEATURED_WIDGET_IDS.has(meta.id))
 
@@ -89,19 +114,32 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
     })
   }, [rest])
 
-  const renderRow = (meta: DashboardWidgetCatalogItem, isFeatured: boolean) => {
+  const tileClass = 'h-auto w-full flex-col items-stretch gap-2 whitespace-normal rounded-xl p-2 text-left font-normal'
+
+  const renderTile = (meta: DashboardWidgetCatalogItem, isFeatured: boolean) => {
     const description = descriptionFor(meta)
+    const illustration = illustrationFor?.(meta) ?? null
+    const added = justAdded === meta.id
     return (
-      <div key={meta.id} className="flex items-start gap-3 rounded-lg border border-border p-3">
-        <WidgetIconTile meta={meta} featured={isFeatured} />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="text-sm font-medium text-foreground">{titleFor(meta)}</p>
-          {description ? <p className="line-clamp-2 text-xs text-muted-foreground">{description}</p> : null}
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => onAdd(meta)}>
-          {t('dashboard.v2.catalog.add')}
-        </Button>
-      </div>
+      <Button
+        key={meta.id}
+        type="button"
+        variant="outline"
+        className={tileClass}
+        title={description ?? undefined}
+        onClick={() => { onAdd(meta); setJustAdded(meta.id) }}
+      >
+        <span className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-muted/40">
+          {illustration ? <VisualizationIllustration kind={illustration} seed={meta.id} icon={widgetGlyph(meta)} /> : <WidgetIconTile meta={meta} featured={isFeatured} />}
+          {added ? (
+            <span className="absolute inset-0 flex items-center justify-center gap-1 bg-card/80 text-xs font-medium text-foreground">
+              <Check className="size-4" aria-hidden="true" />
+              {t('dashboard.v2.catalog.added')}
+            </span>
+          ) : null}
+        </span>
+        <span className="line-clamp-2 px-1 pb-0.5 text-sm font-medium text-foreground">{titleFor(meta)}</span>
+      </Button>
     )
   }
 
@@ -112,32 +150,47 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
           <DrawerTitle>{t('dashboard.v2.addWidget')}</DrawerTitle>
           <DrawerDescription>{t('dashboard.v2.catalog.subtitle')}</DrawerDescription>
         </DrawerHeader>
-        <DrawerBody className="space-y-4">
+        <DrawerBody className="space-y-10">
           <SearchInput
             value={query}
             onChange={setQuery}
             placeholder={t('dashboard.v2.catalog.searchPlaceholder')}
             aria-label={t('dashboard.v2.catalog.searchPlaceholder')}
           />
-          {visible.length === 0 ? (
+          {visible.length === 0 && customKinds.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {normalizedQuery
                 ? t('dashboard.v2.catalog.noResults', { query: query.trim() })
                 : t('dashboard.v2.noWidgetsToAdd')}
             </p>
           ) : null}
+          {customMeta && onCreateCustom && customKinds.length > 0 ? (
+            <div className="space-y-4">
+              <h3 className="text-base text-foreground">{t('dashboard.v2.catalog.newChart')}</h3>
+              <div className="grid grid-cols-3 gap-3">
+                {customKinds.map((kind) => (
+                  <Button key={kind} type="button" variant="outline" className={tileClass} onClick={() => onCreateCustom(kind)}>
+                    <span className="flex aspect-video overflow-hidden rounded-lg bg-muted/40">
+                      <VisualizationIllustration kind={kind} />
+                    </span>
+                    <span className="truncate px-1 pb-0.5 text-xs font-medium text-foreground">{t(`dashboard.v2.catalog.visualization.${kind}`)}</span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {featured.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('dashboard.v2.featuredWidgets')}</p>
-              <div className="space-y-2">{featured.map((meta) => renderRow(meta, true))}</div>
+            <div className="space-y-4">
+              <h3 className="text-base text-foreground">{t('dashboard.v2.featuredWidgets')}</h3>
+              <div className="grid grid-cols-3 gap-3">{featured.map((meta) => renderTile(meta, true))}</div>
             </div>
           ) : null}
           {groups.map(([moduleId, entries]) => (
-            <div key={moduleId} className="space-y-2">
-              <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">
+            <div key={moduleId} className="space-y-4">
+              <h3 className="text-base text-foreground">
                 {t(`dashboard.v2.catalog.module.${moduleId}`, humanizeModuleId(moduleId))}
-              </p>
-              <div className="space-y-2">{entries.map((meta) => renderRow(meta, false))}</div>
+              </h3>
+              <div className="grid grid-cols-3 gap-3">{entries.map((meta) => renderTile(meta, false))}</div>
             </div>
           ))}
         </DrawerBody>

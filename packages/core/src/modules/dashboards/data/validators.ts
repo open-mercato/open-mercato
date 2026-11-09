@@ -95,6 +95,7 @@ export const dashboardLayoutSchema = z.object({
   preferences: dashboardLayoutPreferencesSchema.optional(),
   presets: z.array(dashboardLayoutPresetSchema).max(MAX_DASHBOARD_PRESETS).optional(),
   activePresetId: z.string().min(1).optional(),
+  homeDefault: z.string().min(1).max(120).optional(),
 })
 
 export const dashboardLayoutItemPatchSchema = z.object({
@@ -138,3 +139,11 @@ export type DashboardLayoutItemPatchPayload = z.infer<typeof dashboardLayoutItem
 export type DashboardLayoutPreferencesPayload = z.infer<typeof dashboardLayoutPreferencesSchema>
 export type RoleWidgetSettingsPayload = z.infer<typeof roleWidgetSettingsSchema>
 export type UserWidgetSettingsPayload = z.infer<typeof userWidgetSettingsSchema>
+
+export const dashboardAttentionStateSchema = z.discriminatedUnion('action', [
+  z.object({ ruleId: z.string().min(1).max(200), action: z.literal('snooze'), hours: z.number().int().min(1).max(24 * 30) }),
+  z.object({ ruleId: z.string().min(1).max(200), action: z.literal('dismiss'), count: z.number().int().min(0) }),
+  z.object({ ruleId: z.string().min(1).max(200), action: z.literal('restore') }),
+])
+
+export type DashboardAttentionStateInput = z.infer<typeof dashboardAttentionStateSchema>

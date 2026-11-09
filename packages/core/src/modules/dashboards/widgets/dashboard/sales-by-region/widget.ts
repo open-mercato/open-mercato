@@ -5,6 +5,15 @@ const SalesByRegionWidget = lazyDashboardWidget(() => import('./widget.client'))
 const widget: DashboardWidgetModule<SalesByRegionSettings> = {
   metadata: {
     id: 'dashboards.analytics.salesByRegion',
+    visualization: 'bar',
+    intent: {
+      answers: ['Which regions buy the most?', 'How does revenue split geographically over time?'],
+      whenToUse: 'Goals about geography, markets, shipping regions or expansion.',
+      whenNotToUse: 'When geography is not part of the question.',
+      pairsWith: ['dashboards.analytics.revenueKpi'],
+      maxPerView: 1,
+      placement: 'middle',
+    },
     title: 'Sales by Region',
     description: 'Revenue distribution by shipping region',
     features: ['analytics.view', 'sales.orders.view'],

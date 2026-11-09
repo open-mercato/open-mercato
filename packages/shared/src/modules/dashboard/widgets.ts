@@ -35,6 +35,30 @@ export type DashboardGlobalDateRange = {
   compare: DashboardDateRangeCompare
 }
 
+export type DashboardWidgetVisualization = 'kpi' | 'line' | 'bar' | 'donut' | 'table' | 'list' | 'text'
+
+export type DashboardWidgetPlacement = 'top' | 'middle' | 'bottom'
+
+/**
+ * Machine-readable purpose of a widget: what it is for, when to use it, when not to, and how it
+ * composes with others. Read by the dashboard composer when it assembles a view from a stated
+ * goal, so the knowledge lives next to the component instead of in a human's head.
+ */
+export type DashboardWidgetIntent = {
+  /** Goals or questions the widget answers, as plain sentences. */
+  answers: string[]
+  whenToUse?: string
+  whenNotToUse?: string
+  /** Widgets that answer a similar question differently; pick one of them, not both. */
+  alternativeTo?: string[]
+  /** Widgets this one is strongest next to. */
+  pairsWith?: string[]
+  /** How many instances one view may hold. */
+  maxPerView?: number
+  /** Vertical band the widget belongs to: glanceable numbers top, detail and lists bottom. */
+  placement?: DashboardWidgetPlacement
+}
+
 export type DashboardWidgetMetadata = {
   id: string
   title: string
@@ -54,6 +78,9 @@ export type DashboardWidgetMetadata = {
   chromelessCard?: boolean
   respectsDashboardDateRange?: boolean
   supportsMultipleInstances?: boolean
+  /** What the widget shows, so pickers can render a matching thumbnail. */
+  visualization?: DashboardWidgetVisualization
+  intent?: DashboardWidgetIntent
 }
 
 export type DashboardLayoutItem = {

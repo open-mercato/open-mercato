@@ -12,6 +12,12 @@ function CustomMetricSetupWizard(props: DashboardWidgetSetupProps<CustomMetricSe
 const widget: DashboardWidgetModule<CustomMetricSettings> = {
   metadata: {
     id: 'dashboards.analytics.customMetric',
+    intent: {
+      answers: ['Any metric, trend, breakdown or table that no ready-made widget covers.'],
+      whenToUse: 'When the goal names a measure, field or grouping that no other widget provides; configure it from the analytics catalog.',
+      whenNotToUse: 'When a ready-made widget already answers the question.',
+      placement: 'middle',
+    },
     title: 'Custom metric',
     description: 'Build a KPI or chart from any registered metric',
     features: ['dashboards.view', 'dashboards.catalog.view'],
@@ -22,6 +28,7 @@ const widget: DashboardWidgetModule<CustomMetricSettings> = {
     category: 'analytics',
     icon: 'bar-chart-2',
     supportsRefresh: true,
+    hideCardHeader: true,
     respectsDashboardDateRange: true,
     supportsMultipleInstances: true,
   },

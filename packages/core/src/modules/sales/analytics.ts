@@ -96,6 +96,28 @@ export const analyticsConfig: AnalyticsModuleConfig = {
       },
     },
   ],
+  attention: [
+    {
+      id: 'sales.orders.unpaid',
+      entityId: 'sales:orders',
+      labelKey: 'sales.attention.ordersUnpaid',
+      labelFallback: 'Orders unpaid for more than 3 days: {count}',
+      severity: 'high',
+      filters: [{ field: 'paymentStatus', operator: 'in', value: ['unpaid', 'partial'] }],
+      olderThan: { field: 'placedAt', hours: 72 },
+      href: '/backend/sales/orders',
+    },
+    {
+      id: 'sales.orders.fulfillmentStalled',
+      entityId: 'sales:orders',
+      labelKey: 'sales.attention.ordersFulfillmentStalled',
+      labelFallback: 'Orders waiting for fulfillment for more than 2 days: {count}',
+      severity: 'medium',
+      filters: [{ field: 'fulfillmentStatus', operator: 'in', value: ['pending', 'in_fulfillment'] }],
+      olderThan: { field: 'placedAt', hours: 48 },
+      href: '/backend/sales/orders',
+    },
+  ],
 }
 
 export default analyticsConfig

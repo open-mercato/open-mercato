@@ -33,6 +33,7 @@ export const dashboardWidgetSummarySchema = z.object({
   icon: z.string().nullable(),
   loaderKey: z.string(),
   supportsRefresh: z.boolean(),
+  visualization: z.enum(['kpi', 'line', 'bar', 'donut', 'table', 'list', 'text']).nullable().optional(),
 })
 
 export const dashboardContextSchema = z.object({

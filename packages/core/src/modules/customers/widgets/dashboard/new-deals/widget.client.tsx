@@ -8,8 +8,8 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateNewDealsSettings, type CustomerNewDealsSettings } from './config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Briefcase } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('customers')
 
@@ -117,9 +117,9 @@ const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNew
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : items.length === 0 ? (
-        <EmptyState variant="subtle" size="sm" icon={<Briefcase className="size-5" aria-hidden="true" />} title={t('customers.widgets.newDeals.empty')} />
+        <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={t('customers.widgets.newDeals.empty')} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-0.5">
           {items.map((item) => (
             <WidgetListRow
               key={item.id}

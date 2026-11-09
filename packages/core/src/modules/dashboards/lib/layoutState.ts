@@ -28,9 +28,19 @@ export type DashboardLayoutState = {
   preferences?: DashboardLayoutPreferences
   presets?: DashboardLayoutPreset[]
   activePresetId?: string
+  /** What opens first: the brief, or the id of a saved view. Unset means the brief. */
+  homeDefault?: string
 }
 
 export const MAX_DASHBOARD_PRESETS = 12
+/** `homeDefault` value that opens the brief instead of a saved view. */
+export const DASHBOARD_HOME_BRIEF = 'brief'
+
+export function resolveHomeDefault(raw: unknown, presets: DashboardLayoutPreset[] | undefined): string | undefined {
+  if (typeof raw !== 'string' || raw.length === 0) return undefined
+  if (raw === DASHBOARD_HOME_BRIEF) return raw
+  return presets?.some((preset) => preset.id === raw) ? raw : undefined
+}
 const MAX_PRESET_NAME_LENGTH = 80
 
 const WIDGET_SIZES = ['sm', 'md', 'lg', 'full'] as const satisfies readonly DashboardWidgetSize[]
@@ -202,7 +212,7 @@ export function normalizePresets(raw: unknown): DashboardLayoutPreset[] | undefi
   return presets.length > 0 ? presets : undefined
 }
 
-function isLayoutStateObject(raw: unknown): raw is { items: unknown; preferences?: unknown; presets?: unknown; activePresetId?: unknown } {
+function isLayoutStateObject(raw: unknown): raw is { items: unknown; preferences?: unknown; presets?: unknown; activePresetId?: unknown; homeDefault?: unknown } {
   return isRecord(raw) && Array.isArray(raw.items)
 }
 
@@ -222,11 +232,13 @@ export function normalizeLayoutState(raw: unknown): DashboardLayoutState {
       presets && typeof raw.activePresetId === 'string' && presets.some((preset) => preset.id === raw.activePresetId)
         ? raw.activePresetId
         : undefined
+    const homeDefault = resolveHomeDefault(raw.homeDefault, presets)
     return {
       items: normalizeLayoutItems(raw.items),
       ...(preferences ? { preferences } : {}),
       ...(presets ? { presets } : {}),
       ...(activePresetId ? { activePresetId } : {}),
+      ...(homeDefault ? { homeDefault } : {}),
     }
   }
 
@@ -246,5 +258,6 @@ export function serializeLayoutStateForStoredShape(
     ...(state.preferences ? { preferences: state.preferences } : {}),
     ...(state.presets ? { presets: state.presets } : {}),
     ...(state.activePresetId ? { activePresetId: state.activePresetId } : {}),
+    ...(state.homeDefault ? { homeDefault: state.homeDefault } : {}),
   }
 }

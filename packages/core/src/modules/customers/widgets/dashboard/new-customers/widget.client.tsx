@@ -20,8 +20,8 @@ import {
   type CustomerNewCustomersSettings,
 } from './config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Users } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('customers')
 
@@ -164,9 +164,9 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : items.length === 0 ? (
-        <EmptyState variant="subtle" size="sm" icon={<Users className="size-5" aria-hidden="true" />} title={t('customers.widgets.newCustomers.empty')} />
+        <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={t('customers.widgets.newCustomers.empty')} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-0.5">
           {items.map((item) => (
             <WidgetListRow
               key={item.id}

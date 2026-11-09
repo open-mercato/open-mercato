@@ -149,6 +149,7 @@
   "customers.ai_assistant.trigger.moreAgentsAriaLabel": "Wybierz asystenta AI",
   "customers.assignableStaff.forbidden": "Brak wystarczających uprawnień do wczytania pracowników możliwych do przypisania.",
   "customers.assignableStaff.loadError": "Nie udało się załadować pracowników. Sprawdź uprawnienia i spróbuj ponownie.",
+  "customers.attention.dealsPastCloseDate": "Otwarte szanse po planowanej dacie zamknięcia: {count}",
   "customers.audit.activities.create": "Utwórz aktywność",
   "customers.audit.activities.delete": "Usuń aktywność",
   "customers.audit.activities.update": "Zaktualizuj aktywność",

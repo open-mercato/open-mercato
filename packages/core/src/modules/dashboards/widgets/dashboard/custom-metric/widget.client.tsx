@@ -3,8 +3,11 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatGroupValueLabel } from '../../../lib/groupValueLabel'
 import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
-import { BarChart, KpiCard, LineChart, PieChart, TopNTable, type TopNTableColumn } from '@open-mercato/ui/backend/charts'
+import { BarChart, KpiCard, LineChart, PieChart, TileHeader, TopNTable, type TopNTableColumn } from '@open-mercato/ui/backend/charts'
+import { MetricIcon } from '../../../lib/metricIcon'
+import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { DEFAULT_SETTINGS, hydrateSettings, type CustomMetricSettings } from './config'
 import { buildRequest, findField, normalizeSettings, useCustomMetricCatalog } from './lib'
@@ -17,8 +20,9 @@ type TableRow = Record<string, unknown> & { rank: number; label: string; value: 
 
 const VALUE_KEY = 'value'
 
-function formatNumber(value: number): string {
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+function createNumberFormatter(locale?: string): (value: number) => string {
+  const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
+  return (value) => formatter.format(value)
 }
 
 function formatGroupLabel(value: unknown, fallback: string): string {
@@ -89,23 +93,27 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
     if (mode === 'view') refresh().catch(() => {})
   }, [mode, refresh, refreshToken])
 
-  if (catalogLoading) return <KpiCard value={null} loading />
-  if (catalogError) return <KpiCard value={null} error={loadError} />
+  if (catalogLoading) return <KpiCard appearance="minimal" value={null} loading />
+  if (catalogError) return <KpiCard appearance="minimal" value={null} error={loadError} />
   if (!request) {
     return <EmptyState size="sm" title={t('dashboards.widgets.customMetric.title')} description={t('dashboards.widgets.customMetric.description')} />
   }
 
+  const currency = normalized.aggregate !== 'count' ? data?.metadata?.currency ?? null : null
+  const formatNumber = currency
+    ? (value: number) => (normalized.aggregate === 'avg' ? formatCurrencyWithDecimals(value, { currency, locale }) : formatCurrency(value, { currency, locale }))
+    : createNumberFormatter(locale)
   const unknownLabel = t('dashboards.analytics.labels.unknown')
   const groupLabel = selectedGroup?.label ?? t('dashboards.widgets.customMetric.settings.groupBy')
   const valueLabel = selectedMetric?.label ?? t('dashboards.analytics.labels.value')
   const groupedRows = data?.data ?? []
   const chartRows: ChartRow[] = groupedRows.map((item) => ({
-    group: selectedGroup?.kind === 'timestamp' ? formatDateGroup(item.groupKey, normalized.granularity, locale) : formatGroupLabel(item.groupLabel ?? item.groupKey, unknownLabel),
+    group: selectedGroup?.kind === 'timestamp' ? formatDateGroup(item.groupKey, normalized.granularity, locale) : formatGroupValueLabel(item.groupLabel ?? item.groupKey, t, unknownLabel),
     [VALUE_KEY]: item.value ?? 0,
   }))
   const tableRows: TableRow[] = groupedRows.map((item, index) => ({
     rank: index + 1,
-    label: formatGroupLabel(item.groupLabel ?? item.groupKey, unknownLabel),
+    label: formatGroupValueLabel(item.groupLabel ?? item.groupKey, t, unknownLabel),
     value: item.value ?? 0,
   }))
   const tableColumns: TopNTableColumn<TableRow>[] = [
@@ -118,19 +126,24 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
     : t('dashboards.analytics.comparison.vsPreviousPeriod')
   const delta = resolveKpiDelta(data?.comparison)
 
+  const icon = <MetricIcon entityType={normalized.entityType} metricField={normalized.metricField} aggregate={normalized.aggregate} />
   if (normalized.visualization === 'kpi') {
-    return <KpiCard title={displayTitle} value={data?.value ?? null} loading={loading} error={error} delta={delta} comparisonLabel={delta ? comparisonLabel : undefined} formatValue={formatNumber} />
+    return <KpiCard appearance="minimal" title={displayTitle} icon={icon} value={data?.value ?? null} loading={loading} error={error} delta={delta} comparisonLabel={delta ? comparisonLabel : undefined} formatValue={formatNumber} />
   }
-  if (normalized.visualization === 'line') {
-    return <LineChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
-  }
-  if (normalized.visualization === 'bar') {
-    return <BarChart title={displayTitle} data={chartRows} index="group" categories={[VALUE_KEY]} highlight="last" categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
-  }
-  if (normalized.visualization === 'donut') {
-    return <PieChart title={displayTitle} data={tableRows.map((row) => ({ name: row.label, value: row.value }))} loading={loading} error={error} variant="donut" colors={['indigo', 'teal', 'orange', 'cyan', 'rose']} valueFormatter={formatNumber} emptyMessage={t('dashboards.widgets.customMetric.description')} />
-  }
-  return <TopNTable title={displayTitle} data={tableRows} columns={tableColumns} loading={loading} error={error} emptyMessage={t('dashboards.widgets.customMetric.description')} />
+  const emptyMessage = t('dashboards.widgets.customMetric.description')
+  const body = normalized.visualization === 'line'
+    ? <LineChart bare data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
+    : normalized.visualization === 'bar'
+      ? <BarChart data={chartRows} index="group" categories={[VALUE_KEY]} highlight="last" categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
+      : normalized.visualization === 'donut'
+        ? <PieChart data={tableRows.map((row) => ({ name: row.label, value: row.value }))} loading={loading} error={error} variant="donut" colors={['indigo', 'teal', 'orange', 'cyan', 'rose']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
+        : <TopNTable bare data={tableRows} columns={tableColumns} loading={loading} error={error} emptyMessage={emptyMessage} />
+  return (
+    <div className="flex h-full min-w-0 flex-col gap-4">
+      <TileHeader title={displayTitle} icon={icon} />
+      <div className="min-h-0 flex-1">{body}</div>
+    </div>
+  )
 }
 
 export default CustomMetricWidgetClient

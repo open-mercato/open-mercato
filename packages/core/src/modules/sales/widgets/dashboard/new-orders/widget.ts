@@ -6,6 +6,16 @@ const SalesNewOrdersWidget = lazyDashboardWidget(() => import('./widget.client')
 const widget: DashboardWidgetModule<SalesNewOrdersSettings> = {
   metadata: {
     id: 'sales.dashboard.newOrders',
+    visualization: 'list',
+    intent: {
+      answers: ['Which orders just came in?'],
+      whenToUse: 'Fulfillment and operations goals where individual orders matter.',
+      whenNotToUse: 'When only totals matter; use the orders KPI.',
+      alternativeTo: ['dashboards.analytics.ordersKpi'],
+      pairsWith: ['dashboards.attention'],
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'New Orders',
     description: 'Displays recently created sales orders.',
     features: ['dashboards.view', 'sales.widgets.new-orders'],

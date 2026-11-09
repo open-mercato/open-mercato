@@ -5,6 +5,15 @@ const TopCustomersWidget = lazyDashboardWidget(() => import('./widget.client'))
 const widget: DashboardWidgetModule<TopCustomersSettings> = {
   metadata: {
     id: 'dashboards.analytics.topCustomers',
+    visualization: 'table',
+    intent: {
+      answers: ['Which customers bring the most revenue?', 'How concentrated is revenue among customers?'],
+      whenToUse: 'Key-account, B2B and retention goals.',
+      whenNotToUse: 'Anonymous retail where single customers do not matter.',
+      pairsWith: ['dashboards.analytics.topProducts'],
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'Top Customers',
     description: 'Top customers by revenue',
     features: ['analytics.view', 'sales.orders.view', 'customers.people.view'],

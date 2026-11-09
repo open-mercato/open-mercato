@@ -238,6 +238,8 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.0.0",
+    "@json-render/core": "0.21.4",
+    "@json-render/react": "0.21.4",
     "@mikro-orm/core": "^7.1.14",
     "@mikro-orm/decorators": "^7.1.14",
     "@mikro-orm/postgresql": "^7.1.14",

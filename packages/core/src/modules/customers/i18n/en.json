@@ -149,6 +149,7 @@
   "customers.ai_assistant.trigger.moreAgentsAriaLabel": "Choose an AI assistant",
   "customers.assignableStaff.forbidden": "Insufficient permissions to load assignable staff.",
   "customers.assignableStaff.loadError": "Unable to load team members. Check your permissions and try again.",
+  "customers.attention.dealsPastCloseDate": "Open deals past their expected close date: {count}",
   "customers.audit.activities.create": "Create activity",
   "customers.audit.activities.delete": "Delete activity",
   "customers.audit.activities.update": "Update activity",

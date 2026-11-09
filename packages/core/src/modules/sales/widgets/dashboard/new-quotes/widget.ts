@@ -6,6 +6,14 @@ const SalesNewQuotesWidget = lazyDashboardWidget(() => import('./widget.client')
 const widget: DashboardWidgetModule<SalesNewQuotesSettings> = {
   metadata: {
     id: 'sales.dashboard.newQuotes',
+    visualization: 'list',
+    intent: {
+      answers: ['Which quotes are open or recent?'],
+      whenToUse: 'B2B sales goals with a quoting process.',
+      whenNotToUse: 'Retail goals without quotes.',
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'New Quotes',
     description: 'Displays recently created sales quotes.',
     features: ['dashboards.view', 'sales.widgets.new-quotes'],

@@ -19,6 +19,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type OrdersByStatusSettings } from './config'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
+import { formatGroupValueLabel } from '../../../lib/groupValueLabel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'orders-by-status' })
@@ -61,7 +62,7 @@ function formatStatusLabel(status: string | null, t: (key: string, fallback: str
   if (key) {
     return t(key, status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()))
   }
-  return status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
+  return formatGroupValueLabel(status, t, t('dashboards.analytics.labels.unknown', 'Unknown'))
 }
 
 const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatusSettings>> = ({

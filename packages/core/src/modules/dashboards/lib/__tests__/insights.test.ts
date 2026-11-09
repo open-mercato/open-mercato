@@ -251,7 +251,7 @@ describe('computeInsights', () => {
     expect(first.cached).toBe(false)
     expect(second.cached).toBe(true)
     expect(second.metrics).toEqual(first.metrics)
-    expect(fetchWidgetData).toHaveBeenCalledTimes(4)
+    expect(fetchWidgetData).toHaveBeenCalledTimes(8)
   })
 
   test('threads the caller locale and translated labels into the digest prompt', async () => {

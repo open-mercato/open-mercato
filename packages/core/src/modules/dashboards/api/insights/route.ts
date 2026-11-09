@@ -48,10 +48,32 @@ const insightMetricSchema = z.object({
   value: z.number(),
   previousValue: z.number().nullable(),
   deltaPct: z.number().nullable(),
+  currency: z.string().nullable().optional(),
+  signal: z
+    .object({
+      status: z.enum(['routine', 'signal', 'shift']),
+      direction: z.enum(['up', 'down']).nullable(),
+      rule: z.enum(['outside-limits', 'run', 'near-limit']).nullable(),
+      periods: z.number(),
+    })
+    .nullable()
+    .optional(),
+})
+
+const insightFindingSchema = z.object({
+  id: z.string(),
+  metricKey: z.enum(['revenue', 'orders', 'aov', 'new_customers']),
+  detector: z.enum(['process_behavior', 'period_change']),
+  direction: z.enum(['up', 'down']),
+  rule: z.enum(['outside-limits', 'run', 'near-limit']).nullable(),
+  deltaPct: z.number().nullable(),
+  periods: z.number().nullable(),
+  severity: z.number(),
 })
 
 const insightsResponseSchema = z.object({
   metrics: z.array(insightMetricSchema),
+  findings: z.array(insightFindingSchema),
   digest: z
     .object({
       bullets: z.array(z.string()).max(6),

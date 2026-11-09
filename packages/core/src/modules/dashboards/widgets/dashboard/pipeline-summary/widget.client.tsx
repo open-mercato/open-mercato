@@ -20,6 +20,7 @@ import {
 } from './config'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
 import { createCurrencyFormatters } from '../../../lib/formatters'
+import { formatGroupValueLabel } from '../../../lib/groupValueLabel'
 import { UnlabelledAmountNotice } from '../../../components/UnlabelledAmountNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -39,9 +40,7 @@ function formatStageLabel(stage: unknown, t: (key: string, fallback: string) => 
   if (stageStr === '0' || stageStr === 'null' || stageStr === 'undefined') {
     return t('dashboards.analytics.labels.unknown', 'Unknown')
   }
-  return stageStr
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (l) => l.toUpperCase())
+  return formatGroupValueLabel(stageStr, t, t('dashboards.analytics.labels.unknown', 'Unknown'))
 }
 
 const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSummarySettings>> = ({

@@ -40,6 +40,7 @@ export async function GET(req: Request) {
       supportsRefresh: !!widget.metadata.supportsRefresh,
       hideCardHeader: !!widget.metadata.hideCardHeader,
       chromelessCard: !!widget.metadata.chromelessCard,
+      visualization: widget.metadata.visualization ?? null,
     })),
   })
 }

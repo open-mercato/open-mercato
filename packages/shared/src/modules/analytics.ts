@@ -55,8 +55,39 @@ export type AnalyticsEntityConfig = {
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
 }
 
+export type AnalyticsAttentionSeverity = 'high' | 'medium' | 'low'
+
+export type AnalyticsAttentionFilter = {
+  field: string
+  operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
+  value?: string | number | boolean | Array<string | number | boolean>
+}
+
+/**
+ * Declarative "needs attention" rule evaluated by the dashboards module as a count over an
+ * analytics entity of the same module. No code runs from the rule itself: the count goes
+ * through the governed widget-data path, so tenant/organization scoping and the entity's
+ * `requiredFeatures` apply exactly as they do for charts.
+ */
+export type AnalyticsAttentionRule = {
+  id: string
+  entityId: string
+  /** Extra features required on top of the entity's own `requiredFeatures`. */
+  requiredFeatures?: string[]
+  /** i18n key of the label; `{count}` is interpolated. */
+  labelKey: string
+  labelFallback: string
+  severity: AnalyticsAttentionSeverity
+  filters?: AnalyticsAttentionFilter[]
+  /** Only count records whose timestamp field is older than `hours` (0 = in the past). */
+  olderThan?: { field: string; hours: number }
+  /** Backend list the "review" action opens. */
+  href: string
+}
+
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
+  attention?: AnalyticsAttentionRule[]
 }
 
 let _analyticsModuleConfigs: AnalyticsModuleConfig[] | null = null
@@ -80,4 +111,8 @@ export function getAllAnalyticsEntityConfigs(): AnalyticsEntityConfig[] {
 export function getAnalyticsEntityConfig(entityId: string): AnalyticsEntityConfig | null {
   const entities = getAllAnalyticsEntityConfigs()
   return entities.find((e) => e.entityId === entityId) ?? null
+}
+
+export function getAllAnalyticsAttentionRules(): AnalyticsAttentionRule[] {
+  return getAnalyticsModuleConfigs().flatMap((moduleConfig) => moduleConfig.attention ?? [])
 }

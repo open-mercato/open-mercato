@@ -71,6 +71,40 @@ export class DashboardViewShare {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'dashboard_attention_states' })
+@Unique({ properties: ['userId', 'ruleId', 'tenantId', 'organizationId'] })
+export class DashboardAttentionState {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'rule_id', type: 'text' })
+  ruleId!: string
+
+  @Property({ name: 'state', type: 'text' })
+  state!: 'snoozed' | 'dismissed'
+
+  @Property({ name: 'snoozed_until', type: Date, nullable: true })
+  snoozedUntil?: Date | null
+
+  @Property({ name: 'count_at_state', type: 'integer', default: 0 })
+  countAtState = 0
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date | null
+}
+
 @Entity({ tableName: 'dashboard_role_widgets' })
 @Unique({ properties: ['roleId', 'tenantId', 'organizationId'] })
 export class DashboardRoleWidgets {

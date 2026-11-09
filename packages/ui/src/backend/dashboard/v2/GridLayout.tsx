@@ -86,7 +86,7 @@ export function GridLayout({ items, editing, onReorder, onResize, renderItem }: 
   return (
     <DndContext id="dashboard-v2-grid" sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={ids} strategy={rectSortingStrategy}>
-        <div ref={containerRef} className="grid grid-cols-1 gap-4 md:grid-cols-6 xl:grid-cols-12">
+        <div ref={containerRef} className="grid grid-cols-1 gap-5 md:grid-cols-6 xl:grid-cols-12">
           {items.map((item) => (
             <SortableGridItem
               key={item.id}

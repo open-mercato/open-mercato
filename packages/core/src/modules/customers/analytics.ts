@@ -48,6 +48,21 @@ export const analyticsConfig: AnalyticsModuleConfig = {
       },
     },
   ],
+  attention: [
+    {
+      id: 'customers.deals.pastCloseDate',
+      entityId: 'customers:deals',
+      labelKey: 'customers.attention.dealsPastCloseDate',
+      labelFallback: 'Open deals past their expected close date: {count}',
+      severity: 'medium',
+      filters: [
+        { field: 'status', operator: 'not_in', value: ['win', 'loose', 'won', 'lost', 'closed'] },
+        { field: 'closureOutcome', operator: 'is_null' },
+      ],
+      olderThan: { field: 'expectedCloseAt', hours: 0 },
+      href: '/backend/customers/deals',
+    },
+  ],
 }
 
 export default analyticsConfig

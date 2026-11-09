@@ -195,6 +195,99 @@ export function sanitizeAiConfig(raw: unknown, catalog: AnalyticsCatalogResponse
   return applyPromptHints({ ...parsed.data, metricField, groupByField }, entity, prompt)
 }
 
+type CatalogEntity = AnalyticsCatalogResponse['entities'][number]
+
+const ENTITY_KEYWORDS: ReadonlyArray<[string, RegExp]> = [
+  ['staff:staff_time_entries', /\b(hours?|time entr\w*|timesheet\w*|godzin\w*|czas\w* pracy|stunden|horas)\b/],
+  ['sales:quotes', /\b(quotes?|quotations?|ofert\w*|angebot\w*|presupuest\w*|cotizacion\w*)\b/],
+  ['sales:order_lines', /\b(line items?|order lines?|pozycj\w*|positionen|lineas)\b/],
+  ['customers:deals', /\b(deals?|pipeline|opportunit\w*|szans\w*|lejek\w*|chancen|oportunidad\w*)\b/],
+  ['catalog:products', /\b(products?|produkt\w*|producto\w*)\b/],
+  ['customers:entities', /\b(customers?|clients?|klient\w*|kunde\w*|cliente\w*|compan\w*|firm\w*)\b/],
+  ['sales:orders', /\b(orders?|zamowien\w*|zamowie\w*|bestellung\w*|pedido\w*|sales|sprzedaz\w*)\b/],
+]
+const MONEY_WORDS = /\b(revenue|income|turnover|amount|value|total|przychod\w*|obrot\w*|wartosc\w*|kwot\w*|umsatz|wert|ingreso\w*|importe|valor)\b/
+const AVERAGE_WORDS = /\b(average|avg|mean|sredni\w*|durchschnitt\w*|promedio)\b/
+const RANKING_WORDS = /\b(top|largest|biggest|najwiek\w*|ranking|groesste\w*|mayor\w*)\b/
+const TREND_WORDS = /\b(trend\w*|over time|w czasie|verlauf|tendencia)\b/
+const MONEY_FIELD_PREFERENCE = [/grandtotalgross/i, /valueamount/i, /totalgross/i, /amount/i, /price/i]
+
+function pickEntity(prompt: string, catalog: AnalyticsCatalogResponse): CatalogEntity | null {
+  const available = new Map(catalog.entities.map((entity) => [entity.entityType, entity]))
+  for (const [entityType, pattern] of ENTITY_KEYWORDS) {
+    if (pattern.test(prompt) && available.has(entityType)) return available.get(entityType) ?? null
+  }
+  const byLabel = catalog.entities.find((entity) => prompt.includes(normalizePromptText(entity.label)))
+  return byLabel ?? available.get('sales:orders') ?? catalog.entities[0] ?? null
+}
+
+function pickMeasureField(entity: CatalogEntity, aggregate: 'sum' | 'avg'): string | null {
+  const candidates = entity.fields.filter((field) => field.kind === 'numeric' && field.aggregates.includes(aggregate))
+  for (const preference of MONEY_FIELD_PREFERENCE) {
+    const match = candidates.find((field) => preference.test(field.field))
+    if (match) return match.field
+  }
+  return candidates[0]?.field ?? null
+}
+
+function pickCategoricalGroup(prompt: string, entity: CatalogEntity): string | null {
+  const groupable = entity.fields.filter((field) => field.groupable && field.kind !== 'timestamp')
+  const match = groupable.find((field) => {
+    const label = normalizePromptText(field.label)
+    const stem = field.field.replace(/(Id|EntityId|Snapshot)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+    return (label.length >= 4 && prompt.includes(label.slice(0, Math.max(4, label.length - 2)))) || (stem.length >= 4 && prompt.includes(stem))
+  })
+  return match?.field ?? null
+}
+
+/**
+ * Deterministic configuration for tenants without a working AI provider: keyword matching over the
+ * caller's own analytics catalog picks the records, the measure and the grouping, then the same prompt
+ * hints as the model path apply (granularity, presets, explicit chart type).
+ */
+export function buildHeuristicConfig(rawPrompt: string, catalog: AnalyticsCatalogResponse): CustomMetricAiConfig | null {
+  const prompt = normalizePromptText(rawPrompt)
+  const entity = pickEntity(prompt, catalog)
+  if (!entity) return null
+  let aggregate: CustomMetricAiConfig['aggregate'] = 'count'
+  let metricField: string | null = entity.fields.find((field) => field.field === 'id')?.field ?? entity.fields[0]?.field ?? null
+  const wantsAverage = AVERAGE_WORDS.test(prompt)
+  const wantsMoney = MONEY_WORDS.test(prompt) || entity.entityType === 'staff:staff_time_entries'
+  if (wantsAverage || wantsMoney) {
+    const measured = pickMeasureField(entity, wantsAverage ? 'avg' : 'sum')
+    if (measured) {
+      aggregate = wantsAverage ? 'avg' : 'sum'
+      metricField = measured
+    }
+  }
+  const groupByField = pickCategoricalGroup(prompt, entity)
+  const visualization: CustomMetricAiConfig['visualization'] = groupByField
+    ? (RANKING_WORDS.test(prompt) ? 'table' : 'donut')
+    : TREND_WORDS.test(prompt) ? 'line' : 'kpi'
+  const trimmed = rawPrompt.trim().replace(/\s+/g, ' ')
+  const title = (trimmed.charAt(0).toLocaleUpperCase() + trimmed.slice(1)).slice(0, 80)
+  const draft: CustomMetricAiConfig = {
+    entityType: entity.entityType,
+    metricField,
+    aggregate,
+    groupByField,
+    granularity: null,
+    limit: 10,
+    visualization: TREND_WORDS.test(prompt) && !groupByField ? 'line' : visualization,
+    title,
+    dateRangeMode: 'global',
+    dateRangePreset: null,
+  }
+  if (draft.visualization === 'line') {
+    const timestampField = findTimestampGroupField(entity)
+    if (timestampField) {
+      draft.groupByField = timestampField
+      draft.granularity = 'week'
+    }
+  }
+  return sanitizeAiConfig(draft, catalog, rawPrompt)
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
@@ -235,7 +328,7 @@ export async function POST(req: Request) {
 
   const model = resolveAiModel(container)
   if (!model) {
-    return NextResponse.json({ config: null, aiAvailable: false })
+    return NextResponse.json({ config: buildHeuristicConfig(parsed.data.prompt, catalog), aiAvailable: false })
   }
 
   try {
@@ -250,17 +343,18 @@ export async function POST(req: Request) {
       AI_TIMEOUT_MS,
       `[internal] custom-metric AI generation timed out after ${AI_TIMEOUT_MS}ms`,
     )
-    return NextResponse.json({ config: sanitizeAiConfig(result.object, catalog, parsed.data.prompt), aiAvailable: true })
+    const config = sanitizeAiConfig(result.object, catalog, parsed.data.prompt) ?? buildHeuristicConfig(parsed.data.prompt, catalog)
+    return NextResponse.json({ config, aiAvailable: true })
   } catch (err) {
-    logger.error('Custom metric AI generation failed', { err })
-    return NextResponse.json({ config: null, aiAvailable: true })
+    logger.error('Custom metric AI generation failed, using the keyword fallback', { err })
+    return NextResponse.json({ config: buildHeuristicConfig(parsed.data.prompt, catalog), aiAvailable: true })
   }
 }
 
 const customMetricAiPostDoc: OpenApiMethodDoc = {
   summary: 'Generate a custom metric widget configuration from a prompt',
   description:
-    'Turns a natural-language request into a proposed Custom Metric widget configuration grounded in the analytics catalog the caller may query. Returns a draft configuration for the wizard to preview and edit; grants nothing beyond what the caller could build manually. Degrades to config:null when no AI provider is configured.',
+    'Turns a natural-language request into a proposed Custom Metric widget configuration grounded in the analytics catalog the caller may query. Returns a draft configuration for the wizard to preview and edit; grants nothing beyond what the caller could build manually. Without a working AI provider it falls back to keyword matching over the same catalog (aiAvailable tells which path ran when no provider is configured).',
   tags: [dashboardsTag],
   requestBody: {
     contentType: 'application/json',
