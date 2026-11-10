@@ -30,6 +30,17 @@ after(async () => {
   if (server) await new Promise(resolve => server.close(resolve))
 })
 
+async function setPresentation(page, wanted) {
+  const button = page.getByRole('button', { name: 'Presentation', exact: true })
+  const isOn = async () => (await page.locator('body.proto-focus').count()) === 1
+  if (await isOn() !== wanted) await button.click()
+  await expect.poll(isOn).toBe(wanted)
+}
+
+async function showScreen(page, link) {
+  await page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name: link, exact: true }).click()
+}
+
 async function withPage(run) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
   try {
@@ -42,15 +53,15 @@ async function withPage(run) {
 
 test('phase-filtered Calendar navigation reveals the earlier Timeline destination', { timeout: 10000 }, () => withPage(async page => {
   await page.getByRole('tablist', { name: 'Phase filter' }).getByRole('button', { name: '2', exact: true }).click()
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name: '18 Calendar', exact: true }).click()
+  await showScreen(page, '18 Calendar')
   await page.locator('#s18').getByRole('button', { name: 'Timeline', exact: true }).click()
   await expect(page.locator('#s2')).toBeVisible({ timeout: 1000 })
   await expect(page.getByRole('tablist', { name: 'Phase filter' }).getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-selected', 'true')
 }))
 
 test('Presentation toolbar navigation changes the visible screen', { timeout: 10000 }, () => withPage(async page => {
-  await page.getByRole('button', { name: 'Presentation', exact: true }).click()
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name: '18 Calendar', exact: true }).click()
+  await setPresentation(page, true)
+  await showScreen(page, '18 Calendar')
   await expect(page.locator('#s18')).toBeVisible({ timeout: 1000 })
   await expect(page.locator('#s1')).toBeHidden()
 }))
@@ -58,11 +69,11 @@ test('Presentation toolbar navigation changes the visible screen', { timeout: 10
 test('Presentation starts in the selected phase and preserves visible destinations across phase changes and Back', { timeout: 10000 }, () => withPage(async page => {
   const phases = page.getByRole('tablist', { name: 'Phase filter' })
   await phases.getByRole('button', { name: '2', exact: true }).click()
-  await page.getByRole('button', { name: 'Presentation', exact: true }).click()
+  await setPresentation(page, true)
   await expect(page.locator('#s16')).toBeVisible()
   await phases.getByRole('button', { name: '4', exact: true }).click()
   await expect(page.locator('#s23')).toBeVisible()
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name: '24 Public page', exact: true }).click()
+  await showScreen(page, '24 Public page')
   await expect(page.locator('#s24')).toBeVisible()
   await phases.getByRole('button', { name: '1', exact: true }).click()
   await expect(page.locator('#s1')).toBeVisible()
@@ -73,9 +84,9 @@ test('Presentation starts in the selected phase and preserves visible destinatio
 
 test('keyboard sidebar navigation reveals earlier destinations in Clickable and Presentation', { timeout: 10000 }, () => withPage(async page => {
   for (const presentation of [false, true]) {
-    if (presentation) await page.getByRole('button', { name: 'Presentation', exact: true }).click()
+    await setPresentation(page, presentation)
     await page.getByRole('tablist', { name: 'Phase filter' }).getByRole('button', { name: '4', exact: true }).click()
-    await page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name: '23 Pages', exact: true }).click()
+    await showScreen(page, '23 Pages')
     const timeline = page.locator('#s23').getByRole('link', { name: 'Timeline', exact: true })
     await timeline.focus()
     await timeline.press('Enter')
@@ -83,11 +94,12 @@ test('keyboard sidebar navigation reveals earlier destinations in Clickable and 
   }
 }))
 
-for (const [screenId, emptyText, loadedText] of [
-  ['s12', 'No categories yet', 'Excavators'],
-  ['s23', 'No booking pages yet', 'Check-ups'],
+for (const [screenId, screenLink, emptyText, loadedText] of [
+  ['s12', '12 Categories', 'No categories yet', 'Vets'],
+  ['s23', '23 Pages', 'No booking pages yet', 'Consultations'],
 ]) {
   test(`${screenId} distinguishes loading, empty and failed reads and can retry`, { timeout: 10000 }, () => withPage(async page => {
+    await showScreen(page, screenLink)
     const screen = page.locator(`#${screenId}`)
     const states = screen.getByRole('tablist')
     await states.getByRole('button', { name: 'Loading', exact: true }).click({ timeout: 1000 })

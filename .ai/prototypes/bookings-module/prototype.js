@@ -26,6 +26,7 @@
   var authorInput;
   var clickModeButton;
   var commentModeButton;
+  var focusButton;
   var toastTimer;
 
   function clone(value) {
@@ -183,9 +184,10 @@
       if (current && current.id !== screenId) history.push(current.id);
     }
     if (focusMode) {
+      var alreadyHere = target.classList.contains('is-current');
       screens().forEach(function (screen) { screen.classList.remove('is-current'); });
       target.classList.add('is-current');
-      window.scrollTo(0, 0);
+      if (!alreadyHere) window.scrollTo(0, 0);
     } else {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -663,10 +665,25 @@
         hotspot.addEventListener('keydown', function (event) {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           event.preventDefault();
-          goTo(hotspot.getAttribute('data-goto'));
+          hotspot.click();
         });
       }
     });
+  }
+
+  function setFocus(next) {
+    var focusTarget = document.querySelector('.screen.is-current');
+    if (!focusTarget || getComputedStyle(focusTarget).display === 'none') {
+      focusTarget = screens().find(function (screen) { return getComputedStyle(screen).display !== 'none'; });
+    }
+    focusMode = next;
+    document.body.classList.toggle('proto-focus', focusMode);
+    if (focusButton) focusButton.className = 'btn btn-sm ' + (focusMode ? 'btn-primary' : 'btn-outline');
+    if (focusMode && focusTarget) {
+      screens().forEach(function (screen) { screen.classList.remove('is-current'); });
+      focusTarget.classList.add('is-current');
+    }
+    updateBackButton();
   }
 
   function buildToolbar() {
@@ -680,20 +697,7 @@
       document.body.classList.toggle('proto-hints', hints);
       hintsButton.textContent = hints ? 'Hide hotspots' : 'Show hotspots';
     } });
-    var focusButton = element('button', { class: 'btn btn-outline btn-sm', type: 'button', text: 'Presentation', onclick: function () {
-      var focusTarget = document.querySelector('.screen.is-current');
-      if (!focusTarget || getComputedStyle(focusTarget).display === 'none') {
-        focusTarget = screens().find(function (screen) { return getComputedStyle(screen).display !== 'none'; });
-      }
-      focusMode = !focusMode;
-      document.body.classList.toggle('proto-focus', focusMode);
-      focusButton.className = 'btn btn-sm ' + (focusMode ? 'btn-primary' : 'btn-outline');
-      if (focusMode && focusTarget) {
-        screens().forEach(function (screen) { screen.classList.remove('is-current'); });
-        focusTarget.classList.add('is-current');
-      }
-      updateBackButton();
-    } });
+    focusButton = element('button', { class: 'btn btn-outline btn-sm', type: 'button', text: 'Presentation', onclick: function () { setFocus(!focusMode); } });
     var threadsButton = element('button', { class: 'btn btn-outline btn-sm', type: 'button', text: 'Threads', onclick: function () {
       panel.classList.contains('open') ? closePanel() : openPanel();
     } });
@@ -725,8 +729,16 @@
     buildPanel();
     buildToolbar();
     buildBackButton();
+    setFocus(true);
+    if (window.location.hash && document.querySelector('.screen' + window.location.hash)) {
+      goTo(window.location.hash.slice(1), false);
+    }
     prepareHotspots();
     renderPins();
+    window.addEventListener('hashchange', function () {
+      var screenId = window.location.hash.slice(1);
+      if (screenId && document.querySelector('.screen#' + screenId)) goTo(screenId, false);
+    });
     document.addEventListener('click', onDocumentClick, true);
     window.addEventListener('resize', renderPins);
     window.addEventListener('scroll', renderPins, true);

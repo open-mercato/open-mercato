@@ -24,8 +24,12 @@
 
 /* Presentation mode */
 body.proto-focus .doc-head,
-body.proto-focus .screen-meta,
 body.proto-focus .notes { display: none; }
+body.proto-focus .screen-meta { display: block; margin: 0 0 0.75rem; }
+body.proto-focus .screen-meta h2,
+body.proto-focus .screen-meta p,
+body.proto-focus .screen-meta .screen-refs { display: none; }
+body.proto-focus .screen-meta .states { margin: 0; }
 body.proto-focus .screen { display: none; }
 body.proto-focus .screen.is-current { display: block; margin-top: 0; }
 body.proto-focus .doc { padding-top: 1rem; max-width: none; }
@@ -147,3 +151,13 @@ body.proto-focus .proto-back { display: inline-flex; }
 }
 
 @media print { .anno-panel, .anno-pin-layer, .doc-toolbar, .proto-back { display: none !important; } }
+
+[data-tags].is-filtered-out,
+[data-search].is-filtered-out,
+[data-page-n].is-paged-out,
+[data-filter-none].is-nomatch-off,
+[data-search-none].is-nomatch-off { display: none !important; }
+
+.tl-row.editing .tl-bar { touch-action: none; }
+body.proto-dragging { user-select: none; }
+body.proto-dragging .tl-bar { cursor: grabbing; }
