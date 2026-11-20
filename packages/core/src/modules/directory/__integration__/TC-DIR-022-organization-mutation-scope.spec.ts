@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+<<<<<<< HEAD
 import { apiRequest, getAuthToken, postForm } from '@open-mercato/core/helpers/integration/api'
+=======
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+>>>>>>> 2a3f833318 (fix(directory): enforce organization mutation actor scope (#8687))
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createOrganizationFixture,
@@ -14,6 +18,7 @@ import {
 import { expectOperation, redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
+<<<<<<< HEAD
   test('uses the role grant in every organization view and in the settings list', async ({ page, request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(adminToken)
@@ -62,6 +67,8 @@ test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
     }
   })
 
+=======
+>>>>>>> 2a3f833318 (fix(directory): enforce organization mutation actor scope (#8687))
   test('enforces expanded actor scope for targets, hierarchy destinations and replay without side effects', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(adminToken)
