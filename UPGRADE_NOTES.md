@@ -23,8 +23,25 @@ redaction before exposing a restored backup. Treat any previously exposed MFA
 credentials as compromised and have affected users remove/re-enroll factors;
 log cleanup does not revoke factors already restored through the old undo path.
 
+<<<<<<< HEAD
 The security exception to the compatibility bridge requires named human
 maintainer approval acknowledging the waiver before merge.
+=======
+## Notification mark-all-read follows the bell scope (#9244)
+
+`PUT /api/notifications/mark-all-read` now marks exactly the unread in-app
+notifications visible to the authenticated recipient in the selected tenant.
+With an organization selected, this includes its visible child organizations and
+tenant-wide notifications. With no organization selected and restricted organization
+access, notifications outside the visible organizations stay unread. The returned
+`count` and `notifications.read` events follow that same set. Direct
+`NotificationService.markAllAsRead` callers supplying only `organizationId` retain
+their existing behavior. No request or response fields change; no data migration
+is required. Integrations that expected a different bulk scope should use explicit
+per-notification actions for their intended set.
+
+## Entity translation authorization and field registration (#9139)
+>>>>>>> a4e729a757 (fix(notifications): align mark-all-read scope and keep translated bell controls visible (#9357))
 
 The encrypted-history selector assumes the default audit map leaves
 `resource_kind` plaintext and that only MFA removal uses
