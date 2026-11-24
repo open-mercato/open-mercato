@@ -69,7 +69,7 @@ export const createRoleSchema = z.object({
 
 export const updateRoleSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  description: z.string().max(1000).optional(),
+  description: z.string().max(1000).nullable().optional(),
   isDefault: z.boolean().optional(),
   customerAssignable: z.boolean().optional(),
 })
