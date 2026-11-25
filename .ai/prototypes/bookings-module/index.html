@@ -12,6 +12,9 @@
 .ui-link { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
 .ui-link:hover { color: var(--foreground); }
 .tl-row.is-busy-in-window { display: none; }
+@media (max-width: 1200px) {
+  #s8 .popover.wide[data-when="filters"] { right: 0; }
+}
 .tl-bar.stub { min-width: 3.5rem; }
 .tl-summary { padding-left: 0.25rem; padding-right: 0.25rem; }
 .om-tip { position: fixed; top: 0; left: 0; z-index: var(--z-index-tooltip); max-width: 18rem; padding: 0.375rem 0.5rem; border-radius: var(--radius-md); background: var(--foreground); color: var(--background); font-size: 0.75rem; line-height: 1.35; box-shadow: var(--shadow-md); pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 0.1s ease; }
@@ -254,9 +257,9 @@
             <div class="tl-unavail" style="grid-column:7/8">Cleaning</div>
             <a draggable="false" class="tl-bar c-amber conflict" style="grid-column:7/9" href="#s5" data-goto="s5" data-goto-state="conflict" title="BK-1047, Lewandowska"><svg><use href="#ic-warn"/></svg>Lewandowska, Dental scale</a>
           </div>
-          <div class="tl-row" data-when="default" data-tags="Theatres"><div class="tl-label">Dental theatre<small>Thing, Resources</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div></div>
+          <div class="tl-row" data-when="default" data-tags="Theatres"><div class="tl-label">Dental theatre<small>Thing, Resources</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><a draggable="false" class="tl-bar c-amber done" style="grid-column:3/4" href="#s5" data-goto="s5" data-goto-state="noshow" title="BK-1041, Kowalski, no-show">Kowalski, Dental scale</a><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div></div>
           <div class="tl-group" data-when="default" data-tags="Imaging"><span class="swatch c-violet"></span>Imaging</div>
-          <div class="tl-row" data-when="default" data-tags="Imaging"><div class="tl-label">X-ray room<small>Thing, Resources</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div></div>
+          <div class="tl-row" data-when="default" data-tags="Imaging"><div class="tl-label">X-ray room<small>Thing, Resources</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div><a draggable="false" class="tl-bar ghost" style="grid-column:7/8" href="#s5" data-goto="s5" data-goto-state="cancelled" title="BK-1049, Lewandowska, cancelled">Lewandowska, X-ray</a></div>
           <div class="tl-row" data-when="default" data-tags="Imaging"><div class="tl-label">Ultrasound room<small>Thing, Resources</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div></div>
           <div class="tl-group" data-when="default" data-tags="Nurses"><span class="swatch c-emerald"></span>Nurses</div>
           <div class="tl-row" data-when="default" data-tags="Nurses"><div class="tl-label">Kasia Lis<small>Person, Staff</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div>
@@ -269,7 +272,7 @@
           </div>
           <div class="tl-row" data-when="default" data-tags="Teams"><div class="tl-label">Night team<small>Team, Staff</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div></div>
         </div>
-        <div class="tl-legend"><span><svg width="12" height="12" style="color:var(--status-error-icon)"><use href="#ic-warn"/></svg> Conflict</span><span><span class="swatch" style="background:var(--status-warning-bg);border:1px dashed var(--status-warning-border)"></span>Unavailable</span><span><span class="swatch" style="background:var(--muted)"></span>Free day</span><span>Greyed bar = completed or no-show</span><span><span class="swatch" style="background:color-mix(in oklab, var(--chart-blue) 16%, var(--background));border:1px solid color-mix(in oklab, var(--chart-blue) 45%, var(--background))"></span>Narrow bar = a booking in minutes</span><span><span class="swatch" style="background:color-mix(in oklab, var(--muted) 70%, var(--background));border:1px dashed var(--border)"></span>Four or more in a day = a summary</span><span class="grow"></span><span data-row-count="1">Rows 1–10 of 10</span></div>
+        <div class="tl-legend"><span><svg width="12" height="12" style="color:var(--status-error-icon)"><use href="#ic-warn"/></svg> Conflict</span><span><span class="swatch" style="background:var(--status-warning-bg);border:1px dashed var(--status-warning-border)"></span>Unavailable</span><span><span class="swatch" style="background:var(--muted)"></span>Free day</span><span>Greyed bar = completed or no-show, dashed outline = cancelled</span><span><span class="swatch" style="background:color-mix(in oklab, var(--chart-blue) 16%, var(--background));border:1px solid color-mix(in oklab, var(--chart-blue) 45%, var(--background))"></span>Narrow bar = a booking in minutes</span><span><span class="swatch" style="background:color-mix(in oklab, var(--muted) 70%, var(--background));border:1px dashed var(--border)"></span>Four or more in a day = a summary</span><span class="grow"></span><span data-row-count="1">Rows 1–10 of 10</span></div>
       </div>
       <div class="unplaced">
         <div class="unplaced-head"><span class="t-card-title">Unplaced</span><span class="badge badge-neutral">3</span></div>
@@ -410,7 +413,7 @@
     <h2>5. Booking card</h2>
     <p>The whole booking in a side panel next to the timeline — target, subject, dates, status, note and each conflict with its other side — with only the actions the state and the user's features allow.</p>
     <div class="screen-refs"><span class="ref">§7.1 statuses</span><span class="ref">§12 Undo</span><span class="ref">US-C6</span><span class="ref">US-C5</span><span class="ref">US-C3</span></div>
-    <div class="states" data-states="planned:Planned|conflict:With conflict|completed:Completed|noshow:No-show|cancelled:Cancelled"></div>
+    <div class="states" data-states="planned:Planned|active:Active|conflict:With conflict|completed:Completed|noshow:No-show|cancelled:Cancelled"></div>
   </div>
   <div class="frame" data-shell="app" data-url="/backend/bookings?booking=BK-1038" data-nav="s2" data-crumbs="Bookings|Timeline">
     <div class="page-head"><div><h1 class="t-page-title">Timeline</h1><p>Wed 4 Nov – Tue 10 Nov 2026</p></div><div class="page-actions"><button class="btn btn-outline" data-goto="s7"><svg><use href="#ic-wrench"/></svg> Unavailability</button><button class="btn btn-outline" data-goto="s3"><svg><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary" data-goto="s4" data-goto-state="fresh"><svg><use href="#ic-plus"/></svg> New booking</button></div></div>
@@ -428,7 +431,7 @@
       </div>
       <aside class="side-card" aria-label="Booking BK-1038">
         <div class="drawer-head"><div class="grow"><div class="t-overline">BK-1038</div><div class="t-section">Ewa Dąbrowska</div></div>
-          <span class="badge badge-info" data-when="planned conflict">Planned</span><span class="badge badge-success" data-when="completed">Completed</span><span class="badge badge-warning" data-when="noshow">No-show</span><span class="badge badge-neutral" data-when="cancelled">Cancelled</span>
+          <span class="badge badge-info" data-when="planned">Planned</span><span class="badge badge-success" data-when="active conflict"><span class="dot"></span>Active</span><span class="badge badge-success" data-when="completed">Completed</span><span class="badge badge-warning" data-when="noshow">No-show</span><span class="badge badge-neutral" data-when="cancelled">Cancelled</span>
           <button class="btn btn-ghost btn-icon btn-sm" aria-label="Close" data-goto="s2"><svg><use href="#ic-x"/></svg></button></div>
         <div class="drawer-body stack-4">
           <div class="alert alert-error" data-when="conflict"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">Double booking</div>Dr Piotr Zaręba is also booked by <b>Jan Kowalski, BK-1051</b>, Fri 6 Nov.<div class="row" style="margin-top:0.5rem"><button class="btn btn-outline btn-sm" data-goto="s2" data-mark-pair="clash-1038"><svg><use href="#ic-timeline"/></svg> Show both on the timeline</button></div></div></div>
@@ -444,9 +447,9 @@
             <div class="alert alert-info" data-when="cancelled"><svg><use href="#ic-info"/></svg><div>Cancelled is final. A restart is a new booking. The user who cancelled can still undo it from the confirmation message or the audit log.</div></div>
         </div>
         <div class="drawer-foot row wrap">
-          <span data-when="planned conflict" class="row"><button class="btn btn-outline btn-sm" data-goto="s4" data-goto-state="edit"><svg><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-outline btn-sm" data-goto="s6">Unplace</button><button class="btn btn-destructive-outline btn-sm" data-goto="s5" data-goto-state="cancelled">Cancel</button></span>
+          <span data-when="planned active conflict" class="row"><button class="btn btn-outline btn-sm" data-goto="s4" data-goto-state="edit"><svg><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-outline btn-sm" data-goto="s6">Unplace</button><button class="btn btn-destructive-outline btn-sm" data-goto="s5" data-goto-state="cancelled">Cancel</button></span>
           <span data-when="completed noshow" class="row"><button class="btn btn-outline btn-sm" data-goto="s5" data-goto-state="planned"><svg><use href="#ic-undo"/></svg> Reopen</button></span>
-          <span data-when="planned conflict" class="row"><button class="btn btn-outline btn-sm" data-goto="s5" data-goto-state="noshow">No-show</button><button class="btn btn-primary btn-sm" data-goto="s5" data-goto-state="completed">Complete</button></span>
+          <span data-when="planned active conflict" class="row"><button class="btn btn-outline btn-sm" data-goto="s5" data-goto-state="noshow">No-show</button><button class="btn btn-primary btn-sm" data-goto="s5" data-goto-state="completed">Complete</button></span>
         </div>
       </aside>
     </div>
@@ -560,11 +563,12 @@
             <div class="popover layer-pop wide" data-when="filters" style="top:2.5rem">
               <div class="stack-3" style="padding:0.75rem">
                 
+                <div class="field"><label>Status</label><select class="select" data-list-filter="status"><option>Any status</option><option>Planned</option><option>Active</option><option>Completed</option><option>Cancelled</option><option>No-show</option></select></div>
                 <div class="field"><label>Placement</label><div class="segmented" data-pick-group="s8-placed"><button type="button" aria-selected="true" data-filter="*">All</button><button type="button" aria-selected="false" data-filter="placed">Placed</button><button type="button" aria-selected="false" data-filter="unplaced">Unplaced</button></div></div>
                 <div class="form-grid form-grid-2">
-                  <div class="field"><label>Target</label><select class="select" data-list-filter="target"><option>Any target</option><option>Ewa Dąbrowska</option><option>Jan Kowalski</option><option>Marta Lewandowska</option></select></div>
-                  <div class="field"><label>Subject</label><select class="select" data-list-filter="subject"><option>Any subject</option><option>Dr Anna Nowak</option><option>Dr Piotr Zaręba</option><option>Theatre A</option></select></div>
-                  <div class="field"><label>Category</label><select class="select" data-list-filter="category"><option>Any category</option><option>Vets</option><option>Theatres</option></select></div>
+                  <div class="field"><label>Target</label><select class="select" data-list-filter="target"><option>Any target</option><option>Ewa Dąbrowska</option><option>Jan Kowalski</option><option>Marta Lewandowska</option><option>Paweł Nowicki</option></select></div>
+                  <div class="field"><label>Subject</label><select class="select" data-list-filter="subject"><option>Any subject</option><option>Dr Anna Nowak</option><option>Dr Piotr Zaręba</option><option>Theatre A</option><option>Dental theatre</option><option>X-ray room</option><option>Kasia Lis</option></select></div>
+                  <div class="field"><label>Category</label><select class="select" data-list-filter="category"><option>Any category</option><option>Vets</option><option>Theatres</option><option>Imaging</option><option>Nurses</option></select></div>
                   <div class="field"><label>Window</label><input class="input" value="4 Nov – 30 Nov" /></div>
                 </div>
                 <div class="row between"><span>Only with a conflict</span><span class="switch" role="switch" aria-checked="false" data-toggle="1" tabindex="0"></span></div><div class="row between"><span>Only overdue</span><span class="switch" role="switch" aria-checked="false" data-toggle="1" tabindex="0"></span></div>
@@ -574,13 +578,13 @@
           </div>
           <span class="chip chip-active">Window: 4 Nov – 30 Nov <svg><use href="#ic-x"/></svg></span></div></div>
       </div>
-      <table class="table">
-        <thead><tr><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="0">ID</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="1">Target</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="2">Subject</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="3">Window</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="4">Duration</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="5">Placement</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="6">Warnings</button></th><th aria-sort="ascending"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="7">Needed by<svg class="sort-chev" aria-hidden="true" style="width:0.75rem;height:0.75rem;flex:none"><use href="#ic-chevron-down"/></svg></button></th><th class="right"></th></tr></thead>
-        <tbody data-when="loading"><tr class="dt-state"><td colspan="9"><div><span class="spin"></span>Loading data…</div></td></tr></tbody>
-        <tbody data-when="error"><tr class="dt-state error"><td colspan="9"><div>Could not load bookings. <button class="btn btn-outline btn-sm" data-goto="s8" data-goto-state="list">Try again</button></div></td></tr></tbody>
-        <tbody data-when="empty"><tr class="dt-state"><td colspan="9"><div class="dt-empty"><div class="empty-icon"><svg><use href="#ic-list"/></svg></div><div class="t-card-title">No bookings yet</div><p class="muted">Bookings appear here once you create a booking on the timeline.</p><button class="btn btn-primary btn-sm" data-goto="s4" data-goto-state="fresh"><svg><use href="#ic-plus"/></svg> New booking</button></div></td></tr></tbody>
+      <div style="overflow-x:auto"><table class="table">
+        <thead><tr><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="0">ID</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="1">Target</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="2">Subject</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="3">Window</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="4">Duration</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="5">Status</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="6">Placement</button></th><th aria-sort="none"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="7">Warnings</button></th><th aria-sort="ascending"><button type="button" class="th-sort" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem" data-sort="8">Needed by<svg class="sort-chev" aria-hidden="true" style="width:0.75rem;height:0.75rem;flex:none"><use href="#ic-chevron-down"/></svg></button></th><th class="right"></th></tr></thead>
+        <tbody data-when="loading"><tr class="dt-state"><td colspan="10"><div><span class="spin"></span>Loading data…</div></td></tr></tbody>
+        <tbody data-when="error"><tr class="dt-state error"><td colspan="10"><div>Could not load bookings. <button class="btn btn-outline btn-sm" data-goto="s8" data-goto-state="list">Try again</button></div></td></tr></tbody>
+        <tbody data-when="empty"><tr class="dt-state"><td colspan="10"><div class="dt-empty"><div class="empty-icon"><svg><use href="#ic-list"/></svg></div><div class="t-card-title">No bookings yet</div><p class="muted">Bookings appear here once you create a booking on the timeline.</p><button class="btn btn-primary btn-sm" data-goto="s4" data-goto-state="fresh"><svg><use href="#ic-plus"/></svg> New booking</button></div></td></tr></tbody>
         <tbody data-when="list filters actions">
-          <tr class="clickable" data-category="Vets" data-goto="s5" data-goto-state="conflict" data-tags="placed"><td class="t-mono">BK-1038</td><td>Ewa Dąbrowska</td><td>Dr Piotr Zaręba</td><td class="num">5–6 Nov</td><td>2 d</td><td><span class="badge badge-success">Placed</span></td><td><span class="badge badge-error"><span class="dot"></span>Conflict</span></td><td class="num">5 Nov</td>
+          <tr class="clickable" data-category="Vets" data-goto="s5" data-goto-state="conflict" data-tags="placed" data-status="active"><td class="t-mono">BK-1038</td><td>Ewa Dąbrowska</td><td>Dr Piotr Zaręba</td><td class="num">5–6 Nov</td><td>2 d</td><td><span class="badge badge-success"><span class="dot"></span>Active</span></td><td><span class="badge badge-success">Placed</span></td><td><span class="badge badge-error"><span class="dot"></span>Conflict</span></td><td class="num">5 Nov</td>
             <td class="right"><div class="anchor" style="display:inline-block"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button>
               <div class="popover layer-pop right" data-when="actions" style="top:2.25rem;width:13rem;text-align:left">
                 <a class="menu-item" href="#s5" data-goto="s5"><svg><use href="#ic-eye"/></svg> Open card</a>
@@ -592,20 +596,23 @@
                 <span class="menu-item"><svg><use href="#ic-copy"/></svg> Copy ID</span>
                 <span class="menu-item danger"><svg><use href="#ic-x"/></svg> Cancel</span>
               </div></div></td></tr>
-          <tr class="clickable" data-category="Vets" data-goto="s5" data-tags="placed"><td class="t-mono">BK-1031</td><td>Jan Kowalski</td><td>Dr Anna Nowak</td><td class="num">4–6 Nov</td><td>3 d</td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">4 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
-          <tr class="clickable" data-category="Vets" data-goto="s5" data-tags="placed"><td class="t-mono">BK-1044</td><td>Marta Lewandowska</td><td>Dr Anna Nowak</td><td class="num">9–10 Nov</td><td>2 d</td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">9 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
-          <tr class="clickable" data-category="" data-goto="s6" data-tags="unplaced"><td class="t-mono">BK-1052</td><td>Ewa Dąbrowska</td><td class="muted">—</td><td class="muted">—</td><td>1 d</td><td><span class="badge badge-warning">Unplaced</span></td><td><span class="badge badge-warning">Overdue</span></td><td class="num">5 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
-          <tr class="clickable" data-category="Theatres" data-goto="s5" data-tags="placed"><td class="t-mono">BK-1047</td><td>Marta Lewandowska</td><td>Theatre A</td><td class="num">9–10 Nov</td><td>2 d</td><td><span class="badge badge-success">Placed</span></td><td><span class="badge badge-error"><span class="dot"></span>Conflict</span></td><td class="num">9 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
-          <tr class="dt-state is-nomatch-off" data-filter-none><td colspan="9"><div>No bookings match these filters. <button class="btn btn-outline btn-sm" data-filter-clear="1">Clear filters</button></div></td></tr>
+          <tr class="clickable" data-category="Vets" data-goto="s5" data-goto-state="active" data-tags="placed" data-status="active"><td class="t-mono">BK-1031</td><td>Jan Kowalski</td><td>Dr Anna Nowak</td><td class="num">4–6 Nov</td><td>3 d</td><td><span class="badge badge-success"><span class="dot"></span>Active</span></td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">4 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="Vets" data-goto="s5" data-tags="placed" data-status="planned"><td class="t-mono">BK-1044</td><td>Marta Lewandowska</td><td>Dr Anna Nowak</td><td class="num">9–10 Nov</td><td>2 d</td><td><span class="badge badge-info">Planned</span></td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">9 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="" data-goto="s6" data-tags="unplaced" data-status="planned"><td class="t-mono">BK-1052</td><td>Ewa Dąbrowska</td><td class="muted">—</td><td class="muted">—</td><td>1 d</td><td><span class="badge badge-info">Planned</span></td><td><span class="badge badge-warning">Unplaced</span></td><td><span class="badge badge-warning">Overdue</span></td><td class="num">5 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="Theatres" data-goto="s5" data-tags="placed" data-status="planned"><td class="t-mono">BK-1047</td><td>Marta Lewandowska</td><td>Theatre A</td><td class="num">9–10 Nov</td><td>2 d</td><td><span class="badge badge-info">Planned</span></td><td><span class="badge badge-success">Placed</span></td><td><span class="badge badge-error"><span class="dot"></span>Conflict</span></td><td class="num">9 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="Nurses" data-goto="s5" data-goto-state="completed" data-tags="placed" data-status="completed"><td class="t-mono">BK-1029</td><td>Paweł Nowicki</td><td>Kasia Lis</td><td class="num">4 Nov</td><td>1 d</td><td><span class="badge badge-success">Completed</span></td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">4 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="Theatres" data-goto="s5" data-goto-state="noshow" data-tags="placed" data-status="noshow"><td class="t-mono">BK-1041</td><td>Jan Kowalski</td><td>Dental theatre</td><td class="num">5 Nov</td><td>1 d</td><td><span class="badge badge-warning">No-show</span></td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">5 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="clickable" data-category="Imaging" data-goto="s5" data-goto-state="cancelled" data-tags="placed" data-status="cancelled"><td class="t-mono">BK-1049</td><td>Marta Lewandowska</td><td>X-ray room</td><td class="num">9 Nov</td><td>1 d</td><td><span class="badge badge-neutral">Cancelled</span></td><td><span class="badge badge-success">Placed</span></td><td class="muted">—</td><td class="num">9 Nov</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions" data-goto="s8" data-goto-state="actions"><svg><use href="#ic-more"/></svg></button></td></tr>
+          <tr class="dt-state is-nomatch-off" data-filter-none><td colspan="10"><div>No bookings match these filters. <button class="btn btn-outline btn-sm" data-filter-clear="1">Clear filters</button></div></td></tr>
         </tbody>
-      </table>
-      <div class="dt-foot" data-when="list filters actions"><span class="t-hint num">Showing 1 to 5 of 5 results</span></div>
+      </table></div>
+      <div class="dt-foot" data-when="list filters actions"><span class="t-hint num">Showing 1 to 8 of 8 results</span></div>
     </div>
   </div>
   <div class="notes">
-    <div class="note"><b>0</b><span>Placement says whether the booking has a slot on the timeline yet. Warnings say what is wrong with it: a conflict, overdue, no-show. A booking can be placed and in conflict at once, so they cannot share one column. Status, meaning where a booking is in its life, is not drawn in this view for now.</span></div>
+    <div class="note"><b>0</b><span>Status says where a booking is in its life: Planned, Active, Completed, Cancelled, No-show. Placement says whether it has a slot on the timeline yet. Warnings say what is wrong with it: a conflict or an overdue date. All three are separate columns, because a booking can be planned, placed and in conflict at once.</span></div>
     <div class="note"><b>1</b><span>Named "All bookings" to match the module. The record itself is still called a booking in forms and the card; whether the whole UI says "booking" is an open question.</span></div>
-    <div class="note"><b>2</b><span>Filters: placed or unplaced, target, subject, category, window and "only with a conflict". Active filters show as chips that remove themselves on ×.</span></div>
+    <div class="note"><b>2</b><span>Filters: status, placed or unplaced, target, subject, category, window and "only with a conflict". Active filters show as chips that remove themselves on ×.</span></div>
     <div class="note"><b>3</b><span>The row menu offers only the actions the state and the user's features allow, as on the card. Declared as a table extension host: other modules add columns, row actions, bulk actions and filters (§20).</span></div>
   </div>
 </section>
@@ -3552,19 +3559,40 @@
       return picked.indexOf('Any ') === 0 ? '' : picked;
     }
 
+    var STATUS = {
+      'Planned': 'planned',
+      'Active': 'active',
+      'Completed': 'completed',
+      'Cancelled': 'cancelled',
+      'No-show': 'noshow'
+    };
+
+    function placementWanted() {
+      var group = list.querySelector('[data-pick-group="s8-placed"]');
+      if (!group) return '';
+      var on = group.querySelector('[aria-selected="true"]');
+      var want = on ? on.getAttribute('data-filter') : '*';
+      return want === '*' ? '' : want;
+    }
+
     function narrow() {
       var body = list.querySelector('tbody[data-when="list filters actions"]');
       if (!body) return;
       var target = wanted('target');
       var subject = wanted('subject');
       var category = wanted('category');
+      var status = STATUS[wanted('status')] || '';
+      var placement = placementWanted();
       var shown = 0;
       Array.prototype.forEach.call(body.rows, function (row) {
         if (row.classList.contains('dt-state')) return;
         var hasTarget = !target || (row.cells[1] && row.cells[1].textContent.trim() === target);
         var hasSubject = !subject || (row.cells[2] && row.cells[2].textContent.trim() === subject);
         var hasCategory = !category || (row.getAttribute('data-category') || '') === category;
-        var on = hasTarget && hasSubject && hasCategory;
+        var hasStatus = !status || (row.getAttribute('data-status') || '') === status;
+        var tags = (row.getAttribute('data-tags') || '').split(' ');
+        var hasPlacement = !placement || tags.indexOf(placement) !== -1;
+        var on = hasTarget && hasSubject && hasCategory && hasStatus && hasPlacement;
         row.classList.toggle('is-filtered-out', !on);
         if (on) shown += 1;
       });
@@ -3584,6 +3612,10 @@
 
     document.addEventListener('click', function (event) {
       if (!event.target.closest) return;
+      if (event.target.closest('#s8 [data-pick-group="s8-placed"] [data-filter]')) {
+        setTimeout(narrow, 0);
+        return;
+      }
       if (!event.target.closest('#s8 [data-filter-clear]')) return;
       list.querySelectorAll('[data-list-filter]').forEach(function (control) {
         control.selectedIndex = 0;
