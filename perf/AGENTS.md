@@ -3,6 +3,13 @@
 Performance harness for the CRM. Runbook: [`README.md`](README.md). Contracts: [`docs/contracts.md`](docs/contracts.md).
 Spec: `.ai/specs/2026-11-26-crm-performance-test-plan.md`.
 
+## Guiding a tester
+
+- Start from `README.md` → "Quickstart for a new tester". Collect the four inputs it lists (SSH access, hardware facts, the tester's public IP, the fixed laptop and location) before running any command.
+- Walk the phases in README order. Explain each command before running it and what its exit criteria are, and show the report path after each run.
+- Before every load phase, check that the SSH tunnel is open, the laptop is on the agreed wired connection, and nothing heavy runs locally. Stop and re-run when the report says "Network was noisy".
+- Fill in `config/hardware.md` (row `vps-6c16g`, measured durations) as facts become known.
+
 ## Always
 
 - Drive everything through `perf/bin/perf`; follow the README phase by phase.
