@@ -29,26 +29,28 @@ const logger = jest.requireMock<{ createLogger: () => LoggerMock }>('@open-merca
 
 const payload = {
   paymentId: 'payment-1',
-  organizationId: 'org-1',
-  tenantId: 'tenant-1',
+  organizationId: 'untrusted-org',
+  tenantId: 'untrusted-tenant',
   transactionId: 'gw-tx-1',
 }
 
+const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+
 const subscribers = [
-  { name: 'gateway-payment-authorized', handle: handleAuthorized, status: 'completed', conflictingStatus: 'expired' },
-  { name: 'gateway-payment-captured', handle: handleCaptured, status: 'completed', conflictingStatus: 'expired' },
-  { name: 'gateway-payment-cancelled', handle: handleCancelled, status: 'cancelled', conflictingStatus: 'completed' },
-  { name: 'gateway-payment-failed', handle: handleFailed, status: 'failed', conflictingStatus: 'completed' },
+  { name: 'gateway-payment-authorized', handle: handleAuthorized, status: 'completed', paymentStatus: 'authorized', conflictingStatus: 'expired' },
+  { name: 'gateway-payment-captured', handle: handleCaptured, status: 'completed', paymentStatus: 'captured', conflictingStatus: 'expired' },
+  { name: 'gateway-payment-cancelled', handle: handleCancelled, status: 'cancelled', paymentStatus: 'cancelled', conflictingStatus: 'completed' },
+  { name: 'gateway-payment-failed', handle: handleFailed, status: 'failed', paymentStatus: 'failed', conflictingStatus: 'completed' },
 ]
 
-describe.each(subscribers)('checkout $name subscriber', ({ handle, status, conflictingStatus }) => {
+describe.each(subscribers)('checkout $name subscriber', ({ handle, status, paymentStatus, conflictingStatus }) => {
   beforeEach(() => jest.clearAllMocks())
 
   it('reports an unexpected status-update failure without rethrowing', async () => {
     const failure = new Error('db unavailable')
     executeMock.mockRejectedValueOnce(failure)
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
     expect(reportErrorMock).toHaveBeenCalledWith(failure, expect.objectContaining({
@@ -72,7 +74,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
     })
     executeMock.mockRejectedValueOnce(refusal)
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
     expect(reportErrorMock).toHaveBeenCalledWith(refusal, expect.objectContaining({
@@ -91,7 +93,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
     })
     executeMock.mockRejectedValueOnce(conflict)
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
     expect(reportErrorMock).toHaveBeenCalledWith(conflict, expect.objectContaining({
@@ -103,7 +105,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
     const missingLink = new CrudHttpError(404, { error: 'Payment link not found' })
     executeMock.mockRejectedValueOnce(missingLink)
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
     expect(reportErrorMock).toHaveBeenCalledWith(missingLink, expect.objectContaining({
@@ -114,7 +116,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
   it('stays quiet when the payment does not belong to a checkout transaction', async () => {
     executeMock.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Transaction not found' }))
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
@@ -129,19 +131,27 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
       requestedStatus: status,
     }))
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(reportErrorMock).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
   })
 
+  it.each([{ tenantId: scope.tenantId }, { organizationId: scope.organizationId }, {}])(
+    'refuses a payment update without complete trusted scope (%j)',
+    async (incompleteScope) => {
+      await expect(handle(payload, incompleteScope)).rejects.toThrow('requires trusted event scope')
+      expect(executeMock).not.toHaveBeenCalled()
+    },
+  )
+
   it('does not report a successful status update', async () => {
     executeMock.mockResolvedValueOnce({ ok: true })
 
-    await expect(handle(payload)).resolves.toBeUndefined()
+    await expect(handle(payload, scope)).resolves.toBeUndefined()
 
     expect(executeMock).toHaveBeenCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
-      input: expect.objectContaining({ id: 'payment-1', status }),
+      input: expect.objectContaining({ id: 'payment-1', status, paymentStatus, ...scope }),
     }))
     expect(reportErrorMock).not.toHaveBeenCalled()
   })
@@ -160,7 +170,7 @@ describe.each(subscribers.filter(({ status }) => status !== 'completed'))(
         requestedStatus: status,
       }))
 
-      await expect(handle(payload)).resolves.toBeUndefined()
+      await expect(handle(payload, scope)).resolves.toBeUndefined()
 
       expect(reportErrorMock).not.toHaveBeenCalled()
       expect(logger.error).not.toHaveBeenCalled()
