@@ -9,11 +9,13 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui').child({ component: 'useGuardedMutation' })
+const noMutationWidgets: [] = []
 
 type GuardedMutationContext = Record<string, unknown>
 
 type GuardedMutationRunInput<TResult, TContext extends GuardedMutationContext> = {
-  operation: () => Promise<TResult>
+  operation: (requestHeaders?: Readonly<Record<string, string>>) => Promise<TResult>
+  headerMode?: 'request-local'
   context: TContext
   mutationPayload?: Record<string, unknown>
 }
@@ -22,6 +24,7 @@ type UseGuardedMutationOptions = {
   contextId: string
   blockedMessage?: string
   spotId?: string
+  enabled?: boolean
 }
 
 type StoredMutation<TContext extends GuardedMutationContext> = {
@@ -34,10 +37,12 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
   contextId,
   blockedMessage = 'Save blocked by validation',
   spotId = GLOBAL_MUTATION_INJECTION_SPOT_ID,
+  enabled = true,
 }: UseGuardedMutationOptions) {
   const t = useT()
-  const { triggerEvent } = useInjectionSpotEvents<TContext, Record<string, unknown>>(spotId)
-  const lastMutationRef = React.useRef<StoredMutation<TContext> | null>(null)
+  const { triggerEvent } = useInjectionSpotEvents<TContext, Record<string, unknown>>(spotId, enabled ? undefined : noMutationWidgets)
+  const lastMutationRef = React.useRef<BackendMutationErrorEventDetail['retryMutation']>(undefined)
+  const executeMutationRef = React.useRef<GuardedMutationExecutor<TContext> | null>(null)
 
   const emitMutationSaveError = React.useCallback((error: unknown) => {
     dispatchBackendMutationError({
@@ -63,12 +68,19 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
     operation,
     context,
     mutationPayload,
-  }: GuardedMutationRunInput<TResult, TContext>): Promise<TResult> => {
+    headerMode,
+    onSuccess,
+  }: GuardedMutationRunInput<TResult, TContext>, retryFormId?: string): Promise<TResult> => {
     const payload = mutationPayload ?? {}
-    lastMutationRef.current = {
-      operation: operation as () => Promise<unknown>,
-      context,
-      mutationPayload: payload,
+    const retryMutation = async (formId?: string): Promise<boolean> => {
+      const execute = executeMutationRef.current
+      if (!execute) return false
+      try {
+        await execute({ operation, context, mutationPayload: payload, headerMode, onSuccess }, formId)
+        return true
+      } catch {
+        return false
+      }
     }
 
     const beforeSave = await triggerEvent('onBeforeSave', payload, context)
@@ -78,8 +90,9 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
     }
 
     try {
-      const result =
-        beforeSave.requestHeaders && Object.keys(beforeSave.requestHeaders).length > 0
+      result = headerMode === 'request-local'
+        ? await operation(beforeSave.requestHeaders)
+        : beforeSave.requestHeaders && Object.keys(beforeSave.requestHeaders).length > 0
           ? await withScopedApiRequestHeaders(beforeSave.requestHeaders, operation)
           : await operation()
 
