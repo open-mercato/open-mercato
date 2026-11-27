@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createDictionaryFixture } from '@open-mercato/core/helpers/integration/dictionariesFixtures'
@@ -54,7 +54,13 @@ test.describe('TC-WC-8502: portal rejection reason dictionary labels', () => {
   const code = `policy-${stamp}`
   const label = `Tenant service policy exclusion ${stamp}`
   const summary = 'Contact support to appeal.'
-  const rejectedMessage = 'This claim was rejected. Customer-visible updates remain available in the timeline.'
+  const rejectedMessage = 'This claim was rejected.'
+
+  async function expectRejectionBanner(page: Page, reason: string) {
+    await expect(page.getByText(rejectedMessage, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Reason: ${reason}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(summary, { exact: true })).toBeVisible()
+  }
 
   async function deleteEntry() {
     if (!entryId || !adminToken) return
@@ -167,10 +173,10 @@ test.describe('TC-WC-8502: portal rejection reason dictionary labels', () => {
       const requests: string[] = []
       page.on('request', (request) => requests.push(new URL(request.url()).pathname))
       await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(`${rejectedMessage} ${label} ${summary}`, { exact: true })).toBeVisible()
+      await expectRejectionBanner(page, label)
       await page.screenshot({ path: testInfo.outputPath('tenant-label-desktop.png'), fullPage: true })
       await page.setViewportSize({ width: 390, height: 844 })
-      await expect(page.getByText(`${rejectedMessage} ${label} ${summary}`, { exact: true })).toBeVisible()
+      await expectRejectionBanner(page, label)
       await page.screenshot({ path: testInfo.outputPath('tenant-label-mobile.png'), fullPage: true })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       expect(requests.some((path) => path.startsWith('/api/dictionaries'))).toBe(false)
@@ -193,7 +199,7 @@ test.describe('TC-WC-8502: portal rejection reason dictionary labels', () => {
         await route.fulfill({ response, json: { ...body, item: { ...body.item, rejectionReasonCode: 'out-of-warranty', rejectionReasonLabel: label } } })
       })
       await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(`${rejectedMessage} Out of warranty ${summary}`, { exact: true })).toBeVisible()
+      await expectRejectionBanner(page, 'Out of warranty')
       await page.screenshot({ path: testInfo.outputPath('seeded-i18n-precedence.png'), fullPage: true })
       await page.unroute(`**${detailPath}`)
 
@@ -203,7 +209,7 @@ test.describe('TC-WC-8502: portal rejection reason dictionary labels', () => {
         await route.fulfill({ response, json: { ...body, item: { ...body.item, rejectionReasonLabel: null } } })
       })
       await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(`${rejectedMessage} ${code} ${summary}`, { exact: true })).toBeVisible()
+      await expectRejectionBanner(page, code)
       await page.screenshot({ path: testInfo.outputPath('lookup-unavailable-fallback.png'), fullPage: true })
       await page.unroute(`**${detailPath}`)
 
@@ -212,7 +218,7 @@ test.describe('TC-WC-8502: portal rejection reason dictionary labels', () => {
       expect(unknown.status()).toBe(200)
       expect((await readJsonSafe<PortalDetail>(unknown))?.item).toMatchObject({ rejectionReasonCode: code, rejectionReasonLabel: null })
       await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(`${rejectedMessage} ${code} ${summary}`, { exact: true })).toBeVisible()
+      await expectRejectionBanner(page, code)
       await page.screenshot({ path: testInfo.outputPath('unknown-code-fallback.png'), fullPage: true })
     } finally {
       await owner.close()
