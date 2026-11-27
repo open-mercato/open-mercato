@@ -500,6 +500,11 @@ Number allocation, explicit renumbering, and line undo validation serialize on t
 
 ## Changelog
 
+### 2026-11-27 — Portal tracker for rejected and cancelled claims (#9272)
+- The portal claim tracker ends at the outcome: a rejected claim stops at Decision with the rejection date, a cancelled claim stops where it was cancelled, and the steps that will not happen are no longer listed. A rejected claim keeps this view after staff close it.
+- The rejection banner shows the message, the reason and the staff note on separate lines. Pending items of a rejected or cancelled claim show that outcome instead of Pending.
+- Presentation only, derived from the claim status and the customer-visible timeline: no API, status, or line-status change. Covered by `TC-WC-9272` and the tracker page unit tests.
+
 ### 2026-10-13 — Claim line number uniqueness (#7306)
 - Refuse colliding line creates, renumbering, and undo restoration under the claim lock, preserving automatic allocation and atomic rollups.
 - Reject duplicate resolved numbers in initial claim input before persistence, including explicit/default collisions, and validate aggregate undo before restoring its snapshots.
