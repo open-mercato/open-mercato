@@ -383,6 +383,71 @@ describe('wms inventory reserve command', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('creates a new reservation for a same-size top-up when the source already holds stock', async () => {
+    const em = createEm()
+    const existingReservation = makeReservation({ quantity: '2' })
+    const balance = makeBalance({ quantityOnHand: '4', quantityReserved: '0' })
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const lookedUpKeys: unknown[] = []
+    let firstRequestKey: unknown = null
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) {
+        lookedUpKeys.push(where?.idempotencyKey)
+        return firstRequestKey !== null && where?.idempotencyKey === firstRequestKey ? existingReservation : null
+      }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    await handler!.execute!(makeReserveInput({ quantity: 2, priorReservationCount: 0 }), createCtx(createEm()))
+    firstRequestKey = lookedUpKeys[0]
+    expect(Number(balance.quantityReserved)).toBe(2)
+
+    const result = await handler!.execute!(
+      makeReserveInput({ quantity: 2, priorReservationCount: 1 }),
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: 'generated-id' })
+    expect(em.persist).toHaveBeenCalledTimes(1)
+    expect(Number(balance.quantityReserved)).toBe(4)
+  })
+  it('treats a repeat with the same prior reservation count as an idempotent replay', async () => {
+    const em = createEm()
+    const existingReservation = makeReservation({ quantity: '2' })
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const lookedUpKeys: unknown[] = []
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) {
+        lookedUpKeys.push(where?.idempotencyKey)
+        return lookedUpKeys.length > 1 && where?.idempotencyKey === lookedUpKeys[0] ? existingReservation : null
+      }
+      return null
+    })
+    findWithDecryption.mockReturnValue([])
+
+    await expect(
+      handler!.execute!(makeReserveInput({ quantity: 2, priorReservationCount: 1 }), createCtx(createEm())),
+    ).rejects.toMatchObject({ status: 409 })
+
+    const result = await handler!.execute!(
+      makeReserveInput({ quantity: 2, priorReservationCount: 1 }),
+      createCtx(em),
+    )
+
+    expect(lookedUpKeys[1]).toBe(lookedUpKeys[0])
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
 })
 
 describe('wms inventory allocate command', () => {

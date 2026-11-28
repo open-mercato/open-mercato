@@ -209,6 +209,26 @@ async function loadActiveReservations(
   )
 }
 
+async function loadOrderReservations(
+  em: EntityManager,
+  orderId: string,
+  scope: Scope,
+): Promise<InventoryReservation[]> {
+  return findWithDecryption(
+    em,
+    InventoryReservation,
+    {
+      sourceType: 'order',
+      sourceId: orderId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+}
+
 async function loadBalances(
   em: EntityManager,
   variantIds: string[],
@@ -252,6 +272,14 @@ function buildReservedQuantityByVariant(reservations: InventoryReservation[]): M
     )
   }
   return quantities
+}
+
+function buildReservationCountByVariant(reservations: InventoryReservation[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const reservation of reservations) {
+    counts.set(reservation.catalogVariantId, (counts.get(reservation.catalogVariantId) ?? 0) + 1)
+  }
+  return counts
 }
 
 function buildWarehouseAvailability(
@@ -307,14 +335,16 @@ export async function reserveInventoryForConfirmedOrder(
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
-  const [lines, activeReservations] = await Promise.all([
+  const [lines, orderReservations] = await Promise.all([
     loadOrderLinesViaQueryEngine(ctx, orderId, scope),
-    loadActiveReservations(em, orderId, scope),
+    loadOrderReservations(em, orderId, scope),
   ])
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   if (requiredByVariant.size === 0) return
 
+  const activeReservations = orderReservations.filter((reservation) => reservation.status === 'active')
   const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
+  const reservationCountByVariant = buildReservationCountByVariant(orderReservations)
   const balances = await loadBalances(em, Array.from(requiredByVariant.keys()), scope)
   const availabilityByVariant = buildWarehouseAvailability(balances)
   const [primaryWarehouseId, assignedWarehouseId] = await Promise.all([
@@ -340,6 +370,7 @@ export async function reserveInventoryForConfirmedOrder(
       preferredWarehouseId,
     )
     let reservedForVariant = 0
+    let priorReservationCount = reservationCountByVariant.get(variantId) ?? 0
     try {
       for (const bucket of warehouseAvailability) {
         if (remainingQuantity <= 0) break
@@ -355,6 +386,7 @@ export async function reserveInventoryForConfirmedOrder(
             quantity: reserveQuantity,
             sourceType: 'order',
             sourceId: orderId,
+            priorReservationCount,
             metadata: {
               automation: 'sales.order.confirmed',
               orderId,
@@ -367,6 +399,7 @@ export async function reserveInventoryForConfirmedOrder(
 
         remainingQuantity -= reserveQuantity
         reservedForVariant += reserveQuantity
+        priorReservationCount += 1
         bucket.available -= reserveQuantity
       }
     } catch (error) {

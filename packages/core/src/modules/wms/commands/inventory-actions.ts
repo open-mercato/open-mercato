@@ -975,6 +975,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
+        priorReservationCount: input.priorReservationCount,
       })
       const existingReservation = await findExistingActiveReservationByIdempotencyKey(
         trx,
