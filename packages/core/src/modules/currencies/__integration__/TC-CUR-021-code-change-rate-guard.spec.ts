@@ -1,7 +1,10 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { login } from '@open-mercato/core/helpers/integration/auth';
-import { generateUniqueCurrencyCode } from '@open-mercato/core/helpers/integration/currenciesFixtures';
+import {
+  createRandomCurrencyFixture,
+  generateUniqueCurrencyCode,
+} from '@open-mercato/core/helpers/integration/currenciesFixtures';
 import {
   deleteGeneralEntityIfExists,
   expectId,
@@ -31,15 +34,9 @@ async function createCurrency(
   token: string,
   fixtures: Fixtures,
 ): Promise<{ id: string; code: string }> {
-  const code = generateUniqueCurrencyCode();
-  const response = await apiRequest(request, 'POST', CURRENCIES_PATH, {
-    token,
-    data: { ...getTokenContext(token), code, name: `QA TC-CUR-021 ${code}` },
-  });
-  expect(response.status(), `POST currency ${code}`).toBe(201);
-  const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, 'created currency id');
-  fixtures.currencyIds.push(id);
-  return { id, code };
+  const currency = await createRandomCurrencyFixture(request, token, { name: 'QA TC-CUR-021' });
+  fixtures.currencyIds.push(currency.id);
+  return currency;
 }
 
 async function createRate(
