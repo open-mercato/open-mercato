@@ -45,7 +45,7 @@ import { getAmbientAuditCorrelation } from './auditCorrelationScope'
 import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { HttpMethod } from '@open-mercato/shared/modules/registry'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { extractMethodMetadata, normalizeLoadedMetadata } from '../modules/api-route-metadata'
 import { getMatchedApiRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
 import { findApiRouteManifestMatch, getApiRouteManifests } from '@open-mercato/shared/modules/registry'
 import {
@@ -1055,18 +1055,11 @@ export class CommandBus {
     if (!match) return { record, features: [...features] }
 
     const routeModule = await match.route.load()
-    const routeRecord = asRecord(routeModule)
-    const metadata = asRecord(routeRecord?.metadata)
-    const methodMetadata = asRecord(metadata?.[method])
-    const routeFeatures = methodMetadata?.requireFeatures
-      ?? metadata?.requireFeatures
-      ?? routeRecord?.requireFeatures
-    if (Array.isArray(routeFeatures)) {
-      record = true
-      for (const feature of routeFeatures) {
-        if (typeof feature === 'string' && feature.length > 0) features.add(feature)
-      }
-    }
+    const metadata = normalizeLoadedMetadata(routeModule.metadata, method, match.route.kind)
+    const methodMetadata = extractMethodMetadata(metadata, method)
+    // Use the dispatcher's policy, including an explicitly feature-free route.
+    record = true
+    for (const feature of methodMetadata?.requireFeatures ?? []) features.add(feature)
     return { record, features: [...features] }
   }
 
@@ -1101,7 +1094,10 @@ export class CommandBus {
         if (typeof feature === 'string' && feature.length > 0) features.add(feature)
       }
     }
-    if (handler.requiredFeatures === undefined && !hasSnapshot) {
+    // The registered hook is authoritative for historical/non-HTTP commands.
+    // Every replay path awaits it before reaching this check. Do not persist an
+    // empty snapshot for that fallback: removing the hook must fail closed.
+    if (handler.requiredFeatures === undefined && !hasSnapshot && !handler.authorizeReplay) {
       throw new CrudHttpError(403, { error: 'Replay authorization requirements are unavailable' })
     }
     if (features.size === 0) return

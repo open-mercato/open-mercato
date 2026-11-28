@@ -212,6 +212,97 @@ describe('CommandBus', () => {
     expect(undo).not.toHaveBeenCalled()
   })
 
+  it.each(['hook', 'declaration'] as const)(
+    'replays a historical action through its trusted %s and denies revoked access',
+    async (source) => {
+      const undo = jest.fn(async () => undefined)
+      const execute = jest.fn(async () => ({ ok: true }))
+      const claimForUndo = jest.fn(async () => true)
+      const claimForRedo = jest.fn(async () => true)
+      let allowed = true
+      const authorizeReplay = jest.fn(async () => {
+        if (!allowed) throw new Error('replay denied')
+      })
+      const userHasAllFeatures = jest.fn(async () => allowed)
+      registerCommand({
+        id: 'test.command.historical',
+        ...(source === 'hook' ? { authorizeReplay } : { requiredFeatures: ['test.records.manage'] }),
+        execute,
+        undo,
+      })
+      const logEntry = {
+        id: 'historical-log',
+        commandId: 'test.command.historical',
+        commandPayload: { __redoInput: { id: 'record-1' } },
+        contextJson: null,
+        tenantId: 'tenant-1',
+        organizationId: null,
+      }
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      container.register({
+        actionLogService: asValue({
+          findByUndoToken: jest.fn(async () => logEntry),
+          claimForUndo,
+          claimForRedo,
+          releaseRedoClaim: jest.fn(async () => true),
+          markUndone: jest.fn(),
+          log: jest.fn(),
+        }),
+        rbacService: asValue({ userHasAllFeatures }),
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+      const bus = new CommandBus()
+      await bus.undo('historical-token', ctx)
+      await bus.execute('test.command.historical', { input: {}, ctx, redoLogEntry: logEntry })
+      expect(undo).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(claimForUndo).toHaveBeenCalledTimes(1)
+      expect(claimForRedo).toHaveBeenCalledTimes(1)
+
+      allowed = false
+      await expect(bus.undo('historical-token', ctx)).rejects.toThrow()
+      await expect(bus.execute('test.command.historical', {
+        input: {}, ctx, redoLogEntry: logEntry,
+      })).rejects.toThrow()
+      expect(undo).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(claimForUndo).toHaveBeenCalledTimes(1)
+      expect(claimForRedo).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('snapshots declared requirements for a command executed without an API request', async () => {
+    const log = jest.fn(async () => ({ id: 'non-http-log' }))
+    registerCommand({
+      id: 'test.command.non-http',
+      isUndoable: true,
+      requiredFeatures: ['test.records.manage'],
+      execute: jest.fn(async () => ({ ok: true })),
+      buildLog: jest.fn(() => ({ resourceKind: 'test', resourceId: 'record-1' })),
+    })
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ actionLogService: asValue({ log }) })
+    await new CommandBus().execute('test.command.non-http', {
+      input: {},
+      ctx: {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      },
+    })
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({
+      context: { requiredFeatures: ['test.records.manage'], requiredFeaturesResolved: true },
+    }))
+  })
+
   it('snapshots flat route metadata requireFeatures into a new action log', async () => {
     const log = jest.fn(async () => ({ id: 'route-log' }))
     registerCommand({

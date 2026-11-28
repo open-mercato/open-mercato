@@ -261,6 +261,8 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
    * Feature requirements for replay when the command has no authenticated API
    * route context. Route-backed executions snapshot their route requirements in
    * the action log automatically; this declaration is an additional fallback.
+   * Historical and non-HTTP actions may also use the registered authorizeReplay
+   * hook. Without either source or a trusted snapshot, replay fails closed.
    */
   readonly requiredFeatures?: string[]
   /**
