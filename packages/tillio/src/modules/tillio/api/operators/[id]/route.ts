@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -7,6 +8,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { tillioErrorCopy } from '../../../lib/error-codes'
 import type { TillioCredentialsService } from '../../../lib/operators-store'
+import { createTillioLock, tillioOperatorLockKey } from '../../../lib/locking'
 import {
   detachOperator,
   TILLIO_OPERATOR_RESOURCE_KIND,
@@ -65,7 +67,11 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     : force
 
   try {
-    const result = await detachOperator({ credentialsService, scope }, operatorId, { force: guardedForce })
+    const em = container.resolve('em') as EntityManager
+    const withLock = createTillioLock(em, tillioOperatorLockKey(scope))
+    const result = await withLock(() =>
+      detachOperator({ credentialsService, scope }, operatorId, { force: guardedForce }),
+    )
     await guarded.runAfterSuccess()
     return NextResponse.json({ ok: true, detached: result.detached, revoked: result.revoked })
   } catch (err) {
