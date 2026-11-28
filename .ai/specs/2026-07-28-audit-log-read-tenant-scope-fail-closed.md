@@ -85,7 +85,13 @@ Keeping the former actor-visibility behavior as a bridge would preserve reads of
 
 `TC-AUD-022` covers list, access and export with restricted, unrestricted and mismatched organization scope. Unit tests verify the read organization passed to the permission check and malformed-identifier handling.
 
+### Release v0.9 context
+
+The v0.9 adapter retains the existing access-log `actorUserId` query rather than adding the later `actorScope=all` option. Positive and negative access regressions use that explicit actor override, including granted/denied organizations and an unrestricted tenant-wide grant; all cases remain asserted. The permission check runs only after the read organization is resolved. Existing release disclosures are retained and only this audit-scope disclosure is added. This adaptation requires fresh protected release QA; source labels or its merged state do not establish that sign-off.
+
 ## Changelog
+
+- **2026-11-28** — Adapt the audit-scope backport to the v0.9 actor override contract and retain all scoped regression cases.
 
 - **2026-07-28** — Initial spec + implementation: `requireResolvedTenantScope` guard applied to the action-log list, CSV export and access-log routes; `403` documented in each route's `openApi.errors`; regression tests parameterized over null, omitted and empty-string tenant scope. Closes #3817 and #3818.
 - **2026-11-27** — Document organization-bound actor visibility, client migration and integration coverage for #10788.

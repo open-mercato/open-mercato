@@ -153,20 +153,20 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
       })
     }
 
-    it('access: actorScope=all without an organization returns the caller\'s own rows', async () => {
-      const result = await run(accessGET, apiKeyAuth, `${base}/access?actorScope=all`)
+    it('access: a read without an organization returns the caller\'s own rows', async () => {
+      const result = await run(accessGET, apiKeyAuth, `${base}/access`)
       expect(result.status).toBe(200)
       const query = lastAccessQuery()
       expect(query.organizationId).toBeUndefined()
       expect(query.actorUserId).toBe(apiKeyAuth.sub)
     })
 
-    it('access: actorScope=all in organization A returns every actor', async () => {
-      const result = await run(accessGET, apiKeyAuth, `${base}/access?actorScope=all&organizationId=${ORG_A}`)
+    it('access: an allowed actor override in organization A reads the requested actor', async () => {
+      const result = await run(accessGET, apiKeyAuth, `${base}/access?actorUserId=${USER_ID}&organizationId=${ORG_A}`)
       expect(result.status).toBe(200)
       const query = lastAccessQuery()
       expect(query.organizationId).toBe(ORG_A)
-      expect(query.actorUserId).toBeUndefined()
+      expect(query.actorUserId).toBe(USER_ID)
     })
   })
 
@@ -196,8 +196,8 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
       })
     }
 
-    it('access: ?organizationId=B with actorScope=all returns the caller\'s own rows', async () => {
-      const result = await run(accessGET, userAuth(ORG_A), `${base}/access?actorScope=all&organizationId=${ORG_B}`)
+    it('access: ?organizationId=B with an actor override returns the caller\'s own rows', async () => {
+      const result = await run(accessGET, userAuth(ORG_A), `${base}/access?actorUserId=${USER_ID}&organizationId=${ORG_B}`)
       expect(result.status).toBe(200)
       const query = lastAccessQuery()
       expect(query.organizationId).toBe(ORG_B)
@@ -220,8 +220,8 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
       expect(query.actorSubject).toBe(USER_ID)
     })
 
-    it('access: actorScope=all without an organization returns the caller\'s own rows', async () => {
-      const result = await run(accessGET, superAdminFlagged, `${base}/access?actorScope=all`)
+    it('access: a read without an organization returns the caller\'s own rows', async () => {
+      const result = await run(accessGET, superAdminFlagged, `${base}/access?actorUserId=${USER_ID}`)
       expect(result.status).toBe(200)
       expect(lastAccessQuery().actorUserId).toBe(USER_ID)
     })
@@ -231,7 +231,7 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
     world.tenantRoleOrganizations = null
     world.userOrgId = ORG_A
     hierarchy.resolveAncestorIds.mockClear()
-    const result = await run(accessGET, userAuth(ORG_A), `${base}/access?actorScope=all&organizationId=not-a-uuid`)
+    const result = await run(accessGET, userAuth(ORG_A), `${base}/access?actorUserId=${USER_ID}&organizationId=not-a-uuid`)
     expect(result.status).toBe(200)
     expect(hierarchy.resolveAncestorIds).not.toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'not-a-uuid' }))
     expect(lastAccessQuery().actorUserId).toBe(USER_ID)
@@ -260,10 +260,10 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
       expect(query.actorSubject).toBeUndefined()
     })
 
-    it('access: actorScope=all without an organization still reads every actor', async () => {
-      const result = await run(accessGET, apiKeyAuth, `${base}/access?actorScope=all`)
+    it('access: an unrestricted grant permits the existing actor override without an organization', async () => {
+      const result = await run(accessGET, apiKeyAuth, `${base}/access?actorUserId=${USER_ID}`)
       expect(result.status).toBe(200)
-      expect(lastAccessQuery().actorUserId).toBeUndefined()
+      expect(lastAccessQuery().actorUserId).toBe(USER_ID)
     })
   })
 })

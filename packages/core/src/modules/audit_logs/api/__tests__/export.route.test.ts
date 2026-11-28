@@ -36,11 +36,7 @@ function makeRequest(url: string) {
 describe('GET /api/audit_logs/audit-logs/actions/export', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
-<<<<<<< HEAD
-=======
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
-    customersModuleEnabled = true
->>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
       organizationId: 'org-1',

@@ -17,12 +17,7 @@ import {
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { loadAuditLogDisplayMaps } from '../../display'
-<<<<<<< HEAD
-import { requireResolvedTenantScope } from '../../readScope'
-=======
 import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['audit_logs.view_self'] },

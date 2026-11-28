@@ -6,12 +6,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-<<<<<<< HEAD
-import { requireResolvedTenantScope } from '../readScope'
-=======
 import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 
@@ -21,15 +16,7 @@ export const metadata = {
 
 const auditAccessQuerySchema = z.object({
   organizationId: z.string().uuid().describe('Limit results to a specific organization').optional(),
-<<<<<<< HEAD
-  actorUserId: z.string().uuid().describe('Filter by actor user id (tenant administrators only)').optional(),
-=======
   actorUserId: z.string().uuid().describe('Filter by actor user id. Honored only for callers holding `audit_logs.view_tenant` for the organization being read.').optional(),
-  actorScope: z
-    .enum(['self', 'all'])
-    .describe('`self` (default) lists only the caller\'s own entries. `all` lists entries of every actor and is honored only for callers holding `audit_logs.view_tenant` for the organization being read (without `organizationId`: a grant not limited to particular organizations); others silently keep `self`. Ignored when `actorUserId` is set.')
-    .optional(),
->>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
   resourceKind: z.string().describe('Restrict to a resource kind such as `order` or `product`').optional(),
   accessType: z.string().describe('Access type filter, e.g. `read` or `export`').optional(),
   page: z.string().describe('Page number (default 1)').optional(),
@@ -98,12 +85,6 @@ export async function GET(req: Request) {
   const accessLogs = (container.resolve('accessLogService') as AccessLogService)
   const em = (container.resolve('em') as EntityManager)
 
-  const canViewTenant = await rbac.userHasAllFeatures(
-    auth.sub,
-    ['audit_logs.view_tenant'],
-    { tenantId: auth.tenantId ?? null, organizationId: defaultOrganizationId ?? null },
-  )
-
   const url = new URL(req.url)
   const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
@@ -121,13 +102,9 @@ export async function GET(req: Request) {
     }
   }
 
-<<<<<<< HEAD
-  let actorUserId = auth.sub
-=======
   const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
   let actorUserId: string | undefined = auth.sub
->>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
   if (canViewTenant && actorQuery) {
     actorUserId = actorQuery
   }
