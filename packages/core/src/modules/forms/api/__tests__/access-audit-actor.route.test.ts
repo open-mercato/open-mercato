@@ -3,6 +3,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { GET as exportSubmission } from '../submissions/[submissionId]/export/route'
 import { GET as downloadPdf } from '../submissions/[submissionId]/pdf/route'
 import { GET as downloadAttachment } from '../submissions/[submissionId]/attachments/[attachmentId]/route'
+import { GET as readDetail } from '../submissions/[submissionId]/route'
+import { GET as readRevisions } from '../submissions/[submissionId]/revisions/route'
 import { POST as anonymize } from '../submissions/[submissionId]/anonymize/route'
 import { GET as exportSubject } from '../subjects/[subjectType]/[subjectId]/export/route'
 
@@ -13,6 +15,7 @@ const userId = '8a1f3c52-1b7e-4c36-8f0d-5e9a2b4c6d71'
 const keyId = 'f3e2d1c0-9b8a-4765-8321-0fedcba98765'
 
 const auditLog = jest.fn(async () => {})
+const submissionRead = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -24,6 +27,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => {
     const services: Record<string, unknown> = {
       formsAccessAuditLogger: { log: auditLog },
+      formsSubmissionService: Object.fromEntries(
+        ['getCurrent', 'listRevisions'].map((method) => [
+          method,
+          async (args: unknown) => {
+            submissionRead(method, args)
+            throw new Error('stop after recording the arguments')
+          },
+        ]),
+      ),
       em: { findOne: async () => ({ status: 'submitted' }) },
       formsExportService: {
         exportSubmission: async () => ({ document: {}, submissionIds: [submissionId] }),
@@ -74,5 +86,25 @@ describe.each(routes)('access-audit actor on %s', (_name, call) => {
 
     expect(response.status).toBe(200)
     expect(auditLog).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accessedBy: expected }))
+  })
+})
+
+describe.each([
+  ['submission detail', readDetail, 'getCurrent'],
+  ['revision history', readRevisions, 'listRevisions'],
+] as const)('access-audit actor on %s', (_name, handler, method) => {
+  it.each([
+    ['a user session', { sub: userId }, userId],
+    ['an API key', { sub: `api_key:${keyId}`, isApiKey: true, keyId, userId }, keyId],
+  ])('passes a UUID audit actor for %s and keeps the principal', async (_caller, identity, expected) => {
+    submissionRead.mockClear()
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ tenantId: 'tenant', orgId: 'org', ...identity })
+
+    await handler(new NextRequest(url), { params: { submissionId } })
+
+    expect(submissionRead).toHaveBeenCalledWith(
+      method,
+      expect.objectContaining({ auditActorId: expected, viewerUserId: identity.sub }),
+    )
   })
 })
