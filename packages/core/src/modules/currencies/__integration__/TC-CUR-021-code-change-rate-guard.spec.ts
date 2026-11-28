@@ -179,6 +179,40 @@ test.describe('TC-CUR-021: currency code change while active exchange rates use 
     }
   });
 
+  test('reactivating a rate is refused once a successful rename retired its code', async ({ request }) => {
+    const fixtures: Fixtures = { currencyIds: [], rateIds: [] };
+    let token: string | null = null;
+    try {
+      token = await getAuthToken(request, 'admin');
+      const from = await createCurrency(request, token, fixtures);
+      const target = await createCurrency(request, token, fixtures);
+      const rateId = await createRate(request, token, fixtures, from.code, target.code);
+      const oldCode = target.code;
+      const nextCode = generateUniqueCurrencyCode();
+
+      const deactivated = await apiRequest(request, 'PUT', RATES_PATH, {
+        token,
+        data: { id: rateId, isActive: false },
+      });
+      expect(deactivated.status(), 'deactivate the rate').toBe(200);
+
+      const renamed = await apiRequest(request, 'PUT', CURRENCIES_PATH, {
+        token,
+        data: { id: target.id, code: nextCode },
+      });
+      expect(renamed.status(), 'rename succeeds once the rate is inactive').toBe(200);
+
+      const reactivated = await apiRequest(request, 'PUT', RATES_PATH, {
+        token,
+        data: { id: rateId, isActive: true },
+      });
+      expect(reactivated.status(), 'reactivating a rate whose code was retired by the rename is refused').toBe(400);
+      expect((await readJsonSafe<{ error?: string }>(reactivated))?.error).toContain(oldCode);
+    } finally {
+      await cleanup(request, token, fixtures);
+    }
+  });
+
   test('edit form shows the translated refusal and keeps the code', async ({ page, request }) => {
     test.setTimeout(60_000);
     const fixtures: Fixtures = { currencyIds: [], rateIds: [] };

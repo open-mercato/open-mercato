@@ -20,7 +20,7 @@ import {
 } from '../data/validators'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+import { buildCurrencyCommandWhere, ensureCurrencyCommandScope, lockCurrencyWriteScope } from './scope'
 
 const logger = createLogger('currencies').child({ component: 'currency-commands' })
 
@@ -100,8 +100,6 @@ type CurrencyUndoPayload = UndoPayload<CurrencySnapshot> & {
 
 const NO_BASE_TRANSITION: BaseCurrencyTransition = { promoted: false, demotedBaseCurrencyIds: [] }
 
-const BASE_CURRENCY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
-
 const UPDATABLE_CURRENCY_FIELDS = [
   'code',
   'name',
@@ -112,22 +110,6 @@ const UPDATABLE_CURRENCY_FIELDS = [
   'isBase',
   'isActive',
 ] as const
-
-function baseCurrencyLockKey(scope: CurrencyScope): string {
-  return `currencies:base:${scope.tenantId}:${scope.organizationId}`
-}
-
-/**
- * Serialize every currency write inside one tenant and organization so the
- * "exactly one live base currency" invariant is decided on fresh rows. The
- * transaction owns the lock, so PostgreSQL releases it on commit/rollback.
- */
-async function lockBaseCurrencyScope(em: EntityManager, scope: CurrencyScope): Promise<void> {
-  if (!em.isInTransaction()) {
-    throw new Error('[internal] Currency base lock requires an active transaction')
-  }
-  await em.execute(BASE_CURRENCY_LOCK_SQL, [baseCurrencyLockKey(scope)])
-}
 
 async function findLiveBaseCurrencyIds(
   em: EntityManager,
@@ -270,7 +252,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         em,
         [
           async () => {
-            await lockBaseCurrencyScope(em, scope)
+            await lockCurrencyWriteScope(em, scope)
             const existing = await em.findOne(Currency, {
               code: parsed.code,
               organizationId: parsed.organizationId,
@@ -363,7 +345,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
       em,
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
+          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, after)
           if (!current || current.deletedAt) return
           const activeRatesCount = await countActiveRatesForCode(em, scope, current.code)
@@ -406,7 +388,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         em,
         [
           async () => {
-            await lockBaseCurrencyScope(em, scope)
+            await lockCurrencyWriteScope(em, scope)
             if (isBase) {
               demotedBaseCurrencyIds = await findLiveBaseCurrencyIds(em, scope, snapshot.id)
               await setBaseFlag(em, scope, demotedBaseCurrencyIds, false)
@@ -483,7 +465,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       em,
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
+          await lockCurrencyWriteScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -617,7 +599,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       em,
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
+          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
           if (
@@ -690,7 +672,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       em,
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
+          await lockCurrencyWriteScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -762,7 +744,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       em,
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
+          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
           if (current.isBase) {
