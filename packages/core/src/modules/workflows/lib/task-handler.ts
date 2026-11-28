@@ -18,7 +18,7 @@ import {
   WorkflowEvent,
   StepInstance,
 } from '../data/entities'
-import { executeWorkflow, handleTransitionFailure } from './workflow-executor'
+import { executeWorkflow, findReservedContextKeys, handleTransitionFailure } from './workflow-executor'
 import { findDefinitionForInstance } from './find-definition'
 import {
   findTaskDecision,
@@ -26,7 +26,19 @@ import {
   withRecordedDecision,
 } from './task-decisions'
 import { loadTaskDecisionContext } from './task-decision-context'
+<<<<<<< HEAD
 import { readRequiredFormFields } from './task-form-schema'
+=======
+import { isReservedTaskFieldName, normalizeTaskFormSchema, readRequiredFormFields } from './task-form-schema'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  buildTaskCompletionBlockedBody,
+  evaluateTaskCompletionGuards,
+  isTaskCompletionBlockedError,
+  TASK_COMPLETION_BLOCKED_ERROR_NAME,
+} from './task-completion-guards'
+import type { TaskCompletionBlock } from './task-completion-guards'
+>>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
 import { isRunClosedToUserTasks } from './instance-status'
 import * as stepHandler from './step-handler'
 import * as transitionHandler from './transition-handler'
@@ -150,6 +162,20 @@ export async function completeUserTask(
       'Task is assigned to another user',
       'TASK_ASSIGNED_TO_ANOTHER_USER',
       { taskId, assignedTo: claimant }
+    )
+  }
+
+  const declaredFields = normalizeTaskFormSchema(task.formSchema)?.properties ?? {}
+  const reservedFields = findReservedContextKeys(formData)
+  const invalidFields = Object.keys(formData).filter((field) =>
+    isReservedTaskFieldName(field) || reservedFields.includes(field) || !Object.hasOwn(declaredFields, field)
+  )
+  if (invalidFields.length > 0) {
+    const { translate } = await resolveTranslations()
+    throw new UserTaskError(
+      translate('workflows.tasks.errors.invalidFormData'),
+      'FORM_VALIDATION_FAILED',
+      { taskId, invalidFields }
     )
   }
 
