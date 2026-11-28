@@ -17,7 +17,12 @@ import {
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { loadAuditLogDisplayMaps } from '../../display'
+<<<<<<< HEAD
 import { requireResolvedTenantScope } from '../../readScope'
+=======
+import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> 513d572e1a (security(audit_logs): check view_tenant against the organization being read (#10788))
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['audit_logs.view_self'] },
@@ -125,12 +130,6 @@ export async function GET(req: Request) {
   const actionLogs = container.resolve('actionLogService') as ActionLogService
   const em = container.resolve('em') as EntityManager
 
-  const canViewTenant = await rbac.userHasAllFeatures(
-    auth.sub,
-    ['audit_logs.view_tenant'],
-    { tenantId: auth.tenantId ?? null, organizationId: defaultOrganizationId ?? null },
-  )
-
   const url = new URL(req.url)
   const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
@@ -152,6 +151,8 @@ export async function GET(req: Request) {
       organizationId = queryOrgId
     }
   }
+
+  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
   const actorSubject = canViewTenant ? undefined : canonicalAuthSubject.subject
   let actorUserId: string | undefined
