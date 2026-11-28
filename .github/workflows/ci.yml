@@ -1303,7 +1303,7 @@ jobs:
         run: yarn workspace @open-mercato/core test:pg-integration
 
       - name: Run documents module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
         run: yarn workspace @open-mercato/documents test:pg-integration
 
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
