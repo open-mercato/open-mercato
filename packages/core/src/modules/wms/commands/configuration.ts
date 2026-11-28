@@ -48,6 +48,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
 import { E } from '#generated/entities.ids.generated'
+import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import {
   InventoryLot,
   type InventoryLotStatus,
@@ -1891,6 +1892,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       lot.metadata = toJsonValue(existing)
     }
     await em.flush()
+    await invalidateWmsInventoryEnricherCache(ctx.container, lot.tenantId, 'inventory')
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1939,6 +1941,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    await invalidateWmsInventoryEnricherCache(ctx.container, before.tenantId, 'inventory')
   },
 }
 
