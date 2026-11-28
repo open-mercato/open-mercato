@@ -6,14 +6,6 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-/**
- * TC-SALES-059: updating a payment with `allocations: []` keeps it in the order totals.
- *
- * Create seeds a default allocation when no allocations are sent; update must do the
- * same for an explicit empty list, otherwise the payment drops out of the order's
- * paid/outstanding totals as soon as another payment on the order is allocated.
- */
-
 type JsonRecord = Record<string, unknown>
 
 const ORDER_TOTAL = 100
