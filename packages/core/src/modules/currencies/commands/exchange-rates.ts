@@ -184,8 +184,6 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
     const source = parsed.source === NBP_AVERAGE_PROVIDER_SOURCE ? 'manual' : parsed.source
 
     const record = await withExchangeRateWrite(ctx, async (em) => {
-      // Serialize against currency writes (renames, deletes) so a rename
-      // can't count zero active rates while this creation is still in flight.
       await lockCurrencyWriteScope(em, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
 
       // Validate currencies exist
