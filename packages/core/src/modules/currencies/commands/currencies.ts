@@ -505,6 +505,13 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
             if (existing) {
               throw conflict('Currency code already exists for this organization.')
             }
+            if ((await countActiveRatesForCode(em, scope, record.code)) > 0) {
+              throw await translatedHttpError(
+                400,
+                'currencies.errors.codeChangeHasRates',
+                "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.",
+              )
+            }
           }
 
           if (parsed.isBase === false && record.isBase) {
@@ -613,6 +620,17 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           await lockBaseCurrencyScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
+          if (
+            !current.deletedAt
+            && current.code !== before.code
+            && (await countActiveRatesForCode(em, scope, current.code)) > 0
+          ) {
+            throw await translatedHttpError(
+              409,
+              'currencies.errors.undoHasRates',
+              "This change can't be undone because exchange rates now use this currency. Delete or deactivate those exchange rates first.",
+            )
+          }
           if (promoted && current.isBase && !current.deletedAt) {
             restoredBaseId = await resolvePredecessorOrRefuse(em, scope, predecessorIds)
           }

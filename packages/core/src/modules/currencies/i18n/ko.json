@@ -7,6 +7,7 @@
   "currencies.currencies.update": "통화 수정",
   "currencies.edit.title": "통화 편집",
   "currencies.errors.baseCurrencyUnset": "기준 통화를 해제하는 대신 다른 통화를 기준 통화로 선택하세요.",
+  "currencies.errors.codeChangeHasRates": "활성 환율이 이 통화의 코드를 사용하는 동안에는 코드를 변경할 수 없습니다. 먼저 해당 환율을 삭제하거나 비활성화하세요.",
   "currencies.errors.undoHasRates": "이제 이 통화를 사용하는 환율이 있어 이 변경을 취소할 수 없습니다. 먼저 해당 환율을 삭제하거나 비활성화하세요.",
   "currencies.errors.undoRateChanged": "이 편집 이후 환율이 변경되어 이 변경을 취소할 수 없습니다.",
   "currencies.errors.undoRateKeyOccupied": "다른 환율이 원래 통화 쌍, 날짜 및 출처를 이미 사용하고 있어 이 변경을 취소할 수 없습니다.",

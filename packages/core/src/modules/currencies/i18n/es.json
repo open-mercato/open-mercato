@@ -7,6 +7,7 @@
   "currencies.currencies.update": "Actualizar moneda",
   "currencies.edit.title": "Editar Moneda",
   "currencies.errors.baseCurrencyUnset": "Elija otra moneda como base en lugar de quitarla.",
+  "currencies.errors.codeChangeHasRates": "No se puede cambiar el código de esta moneda mientras haya tipos de cambio activos que lo usen. Elimine o desactive primero esos tipos de cambio.",
   "currencies.errors.undoHasRates": "Este cambio no se puede deshacer porque ahora hay tipos de cambio que usan esta moneda. Elimine o desactive primero esos tipos de cambio.",
   "currencies.errors.undoRateChanged": "No se puede deshacer este cambio porque el tipo de cambio se ha modificado desde esta edición.",
   "currencies.errors.undoRateKeyOccupied": "No se puede deshacer este cambio porque otro tipo de cambio ya ocupa su par de divisas, fecha y fuente originales.",
