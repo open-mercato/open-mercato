@@ -8,6 +8,7 @@ import * as React from 'react'
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { loadWarehouseOptions } from '../../../../components/backend/wmsLookupLoaders'
 import SalesOrderStockContextWidget, { type SalesOrderRecord } from '../widget.client'
 
 jest.mock('next/link', () => ({
@@ -38,10 +39,17 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   }),
 }))
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
-  ComboboxInput: ({ onChange }: { onChange: (value: string) => void }) => (
+  ComboboxInput: ({ onChange, loadSuggestions, disabled, value }: {
+    onChange: (value: string) => void
+    loadSuggestions: (query: string) => Promise<unknown>
+    disabled: boolean
+    value: string
+  }) => (
     <>
-      <button onClick={() => onChange('warehouse-1')}>Assign warehouse</button>
-      <button onClick={() => onChange('')}>Clear warehouse</button>
+      <input aria-label="Selected warehouse" readOnly value={value} />
+      <button disabled={disabled} onClick={() => onChange('warehouse-1')}>Assign warehouse</button>
+      <button disabled={disabled} onClick={() => onChange('')}>Clear warehouse</button>
+      <button disabled={disabled} onClick={() => void loadSuggestions('fixture')}>Search warehouses</button>
     </>
   ),
 }))
@@ -56,7 +64,7 @@ jest.mock('../../../../components/backend/inventoryMutationLoaders', () => ({
 jest.mock('../../../../components/backend/ReleaseReservationDialog', () => ({ ReleaseReservationDialog: () => null }))
 
 function renderWidget(status: string | null, scope: Partial<SalesOrderRecord> = {
-  organizationId: 'child-org',
+  organizationId: 'parent-org',
   tenantId: 'tenant-1',
 }) {
   const data: SalesOrderRecord = {
@@ -100,7 +108,9 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
     ['Re-run reservation', 'POST', 're-run-reservation', {}],
   ] as const)('uses the record scope for %s', async (name, method, endpoint, payload) => {
     renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
-    fireEvent.click(screen.getByRole('button', { name }))
+    const action = screen.getByRole('button', { name })
+    await waitFor(() => expect(action).toBeEnabled())
+    fireEvent.click(action)
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
       `/api/wms/sales-orders/order-1/${endpoint}`,
@@ -121,6 +131,25 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
         body: JSON.stringify({ organizationId: 'child-org', tenantId: 'tenant-1' }),
       }),
     ))
+  })
+
+  it('loads the persisted child assignment and scopes warehouse suggestions to the order', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      result: { assignment: { warehouseId: 'child-warehouse', warehouseName: 'Child warehouse' } },
+      status: 200,
+      response: {} as Response,
+      cacheStatus: null,
+    })
+    renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Selected warehouse' })).toHaveValue('child-warehouse'))
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/wms/sales-orders/order-1/warehouse-assignment?organizationId=child-org',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Search warehouses' }))
+    expect(loadWarehouseOptions).toHaveBeenCalledWith('fixture', 'child-org')
   })
 
   it('keeps mutation controls unavailable without an order organization', () => {

@@ -20,6 +20,7 @@ import { salesOrderWarehouseAssignBodySchema, salesOrderWarehouseUnassignSchema 
 import { loadSalesOrderWarehouseAssignmentView } from '../../../../lib/salesOrderWarehouseAssignment'
 import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { assertCommandFeatures } from '../../../../commands/featureGuard'
 
 const logger = createLogger('wms')
 
@@ -49,6 +50,7 @@ const assignSuccessSchema = z.object({
 
 const okSchema = z.object({ ok: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
+const readQuerySchema = z.object({ organizationId: z.string().uuid().optional() })
 const unassignBodySchema = salesOrderWarehouseUnassignSchema.pick({ organizationId: true }).partial()
 
 export const metadata = {
@@ -95,7 +97,13 @@ export async function GET(
   try {
     const parsedParams = paramsSchema.parse(params)
     const ctx = await resolveCommandContext(request)
-    const scope = resolveScope(ctx)
+    const query = new URL(request.url).searchParams
+    const { organizationId } = readQuerySchema.parse({ organizationId: query.get('organizationId') ?? undefined })
+    const scope = resolveScope(ctx, organizationId)
+    if (organizationId) {
+      ensureOrganizationScope(ctx, scope.organizationId)
+      await assertCommandFeatures(ctx, [['wms.view']], scope)
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const assignment = await loadSalesOrderWarehouseAssignmentView(
       em,
@@ -177,6 +185,7 @@ export async function DELETE(
     const { organizationId } = unassignBodySchema.parse(body)
     const scope = resolveScope(ctx, organizationId)
     ensureOrganizationScope(ctx, scope.organizationId)
+    await assertCommandFeatures(ctx, [['wms.manage_reservations']], scope)
     const resource = {
       resourceKind: 'wms.sales_order_warehouse_assignment',
       resourceId: parsedParams.salesOrderId,
@@ -271,12 +280,14 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Get warehouse assignment for sales order',
       description:
         'Returns the explicit WMS warehouse assignment for a sales order, or null when none is set.',
+      query: readQuerySchema,
       responses: [
         { status: 200, description: 'Assignment state', schema: assignmentResponseSchema },
       ],
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
       ],
     },
     PUT: {

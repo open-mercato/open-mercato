@@ -37,13 +37,17 @@ function createEm() {
   return em
 }
 
-function createCtx(em: ReturnType<typeof createEm>, query = jest.fn()) {
+function createCtx(
+  em: ReturnType<typeof createEm>,
+  query = jest.fn(),
+  userHasAllFeatures = jest.fn().mockResolvedValue(true),
+) {
   return {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'queryEngine') return { query }
-        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'rbacService') return { userHasAllFeatures }
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
@@ -137,6 +141,32 @@ describe('wms sales order warehouse assignment commands', () => {
     expect(query).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it.each(['assign-warehouse', 'unassign-warehouse', 're-run-reservation'])(
+    'requires the reservation feature in the target organization before %s',
+    async (action) => {
+      const em = createEm()
+      const query = jest.fn()
+      const grants = jest.fn(async (_user: string, _features: string[], scope: { organizationId: string }) =>
+        scope.organizationId === ORG)
+      const ctx = {
+        ...createCtx(em, query, grants),
+        organizationScope: { tenantId: TENANT, selectedId: ORG, allowedIds: [ORG, 'org-2'], filterIds: [ORG, 'org-2'] },
+      }
+      const handler = commandRegistry.get(`wms.sales-order.${action}`)!
+      const input = { salesOrderId: 'order-1', warehouseId: 'warehouse-1', tenantId: TENANT, organizationId: 'org-2' }
+
+      if (handler.prepare) await expect(handler.prepare(input, ctx)).rejects.toMatchObject({ status: 403 })
+      await expect(handler.execute(input, ctx)).rejects.toMatchObject({ status: 403 })
+      expect(grants).toHaveBeenCalledWith('user-1', ['wms.manage_reservations'], {
+        tenantId: TENANT,
+        organizationId: 'org-2',
+      })
+      expect(query).not.toHaveBeenCalled()
+      expect(em.findOne).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
 
   it('rejects an unassignment outside the actor organization before reading the assignment', async () => {
     const em = createEm()

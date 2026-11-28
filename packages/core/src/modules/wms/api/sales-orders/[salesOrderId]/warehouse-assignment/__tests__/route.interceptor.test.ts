@@ -11,11 +11,13 @@ const commandBusExecuteMock = jest.fn()
 const validateCrudMutationGuardMock = jest.fn()
 const runCrudMutationGuardAfterSuccessMock = jest.fn()
 const runCustomRouteAfterInterceptorsMock = jest.fn()
+const userHasAllFeaturesMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     if (name === 'em') return { fork: jest.fn() }
+    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -68,6 +70,7 @@ describe('wms sales-order warehouse-assignment DELETE command interceptor reject
     validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false, metadata: null })
     runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: null, logEntry: null })
+    userHasAllFeaturesMock.mockResolvedValue(true)
     runCustomRouteAfterInterceptorsMock.mockImplementation(async ({ response }: { response: { statusCode: number; body: unknown } }) => ({
       ok: true,
       statusCode: response.statusCode,
@@ -95,6 +98,10 @@ describe('wms sales-order warehouse-assignment DELETE command interceptor reject
     }), routeContext)
 
     expect(response.status).toBe(200)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['wms.manage_reservations'], {
+      tenantId,
+      organizationId: childOrganizationId,
+    })
     expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(container, expect.objectContaining({
       tenantId,
       organizationId: childOrganizationId,
@@ -109,6 +116,15 @@ describe('wms sales-order warehouse-assignment DELETE command interceptor reject
 
   it('rejects an organization outside the caller scope before the mutation guard', async () => {
     const response = await DELETE(deleteRequest({ organizationId: otherOrganizationId }), routeContext)
+
+    expect(response.status).toBe(403)
+    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('requires the reservation feature in an allowed target organization before the mutation guard', async () => {
+    userHasAllFeaturesMock.mockResolvedValue(false)
+    const response = await DELETE(deleteRequest({ organizationId: childOrganizationId }), routeContext)
 
     expect(response.status).toBe(403)
     expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()

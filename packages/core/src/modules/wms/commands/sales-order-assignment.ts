@@ -63,6 +63,15 @@ function ensureAssignmentScope(ctx: CommandRuntimeContext, scope: ReturnType<typ
   if (scope.organizationId) ensureOrganizationScope(ctx, scope.organizationId)
 }
 
+function resolveAssignmentFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null },
+  ctx: CommandRuntimeContext,
+) {
+  const scope = resolveScope(ctx, input)
+  ensureAssignmentScope(ctx, scope)
+  return scope
+}
+
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
@@ -111,7 +120,6 @@ const assignWarehouseHandler: CommandHandler<
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
-    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
     return { before: snapshotAssignment(existing) }
@@ -122,7 +130,6 @@ const assignWarehouseHandler: CommandHandler<
     if (!scope.tenantId || !scope.organizationId) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
-    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
 
     const warehouse = await findOneWithDecryption(
@@ -352,8 +359,8 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
-registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
+registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),
@@ -400,4 +407,4 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
   },
 }
 
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))

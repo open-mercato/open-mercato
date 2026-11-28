@@ -10,6 +10,8 @@ type RbacServiceLike = {
   ) => Promise<boolean>
 }
 
+type FeatureScope = { tenantId: string | null; organizationId: string | null }
+
 /**
  * Feature requirement for a WMS command. Each inner array is one acceptable
  * grant set (all features in it are required); the caller passes when it holds
@@ -23,11 +25,12 @@ async function callerHoldsFeatures(
   ctx: CommandRuntimeContext,
   userId: string,
   requirement: CommandFeatureRequirement,
+  targetScope?: FeatureScope,
 ): Promise<boolean> {
   try {
     const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
     if (typeof rbac?.userHasAllFeatures !== 'function') return false
-    const scope = {
+    const scope = targetScope ?? {
       tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
     }
@@ -51,10 +54,11 @@ async function callerHoldsFeatures(
 export async function assertCommandFeatures(
   ctx: CommandRuntimeContext,
   requirement: CommandFeatureRequirement,
+  targetScope?: FeatureScope,
 ): Promise<void> {
   if (!ctx.auth) return
   const userId = typeof ctx.auth.sub === 'string' && ctx.auth.sub.length > 0 ? ctx.auth.sub : null
-  if (userId && (await callerHoldsFeatures(ctx, userId, requirement))) return
+  if (userId && (await callerHoldsFeatures(ctx, userId, requirement, targetScope))) return
   const { translate } = await resolveTranslations()
   throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
 }
@@ -62,18 +66,19 @@ export async function assertCommandFeatures(
 export function withRequiredFeatures<TInput, TResult>(
   handler: CommandHandler<TInput, TResult>,
   requirement: CommandFeatureRequirement,
+  resolveTargetScope?: (input: TInput, ctx: CommandRuntimeContext) => FeatureScope,
 ): CommandHandler<TInput, TResult> {
   const guarded: CommandHandler<TInput, TResult> = {
     ...handler,
     async execute(input, ctx) {
-      await assertCommandFeatures(ctx, requirement)
+      await assertCommandFeatures(ctx, requirement, resolveTargetScope?.(input, ctx))
       return handler.execute(input, ctx)
     },
   }
   const prepare = handler.prepare
   if (prepare) {
     guarded.prepare = async (input, ctx) => {
-      await assertCommandFeatures(ctx, requirement)
+      await assertCommandFeatures(ctx, requirement, resolveTargetScope?.(input, ctx))
       return prepare.call(handler, input, ctx)
     }
   }
