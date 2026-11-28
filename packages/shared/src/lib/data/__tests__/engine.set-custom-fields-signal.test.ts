@@ -1,3 +1,7 @@
+import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { sanitizeCustomFieldHtmlRichTextValuesServer } from '@open-mercato/core/modules/entities/lib/htmlRichTextSanitizer'
+import { validateCustomFieldValuesServer } from '@open-mercato/core/modules/entities/lib/validation'
+import { beginTransactionLifetime, completeTransactionLifetime } from '../../commands/transaction-lifetime'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -96,5 +100,45 @@ describe('DataEngine.setCustomFields change signal', () => {
 
     expect(emitted).toEqual([])
     expect(loggerWarn).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('DataEngine.setCustomFields managed transactions', () => {
+  it.each(['committed', 'rolled_back'] as const)('uses the write manager and emits only after %s completion', async (outcome) => {
+    const { engine, emitted } = makeFixture()
+    const transactionalEm = { isInTransaction: () => true } as unknown as EntityManager
+    const lifetime = beginTransactionLifetime(transactionalEm)
+    try {
+      await engine.setCustomFields({
+        entityId: 'catalog:catalog_product_category',
+        recordId: 'category-1',
+        tenantId: 'tenant-1',
+        organizationId: 'organization-1',
+        values: { marker: 'edit' },
+        transactionalEm,
+      })
+      expect(setRecordCustomFields).toHaveBeenLastCalledWith(transactionalEm, expect.objectContaining({ values: { marker: 'edit' } }))
+      expect(sanitizeCustomFieldHtmlRichTextValuesServer).toHaveBeenLastCalledWith(transactionalEm, expect.any(Object))
+      expect(validateCustomFieldValuesServer).toHaveBeenLastCalledWith(transactionalEm, expect.any(Object))
+      expect(emitted).toEqual([])
+    } finally {
+      await completeTransactionLifetime(transactionalEm, lifetime, outcome)
+    }
+    expect(emitted).toHaveLength(outcome === 'committed' ? 1 : 0)
+  })
+
+  it('refuses a manager outside a managed transaction before writing', async () => {
+    const { engine, emitted } = makeFixture()
+    const transactionalEm = { isInTransaction: () => true } as unknown as EntityManager
+    jest.mocked(setRecordCustomFields).mockClear()
+    await expect(engine.setCustomFields({
+      entityId: 'catalog:catalog_product_category',
+      recordId: 'category-1',
+      values: { marker: 'edit' },
+      transactionalEm,
+    })).rejects.toThrow('active managed transaction')
+    expect(setRecordCustomFields).not.toHaveBeenCalled()
+    expect(emitted).toEqual([])
   })
 })
