@@ -41,11 +41,13 @@ Two independent read-only tasks at most: first, investigate main CI failure evid
 
 ## Progress
 
+PR: #11083
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Establish full-suite draft validation
 
-- [ ] 1.1 Permit stabilization drafts to run CI while preserving the ordinary draft gate, with regression tests.
+- [x] 1.1 Permit stabilization drafts to run CI while preserving the ordinary draft gate, with regression tests. — b84dca6909
 
 ### Phase 2: Diagnose and repair
 
