@@ -630,6 +630,15 @@ describe('currency code change while active exchange rates use the code', () => 
     }
   })
 
+  it('answers the code conflict first when the new code is taken and active exchange rates use the old one', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx } = buildEnv(rows, [makeRate('EUR', 'USD')])
+    const { update } = loadCommands()
+
+    await expectStatus(run(update, { id: USD_ID, code: 'EUR' }, ctx), 409)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('USD')
+  })
+
   it('allows changing the code when only inactive or deleted exchange rates use it', async () => {
     const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
     const inactive = { ...makeRate('EUR', 'USD'), isActive: false }
