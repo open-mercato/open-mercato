@@ -52,7 +52,9 @@ const subscribers = [
 describe.each(subscribers)('checkout $name subscriber', ({ handle, status, conflictingStatus }) => {
   beforeEach(() => {
     jest.clearAllMocks()
-    findOneMock.mockResolvedValue(undefined)
+    executeMock.mockReset()
+    findOneMock.mockReset()
+    findOneMock.mockResolvedValue({ status: 'processing' })
     refundPaymentMock.mockResolvedValue({ status: 'refunded' })
   })
 
@@ -124,6 +126,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
   })
 
   it('stays quiet when the payment does not belong to a checkout transaction', async () => {
+    findOneMock.mockResolvedValueOnce(null)
     executeMock.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Transaction not found' }))
 
     await expect(handle(payload, scope)).resolves.toBeUndefined()
@@ -167,6 +170,8 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
 describe('checkout gateway-payment-captured subscriber after expiry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    executeMock.mockReset()
+    findOneMock.mockReset()
     refundPaymentMock.mockResolvedValue({ status: 'refunded' })
   })
 

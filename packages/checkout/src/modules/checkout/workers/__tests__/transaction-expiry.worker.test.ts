@@ -13,6 +13,7 @@ describe('checkout transaction-expiry worker', () => {
     execute: jest.fn().mockResolvedValue({ ok: true }),
   }
   const mockPaymentGatewayService = {
+    findTransaction: jest.fn<() => Promise<{ unifiedStatus: string } | null>>().mockResolvedValue(null),
     getPaymentStatus: jest.fn().mockResolvedValue({ status: 'cancelled' }),
     cancelPayment: jest.fn().mockResolvedValue({ status: 'cancelled' }),
     refundPayment: jest.fn().mockResolvedValue({ status: 'refunded' }),
@@ -185,6 +186,32 @@ describe('checkout transaction-expiry worker', () => {
       }),
     }))
   })
+
+  it.each(['refunded', 'partially_refunded'])(
+    'honors a recorded %s payment when the gateway poll still reports captured',
+    async (unifiedStatus) => {
+      const { default: handle } = await import('../transaction-expiry.worker')
+      mockPaymentGatewayService.getPaymentStatus.mockResolvedValueOnce({ status: 'captured' })
+      mockPaymentGatewayService.findTransaction.mockResolvedValueOnce({ unifiedStatus })
+      findWithDecryption.mockResolvedValueOnce([{
+        id: 'txn-with-refund',
+        gatewayTransactionId: 'gateway-txn-with-refund',
+        organizationId: 'org-123',
+        tenantId: 'tenant-456',
+      }])
+
+      await handle({
+        ...baseJob,
+        payload: { tenantId: 'tenant-456', organizationId: 'org-123' },
+      } satisfies QueuedJob<CheckoutExpiryJob>, mockContext)
+
+      expect(mockPaymentGatewayService.refundPayment)
+        .toHaveBeenCalledTimes(unifiedStatus === 'partially_refunded' ? 1 : 0)
+      expect(mockCommandBus.execute).toHaveBeenLastCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
+        input: expect.objectContaining({ id: 'txn-with-refund', status: 'expired', paymentStatus: 'refunded' }),
+      }))
+    },
+  )
 
   it('completes a payment captured while the gateway cancellation was in flight', async () => {
     const { default: handle } = await import('../transaction-expiry.worker')

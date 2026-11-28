@@ -101,13 +101,19 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
         if (transaction.gatewayTransactionId) {
           const paymentGatewayService = ctx.resolve<PaymentGatewayService>('paymentGatewayService')
           const scope = { organizationId: transaction.organizationId, tenantId: transaction.tenantId }
-          const status = await paymentGatewayService.getPaymentStatus(transaction.gatewayTransactionId, scope)
+          const polledStatus = await paymentGatewayService.getPaymentStatus(transaction.gatewayTransactionId, scope)
+          const gatewayTransaction = await paymentGatewayService.findTransaction(transaction.gatewayTransactionId, scope)
+          const recordedStatus = gatewayTransaction?.unifiedStatus
+          const gatewayStatus = recordedStatus === 'refunded'
+            || (recordedStatus === 'partially_refunded' && polledStatus.status !== 'refunded')
+            ? recordedStatus
+            : polledStatus.status
 
-          if (status.status === 'captured') {
+          if (gatewayStatus === 'captured') {
             await completeCapturedCheckoutTransaction(commandBus, ctx, transaction)
             continue
           }
-          if (status.status === 'partially_captured') {
+          if (gatewayStatus === 'partially_captured') {
             logger.warn('Gateway session has captured funds; checkout transaction remains processing', {
               transactionId: transaction.id,
               gatewayTransactionId: transaction.gatewayTransactionId,
@@ -115,14 +121,14 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
             continue
           }
 
-          if (status.status === 'partially_refunded') {
+          if (gatewayStatus === 'partially_refunded') {
             // Persist the observed state before attempting compensation. A failed
             // or pending refund must leave the reservation and captured funds visible.
             await commandBus.execute('checkout.transaction.updateStatus', {
               input: {
                 id: transaction.id,
                 status: 'processing',
-                paymentStatus: status.status,
+                paymentStatus: gatewayStatus,
                 organizationId: transaction.organizationId,
                 tenantId: transaction.tenantId,
               },
@@ -137,9 +143,9 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
             )
             if (refund.status !== 'refunded') continue
             paymentStatus = 'refunded'
-          } else if (status.status === 'refunded') {
+          } else if (gatewayStatus === 'refunded') {
             paymentStatus = 'refunded'
-          } else if (!['cancelled', 'failed', 'expired'].includes(status.status)) {
+          } else if (!['cancelled', 'failed', 'expired'].includes(gatewayStatus)) {
             const cancellation = await paymentGatewayService.cancelPayment(
               transaction.gatewayTransactionId,
               'Checkout transaction expired',
