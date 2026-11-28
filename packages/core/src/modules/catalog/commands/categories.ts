@@ -12,10 +12,7 @@ import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-<<<<<<< HEAD
-=======
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CatalogProductCategory } from '../data/entities'
 import {
@@ -26,15 +23,11 @@ import {
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-<<<<<<< HEAD
-import { rebuildCategoryHierarchyForOrganization } from '../lib/categoryHierarchy'
-=======
 import {
   findCategoryParentCycle,
   lockCategoryHierarchyForOrganization,
   rebuildCategoryHierarchyForOrganization,
 } from '../lib/categoryHierarchy'
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { E } from '#generated/entities.ids.generated'
@@ -158,8 +151,6 @@ async function assertParentScope(
   return String(parent.id)
 }
 
-<<<<<<< HEAD
-=======
 const PARENT_CYCLE_ERROR = {
   status: 400,
   key: 'catalog.categories.errors.parentCycle',
@@ -189,7 +180,6 @@ async function assertCategoryParentKeepsTreeAcyclic(
   throw new CrudHttpError(error.status, { error: translate(error.key, error.fallback), code: error.key })
 }
 
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
 function normalizeSlug(slug?: string | null): string | null {
   if (typeof slug !== 'string') return null
   const trimmed = slug.trim().toLowerCase()
@@ -417,51 +407,10 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     let previousParentId: string | null = null
     let previousDescendantIds: string[] = []
 
-<<<<<<< HEAD
-    if (parsed.slug !== undefined) {
-      const slug = normalizeSlug(parsed.slug ?? null)
-      if (slug !== record.slug) {
-        if (slug) {
-          const conflict = await em.findOne(CatalogProductCategory, {
-            slug,
-            organizationId: record.organizationId,
-            tenantId: record.tenantId,
-            deletedAt: null,
-            id: { $ne: record.id },
-          })
-          if (conflict) {
-            throw new CrudHttpError(400, { error: 'Category slug already exists.' })
-          }
-        }
-        record.slug = slug
-      }
-    }
-
-    if (parsed.description !== undefined) {
-      record.description = parsed.description?.trim()?.length ? parsed.description.trim() : null
-    }
-
-    const previousParentId = record.parentId ?? null
-    const previousDescendantIds = readDescendantIds(record.descendantIds)
-
-    if (parsed.parentId !== undefined) {
-      const requestedParent = parsed.parentId ? String(parsed.parentId) : null
-      const safeParent = requestedParent && requestedParent !== record.id ? requestedParent : null
-      record.parentId = await assertParentScope(em, safeParent, record.organizationId, record.tenantId)
-    }
-
-    if (parsed.isActive !== undefined) {
-      record.isActive = parsed.isActive
-    }
-
-=======
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
     await withAtomicFlush(
       em,
       [
         async () => {
-<<<<<<< HEAD
-=======
           await lockCategoryHierarchyForOrganization(em, organizationId, tenantId)
           const current = await findOneWithDecryption(
             em,
@@ -506,7 +455,6 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
           if (record.parentId && record.parentId !== previousParentId) {
             await assertCategoryParentKeepsTreeAcyclic(em, record, PARENT_CYCLE_ERROR)
           }
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
         },
         async () => {
@@ -566,51 +514,11 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-<<<<<<< HEAD
-    let record = await em.findOne(CatalogProductCategory, { id: before.id })
-    if (!record) {
-      record = em.create(CatalogProductCategory, {
-        id: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name,
-        slug: before.slug,
-        description: before.description,
-        parentId: before.parentId,
-        rootId: before.rootId,
-        treePath: before.treePath,
-        depth: before.depth,
-        ancestorIds: before.ancestorIds,
-        childIds: before.childIds,
-        descendantIds: before.descendantIds,
-        isActive: before.isActive,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      record.name = before.name
-      record.slug = before.slug
-      record.description = before.description
-      record.parentId = before.parentId
-      record.rootId = before.rootId
-      record.treePath = before.treePath
-      record.depth = before.depth
-      record.ancestorIds = before.ancestorIds
-      record.childIds = before.childIds
-      record.descendantIds = before.descendantIds
-      record.isActive = before.isActive
-      record.deletedAt = null
-    }
-=======
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const resetValues = buildCustomFieldResetMap(before.custom ?? undefined, payload?.after?.custom ?? undefined)
     let restoredRecord!: CatalogProductCategory
     let parentRestored = false
->>>>>>> 71e27f6d47 (fix(catalog): serialize category hierarchy writes (#9000) (#10997))
     await withAtomicFlush(
       em,
       [
@@ -658,6 +566,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
           parentRestored = !!restoredRecord.parentId && restoredRecord.parentId !== currentParentId
         },
         async () => {
+          if (parentRestored) await assertCategoryParentKeepsTreeAcyclic(em, restoredRecord, REPLAY_CYCLE_ERROR)
           await rebuildCategoryHierarchyForOrganization(em, before.organizationId, before.tenantId)
         },
         async () => {

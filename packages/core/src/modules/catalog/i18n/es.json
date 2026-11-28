@@ -919,5 +919,7 @@
   "customers~catalog.errors.organization_required": "El contexto de organización es obligatorio.",
   "customers~catalog.errors.tenant_required": "El contexto de tenant es obligatorio.",
   "customers~catalog.nav.group": "Catálogo",
-  "notifications.categories.catalog": "Catálogo"
+  "notifications.categories.catalog": "Catálogo",
+  "catalog.categories.errors.parentCycle": "Una categoría no se puede mover bajo sí misma ni bajo una de sus subcategorías.",
+  "catalog.categories.errors.replayCycle": "La jerarquía de categorías ha cambiado desde esta acción, por lo que no se puede revertir sin que una categoría pase a ser su propio ancestro."
 }

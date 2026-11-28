@@ -919,5 +919,7 @@
   "customers~catalog.errors.organization_required": "Organization context is required.",
   "customers~catalog.errors.tenant_required": "Tenant context is required.",
   "customers~catalog.nav.group": "Catalog",
-  "notifications.categories.catalog": "Catalog"
+  "notifications.categories.catalog": "Catalog",
+  "catalog.categories.errors.parentCycle": "A category can't be moved under itself or one of its subcategories.",
+  "catalog.categories.errors.replayCycle": "The category hierarchy changed since this action, so it can't be reverted without making a category its own ancestor."
 }

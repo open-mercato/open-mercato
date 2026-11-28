@@ -919,5 +919,7 @@
   "customers~catalog.errors.organization_required": "조직 컨텍스트가 필요합니다.",
   "customers~catalog.errors.tenant_required": "테넌트 컨텍스트가 필요합니다.",
   "customers~catalog.nav.group": "카탈로그",
-  "notifications.categories.catalog": "카탈로그"
+  "notifications.categories.catalog": "카탈로그",
+  "catalog.categories.errors.parentCycle": "카테고리를 자기 자신이나 하위 카테고리 아래로 이동할 수 없습니다.",
+  "catalog.categories.errors.replayCycle": "이 작업 이후 카테고리 계층 구조가 변경되어, 카테고리가 자기 자신의 상위 카테고리가 되지 않고는 되돌릴 수 없습니다."
 }

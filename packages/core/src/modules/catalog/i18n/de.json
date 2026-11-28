@@ -919,5 +919,7 @@
   "customers~catalog.errors.organization_required": "Organisationskontext ist erforderlich.",
   "customers~catalog.errors.tenant_required": "Mandantenkontext ist erforderlich.",
   "customers~catalog.nav.group": "Katalog",
-  "notifications.categories.catalog": "Katalog"
+  "notifications.categories.catalog": "Katalog",
+  "catalog.categories.errors.parentCycle": "Eine Kategorie kann nicht sich selbst oder einer ihrer Unterkategorien untergeordnet werden.",
+  "catalog.categories.errors.replayCycle": "Die Kategoriehierarchie hat sich seit dieser Aktion geändert, daher kann die Aktion nicht rückgängig gemacht werden, ohne dass eine Kategorie sich selbst übergeordnet wird."
 }

@@ -919,5 +919,7 @@
   "customers~catalog.errors.organization_required": "Kontekst organizacji jest wymagany.",
   "customers~catalog.errors.tenant_required": "Kontekst tenanta jest wymagany.",
   "customers~catalog.nav.group": "Katalog",
-  "notifications.categories.catalog": "Katalog"
+  "notifications.categories.catalog": "Katalog",
+  "catalog.categories.errors.parentCycle": "Kategorii nie można przenieść pod nią samą ani pod jedną z jej podkategorii.",
+  "catalog.categories.errors.replayCycle": "Hierarchia kategorii zmieniła się od czasu tej akcji, więc nie można jej cofnąć bez uczynienia kategorii własnym przodkiem."
 }
