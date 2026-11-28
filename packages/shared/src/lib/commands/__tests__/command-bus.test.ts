@@ -11,6 +11,7 @@ import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/c
 import type { CommandInterceptor, CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
 import { bindMatchedApiRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
 import { registerApiRouteManifests } from '@open-mercato/shared/modules/registry'
+import { recordAuthorizedApiRouteFeatures } from '@open-mercato/shared/lib/modules/api-route-metadata'
 
 describe('CommandBus', () => {
   afterEach(() => {
@@ -303,10 +304,10 @@ describe('CommandBus', () => {
     }))
   })
 
-  it('snapshots flat route metadata requireFeatures into a new action log', async () => {
+  it('snapshots only route feature requirements recorded by the dispatcher', async () => {
     const log = jest.fn(async () => ({ id: 'route-log' }))
     registerCommand({
-      id: 'test.command.flat-route-feature',
+      id: 'test.command.dispatched-route-feature',
       isUndoable: true,
       execute: jest.fn(async () => ({ ok: true })),
       buildLog: jest.fn(() => ({ resourceKind: 'test.route', resourceId: 'record-1' })),
@@ -332,7 +333,12 @@ describe('CommandBus', () => {
       request,
     }
 
-    await new CommandBus().execute('test.command.flat-route-feature', { input: {}, ctx })
+    await new CommandBus().execute('test.command.dispatched-route-feature', { input: {}, ctx })
+
+    expect(log.mock.calls[0]?.[0].context).toBeUndefined()
+
+    recordAuthorizedApiRouteFeatures(request, ['test.records.manage'])
+    await new CommandBus().execute('test.command.dispatched-route-feature', { input: {}, ctx })
 
     expect(log).toHaveBeenCalledWith(expect.objectContaining({
       context: { requiredFeatures: ['test.records.manage'], requiredFeaturesResolved: true },

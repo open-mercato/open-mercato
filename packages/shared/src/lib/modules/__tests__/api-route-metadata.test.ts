@@ -1,4 +1,9 @@
-import { extractMethodMetadata, normalizeLoadedMetadata } from '../api-route-metadata'
+import {
+  extractMethodMetadata,
+  getAuthorizedApiRouteFeatures,
+  normalizeLoadedMetadata,
+  recordAuthorizedApiRouteFeatures,
+} from '../api-route-metadata'
 
 describe('API route metadata shared by dispatch and replay', () => {
   it.each(['legacy', 'route-file'] as const)('resolves flat %s metadata', (kind) => {
@@ -26,5 +31,16 @@ describe('API route metadata shared by dispatch and replay', () => {
       GET: { requireFeatures: ['records.view'] },
       POST: { requireFeatures: ['records.manage'] },
     }, 'POST')?.requireFeatures).toEqual(['records.manage'])
+  })
+
+  it('associates authorized route requirements with the exact request instance', () => {
+    const request = new Request('http://localhost/api/test', { method: 'POST' })
+    const features = ['records.manage']
+
+    recordAuthorizedApiRouteFeatures(request, features)
+    features.push('records.admin')
+
+    expect(getAuthorizedApiRouteFeatures(request)).toEqual(['records.manage'])
+    expect(getAuthorizedApiRouteFeatures(new Request(request.url, { method: request.method }))).toBeUndefined()
   })
 })

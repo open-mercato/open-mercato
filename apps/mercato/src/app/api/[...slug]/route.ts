@@ -14,7 +14,12 @@ import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory
 import { enforceTenantSelection, normalizeTenantId, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { extractMethodMetadata, normalizeLoadedMetadata, type MethodMetadata } from '@open-mercato/shared/lib/modules/api-route-metadata'
+import {
+  extractMethodMetadata,
+  normalizeLoadedMetadata,
+  recordAuthorizedApiRouteFeatures,
+  type MethodMetadata,
+} from '@open-mercato/shared/lib/modules/api-route-metadata'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
@@ -575,6 +580,7 @@ async function dispatchRequest(
       }
     }
     const handlerContext: HandlerContext = { params: match.params, auth }
+    recordAuthorizedApiRouteFeatures(req, methodMetadata?.requireFeatures ?? [])
     const runHandler = () => runWithCacheTenant(auth?.tenantId ?? null, () => handler(req, handlerContext))
     const response = methodMetadata?.skipModuleResourceUsageTracking !== true
       ? await withModuleResourceUsage(

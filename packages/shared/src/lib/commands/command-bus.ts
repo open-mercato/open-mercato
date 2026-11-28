@@ -44,10 +44,7 @@ import { CrudHttpError } from '../crud/errors'
 import { getAmbientAuditCorrelation } from './auditCorrelationScope'
 import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { HttpMethod } from '@open-mercato/shared/modules/registry'
-import { extractMethodMetadata, normalizeLoadedMetadata } from '../modules/api-route-metadata'
-import { getMatchedApiRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
-import { findApiRouteManifestMatch, getApiRouteManifests } from '@open-mercato/shared/modules/registry'
+import { getAuthorizedApiRouteFeatures } from '../modules/api-route-metadata'
 import {
   getTransactionLifetime,
   onTransactionLifetimeComplete,
@@ -1048,18 +1045,10 @@ export class CommandBus {
     const request = ctx.request
     if (!request) return { record, features: [...features] }
 
-    const routePath = getMatchedApiRoutePath(request)
-      ?? new URL(request.url).pathname.replace(/^\/api(?=\/|$)/, '')
-    const method = request.method.toUpperCase() as HttpMethod
-    const match = findApiRouteManifestMatch(getApiRouteManifests(), method, routePath, request)
-    if (!match) return { record, features: [...features] }
-
-    const routeModule = await match.route.load()
-    const metadata = normalizeLoadedMetadata(routeModule.metadata, method, match.route.kind)
-    const methodMetadata = extractMethodMetadata(metadata, method)
-    // Use the dispatcher's policy, including an explicitly feature-free route.
+    const authorizedFeatures = getAuthorizedApiRouteFeatures(request)
+    if (authorizedFeatures === undefined) return { record, features: [...features] }
     record = true
-    for (const feature of methodMetadata?.requireFeatures ?? []) features.add(feature)
+    for (const feature of authorizedFeatures) features.add(feature)
     return { record, features: [...features] }
   }
 

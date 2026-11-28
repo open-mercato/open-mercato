@@ -9,6 +9,7 @@
  * These tests pin the two `customers.tags` undo handlers against that: each must pass the
  * module's own indexer, carrying the same `entityType` the route declares.
  */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { E } from '#generated/entities.ids.generated'
 
@@ -94,5 +95,57 @@ describe('customers.tags undo handlers maintain the query index', () => {
       indexer: { entityType: E.customers.customer_tag },
       identifiers: { id: TAG_ID, organizationId: ORG_ID, tenantId: TENANT_ID },
     })
+  })
+
+  it('authorizes a historical update-tag log using its declared feature before replaying it', async () => {
+    let allowed = false
+    const userHasAllFeatures = jest.fn(async () => allowed)
+    const claimForUndo = jest.fn(async () => true)
+    const markUndone = jest.fn(async () => undefined)
+    const legacyLog = {
+      id: 'legacy-tag-update',
+      commandId: 'customers.tags.update',
+      commandPayload: { undo: { before: snapshot } },
+      contextJson: null,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      resourceKind: 'customers.tag',
+      resourceId: TAG_ID,
+    }
+    const actionLogService = {
+      findByUndoToken: jest.fn(async () => legacyLog),
+      claimForUndo,
+      markUndone,
+    }
+    const baseCtx = makeCtx({ ...snapshot })
+    const ctx: CommandRuntimeContext = {
+      ...baseCtx,
+      container: {
+        ...baseCtx.container,
+        resolve: (key: string) => {
+          if (key === 'actionLogService') return actionLogService
+          if (key === 'rbacService') return { userHasAllFeatures }
+          if (key === 'dataEngine') return { flushOrmEntityChanges: jest.fn() }
+          return baseCtx.container.resolve(key)
+        },
+      } as unknown as CommandRuntimeContext['container'],
+    }
+    const bus = new CommandBus()
+
+    await expect(bus.undo('legacy-token', ctx)).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['customers.activities.manage'],
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(claimForUndo).not.toHaveBeenCalled()
+    expect(emitCrudUndoSideEffectsMock).not.toHaveBeenCalled()
+
+    allowed = true
+    await bus.undo('legacy-token', ctx)
+
+    expect(claimForUndo).toHaveBeenCalledTimes(1)
+    expect(markUndone).toHaveBeenCalledTimes(1)
+    expect(emitCrudUndoSideEffectsMock).toHaveBeenCalledTimes(1)
   })
 })

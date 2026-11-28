@@ -32,6 +32,17 @@ export type MethodMetadata = {
   honorsBodyTenantId?: boolean
 }
 
+const authorizedRouteFeatures = new WeakMap<Request, readonly string[]>()
+
+export function recordAuthorizedApiRouteFeatures(request: Request, features: string[]): void {
+  authorizedRouteFeatures.set(request, Object.freeze([...features]))
+}
+
+export function getAuthorizedApiRouteFeatures(request: Request): string[] | undefined {
+  const features = authorizedRouteFeatures.get(request)
+  return features ? [...features] : undefined
+}
+
 export function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMetadata | null {
   if (!metadata || typeof metadata !== 'object') return null
   const metadataRecord = metadata as Partial<Record<HttpMethod, unknown>>

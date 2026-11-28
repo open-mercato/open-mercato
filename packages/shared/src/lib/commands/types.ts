@@ -259,10 +259,12 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
   readonly isUndoable?: boolean
   /**
    * Feature requirements for replay when the command has no authenticated API
-   * route context. Route-backed executions snapshot their route requirements in
-   * the action log automatically; this declaration is an additional fallback.
-   * Historical and non-HTTP actions may also use the registered authorizeReplay
-   * hook. Without either source or a trusted snapshot, replay fails closed.
+   * route context and as the compatibility policy for historical action logs
+   * created before route requirements were snapshotted. Route-backed executions
+   * snapshot dispatcher-authorized route requirements in the action log
+   * automatically; this declaration is additive. Historical and non-HTTP
+   * actions may also use the registered authorizeReplay hook. Without either
+   * source or a trusted snapshot, replay fails closed.
    */
   readonly requiredFeatures?: string[]
   /**
