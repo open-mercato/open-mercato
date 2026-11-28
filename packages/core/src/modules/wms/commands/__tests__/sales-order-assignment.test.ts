@@ -37,11 +37,12 @@ function createEm() {
   return em
 }
 
-function createCtx(em: ReturnType<typeof createEm>) {
+function createCtx(em: ReturnType<typeof createEm>, query = jest.fn()) {
   return {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'queryEngine') return { query }
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
@@ -60,6 +61,7 @@ describe('wms sales order warehouse assignment commands', () => {
 
   it('assigns a warehouse to a sales order', async () => {
     const em = createEm()
+    const query = jest.fn().mockResolvedValue({ items: [{ id: 'order-1' }] })
     em.findOne
       .mockResolvedValueOnce({
         id: 'warehouse-1',
@@ -77,15 +79,63 @@ describe('wms sales order warehouse assignment commands', () => {
         tenantId: TENANT,
         organizationId: ORG,
       },
-      createCtx(em),
+      createCtx(em, query),
     )
 
     expect(result).toEqual({
       assignmentId: 'assignment-new',
       warehouseId: 'warehouse-1',
     })
+    expect(query).toHaveBeenCalledWith('sales:sales_order', expect.objectContaining({
+      tenantId: TENANT,
+      organizationId: ORG,
+      filters: { id: { $eq: 'order-1' } },
+    }))
     expect(em.create).toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('returns 404 without writing when the scoped lookup finds no order', async () => {
+    const em = createEm()
+    const query = jest.fn().mockResolvedValue({ items: [] })
+    em.findOne.mockResolvedValueOnce({
+      id: 'warehouse-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+      isActive: true,
+    })
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')
+
+    await expect(handler!.execute({
+      salesOrderId: 'order-1',
+      warehouseId: 'warehouse-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+    }, createCtx(em, query))).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Sales order not found.' },
+    })
+
+    expect(em.findOne).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { tenantId: TENANT, organizationId: 'org-2' },
+    { tenantId: 'tenant-2', organizationId: ORG },
+  ])('validates assignment scope before any lookups (%j)', async (scope) => {
+    const em = createEm()
+    const query = jest.fn()
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')
+    const input = { salesOrderId: 'order-1', warehouseId: 'warehouse-1', ...scope }
+
+    await expect(handler!.prepare!(input, createCtx(em, query))).rejects.toMatchObject({ status: 403 })
+    await expect(handler!.execute(input, createCtx(em, query))).rejects.toMatchObject({ status: 403 })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('rejects an unassignment outside the actor organization before reading the assignment', async () => {

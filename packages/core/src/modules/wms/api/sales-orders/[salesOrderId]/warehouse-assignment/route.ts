@@ -7,6 +7,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import {
@@ -15,7 +16,7 @@ import {
 } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { salesOrderWarehouseAssignBodySchema } from '../../../../data/validators'
+import { salesOrderWarehouseAssignBodySchema, salesOrderWarehouseUnassignSchema } from '../../../../data/validators'
 import { loadSalesOrderWarehouseAssignmentView } from '../../../../lib/salesOrderWarehouseAssignment'
 import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -48,6 +49,7 @@ const assignSuccessSchema = z.object({
 
 const okSchema = z.object({ ok: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
+const unassignBodySchema = salesOrderWarehouseUnassignSchema.pick({ organizationId: true }).partial()
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['wms.view'] },
@@ -77,8 +79,8 @@ async function resolveCommandContext(request: Request): Promise<CommandRuntimeCo
   }
 }
 
-function resolveScope(ctx: CommandRuntimeContext) {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+function resolveScope(ctx: CommandRuntimeContext, requestedOrganizationId?: string) {
+  const organizationId = requestedOrganizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   const tenantId = ctx.auth?.tenantId ?? null
   if (!organizationId || !tenantId) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
@@ -171,7 +173,10 @@ export async function DELETE(
   try {
     const parsedParams = paramsSchema.parse(routeContext.params)
     const ctx = await resolveCommandContext(request)
-    const scope = resolveScope(ctx)
+    const body = (await readJsonSafe<Record<string, unknown>>(request.clone(), {})) ?? {}
+    const { organizationId } = unassignBodySchema.parse(body)
+    const scope = resolveScope(ctx, organizationId)
+    ensureOrganizationScope(ctx, scope.organizationId)
     const resource = {
       resourceKind: 'wms.sales_order_warehouse_assignment',
       resourceId: parsedParams.salesOrderId,
@@ -286,7 +291,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 404, description: 'Warehouse not found', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
       ],
     },
@@ -298,14 +303,17 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
       ],
     },
     DELETE: {
       summary: 'Remove warehouse assignment from sales order',
-      description: 'Clears the explicit assignment so enricher and automation fall back again.',
+      description: 'Clears the explicit assignment. An optional JSON body can specify an allowed organizationId.',
       responses: [{ status: 200, description: 'Assignment removed', schema: okSchema }],
       errors: [
+        { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
       ],
     },
   },

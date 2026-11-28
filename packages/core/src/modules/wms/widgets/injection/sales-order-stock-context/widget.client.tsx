@@ -15,7 +15,6 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useWmsInventoryMutationAccess } from '../../../components/backend/useWmsInventoryMutationAccess'
 import { loadWarehouseOptions } from '../../../components/backend/wmsLookupLoaders'
@@ -58,6 +57,10 @@ type SalesOrderWmsPayload = {
 export type SalesOrderRecord = Record<string, unknown> & {
   id?: string
   status?: string | null
+  organizationId?: string | null
+  organization_id?: string | null
+  tenantId?: string | null
+  tenant_id?: string | null
   _wms?: SalesOrderWmsPayload
 }
 
@@ -92,7 +95,8 @@ export default function SalesOrderStockContextWidget(
   const { data } = props
   const t = useT()
   const router = useRouter()
-  const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const organizationId = data?.organizationId ?? data?.organization_id
+  const tenantId = data?.tenantId ?? data?.tenant_id
   const access = useWmsInventoryMutationAccess()
   const orderId = resolveOrderId(data)
   const wms = data?._wms
@@ -184,7 +188,7 @@ export default function SalesOrderStockContextWidget(
     })()
   }, [stockSummary])
 
-  const canManageAssignment = access.canRelease
+  const canManageAssignment = access.canRelease && !!orderId && !!organizationId && !!tenantId
   const assignedLabel =
     wms?.assignedWarehouseName ||
     (wms?.isExplicitlyAssigned ? wms.assignedWarehouseId : null) ||
@@ -277,15 +281,22 @@ export default function SalesOrderStockContextWidget(
     if (!orderId || !organizationId || !tenantId) return
     setRerunning(true)
     try {
-      const response = await apiCall<{ ok?: boolean }>(
-        `/api/wms/sales-orders/${orderId}/re-run-reservation`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ organizationId, tenantId }),
+      const mutationPayload = { organizationId, tenantId }
+      await runMutation({
+        operation: async () => {
+          const response = await apiCall<{ ok?: boolean }>(
+            `/api/wms/sales-orders/${orderId}/re-run-reservation`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(mutationPayload),
+            },
+          )
+          if (!response.ok) await raiseCrudError(response.response)
         },
-      )
-      if (!response.ok) await raiseCrudError(response.response)
+        context: mutationContext,
+        mutationPayload,
+      })
       router.refresh()
       flash(
         t(
@@ -305,7 +316,7 @@ export default function SalesOrderStockContextWidget(
     } finally {
       setRerunning(false)
     }
-  }, [orderId, organizationId, router, t, tenantId])
+  }, [mutationContext, orderId, organizationId, router, runMutation, t, tenantId])
 
   if (!wms) return null
 
@@ -348,7 +359,7 @@ export default function SalesOrderStockContextWidget(
             )}
           </dt>
           <dd>
-            {canManageAssignment && orderId ? (
+            {canManageAssignment ? (
               <ComboboxInput
                 value={selectedWarehouseId ?? ''}
                 onChange={(value) => {
@@ -480,7 +491,7 @@ export default function SalesOrderStockContextWidget(
       ) : null}
 
       <div className="flex flex-wrap gap-2">
-        {reservationStatus !== 'fully_reserved' && access.canRelease && orderId && !isCancelledOrder(data) ? (
+        {reservationStatus !== 'fully_reserved' && canManageAssignment && !isCancelledOrder(data) ? (
           <Button
             type="button"
             variant="outline"
