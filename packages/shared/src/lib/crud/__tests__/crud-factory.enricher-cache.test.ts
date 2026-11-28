@@ -16,14 +16,28 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
 
 const defaultOrganizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const defaultTenantId = '123e4567-e89b-12d3-a456-426614174000'
+const childOrganizationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const otherOrganizationId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const otherTenantId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+const defaultScope = {
+  selectedId: defaultOrganizationId,
+  filterIds: [defaultOrganizationId],
+  allowedIds: [defaultOrganizationId],
+  tenantId: defaultTenantId,
+}
 
 let mockUserFeatures: string[] | undefined
+let mockAuthOrganizationId: string | null = defaultOrganizationId
+let mockRbacAvailable = true
 
-const em = {}
+const find = jest.fn<Promise<Record<string, unknown>[]>, [unknown]>()
+const em = { getRepository: () => ({ find }) }
 
 const queryEngine = {
   query: jest.fn(async () => ({
@@ -44,7 +58,7 @@ const cache = {
 const accessLogService = { log: jest.fn(async () => {}) }
 
 const rbacService = {
-  getGrantedFeatures: jest.fn(async () => mockUserFeatures),
+  getGrantedFeatures: jest.fn(async (_userId: string, _scope: { organizationId: string | null }) => mockUserFeatures),
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -54,7 +68,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       queryEngine,
       cache,
       accessLogService,
-      rbacService,
+      rbacService: mockRbacAvailable ? rbacService : undefined,
     } as any)[name],
   }),
 }))
@@ -67,18 +81,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => {
     roles: ['admin'],
   }
   return {
-    getAuthFromCookies: async () => auth,
-    getAuthFromRequest: async () => auth,
+    getAuthFromCookies: async () => ({ ...auth, orgId: mockAuthOrganizationId }),
+    getAuthFromRequest: async () => ({ ...auth, orgId: mockAuthOrganizationId }),
   }
 })
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    selectedId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-    filterIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
-    allowedIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
-    tenantId: '123e4567-e89b-12d3-a456-426614174000',
-  })),
+  resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
 jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
@@ -132,13 +141,14 @@ const liveEnricher: ResponseEnricher<any> = {
 }
 
 const querySchema = z.object({
+  id: z.string().optional(),
   page: z.coerce.number().default(1),
   pageSize: z.coerce.number().default(50),
   sortField: z.string().default('id'),
   sortDir: z.enum(['asc', 'desc']).default('asc'),
 })
 
-const route = makeCrudRoute({
+const routeOptions = {
   metadata: { GET: { requireAuth: true } },
   orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
   indexer: { entityType: 'example.todo' },
@@ -150,8 +160,10 @@ const route = makeCrudRoute({
     buildFilters: () => ({} as any),
     transformItem: (i: any) => ({ id: i.id, title: i.title }),
   },
-  enrichers: { entityId: 'example.todo' },
-})
+  enrichers: { entityId: 'example.todo', detailRequest: (query: z.infer<typeof querySchema>) => Boolean(query.id) },
+}
+
+const route = makeCrudRoute(routeOptions)
 
 const url = 'http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'
 
@@ -171,6 +183,7 @@ describe('CRUD Factory — response enrichers + list cache (#2222)', () => {
     jest.clearAllMocks()
     store.clear()
     mockUserFeatures = ['example.view']
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue(defaultScope)
     registerApiInterceptors([])
     registerResponseEnrichers([{ moduleId: 'example', enrichers: [gatedEnricher] }])
   })
@@ -227,6 +240,203 @@ describe('CRUD Factory — response enrichers + list cache (#2222)', () => {
     const aAgainBody = await aAgain.json()
     expect(aAgain.headers.get('x-om-cache')).toBe('hit')
     expect(aAgainBody.items[0]._example).toEqual({ flagged: true })
+  })
+})
+
+describe('CRUD Factory — record organization enrichment', () => {
+  const previousCacheFlag = process.env.ENABLE_CRUD_API_CACHE
+  const childScope = {
+    ...defaultScope,
+    filterIds: [defaultOrganizationId, childOrganizationId],
+    allowedIds: [defaultOrganizationId, childOrganizationId],
+  }
+  const makeRow = (id: string, organizationId: string, tenantId = defaultTenantId) => ({
+    id, title: id, organization_id: organizationId, tenant_id: tenantId,
+  })
+  const enrichMany = jest.fn(async (records: Record<string, unknown>[], context: { organizationId: string }) =>
+    records.map((record) => ({ ...record, _example: context.organizationId })),
+  )
+  const enrichOne = jest.fn(async (record: Record<string, unknown>, context: { organizationId: string }) =>
+    ({ ...record, _example: context.organizationId }),
+  )
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    store.clear()
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    mockUserFeatures = ['example.view']
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue(childScope)
+    registerApiInterceptors([])
+    registerResponseEnrichers([{
+      moduleId: 'example',
+      enrichers: [{
+        id: 'example.org-context',
+        targetEntity: 'example.todo',
+        features: ['example.view'],
+        cacheableOnListHit: true,
+        enrichOne,
+        enrichMany,
+      }],
+    }])
+  })
+
+  afterEach(() => {
+    mockAuthOrganizationId = defaultOrganizationId
+    mockRbacAvailable = true
+    if (previousCacheFlag === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = previousCacheFlag
+  })
+
+  it('batches interleaved list records by organization and retains private scope on cache hits', async () => {
+    queryEngine.query.mockResolvedValueOnce({
+      items: [
+        makeRow('child-1', childOrganizationId),
+        makeRow('parent', defaultOrganizationId),
+        makeRow('child-2', childOrganizationId),
+      ],
+      total: 3,
+    })
+    const response = await route.GET(new Request(url))
+    expect(response.status).toBe(200)
+    const expected = {
+      items: [
+        { id: 'child-1', title: 'child-1', _example: childOrganizationId },
+        { id: 'parent', title: 'parent', _example: defaultOrganizationId },
+        { id: 'child-2', title: 'child-2', _example: childOrganizationId },
+      ],
+      _meta: { enrichedBy: ['example.org-context'] },
+    }
+    const data = await response.json()
+    expect(data.items).toEqual(expected.items)
+    expect(data._meta).toEqual(expected._meta)
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+      fields: ['id', 'title', 'organization_id', 'tenant_id'],
+      organizationIds: childScope.filterIds,
+      tenantId: defaultTenantId,
+    }))
+    expect(new Map(enrichMany.mock.calls.map(([records, context]) => [context.organizationId, records.map(({ id }) => id)])))
+      .toEqual(new Map([[childOrganizationId, ['child-1', 'child-2']], [defaultOrganizationId, ['parent']]]))
+
+    const hit = await route.GET(new Request(url))
+    expect(hit.headers.get('x-om-cache')).toBe('hit')
+    expect(await hit.json()).toMatchObject(expected)
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(enrichMany).toHaveBeenCalledTimes(4)
+  })
+
+  it('uses the detail contributor and feature grant for the record organization', async () => {
+    queryEngine.query.mockResolvedValueOnce({ items: [makeRow('child', childOrganizationId)], total: 1 })
+    rbacService.getGrantedFeatures.mockImplementation(async (_userId, scope) =>
+      scope.organizationId === childOrganizationId ? ['example.*'] : [],
+    )
+    try {
+      const response = await route.GET(new Request(`${url}&id=child`))
+      expect(response.status).toBe(200)
+      expect((await response.json()).items).toEqual([{
+        id: 'child', title: 'child', _example: childOrganizationId, _meta: { enrichedBy: ['example.org-context'] },
+      }])
+      expect(enrichOne).toHaveBeenCalledTimes(1)
+      expect(enrichMany).not.toHaveBeenCalled()
+      expect(rbacService.getGrantedFeatures).toHaveBeenCalledWith('u1', { tenantId: defaultTenantId, organizationId: childOrganizationId })
+    } finally {
+      rbacService.getGrantedFeatures.mockImplementation(async () => mockUserFeatures)
+    }
+  })
+
+  it('keeps verified organization scope through ID-less projection, hook copies, and cache hits', async () => {
+    const projectedRoute = makeCrudRoute({
+      ...routeOptions,
+      list: {
+        ...routeOptions.list,
+        fields: ['title'],
+        transformItem: ({ title }: { title: string }) => ({ label: title }),
+      },
+      hooks: {
+        afterList: ({ items }: { items: Array<{ label: string }> }) => {
+          items.splice(0, items.length, ...items.map((record) => ({ ...record, label: record.label.toUpperCase() })))
+        },
+      },
+    })
+    const result = { items: [makeRow('child', childOrganizationId)], total: 1 }
+    queryEngine.query.mockResolvedValueOnce(result).mockResolvedValueOnce(result)
+
+    const list = await projectedRoute.GET(new Request(url))
+    const hit = await projectedRoute.GET(new Request(url))
+    const detail = await projectedRoute.GET(new Request(`${url}&id=child`))
+    expect(hit.headers.get('x-om-cache')).toBe('hit')
+    const enriched = { label: 'CHILD', _example: childOrganizationId }
+    expect((await list.json()).items).toEqual([enriched])
+    expect((await hit.json()).items).toEqual([enriched])
+    expect((await detail.json()).items).toEqual([{ ...enriched, _meta: { enrichedBy: ['example.org-context'] } }])
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+      fields: ['title', 'id', 'organization_id', 'tenant_id'],
+    }))
+  })
+
+  it('only enriches confirmed tenant and organization matches in the ORM fallback', async () => {
+    const fallback = makeCrudRoute({ ...routeOptions, list: { schema: querySchema } })
+    find.mockResolvedValueOnce([
+      { id: 'child', organizationId: childOrganizationId, tenantId: defaultTenantId },
+      { id: 'out-of-scope', organizationId: otherOrganizationId, tenantId: defaultTenantId },
+      { id: 'other-tenant', organizationId: childOrganizationId, tenantId: otherTenantId },
+    ])
+    const response = await fallback.GET(new Request(url))
+    expect(response.status).toBe(200)
+    const { items } = await response.json()
+    expect(items.map((record: Record<string, unknown>) => record._example))
+      .toEqual([childOrganizationId, undefined, undefined])
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: { $in: childScope.filterIds },
+      tenantId: defaultTenantId,
+    }))
+    expect(enrichMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses each tenant record organization when all organizations are authorized', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      ...defaultScope, selectedId: null, filterIds: null, allowedIds: null,
+    })
+    queryEngine.query.mockResolvedValueOnce({
+      items: [makeRow('first', defaultOrganizationId), makeRow('second', otherOrganizationId)],
+      total: 2,
+    })
+    const response = await route.GET(new Request(url))
+    expect(response.status).toBe(200)
+    const { items } = await response.json()
+    expect(items.map((record: Record<string, unknown>) => record._example)).toEqual([defaultOrganizationId, otherOrganizationId])
+    expect(enrichMany).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps resolved all-organization cache entries separate from an unresolved scope', async () => {
+    mockAuthOrganizationId = null
+    jest.mocked(resolveOrganizationScopeForRequest)
+      .mockRejectedValueOnce(new Error('[internal] scope resolver unavailable'))
+      .mockResolvedValue({ ...defaultScope, selectedId: null, filterIds: null, allowedIds: null })
+    const result = { items: [makeRow('child', childOrganizationId)], total: 1 }
+    queryEngine.query.mockResolvedValueOnce(result).mockResolvedValueOnce(result)
+
+    const unresolved = await route.GET(new Request(url))
+    expect((await unresolved.json()).items).toEqual([{ id: 'child', title: 'child' }])
+    const resolved = await route.GET(new Request(url))
+    expect(resolved.headers.get('x-om-cache')).toBe('miss')
+    expect((await resolved.json()).items).toEqual([{ id: 'child', title: 'child', _example: childOrganizationId }])
+    expect(enrichMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats the org-less scope fallback without RBAC as unverified', async () => {
+    mockAuthOrganizationId = null
+    mockRbacAvailable = false
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      ...defaultScope, selectedId: null, filterIds: null, allowedIds: null,
+    })
+    registerResponseEnrichers([{
+      moduleId: 'example',
+      enrichers: [{ id: 'example.ungated', targetEntity: 'example.todo', enrichOne, enrichMany }],
+    }])
+    queryEngine.query.mockResolvedValueOnce({ items: [makeRow('child', childOrganizationId)], total: 1 })
+    const response = await route.GET(new Request(url))
+    expect((await response.json()).items).toEqual([{ id: 'child', title: 'child' }])
+    expect(enrichMany).not.toHaveBeenCalled()
   })
 })
 

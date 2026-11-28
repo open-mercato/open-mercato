@@ -54,6 +54,8 @@ Enrichers run **after** the existing `afterList` hook, preserving all current ho
 
 **Ordering guarantee**: Enrichers run after `CrudHooks.afterList`. Existing hooks see raw data — no behavioral change. Enriched fields are only in the final HTTP response.
 
+For CRUD reads with automatic tenant and organization scoping, the factory captures each base record's organization from the tenant-scoped query before response shaping. Any columns selected solely for that purpose are removed before the transform and hooks run. The runner receives one list batch per authorized record organization. Detail reads use the same organization for `enrichOne`. The tenant remains the effective request tenant, and feature requirements are evaluated for the record's organization. A row without a confirmed scope keeps its base response. The same rule applies when an extension replaces a response record without retaining a link to its source. Routes without automatic tenant and organization scoping keep the request context.
+
 **Export handling**: `_meta` field from enrichers is stripped by `normalizeFullRecordForExport` before CSV/JSON export.
 
 ### 3. Registration & Auto-Discovery
@@ -157,6 +159,8 @@ When an enricher times out or fails, `_meta.enricherErrors` lists which enricher
 ```
 
 ### 6. Caching (Optional)
+
+CRUD caches the base payload with its internal organization associations for multi-organization lists, including projections that omit the record ID. Cache hits re-run enrichers with current organization-specific feature grants. Single-organization lists continue to support the existing `cacheableOnListHit` optimization.
 
 ```typescript
 {
@@ -417,3 +421,4 @@ No route, HTTP method, request schema, existing field meaning, entity target ID,
 | Date | Change |
 | --- | --- |
 | 2026-10-22 | Activate the existing response-enricher pipeline for Sales quote headers (#7783), with exact-target order/WMS isolation and route-level integration regression coverage. |
+| 2026-11-28 | Scope CRUD list and detail enrichment to the confirmed record organization within the effective tenant (#11046). Mocked factory tests cover query projections, mixed batches, cache hits, detail feature grants, and the ORM fallback. |
