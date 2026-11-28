@@ -6,9 +6,11 @@ import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { CustomEntity, CustomFieldDef, CustomFieldEntityConfig, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
 import { E } from '#generated/entities.ids.generated'
 import { CatalogProductCategory } from '../../data/entities'
@@ -56,7 +58,7 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
       dbName: 'category_lock_test',
       user: 'postgres',
       password,
-      entities: [CatalogProductCategory, CustomFieldDef, CustomFieldValue],
+      entities: [CatalogProductCategory, CustomEntity, CustomFieldDef, CustomFieldEntityConfig, CustomFieldValue],
       pool: { min: 0, max: 6 },
     })
     await orm.schema.create()
@@ -202,14 +204,18 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
     const firstActionLogService = {
       log: jest.fn(async (entry: Record<string, unknown>) => ({ ...entry, id: randomUUID() })),
     }
+    const fieldContainer = {
+      resolve: () => null,
+    } as unknown as AwilixContainer
+    const realDataEngine = new DefaultDataEngine(em, fieldContainer)
     const dataEngine = {
       markOrmEntityChange: jest.fn(),
-      setCustomFields: async ({ transactionalEm, ...opts }: Parameters<DataEngine['setCustomFields']>[0]) => {
+      setCustomFields: async (opts: Parameters<DataEngine['setCustomFields']>[0]) => {
         if (opts.values.marker === 'first edit') {
           reachedFieldWrite.resolve()
           await allowFieldWrite.promise
         }
-        await setRecordCustomFields(transactionalEm ?? em, opts)
+        await realDataEngine.setCustomFields(opts)
       },
     }
     const dependencies: Record<string, unknown> = { em, actionLogService, dataEngine }
@@ -258,4 +264,39 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
     expect(firstLog?.snapshotAfter).toMatchObject({ custom: { marker: 'first edit' } })
     expect(waiters).toBe(1)
   }, 30_000)
+
+  it('rolls back real custom-field writes with the category transaction', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const entityId = E.catalog.catalog_product_category
+    const seedEm = orm.em.fork()
+    seedEm.create(CustomFieldDef, { ...scope, entityId, key: 'marker', kind: 'text', isActive: true })
+    await seedEm.flush()
+    const recordId = randomUUID()
+    const transactionalEm = orm.em.fork()
+    const container = { resolve: () => null } as unknown as AwilixContainer
+    const dataEngine = new DefaultDataEngine(orm.em.fork(), container)
+
+    await expect(withAtomicFlush(transactionalEm, [
+      () => {
+        transactionalEm.create(CatalogProductCategory, { ...scope, id: recordId, name: 'Rolled back' })
+      },
+      async () => {
+        await setCustomFieldsIfAny({
+          ...scope,
+          entityId,
+          recordId,
+          values: { marker: 'must roll back' },
+          dataEngine,
+          transactionalEm,
+        })
+      },
+      () => {
+        throw new Error('[internal] Forced rollback after custom-field write')
+      },
+    ], { transaction: true })).rejects.toThrow('Forced rollback')
+
+    const reader = orm.em.fork()
+    expect(await reader.findOne(CatalogProductCategory, { ...scope, id: recordId })).toBeNull()
+    expect(await loadCustomFieldSnapshot(reader, { ...scope, entityId, recordId })).toEqual({})
+  })
 })
