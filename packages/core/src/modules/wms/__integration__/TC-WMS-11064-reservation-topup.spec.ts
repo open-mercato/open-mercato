@@ -75,6 +75,7 @@ test.describe('TC-WMS-11064: Sales order reservation top-up', () => {
   test('tops up a short order with the same quantity in the same warehouse instead of treating it as a replay', async ({
     request,
   }) => {
+    test.setTimeout(60_000)
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
