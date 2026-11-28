@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { inventoryReceiveSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
+import type { InventoryReceiveCommandResult } from '../../../commands/inventory-actions'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['wms.receive_inventory'] },
@@ -17,10 +18,9 @@ export async function POST(request: Request) {
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.locationId}:${input.catalogVariantId}`,
     }),
-    mapSuccess: (result: { movementId: string; lotId: string | null }) => ({
+    mapSuccess: (result: InventoryReceiveCommandResult) => ({
       ok: true,
-      movementId: result.movementId,
-      lotId: result.lotId,
+      ...result,
     }),
   })
 }
@@ -28,7 +28,12 @@ export async function POST(request: Request) {
 const successSchema = z.object({
   ok: z.literal(true),
   movementId: z.string().uuid(),
+  warehouseId: z.string().uuid(),
+  locationId: z.string().uuid(),
+  catalogVariantId: z.string().uuid(),
   lotId: z.string().uuid().nullable(),
+  serialNumber: z.string().nullable(),
+  quantity: z.number(),
 })
 const errorSchema = z.object({ error: z.string() })
 

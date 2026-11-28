@@ -71,6 +71,7 @@ type MoveInventoryDialogProps = {
   initialWarehouseId?: string
   initialFromLocationId?: string
   initialLotId?: string
+  initialSerialNumber?: string
   initialAvailable?: number | null
   initialQuantity?: number
   lockSourceContext?: boolean
@@ -103,6 +104,7 @@ export function MoveInventoryDialog({
   initialWarehouseId,
   initialFromLocationId,
   initialLotId,
+  initialSerialNumber,
   initialAvailable,
   initialQuantity,
   lockSourceContext = false,
@@ -111,6 +113,7 @@ export function MoveInventoryDialog({
   const t = useT()
   const queryClient = useQueryClient()
   const lotIdRef = React.useRef<string | undefined>(undefined)
+  const serialNumberRef = React.useRef<string | undefined>(undefined)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -213,6 +216,7 @@ export function MoveInventoryDialog({
     setSubmitting(false)
     setOptionLabelByValue({})
     lotIdRef.current = undefined
+    serialNumberRef.current = undefined
   }, [])
 
   const closeDialog = React.useCallback(() => {
@@ -236,6 +240,7 @@ export function MoveInventoryDialog({
     const fromLocationId = initialFromLocationId?.trim() ?? ''
     const lotId = initialLotId?.trim()
     lotIdRef.current = lotId || undefined
+    serialNumberRef.current = initialSerialNumber?.trim() || undefined
     if (!catalogVariantId && !warehouseId && !fromLocationId) return
 
     const requestedQuantity = initialQuantity != null && initialQuantity > 0 ? initialQuantity : 1
@@ -263,6 +268,7 @@ export function MoveInventoryDialog({
     initialFromLocationId,
     initialLotId,
     initialQuantity,
+    initialSerialNumber,
     initialWarehouseId,
     open,
     resetDialog,
@@ -323,6 +329,7 @@ export function MoveInventoryDialog({
       locationId: form.fromLocationId.trim(),
       catalogVariantId: form.catalogVariantId.trim(),
       lotId: lotIdRef.current,
+      serialNumber: serialNumberRef.current,
     })
       .then((value) => {
         if (cancelled) return
@@ -523,6 +530,7 @@ export function MoveInventoryDialog({
           type: movementType,
         }
         if (lotIdRef.current) payload.lotId = lotIdRef.current
+        if (serialNumberRef.current) payload.serialNumber = serialNumberRef.current
         if (notes) payload.metadata = { notes }
 
         await runMutation({

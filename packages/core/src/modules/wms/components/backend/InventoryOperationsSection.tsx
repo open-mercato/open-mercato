@@ -60,11 +60,12 @@ export function InventoryOperationsSection({
     warehouseId: string
     locationId: string
     lotId?: string
+    serialNumber?: string
     quantity: number
   } | null>(null)
 
   const handleReceiveSuccess = React.useCallback(
-    (ctx: { catalogVariantId: string; warehouseId: string; locationId: string; lotId?: string; quantity: number }) => {
+    (ctx: { catalogVariantId: string; warehouseId: string; locationId: string; lotId?: string; serialNumber?: string; quantity: number }) => {
       if (access.canMove) {
         setPutawayContext(ctx)
         setMoveOpen(true)
@@ -167,6 +168,7 @@ export function InventoryOperationsSection({
           initialWarehouseId={putawayContext?.warehouseId}
           initialFromLocationId={putawayContext?.locationId}
           initialLotId={putawayContext?.lotId}
+          initialSerialNumber={putawayContext?.serialNumber}
           initialQuantity={putawayContext?.quantity}
           movementType={putawayContext ? 'putaway' : 'transfer'}
           lockSourceContext={Boolean(putawayContext)}

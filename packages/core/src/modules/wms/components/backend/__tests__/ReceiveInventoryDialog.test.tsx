@@ -196,8 +196,8 @@ describe('ReceiveInventoryDialog', () => {
     )
   })
 
-  it('passes the received lot and quantity to onSuccess', async () => {
-    mockRunMutation.mockResolvedValue({ ok: true, movementId: 'movement-1', lotId: 'lot-1' })
+  it('passes the recorded lot, serial and quantity to onSuccess', async () => {
+    mockRunMutation.mockResolvedValue({ ok: true, movementId: 'movement-1', lotId: 'lot-1', serialNumber: 'SN-1', quantity: 0.5 })
     const onSuccess = jest.fn()
 
     render(
@@ -221,7 +221,7 @@ describe('ReceiveInventoryDialog', () => {
     fireEvent.submit(document.querySelector('form')!)
 
     await waitFor(() =>
-      expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ lotId: 'lot-1', quantity: 1 })),
+      expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ lotId: 'lot-1', serialNumber: 'SN-1', quantity: 0.5 })),
     )
   })
 })

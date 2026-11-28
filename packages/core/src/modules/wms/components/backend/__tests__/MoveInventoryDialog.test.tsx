@@ -226,4 +226,25 @@ describe('MoveInventoryDialog initial quantity', () => {
 
     expect(await screen.findByDisplayValue('2')).toBeTruthy()
   })
+
+  it('looks up the exact serial and lot bucket for the received unit', async () => {
+    render(
+      <MoveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialCatalogVariantId="var-1"
+        initialWarehouseId="wh-1"
+        initialFromLocationId="loc-from"
+        initialLotId="lot-1"
+        initialSerialNumber="SN-1"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ lotId: 'lot-1', serialNumber: 'SN-1' }),
+      )
+    })
+  })
 })

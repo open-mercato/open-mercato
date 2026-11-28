@@ -21,6 +21,7 @@ jest.mock('../ReceiveInventoryDialog', () => ({
           warehouseId: 'warehouse-1',
           locationId: 'location-1',
           lotId: 'lot-1',
+          serialNumber: 'serial-1',
           quantity: 3,
         })
       }
@@ -56,6 +57,7 @@ describe('InventoryOperationsSection putaway', () => {
         open: true,
         movementType: 'putaway',
         initialLotId: 'lot-1',
+        initialSerialNumber: 'serial-1',
         initialQuantity: 3,
       }),
     )
