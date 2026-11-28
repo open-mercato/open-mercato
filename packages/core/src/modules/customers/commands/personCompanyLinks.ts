@@ -1038,33 +1038,30 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
       return await detachProfileOnlyCompany(em, ctx, parsed, profileOnlyTarget)
     }
 
-    const link = await findOneWithDecryption(
-      em,
-      CustomerPersonCompanyLink,
-      {
-        id: parsed.linkId as string,
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!link) {
-      throw notFound('Company link not found')
-    }
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const linkFilter = { id: parsed.linkId as string, ...scope, deletedAt: null }
+    const initialLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, undefined, scope)
+    if (!initialLink) throw notFound('Company link not found')
 
-    const personId = typeof link.person === 'string' ? link.person : link.person.id
-    const companyId = typeof link.company === 'string' ? link.company : link.company.id
-    const person = await requirePersonEntity(em, personId, parsed.tenantId, parsed.organizationId)
-    const profile = await requirePersonProfile(em, person)
-    const linkWasPrimary = link.isPrimary
-
-    const existingLinks = await loadPersonCompanyLinks(em, person)
-    const remainingLinks = existingLinks.filter((entry) => entry.id !== link.id)
+    const personId = typeof initialLink.person === 'string' ? initialLink.person : initialLink.person.id
+    const companyId = typeof initialLink.company === 'string' ? initialLink.company : initialLink.company.id
+    let link!: CustomerPersonCompanyLink
+    let person!: CustomerEntity
+    let profile!: CustomerPersonProfile
+    let remainingLinks!: CustomerPersonCompanyLink[]
+    let linkWasPrimary = false
 
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound('Person not found')
+        person = await requirePersonEntity(em, personId, scope.tenantId, scope.organizationId)
+        const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, { refresh: true }, scope)
+        if (!currentLink || currentLink.deletedAt) throw notFound('Company link not found')
+
+        link = currentLink
+        profile = await requirePersonProfile(em, person)
+        remainingLinks = (await loadPersonCompanyLinks(em, person)).filter((entry) => entry.id !== link.id)
+        linkWasPrimary = link.isPrimary
         link.isPrimary = false
         link.deletedAt = new Date()
       },
