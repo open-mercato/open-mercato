@@ -799,15 +799,18 @@ describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tena
   })
 
   it.each([
-    { label: 'with a new amount', input: { amount: 70 }, expectedAmount: '70' },
-    { label: 'alone', input: {}, expectedAmount: '40' },
-  ])('keeps a default allocation on the payment order when allocations: [] is sent $label', async ({ input, expectedAmount }) => {
+    { label: 'with a new amount', input: { amount: 70 }, expectedOrderId: TEST_ORDER_ID, expectedAmount: '70' },
+    { label: 'alone', input: {}, expectedOrderId: TEST_ORDER_ID, expectedAmount: '40' },
+    { label: 'with a new order', input: { orderId: SECOND_ORDER_ID }, expectedOrderId: SECOND_ORDER_ID, expectedAmount: '40' },
+  ])('keeps a default allocation on the payment order when allocations: [] is sent $label', async ({ input, expectedOrderId, expectedAmount }) => {
     const execute = commandRegistry.get('sales.payments.update')!.execute
     const payment = buildScopedPayment({ amount: '40', order: buildScopedOrder({ updatedAt: new Date() }) })
+    const secondOrder = buildScopedOrder({ id: SECOND_ORDER_ID, updatedAt: new Date() })
     ;(findOneWithDecryption as jest.Mock).mockImplementation(
       async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) => {
         if (filter?.id === TEST_PAYMENT_ID) return payment
         if (filter?.id === TEST_ORDER_ID) return payment.order
+        if (filter?.id === SECOND_ORDER_ID) return secondOrder
         return null
       },
     )
@@ -826,6 +829,6 @@ describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tena
     )
 
     expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({ order: payment.order, invoice: null, amount: expectedAmount, currencyCode: 'USD' })
+    expect(created[0]).toMatchObject({ order: { id: expectedOrderId }, invoice: null, amount: expectedAmount, currencyCode: 'USD' })
   })
 })
