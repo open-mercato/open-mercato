@@ -32,6 +32,14 @@ Non-goals: merge into main, weaken checks, waive review/QA, change public contra
 
 Two independent read-only tasks at most: first, investigate main CI failure evidence while the parent implements the coupled workflow change; second, the required final review after implementation and validation. No child implementation is merged without review. Parent owns every source edit.
 
+## Evidence
+
+- Main run 46194834528 failed only `TC-STAFF-SUP-015` (shard 12): its inbox missed a new ticket/claim. Retry trace shows event-stream replacement without a list refresh. The inbox used domain-only `useAppEvent` listeners despite the shared bridge's at-most-once delivery contract; missed events are never replayed. It now uses the existing `useLiveRefetch` helper with a filter for its two domain events and one reconnect refresh.
+- New `support-inbox-live-refresh.test.tsx` fails on the original page (reconnect never refetches), and both tests pass with the fix; domain events and unmount cleanup remain covered. The existing browser regression now waits for bridge readiness and captures a screenshot.
+- Earlier main run 46166756039 failed the standalone harness byte budget and catalog decimal-comma tests. Existing main commits 2643aacea1 and f450718200/26585de7ef already address those; the stabilization PR's first full run 46200571504 passed all 15 shards and all CI jobs. No speculative edits were made to those areas.
+- Runner: local (no running compose app). First gate reached `yarn test` and stopped because this cockpit lacked `unzip`; a Debian unzip binary was extracted under `/tmp/om-e829` for validation without changing repository dependencies. The full ordered gate is being rerun. TMPDIR is short to avoid the cockpit's Unix-socket path-length limit.
+- First read-only subtask did not start: unsupported restricted tool grant. Its failure produced no source changes. Parent performed the investigation. The only remaining child is reserved for final independent review without that unsupported grant.
+
 ## Risks
 
 - Main has an active full run; older failures may already be fixed. Do not change code for historical failures without confirming relevance.
@@ -51,7 +59,7 @@ PR: #11083
 
 ### Phase 2: Diagnose and repair
 
-- [ ] 2.1 Inspect current and recent main failures and fix confirmed root causes with regression coverage.
+- [x] 2.1 Inspect current and recent main failures and fix confirmed root causes with regression coverage. — d3ba784fab
 
 ### Phase 3: Verify and review
 
