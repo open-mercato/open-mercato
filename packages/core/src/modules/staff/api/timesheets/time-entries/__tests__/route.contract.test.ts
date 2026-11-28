@@ -266,6 +266,44 @@ describe('buildScopedTimeEntryListFilters — advanced filter', () => {
     await expect(runFilters(query)).resolves.toEqual(listFilters)
     expect(JSON.stringify(listFilters)).toContain('%review%')
   })
+  // `A or B and C`: the legacy reading is `(A or B) and C`, the tree reading is
+  // `A or (B and C)`. Only the tree reading may reach the SQL, and the query must
+  // keep its `filter[...]` keys because the access log records them.
+  const legacyMixedQuery = (): Row => ({
+    'filter[conditions][0][field]': 'notes',
+    'filter[conditions][0][op]': 'contains',
+    'filter[conditions][0][value]': 'audit',
+    'filter[conditions][1][field]': 'time_project_id',
+    'filter[conditions][1][join]': 'or',
+    'filter[conditions][1][op]': 'equals',
+    'filter[conditions][1][value]': FOREIGN_PROJECT_ID,
+    'filter[conditions][2][field]': 'notes',
+    'filter[conditions][2][join]': 'and',
+    'filter[conditions][2][op]': 'contains',
+    'filter[conditions][2][value]': 'review',
+  })
+
+  it('compiles a mixed legacy filter once, with AND binding tighter than OR', async () => {
+    asMember([MEMBER_PROJECT_ID])
+    const query = legacyMixedQuery()
+
+    const filters = await runFilters(query)
+
+    expect(mergeAdvancedFilters(filters, query)).toEqual(filters)
+    const serialized = JSON.stringify(filters)
+    expect(serialized.match(/%audit%/g)).toHaveLength(1)
+    expect(serialized.match(/%review%/g)).toHaveLength(1)
+    await expect(runFilters(query)).resolves.toEqual(filters)
+  })
+
+  it('keeps the advanced-filter keys on the query for the access log', async () => {
+    asManager()
+    const query = legacyMixedQuery()
+
+    await runFilters(query)
+
+    expect(Object.keys(query).some((key) => key.startsWith('filter['))).toBe(true)
+  })
 })
 
 describe('buildScopedTimeEntryListFilters — taskId', () => {

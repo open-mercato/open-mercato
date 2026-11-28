@@ -37,6 +37,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
@@ -255,16 +256,17 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
 
 /**
  * The factory merges any `filter[...]` keys still on the query after
- * `buildFilters`, so they are consumed here to apply the advanced filter once.
- * The tree is remembered per query object because `attachTimeEntryTotals`
- * rebuilds the filters from that same object after the list did.
+ * `buildFilters`, and it reads a legacy (v1) URL with its own precedence, so the
+ * filter is parsed here and written back in the v2 shape. The factory then
+ * compiles the very same tree and `mergeAdvancedFilterTree` recognises it as
+ * already merged. The keys stay on the query so the access log still records
+ * that an advanced filter was used, and `attachTimeEntryTotals` reads the same
+ * tree when it rebuilds the filters from that query object.
  */
-const advancedFilterByQuery = new WeakMap<object, AdvancedFilterTree>()
-
 function takeAdvancedFilter(query: Record<string, unknown>): AdvancedFilterTree | null {
-  const consumed = consumeAdvancedFilterState(query)
-  if (consumed) advancedFilterByQuery.set(query, consumed)
-  return consumed ?? advancedFilterByQuery.get(query) ?? null
+  const tree = consumeAdvancedFilterState(query)
+  if (tree) Object.assign(query, serializeTree(tree))
+  return tree
 }
 
 /**
