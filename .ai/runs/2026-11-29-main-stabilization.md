@@ -1,0 +1,58 @@
+# Main CI stabilization — 2026-11-29
+
+## Goal
+
+Fix observed main CI failures and demonstrate a green full-suite run on a stabilization PR into main before applying `automerge`.
+
+## Scope
+
+Branch: `stabilize/main-2026-11-29`, cut from `origin/main` at f3175c2413940290c740fc265e6947c21f11bba8. Keep fixes on this branch. Existing `ci-full` and same-repository `stabilize/*` scope overrides already select all 15 integration shards. The current draft gate blocks the requested draft validation; permit same-repository stabilization drafts to run CI and cover the exception with executable workflow tests.
+
+Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
+
+Non-goals: merge into main, weaken checks, waive review/QA, change public contracts, or modify unrelated modules. Add product fixes only for reproduced failures with the applicable module guidance.
+
+## Implementation Plan
+
+### Phase 1: Establish full-suite draft validation
+
+1.1 Permit stabilization drafts to run CI while preserving the ordinary draft gate, with regression tests.
+
+### Phase 2: Diagnose and repair
+
+2.1 Inspect current and recent main failures and fix confirmed root causes with regression coverage.
+
+### Phase 3: Verify and review
+
+3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green.
+3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion.
+3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green.
+
+## Delegation
+
+Two independent read-only tasks at most: first, investigate main CI failure evidence while the parent implements the coupled workflow change; second, the required final review after implementation and validation. No child implementation is merged without review. Parent owns every source edit.
+
+## Risks
+
+- Main has an active full run; older failures may already be fixed. Do not change code for historical failures without confirming relevance.
+- Hosted CI may expose additional failures or infrastructure blockers; preserve draft and exact evidence if incomplete.
+- Validation requires dependencies and app infrastructure; record the selected runner and any real blocker.
+- User explicitly authorizes the stabilization branch, CI workflow adjustment, draft PR, full-suite runs, and eventual `automerge` label. No base-branch merge is authorized.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Establish full-suite draft validation
+
+- [ ] 1.1 Permit stabilization drafts to run CI while preserving the ordinary draft gate, with regression tests.
+
+### Phase 2: Diagnose and repair
+
+- [ ] 2.1 Inspect current and recent main failures and fix confirmed root causes with regression coverage.
+
+### Phase 3: Verify and review
+
+- [ ] 3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green.
+- [ ] 3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion.
+- [ ] 3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green.
