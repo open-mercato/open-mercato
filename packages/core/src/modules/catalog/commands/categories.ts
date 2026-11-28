@@ -95,6 +95,7 @@ const CATEGORY_CHANGE_KEYS = [
   'isActive',
 ] as const satisfies readonly string[]
 
+const lockedCreateSnapshots = new WeakMap<{ categoryId: string }, CategorySnapshot>()
 const lockedUpdateSnapshots = new WeakMap<{ categoryId: string }, CategorySnapshot>()
 
 async function loadCategorySnapshot(em: EntityManager, id: string): Promise<CategorySnapshot | null> {
@@ -214,7 +215,9 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
     let record!: CatalogProductCategory
+    let result!: { categoryId: string }
     await withAtomicFlush(
       em,
       [
@@ -257,20 +260,26 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
           if (ctx.bulkImport?.skipDerivedRebuild) return
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
         },
+        async () => {
+          await setCustomFieldsIfAny({
+            dataEngine,
+            entityId: E.catalog.catalog_product_category,
+            recordId: record.id,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            values: custom,
+            transactionalEm: em,
+          })
+        },
+        async () => {
+          result = { categoryId: record.id }
+          lockedCreateSnapshots.set(result, await snapshotCategory(em, record))
+        },
       ],
       { transaction: true }
     )
-    await setCustomFieldsIfAny({
-      dataEngine: ctx.container.resolve('dataEngine'),
-      entityId: E.catalog.catalog_product_category,
-      recordId: record.id,
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      values: custom,
-    })
-    const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
-      dataEngine: de,
+      dataEngine,
       action: 'created',
       entity: record,
       identifiers: {
@@ -280,9 +289,11 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
       },
       events: categoryCrudEvents,
     })
-    return { categoryId: record.id }
+    return result
   },
   captureAfter: async (_input, result, ctx) => {
+    const snapshot = lockedCreateSnapshots.get(result)
+    if (snapshot) return snapshot
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadCategorySnapshot(em, result.categoryId)
   },
