@@ -15,6 +15,7 @@ describe('checkout transaction-expiry worker', () => {
   const mockPaymentGatewayService = {
     getPaymentStatus: jest.fn().mockResolvedValue({ status: 'cancelled' }),
     cancelPayment: jest.fn().mockResolvedValue({ status: 'cancelled' }),
+    refundPayment: jest.fn().mockResolvedValue({ status: 'refunded' }),
   }
 
   type MockEntityManager = {
@@ -46,6 +47,10 @@ describe('checkout transaction-expiry worker', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    findWithDecryption.mockReset()
+    findWithDecryption.mockResolvedValue([])
+    mockPaymentGatewayService.refundPayment.mockReset()
+    mockPaymentGatewayService.refundPayment.mockResolvedValue({ status: 'refunded' })
     mockPaymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'cancelled' })
     mockPaymentGatewayService.cancelPayment.mockResolvedValue({ status: 'cancelled' })
   })
@@ -222,4 +227,88 @@ describe('checkout transaction-expiry worker', () => {
 
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
+
+  it.each(['unavailable', 'partially_captured'])(
+    'advances past a full %s page to expire a later row',
+    async (gatewayState) => {
+      const { default: handle } = await import('../transaction-expiry.worker')
+      const createdAt = new Date('2020-01-01T00:00:00.000Z')
+      const scope = { tenantId: 'tenant-456', organizationId: 'org-123' }
+      findWithDecryption
+        .mockResolvedValueOnce([
+          { id: 'txn-1', gatewayTransactionId: 'gateway-1', createdAt, ...scope },
+          { id: 'txn-2', gatewayTransactionId: 'gateway-2', createdAt, ...scope },
+        ])
+        .mockResolvedValueOnce([{ id: 'txn-3', createdAt, ...scope }])
+      if (gatewayState === 'unavailable') {
+        mockPaymentGatewayService.getPaymentStatus
+          .mockRejectedValueOnce(new Error('gateway unavailable'))
+          .mockRejectedValueOnce(new Error('gateway unavailable'))
+      } else {
+        mockPaymentGatewayService.getPaymentStatus
+          .mockResolvedValueOnce({ status: gatewayState })
+          .mockResolvedValueOnce({ status: gatewayState })
+      }
+
+      await handle({ ...baseJob, payload: { batchSize: 2, ...scope } } as QueuedJob<CheckoutExpiryJob>, mockContext)
+
+      expect(findWithDecryption).toHaveBeenCalledTimes(2)
+      expect(findWithDecryption).toHaveBeenNthCalledWith(
+        2, mockEm, CheckoutTransaction,
+        expect.objectContaining({
+          ...scope,
+          status: 'processing',
+          $or: [{ createdAt: { $gt: createdAt } }, { createdAt, id: { $gt: 'txn-2' } }],
+        }),
+        { limit: 2, orderBy: { createdAt: 'ASC', id: 'ASC' } },
+        scope,
+      )
+      expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
+        input: expect.objectContaining({ id: 'txn-3', status: 'expired' }),
+      }))
+    },
+  )
+
+  it.each(['refunded', 'partially_refunded', 'pending', 'error'])(
+    'reconciles a partial refund before expiry when compensation returns %s',
+    async (refundStatus) => {
+      const { default: handle } = await import('../transaction-expiry.worker')
+      const scope = { tenantId: 'tenant-456', organizationId: 'org-123' }
+      findWithDecryption.mockResolvedValueOnce([{
+        id: 'txn-partial-refund', gatewayTransactionId: 'gateway-partial-refund', ...scope,
+      }])
+      mockPaymentGatewayService.getPaymentStatus.mockResolvedValueOnce({
+        status: 'partially_refunded', amount: 100, amountReceived: 60,
+        amountExact: '100', amountReceivedExact: '60', currencyCode: 'USD',
+      })
+      if (refundStatus === 'error') {
+        mockPaymentGatewayService.refundPayment.mockRejectedValueOnce(new Error('refund unavailable'))
+      } else {
+        mockPaymentGatewayService.refundPayment.mockResolvedValueOnce({ status: refundStatus })
+      }
+
+      await handle({ ...baseJob, payload: scope } as QueuedJob<CheckoutExpiryJob>, mockContext)
+
+      expect(mockPaymentGatewayService.cancelPayment).not.toHaveBeenCalled()
+      expect(mockPaymentGatewayService.refundPayment).toHaveBeenCalledWith(
+        'gateway-partial-refund', undefined,
+        'Checkout transaction expired with remaining captured funds', scope,
+        'checkout-expiry-refund-txn-partial-refund',
+      )
+      expect(mockCommandBus.execute).toHaveBeenNthCalledWith(1, 'checkout.transaction.updateStatus', expect.objectContaining({
+        input: expect.objectContaining({ status: 'processing', paymentStatus: 'partially_refunded' }),
+      }))
+      if (refundStatus === 'refunded') {
+        expect(mockCommandBus.execute).toHaveBeenNthCalledWith(2, 'checkout.transaction.updateStatus', expect.objectContaining({
+          input: expect.objectContaining({ status: 'expired', paymentStatus: 'refunded' }),
+        }))
+        expect(mockPaymentGatewayService.refundPayment.mock.invocationCallOrder[0])
+          .toBeLessThan(mockCommandBus.execute.mock.invocationCallOrder[1])
+      } else {
+        expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+      }
+    },
+  )
+
 })
