@@ -75,7 +75,7 @@ const undoRecipientMutation: NonNullable<CommandHandler['undo']> = async ({ logE
   const before = extractUndoPayload<RecipientUndoPayload>(logEntry)?.before
   if (!before) return
 
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const em = ctx.container.resolve('em') as EntityManager
   await em.nativeUpdate(MessageRecipient, {
     id: before.id,
     messageId: before.messageId,

@@ -32,7 +32,7 @@ function undoFor(commandId: string) {
 function buildContext() {
   const nativeUpdate = jest.fn()
   const ctx = {
-    container: { resolve: () => ({ fork: () => ({ nativeUpdate }) }) },
+    container: { resolve: () => ({ nativeUpdate }) },
   } as unknown as Parameters<NonNullable<CommandHandler['undo']>>[0]['ctx']
   return { ctx, nativeUpdate }
 }
