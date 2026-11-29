@@ -17,7 +17,6 @@ export const metadata = {
   path: '/communication_channels/channels/[id]/inbound-sources',
   GET: {
     requireAuth: true,
-    requireFeatures: ['communication_channels.connect_user_channel'],
   },
 }
 

@@ -6,7 +6,16 @@ import {
   deleteChannelIfExists,
   isChannelSeedingAvailable,
   seedConnectedChannel,
+  seedSystemEmailChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
  * TC-CHANNEL-EMAIL-035 — inbound sources (selected IMAP folders / Gmail labels, #11160).
@@ -157,6 +166,79 @@ test.describe('TC-CHANNEL-EMAIL-035: channel inbound sources', () => {
     } finally {
       await deleteChannelIfExists(request, token, channelId)
       await deleteChannelIfExists(request, token, chatChannelId)
+    }
+  })
+
+  test('applies the shared-channel access matrix to GET and PUT', async ({ request }) => {
+    const stamp = Date.now()
+    const password = `Secret-${stamp}-Aa1!`
+    let adminToken: string | null = null
+    let sharedChannelId: string | null = null
+    let ownChannelId: string | null = null
+    let delegatedRoleId: string | null = null
+    let delegatedUserId: string | null = null
+    let ownerOnlyRoleId: string | null = null
+    let ownerOnlyUserId: string | null = null
+    try {
+      adminToken = await getAuthToken(request, 'admin')
+      test.skip(!(await isChannelSeedingAvailable(request, adminToken)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+      const { tenantId, organizationId } = getTokenContext(adminToken)
+      sharedChannelId = await seedSystemEmailChannel(request, adminToken)
+
+      expect((await apiRequest(request, 'GET', sourcesPath(sharedChannelId), { token: adminToken })).status(), 'admin holds the elevated feature').toBe(200)
+      const adminSave = await putSources(request, adminToken, sharedChannelId, ['Offers'])
+      expect(adminSave.status()).toBe(200)
+
+      const employeeToken = await getAuthToken(request, 'employee')
+      expect((await apiRequest(request, 'GET', sourcesPath(sharedChannelId), { token: employeeToken })).status(), 'employee lacks the elevated feature').toBe(404)
+      expect((await putSources(request, employeeToken, sharedChannelId, ['Invoices'])).status()).toBe(404)
+
+      delegatedRoleId = await createRoleFixture(request, adminToken, { name: `qa-tc-035-delegated-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId: delegatedRoleId,
+        features: ['communication_channels.channel.inbound_sources.manage'],
+        organizations: null,
+      })
+      const delegatedEmail = `qa-tc-035-delegated-${stamp}@example.com`
+      delegatedUserId = await createUserFixture(request, adminToken, {
+        email: delegatedEmail,
+        password,
+        organizationId,
+        roles: [delegatedRoleId],
+        name: 'QA TC-035 Delegated',
+      })
+      const delegatedToken = await getAuthToken(request, delegatedEmail, password)
+      expect((await apiRequest(request, 'GET', sourcesPath(sharedChannelId), { token: delegatedToken })).status(), 'the elevated feature alone is enough for a shared channel').toBe(200)
+      expect((await putSources(request, delegatedToken, sharedChannelId, ['Invoices'])).status()).toBe(200)
+      expect((await readSources(request, adminToken, sharedChannelId)).inboundSources).toEqual(['Invoices'])
+
+      ownChannelId = await seedConnectedChannel(request, adminToken, { displayName: `Matrix owner ${stamp}`, externalIdentifier: `matrix-${stamp}@example.com` })
+      expect((await apiRequest(request, 'GET', sourcesPath(ownChannelId), { token: delegatedToken })).status(), 'the elevated feature grants nothing on a personal channel').toBe(404)
+
+      ownerOnlyRoleId = await createRoleFixture(request, adminToken, { name: `qa-tc-035-owner-only-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId: ownerOnlyRoleId,
+        features: ['communication_channels.view', 'communication_channels.connect_user_channel'],
+        organizations: null,
+      })
+      const ownerOnlyEmail = `qa-tc-035-owner-${stamp}@example.com`
+      ownerOnlyUserId = await createUserFixture(request, adminToken, {
+        email: ownerOnlyEmail,
+        password,
+        organizationId,
+        roles: [ownerOnlyRoleId],
+        name: 'QA TC-035 Owner only',
+      })
+      const ownerOnlyToken = await getAuthToken(request, ownerOnlyEmail, password)
+      expect((await apiRequest(request, 'GET', sourcesPath(sharedChannelId), { token: ownerOnlyToken })).status(), 'connect_user_channel does not reach a shared channel').toBe(404)
+      expect((await putSources(request, ownerOnlyToken, sharedChannelId, ['Offers'])).status()).toBe(404)
+    } finally {
+      if (adminToken && sharedChannelId) await putSources(request, adminToken, sharedChannelId, null).catch(() => undefined)
+      await deleteChannelIfExists(request, adminToken, ownChannelId)
+      await deleteUserIfExists(request, adminToken, delegatedUserId)
+      await deleteUserIfExists(request, adminToken, ownerOnlyUserId)
+      await deleteRoleIfExists(request, adminToken, delegatedRoleId)
+      await deleteRoleIfExists(request, adminToken, ownerOnlyRoleId)
     }
   })
 

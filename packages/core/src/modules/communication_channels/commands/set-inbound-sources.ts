@@ -10,6 +10,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { withLockedChannel } from '../lib/channel-state-write'
 import { emitCommunicationChannelsEvent } from '../events'
@@ -27,6 +28,14 @@ import {
 import { pushRegister } from './push-register'
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-sources' })
+
+/**
+ * Access matrix (spec D6): a personal channel is changed by its owner holding
+ * `connect_user_channel`; a shared channel by a holder of
+ * `channel.inbound_sources.manage` alone, so the feature can be delegated
+ * without the personal-channel feature. Everything else is a masked 404.
+ */
+const CONNECT_USER_CHANNEL_FEATURE = 'communication_channels.connect_user_channel'
 
 export interface InboundSourcesScope {
   tenantId: string
@@ -94,6 +103,9 @@ async function loadManageableChannel(
   try {
     assertCanManageChannel(channel, scope.userId, scope.userFeatures, INBOUND_SOURCES_MANAGE_FEATURE)
   } catch {
+    throw notFound()
+  }
+  if (channel.userId != null && !authorizeFeatures([CONNECT_USER_CHANNEL_FEATURE], { grantedFeatures: scope.userFeatures })) {
     throw notFound()
   }
   return { em, channel }

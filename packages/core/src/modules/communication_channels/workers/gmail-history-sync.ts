@@ -15,6 +15,7 @@ import { classifyOutboundError } from '../lib/error-classification'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { readStoredInboundSources } from '../lib/inbound-sources'
+import { inboundSourcesStillCurrent } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -156,6 +157,10 @@ export default async function handle(
       organizationIds: scope.organizationId ? [scope.organizationId] : null,
     }
     for (const message of messages) {
+      if (!(await inboundSourcesStillCurrent(em, { ...channel, ...scope }, startingInboundSourcesUpdatedAt))) {
+        logger.debug('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
+        return
+      }
       try {
         const input: IngestInboundMessageInput = {
           channelId: channel.id,

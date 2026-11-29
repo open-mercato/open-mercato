@@ -19,7 +19,9 @@ import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-gu
 
 /**
  * Choose the IMAP folders / Gmail labels a channel reads inbound mail from.
- * `null` restores the provider default (INBOX). The optimistic-lock header
+ * `null` restores the provider default (INBOX). Access is checked per channel
+ * in the command (personal: owner with `connect_user_channel`; shared:
+ * `channel.inbound_sources.manage`). The optimistic-lock header
  * carries the setting's own version, which polls never move.
  * See .ai/specs/2026-11-29-channel-inbound-sources.md.
  */
@@ -27,7 +29,6 @@ export const metadata = {
   path: '/communication_channels/channels/[id]/inbound-sources',
   PUT: {
     requireAuth: true,
-    requireFeatures: ['communication_channels.connect_user_channel'],
   },
 }
 

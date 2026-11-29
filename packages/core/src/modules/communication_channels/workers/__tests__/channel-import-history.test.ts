@@ -66,7 +66,10 @@ function buildCtx(args: {
         ? { providerKey: 'imap', importHistory: args.importHistory }
         : { providerKey: 'imap' },
   }
-  const em = { fork: () => ({}) }
+  const em: { fork: () => unknown; transactional: (work: (tx: unknown) => Promise<unknown>) => Promise<unknown> } = {
+    fork: () => em,
+    transactional: async (work) => work(em),
+  }
   const ctx = {
     jobId: 'job-1',
     attemptNumber: 1,

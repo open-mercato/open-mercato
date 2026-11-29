@@ -771,6 +771,23 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
+  it('writes no message, cursor or error when the inbound sources change after the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const ctx = makeJobCtx(dbRow, async () => {
+      dbRow.inboundSources = ['Invoices']
+      dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+      return { messages: [{ externalMessageId: 'from-removed-folder@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false }
+    })
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {
     const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers', 'Gone'] }
     await handler(makeJob(), makeJobCtx(dbRow, async () => ({

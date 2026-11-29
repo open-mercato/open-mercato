@@ -281,3 +281,38 @@ it('registers a default channel without an inboundSources field', async () => {
   await pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })
   expect('inboundSources' in registerPush.mock.calls[0][0]).toBe(false)
 })
+
+it('re-registers with the newest labels when the setting changed during the watch call, keeping the cursor', async () => {
+  const started = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+  const newer = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(newer)
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: {
+    historyId: '999', pushStatus: 'active', watchExpirationMs: 9000,
+  } })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
+  expect(registerPush.mock.calls.map((call) => call[0].inboundSources)).toEqual([['Label_1'], ['Label_2']])
+  expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active', watchExpirationMs: 9000 })
+})
+
+it('stops re-registering after a bounded number of attempts', async () => {
+  let version = 1
+  ;(findOneWithDecryption as jest.Mock).mockImplementation(async () => {
+    version += 1
+    return buildChannel({ channelState: { historyId: '100' }, inboundSources: [`Label_${version}`], inboundSourcesUpdatedAt: new Date(version * 1000) })
+  })
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { pushStatus: 'active' } })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  const result = await pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })
+  expect(registerPush).toHaveBeenCalledTimes(3)
+  expect(result.pushStatus).toBe('active')
+})

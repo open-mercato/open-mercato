@@ -53,7 +53,10 @@ function buildContext(
   }
   const registry = { get: () => ({ importHistory }) }
   const commandBus = { execute: async () => undefined }
-  const em = { fork: () => em }
+  const em: { fork: () => unknown; transactional: (work: (tx: unknown) => Promise<unknown>) => Promise<unknown> } = {
+    fork: () => em,
+    transactional: async (work) => work(em),
+  }
 
   return {
     resolve: (name: string) => {

@@ -142,6 +142,19 @@ describe('gmail-history-sync worker behaviour', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
+  it('ingests nothing once the inbound sources changed after the page was fetched', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    const current = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const { ctx, em } = makeCtx(initial, { applyPushNotification: async () => ({
+      messages: [{ externalMessageId: 'old-label@x' }], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }) }, execute)
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(current.channelState).toEqual({ historyId: '100' })
+  })
+
   it('omits inboundSources for a default channel', async () => {
     const applyPushNotification = jest.fn(async () => ({ messages: [] }))
     const { ctx } = makeCtx(baseChannel(), { applyPushNotification })

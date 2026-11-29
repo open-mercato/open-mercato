@@ -18,6 +18,7 @@ import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
+import { inboundSourcesStillCurrent } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -265,7 +266,12 @@ export default async function handle(
   //     idempotency via the (channel_id, external_message_id) unique
   //     constraint means already-ingested messages no-op on the retry.
   let transientIngestAbort = false
+  let staleInboundSources = false
   for (const message of normalized) {
+    if (!(await inboundSourcesStillCurrent(em, { ...channel, ...scope }, startingProgress.inboundSourcesUpdatedAt))) {
+      staleInboundSources = true
+      break
+    }
     try {
       const input: IngestInboundMessageInput = {
         channelId: channel.id,
@@ -302,6 +308,14 @@ export default async function handle(
       })
       logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
     }
+  }
+
+  // The inbound sources changed after this page was fetched: drop the rest of
+  // the page, keep the cursor and write no error, so the next tick refetches
+  // with the new sources.
+  if (staleInboundSources) {
+    logger.debug('inbound sources changed during the poll; discarding the rest of the page', { channelId: channel.id })
+    return
   }
 
   // Transient abort: keep prior cursor + lastPolledAt so the next tick

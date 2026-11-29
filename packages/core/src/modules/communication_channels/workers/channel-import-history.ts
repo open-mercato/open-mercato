@@ -24,6 +24,10 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readStoredInboundSources } from '../lib/inbound-sources'
+import { inboundSourcesStillCurrent } from '../lib/inbound-sources-fence'
+
+const INBOUND_SOURCES_CHANGED_REASON =
+  'the channel inbound sources changed during the import; start it again to import from the new sources'
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -161,16 +165,6 @@ export default async function handle(
 
     const inboundSources = readStoredInboundSources(channel.inboundSources)
     const startingInboundSourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
-    const inboundSourcesChanged = async (): Promise<boolean> => {
-      const current = await findOneWithDecryption(
-        (ctx.resolve('em') as EntityManager).fork(),
-        CommunicationChannel,
-        { id: channelId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-        undefined,
-        scope,
-      )
-      return (current?.inboundSourcesUpdatedAt?.getTime() ?? null) !== startingInboundSourcesVersion
-    }
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -202,11 +196,6 @@ export default async function handle(
         ...(inboundSources ? { inboundSources } : {}),
       })
 
-      if (await inboundSourcesChanged()) {
-        truncationReason = 'the channel inbound sources changed during the import; start it again to import from the new sources'
-        break
-      }
-
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
         break
@@ -234,6 +223,10 @@ export default async function handle(
 
       for (const message of page.messages) {
         if (processedCount >= maxMessages) break
+        if (!(await inboundSourcesStillCurrent(em, channel, startingInboundSourcesVersion))) {
+          truncationReason = INBOUND_SOURCES_CHANGED_REASON
+          break
+        }
         try {
           const input: IngestInboundMessageInput = {
             channelId: channel.id,
@@ -266,6 +259,7 @@ export default async function handle(
         progressContext,
       )
 
+      if (truncationReason) break
       if (processedCount >= maxMessages) break
       if (!page.hasMore || !page.nextCursor) break
       cursor = page.nextCursor

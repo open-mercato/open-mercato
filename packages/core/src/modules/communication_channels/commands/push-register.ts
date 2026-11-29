@@ -10,6 +10,9 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { PUSH_STATE_KEYS } from '../lib/push-state'
+import { readStoredInboundSources } from '../lib/inbound-sources'
+
+const PUSH_REGISTER_MAX_SOURCE_ATTEMPTS = 3
 import type { PushRegistration } from '../lib/adapter'
 
 /**
@@ -163,45 +166,76 @@ export async function pushRegister(params: {
     notificationUrl = '' // Gmail does not use a per-call URL; Pub/Sub subscription is preconfigured.
   }
 
-  const startingCursor = structuredClone(syncState(channel.channelState))
-  let registration: PushRegistration
-  try {
-    registration = await adapter.registerPush({
-      channelId: channel.id,
-      credentials,
-      scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      notificationUrl,
-      providerConfig,
-      ...(Array.isArray(channel.inboundSources) && channel.inboundSources.length > 0
-        ? { inboundSources: channel.inboundSources }
-        : {}),
+  // Gmail keeps one watch per mailbox, so the label set registered last wins.
+  // A save of the inbound sources (or a renewal) that read an older setting
+  // can finish after a newer save; when the setting moved during the provider
+  // call, register again with the newest one instead of persisting the stale
+  // watch (bounded; the last attempt is persisted as is).
+  let sources = readStoredInboundSources(channel.inboundSources)
+  let sourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+  let startingCursor = structuredClone(syncState(channel.channelState))
+  let registration: PushRegistration | null = null
+  let persistedState: Record<string, unknown> | null | undefined
+  for (let attempt = 1; attempt <= PUSH_REGISTER_MAX_SOURCE_ATTEMPTS; attempt += 1) {
+    let attemptRegistration: PushRegistration
+    try {
+      attemptRegistration = await adapter.registerPush({
+        channelId: channel.id,
+        credentials,
+        scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+        notificationUrl,
+        providerConfig,
+        ...(sources ? { inboundSources: sources } : {}),
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'registerPush threw'
+      throw createCrudFormError(
+        'Push registration failed',
+        { channelId: message.slice(0, 500) },
+        { status: 502 },
+      )
+    }
+    registration = attemptRegistration
+    const isLastAttempt = attempt === PUSH_REGISTER_MAX_SOURCE_ATTEMPTS
+    const outcome = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
+      const currentVersion = current.inboundSourcesUpdatedAt?.getTime() ?? null
+      if (currentVersion !== sourcesVersion && !isLastAttempt) {
+        return {
+          retry: {
+            sources: readStoredInboundSources(current.inboundSources),
+            version: currentVersion,
+            cursor: structuredClone(syncState(current.channelState)),
+          },
+        }
+      }
+      const patch = { ...attemptRegistration.channelStatePatch }
+      if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
+        for (const key of Object.keys(patch)) {
+          if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
+        }
+      }
+      current.channelState = { ...(current.channelState ?? {}), ...patch }
+      if (attemptRegistration.status === 'active' && typeof attemptRegistration.recommendedPollIntervalSeconds === 'number') {
+        current.pollIntervalSeconds = attemptRegistration.recommendedPollIntervalSeconds
+      }
+      await transaction.flush()
+      return { state: current.channelState }
     })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'registerPush threw'
-    throw createCrudFormError(
-      'Push registration failed',
-      { channelId: message.slice(0, 500) },
-      { status: 502 },
-    )
+    if (!outcome) {
+      persistedState = undefined
+      break
+    }
+    if (outcome.retry) {
+      sources = outcome.retry.sources
+      sourcesVersion = outcome.retry.version
+      startingCursor = outcome.retry.cursor
+      continue
+    }
+    persistedState = outcome.state
+    break
   }
 
-  // Persist results.
-  const persistedState = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
-    const patch = { ...registration.channelStatePatch }
-    if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
-      for (const key of Object.keys(patch)) {
-        if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
-      }
-    }
-    current.channelState = { ...(current.channelState ?? {}), ...patch }
-    if (registration.status === 'active' && typeof registration.recommendedPollIntervalSeconds === 'number') {
-      current.pollIntervalSeconds = registration.recommendedPollIntervalSeconds
-    }
-    await transaction.flush()
-    return current.channelState
-  })
-
-  if (!persistedState) {
+  if (!persistedState || !registration) {
     const { translate } = await resolveTranslations()
     throw createCrudFormError(translate('communication_channels.detail.notFound'), undefined, { status: 404 })
   }

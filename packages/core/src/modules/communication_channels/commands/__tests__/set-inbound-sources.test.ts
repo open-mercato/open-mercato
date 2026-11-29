@@ -95,7 +95,7 @@ function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow
   return { container, flush }
 }
 
-const ownerScope = { tenantId: TENANT, organizationId: ORG, userId: OWNER, userFeatures: [] }
+const ownerScope = { tenantId: TENANT, organizationId: ORG, userId: OWNER, userFeatures: ['communication_channels.connect_user_channel'] }
 
 afterEach(() => {
   jest.clearAllMocks()
@@ -233,6 +233,17 @@ describe('setInboundSources', () => {
       setInboundSources({
         container,
         scope: { ...ownerScope, userId: OTHER, userFeatures: ['*'] },
+        input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null },
+      }),
+    ).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('requires connect_user_channel from the owner of a personal channel', async () => {
+    const { container } = setup(buildRow(), buildAdapter())
+    await expect(
+      setInboundSources({
+        container,
+        scope: { ...ownerScope, userFeatures: ['communication_channels.channel.inbound_sources.manage'] },
         input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null },
       }),
     ).rejects.toMatchObject({ status: 404 })
