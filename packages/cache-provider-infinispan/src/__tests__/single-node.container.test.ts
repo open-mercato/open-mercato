@@ -210,13 +210,17 @@ if (!skipUnlessContainers(SUITE)) {
     it('recovers after a server restart without restarting the app', async () => {
       const namespace = randomNamespace('restart')
       const service = await openService(settings(), namespace)
+      const containerId = cluster.containers[0].getId()
       try {
         await inCacheTenant('restart', () => service.set('k', 'v'))
-        docker('restart', '-t', '5', cluster.containers[0].getId())
-        await waitFor(async () => {
-          await cluster.createCache(CACHE_NAME)
-          return true
-        }, 120_000, 'server restart')
+        docker('restart', '-t', '5', containerId)
+        const restartedAt = docker('inspect', '--format', '{{.State.StartedAt}}', containerId).toString().trim()
+        await waitFor(
+          async () => docker('logs', '--since', restartedAt, containerId).toString().includes('ISPN080001'),
+          120_000,
+          'server restart',
+        )
+        await cluster.createCache(CACHE_NAME)
         await waitFor(async () => {
           await inCacheTenant('restart', () => service.set('after-restart', 'ok', { tags: ['r'] }))
           return (await inCacheTenant('restart', () => service.get('after-restart'))) === 'ok'
