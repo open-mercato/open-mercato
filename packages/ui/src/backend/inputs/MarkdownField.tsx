@@ -20,8 +20,7 @@ const isTestEnv =
   typeof process !== 'undefined' &&
   (process.env.NODE_ENV === 'test' || typeof process.env.JEST_WORKER_ID !== 'undefined')
 
-// Lightweight stand-in for unit tests (jsdom): MDXEditor/Lexical pull in ESM + CSS that jest
-// would have to transform, so under test we render a plain controlled textarea instead.
+// Use a controlled textarea in Jest to avoid loading MDXEditor and its CSS.
 const MarkdownFieldTestStub: ComponentType<MarkdownFieldProps> = ({ id, ariaLabelledBy, value, onChange, readOnly }) => (
   <textarea
     id={id}
