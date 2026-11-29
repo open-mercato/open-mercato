@@ -7,6 +7,7 @@ import '@open-mercato/core/modules/messages/commands/messages'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveChannelThreadAccessSafely } from '@open-mercato/core/modules/communication_channels/lib/channel-thread-access'
+import { ChannelThreadMapping } from '@open-mercato/core/modules/communication_channels/data/entities'
 
 const resolveMessageContextMock = jest.fn()
 const hasOrganizationAccessMock = jest.fn(() => true)
@@ -715,10 +716,12 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
       _manager: unknown, entity: unknown, _filter: unknown, queryOptions?: { lockMode?: LockMode },
     ) => {
       if (entity === Message) return queryOptions?.lockMode === LockMode.PESSIMISTIC_WRITE ? lockedDraft : commandDraft
-      if (options.lookupFails) throw new Error('connection terminated')
       return null
     })
-    findWithDecryptionMock.mockResolvedValue([])
+    findWithDecryptionMock.mockImplementation(async (_manager: unknown, entity: unknown) => {
+      if (entity === ChannelThreadMapping && options.lookupFails) throw new Error('connection terminated')
+      return []
+    })
     const commandBus = {
       execute: jest.fn(async (id: string, args: { input: unknown; ctx: CommandRuntimeContext }) => {
         const command = commandRegistry.get(id)

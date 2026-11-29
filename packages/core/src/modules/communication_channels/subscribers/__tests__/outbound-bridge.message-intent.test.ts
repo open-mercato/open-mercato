@@ -110,16 +110,18 @@ describe('outbound bridge — delivery intent across the messages seam (#5645 re
       // `message_recipients` row on the inbound message and lets them forward or
       // reply without the channel-thread fallback — the review's own scenario.
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
-        if (entity === ChannelThreadMapping && options.channelThreadLookup === 'failed') {
-          throw new Error('[internal] channel thread lookup connection terminated')
-        }
         if (entity === Message) return where.id === original.id ? original : null
         if (entity === MessageRecipient && recipientUserIds.includes(where.recipientUserId as string)) {
           return { messageId: original.id, recipientUserId: where.recipientUserId, status: 'read', deletedAt: null }
         }
         return null
       }),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === ChannelThreadMapping && options.channelThreadLookup === 'failed') {
+          throw new Error('[internal] channel thread lookup connection terminated')
+        }
+        return []
+      }),
       transactional: jest.fn(async (callback: (em: typeof trx) => Promise<void>) => callback(trx)),
       fork: jest.fn(),
     }
@@ -327,10 +329,10 @@ describe('outbound bridge — delivery intent across the messages seam (#5645 re
       { userId: operatorUserId, features: ['messages.compose'] },
       { throwOnError: true },
     )
-    expect(emFork.findOne).toHaveBeenCalledWith(
+    expect(emFork.find).toHaveBeenCalledWith(
       ChannelThreadMapping,
       { messageThreadId: threadId, tenantId, organizationId },
-      undefined,
+      { orderBy: { createdAt: 'ASC', id: 'ASC' } },
     )
     expect(created[0]).toMatchObject({
       visibility: 'internal',
