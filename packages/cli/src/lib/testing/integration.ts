@@ -188,7 +188,15 @@ type EphemeralEnvironmentState = {
   source: string
   captureScreenshots: boolean
   startedAt: string
+  // Behavioral flags the running app server was started with. Reused test and queue-drain
+  // processes take these instead of the reusing invocation's host values. Absent in state files
+  // written before the flags were recorded.
+  behavioralEnv?: IntegrationBehavioralEnv
 }
+
+type IntegrationBehavioralEnv = Record<(typeof INTEGRATION_BEHAVIORAL_ENV_KEYS)[number], string>
+
+const INTEGRATION_BEHAVIORAL_ENV_KEYS = ['OM_FEATURE_TOGGLES_CACHE_DISABLED', 'OM_CRUD_ACCESS_LOG_BLOCKING'] as const
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
   shard?: string | null
@@ -1379,7 +1387,9 @@ export async function writeEphemeralEnvironmentState(input: {
   queueBaseDir: string
   logPrefix: string
   captureScreenshots: boolean
+  behavioralEnv?: NodeJS.ProcessEnv
 }): Promise<void> {
+  const behavioralEnv = input.behavioralEnv ? pickIntegrationBehavioralEnv(input.behavioralEnv) : null
   const content: EphemeralEnvironmentState = {
     status: 'running',
     baseUrl: input.baseUrl,
@@ -1389,6 +1399,7 @@ export async function writeEphemeralEnvironmentState(input: {
     source: input.logPrefix,
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
+    ...(behavioralEnv ? { behavioralEnv } : {}),
   }
   await writeFile(EPHEMERAL_ENV_FILE_PATH, `${JSON.stringify(content, null, 2)}\n`, 'utf8')
 }
@@ -1445,6 +1456,9 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
   if (typeof record.startedAt !== 'string' || record.startedAt.length === 0) {
     return null
   }
+  const behavioralEnv = record.behavioralEnv && typeof record.behavioralEnv === 'object'
+    ? pickIntegrationBehavioralEnv(record.behavioralEnv)
+    : null
 
   return {
     status: 'running',
@@ -1455,7 +1469,18 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     source: record.source,
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
+    ...(behavioralEnv ? { behavioralEnv } : {}),
   }
+}
+
+function pickIntegrationBehavioralEnv(env: Partial<Record<string, unknown>>): IntegrationBehavioralEnv | null {
+  const picked: Partial<IntegrationBehavioralEnv> = {}
+  for (const key of INTEGRATION_BEHAVIORAL_ENV_KEYS) {
+    const value = env[key]
+    if (typeof value !== 'string') return null
+    picked[key] = value
+  }
+  return picked as IntegrationBehavioralEnv
 }
 
 function isLoginHtmlHealthy(html: string): boolean {
@@ -2243,6 +2268,7 @@ function buildReusableEnvironment(
   databaseUrl: string,
   queueBaseDir: string,
   captureScreenshots: boolean,
+  serverBehavioralEnv?: IntegrationBehavioralEnv,
 ): NodeJS.ProcessEnv {
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
   const privateAttachmentsRoot = resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir)
@@ -2316,7 +2342,8 @@ function buildReusableEnvironment(
     // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
     // integration test can wait out. Poll immediately instead.
     OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
-    ...buildIntegrationBehavioralEnv(),
+    // Follow the running server's profile so feature reads and access-log timing agree with it.
+    ...(serverBehavioralEnv ?? buildIntegrationBehavioralEnv()),
     OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
     // TC-ONB-001/002 drive the self-service signup flow, whose routes are not
     // mounted while the feature is off. `apps/mercato/.env` ships it disabled,
@@ -2405,6 +2432,15 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       `[${options.logPrefix}] Reusing screenshot capture setting from ${EPHEMERAL_ENV_FILE_PATH}: ${state.captureScreenshots ? 'enabled' : 'disabled'}.`,
     )
   }
+  if (state.behavioralEnv) {
+    const hostBehavioralEnv = buildIntegrationBehavioralEnv()
+    const differing = INTEGRATION_BEHAVIORAL_ENV_KEYS.filter((key) => hostBehavioralEnv[key] !== state.behavioralEnv?.[key])
+    if (differing.length > 0) {
+      console.log(
+        `[${options.logPrefix}] Reusing the running server's ${differing.map((key) => `${key}=${state.behavioralEnv?.[key]}`).join(', ')} from ${EPHEMERAL_ENV_FILE_PATH}.`,
+      )
+    }
+  }
   console.log(`[${options.logPrefix}] Reusing existing ephemeral environment at ${state.baseUrl}.`)
   return {
     baseUrl: state.baseUrl,
@@ -2415,6 +2451,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.databaseUrl,
       state.queueBaseDir,
       state.captureScreenshots,
+      state.behavioralEnv,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -4171,6 +4208,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,
+        behavioralEnv: commandEnvironment,
       })
       return {
         baseUrl: applicationBaseUrl,

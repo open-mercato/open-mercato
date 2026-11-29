@@ -216,18 +216,39 @@ describe('integration cache and options', () => {
   const behavioralCases = behavioralHostValues.flatMap((featureCache) =>
     behavioralHostValues.map((accessLogBlocking) => [featureCache, accessLogBlocking] as const))
 
-  const buildFreshAndReusedEnvironments = async (hostValues: readonly (string | undefined)[]) => {
+  const setBehavioralHostEnv = (hostValues: readonly (string | undefined)[]) => {
     behavioralKeys.forEach((key, index) => {
       const hostValue = hostValues[index]
       if (hostValue === undefined) delete process.env[key]
       else process.env[key] = hostValue
     })
+  }
+
+  // A different host profile for the reusing invocation, so every case changes both flags between
+  // the launch and the reuse.
+  const flipBehavioralHostValue = (value: string | undefined) =>
+    value === undefined || value === '1' ? '0' : value === '0' ? '1' : undefined
+
+  const launchAndReuseEnvironment = async ({
+    launchHostValues,
+    reuseHostValues,
+    environmentOverrides,
+    recordBehavioralEnv = true,
+  }: {
+    launchHostValues: readonly (string | undefined)[]
+    reuseHostValues: readonly (string | undefined)[]
+    environmentOverrides?: NodeJS.ProcessEnv
+    recordBehavioralEnv?: boolean
+  }) => {
+    setBehavioralHostEnv(launchHostValues)
     const fresh = buildFreshEnvironment({
       databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
       applicationBaseUrl: 'http://127.0.0.1:5001',
       applicationPort: 5001,
       captureScreenshots: false,
+      environmentOverrides,
     })
+    // Same call startEphemeralEnvironment makes once the app server is ready.
     await writeEphemeralEnvironmentState({
       baseUrl: 'http://127.0.0.1:5001',
       port: 5001,
@@ -235,7 +256,9 @@ describe('integration cache and options', () => {
       queueBaseDir: '/tmp/open-mercato-queue',
       logPrefix: 'integration',
       captureScreenshots: false,
+      ...(recordBehavioralEnv ? { behavioralEnv: fresh } : {}),
     })
+    setBehavioralHostEnv(reuseHostValues)
     const reused = await tryReuseExistingEnvironment({
       verbose: false,
       captureScreenshots: false,
@@ -253,26 +276,23 @@ describe('integration cache and options', () => {
       await run()
     } finally {
       fetchSpy.mockRestore()
-      behavioralKeys.forEach((key, index) => {
-        const original = originalValues[index]
-        if (original === undefined) delete process.env[key]
-        else process.env[key] = original
-      })
+      setBehavioralHostEnv(originalValues)
     }
   }
 
   it.each(behavioralCases)(
-    'gives fresh and reused environments the same behavioral flags (host feature cache %s, access-log blocking %s)',
-    async (...hostValues) => withBehavioralHostEnv(async () => {
-      const { fresh, reused } = await buildFreshAndReusedEnvironments(hostValues)
+    'gives reused commands the launched server\'s behavioral flags (launch feature cache %s, access-log blocking %s)',
+    async (...launchHostValues) => withBehavioralHostEnv(async () => {
+      const reuseHostValues = launchHostValues.map(flipBehavioralHostValue)
+      const { fresh, reused } = await launchAndReuseEnvironment({ launchHostValues, reuseHostValues })
 
       behavioralKeys.forEach((key, index) => {
-        expect(fresh[key]).toBe(hostValues[index] ?? '1')
+        expect(fresh[key]).toBe(launchHostValues[index] ?? '1')
         expect(reused.commandEnvironment[key]).toBe(fresh[key])
       })
       expect(buildIntegrationBehavioralEnv(process.env)).toEqual({
-        OM_FEATURE_TOGGLES_CACHE_DISABLED: hostValues[0] ?? '1',
-        OM_CRUD_ACCESS_LOG_BLOCKING: hostValues[1] ?? '1',
+        OM_FEATURE_TOGGLES_CACHE_DISABLED: reuseHostValues[0] ?? '1',
+        OM_CRUD_ACCESS_LOG_BLOCKING: reuseHostValues[1] ?? '1',
       })
 
       // Reuse attaches to the running server instead of owning it: stopping the handle leaves the
@@ -284,28 +304,65 @@ describe('integration cache and options', () => {
     REUSE_ENV_TEST_TIMEOUT_MS,
   )
 
+  it('gives reused commands the behavioral flags the launch set through environmentOverrides', async () =>
+    withBehavioralHostEnv(async () => {
+      const { fresh, reused } = await launchAndReuseEnvironment({
+        launchHostValues: [undefined, undefined],
+        reuseHostValues: [undefined, undefined],
+        environmentOverrides: { OM_FEATURE_TOGGLES_CACHE_DISABLED: '0', OM_CRUD_ACCESS_LOG_BLOCKING: 'false' },
+      })
+
+      expect(fresh.OM_FEATURE_TOGGLES_CACHE_DISABLED).toBe('0')
+      expect(fresh.OM_CRUD_ACCESS_LOG_BLOCKING).toBe('false')
+      behavioralKeys.forEach((key) => expect(reused.commandEnvironment[key]).toBe(fresh[key]))
+    }), REUSE_ENV_TEST_TIMEOUT_MS)
+
+  it('falls back to host defaults when the state file predates recorded behavioral flags', async () =>
+    withBehavioralHostEnv(async () => {
+      const { reused } = await launchAndReuseEnvironment({
+        launchHostValues: ['0', '0'],
+        reuseHostValues: [undefined, 'false'],
+        recordBehavioralEnv: false,
+      })
+
+      expect(reused.commandEnvironment.OM_FEATURE_TOGGLES_CACHE_DISABLED).toBe('1')
+      expect(reused.commandEnvironment.OM_CRUD_ACCESS_LOG_BLOCKING).toBe('false')
+    }), REUSE_ENV_TEST_TIMEOUT_MS)
+
   it.each([
-    [undefined, undefined],
-    ['0', 'false'],
+    [[undefined, undefined], ['0', 'false']],
+    [['0', 'false'], [undefined, undefined]],
+    [['true', '1'], ['false', '0']],
   ])(
-    'passes the same behavioral flags to a queue-drain child in both modes (host %s / %s)',
-    async (...hostValues) => withBehavioralHostEnv(async () => {
-      const { fresh, reused } = await buildFreshAndReusedEnvironments(hostValues)
-      const readChildFlags = (env: NodeJS.ProcessEnv) => new Promise<string>((resolve, reject) => {
+    'gives a queue-drain child the launched server\'s feature-cache and access-log behavior (launch %j, reuse %j)',
+    async (launchHostValues, reuseHostValues) => withBehavioralHostEnv(async () => {
+      const { fresh, reused } = await launchAndReuseEnvironment({ launchHostValues, reuseHostValues })
+      // The child evaluates the same checks as isFeatureToggleCacheDisabled() in
+      // core/feature_toggles and shouldBlockAccessLogWrites() in shared/crud/factory.
+      const readChildBehavior = (env: NodeJS.ProcessEnv) => new Promise<unknown>((resolve, reject) => {
         const child = spawn(process.execPath, [
           '-e',
-          `process.stdout.write(JSON.stringify(${JSON.stringify(behavioralKeys)}.map((key) => process.env[key] ?? null)))`,
+          [
+            'const cache = process.env.OM_FEATURE_TOGGLES_CACHE_DISABLED',
+            'process.stdout.write(JSON.stringify({',
+            "  featureToggleCacheDisabled: cache === '1' || cache === 'true',",
+            "  accessLogWritesBlocking: process.env.OM_CRUD_ACCESS_LOG_BLOCKING === '1',",
+            '}))',
+          ].join('\n'),
         ], { env })
         let output = ''
         child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString() })
         child.on('error', reject)
-        child.on('exit', () => resolve(output))
+        child.on('exit', () => resolve(JSON.parse(output)))
       })
 
-      const freshChild = JSON.parse(await readChildFlags(fresh))
-      const reusedChild = JSON.parse(await readChildFlags(reused.commandEnvironment))
-      expect(freshChild).toEqual(hostValues.map((value) => value ?? '1'))
-      expect(reusedChild).toEqual(freshChild)
+      const launchCache = launchHostValues[0] ?? '1'
+      const freshChild = await readChildBehavior(fresh)
+      expect(freshChild).toEqual({
+        featureToggleCacheDisabled: launchCache === '1' || launchCache === 'true',
+        accessLogWritesBlocking: (launchHostValues[1] ?? '1') === '1',
+      })
+      expect(await readChildBehavior(reused.commandEnvironment)).toEqual(freshChild)
     }),
     REUSE_ENV_TEST_TIMEOUT_MS,
   )
