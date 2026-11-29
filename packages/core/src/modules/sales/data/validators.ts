@@ -1121,16 +1121,21 @@ export const INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS = [
 
 const INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS = ['totalNetAmount', 'totalGrossAmount'] as const
 
-const isSentAmount = (value: unknown): boolean =>
-  typeof value === 'number' || (typeof value === 'string' && value.trim().length > 0)
+const isSentAmount = (value: unknown): boolean => {
+  if (typeof value === 'string') return value.trim().length > 0
+  return value !== null && value !== undefined && typeof value !== 'boolean' && !Array.isArray(value)
+}
+
+const coercesBelowZero = (value: unknown): boolean => typeof value !== 'symbol' && Number(value) < 0
 
 const isInputRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
- * `z.coerce.number()` reads `null`, a blank string and other non-numbers as 0,
- * so a total the caller must send would pass as a zero nobody sent. Dropping
- * such a key before parsing lets the required-total rules see it as missing.
+ * `z.coerce.number()` reads `null`, a blank string, a boolean and an empty
+ * array as 0, so a total the caller must send would pass as a zero nobody sent.
+ * Dropping such a key before parsing lets the required-total rules see it as
+ * missing. Negative amounts are found with the same `Number()` coercion.
  */
 function withoutUnsentAmounts(input: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
   const next = { ...input }
@@ -1144,9 +1149,7 @@ function withoutUnsentNegativeLineTotals(input: unknown): unknown {
   if (!isInputRecord(input) || !Array.isArray(input.lines)) return input
   const lines = input.lines.map((line: unknown) => {
     if (!isInputRecord(line)) return line
-    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some(
-      (key) => isSentAmount(line[key]) && Number(line[key]) < 0,
-    )
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some((key) => coercesBelowZero(line[key]))
     return hasNegativeAmount ? withoutUnsentAmounts(line, INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS) : line
   })
   return { ...input, lines }

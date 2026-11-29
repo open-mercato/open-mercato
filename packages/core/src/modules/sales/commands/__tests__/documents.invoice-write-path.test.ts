@@ -417,6 +417,29 @@ describe('sales invoice write path (#7336)', () => {
   })
 
   describe('create', () => {
+    it('rejects a negative line whose total is sent as null, before any transaction', async () => {
+      const state = baseState({ invoice: null, lines: [] })
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(
+        handler('sales.invoices.create').execute(
+          {
+            organizationId: ORG_ID,
+            tenantId: TENANT_ID,
+            currencyCode: 'EUR',
+            lines: [{ quantity: 1, currencyCode: 'EUR', unitPriceNet: -5, totalNetAmount: -5, totalGrossAmount: null }],
+          } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({
+        issues: [expect.objectContaining({ path: ['lines', 0, 'totalGrossAmount'] })],
+      })
+
+      expect(em.begin).not.toHaveBeenCalled()
+      expect(state.invoice).toBeNull()
+    })
+
     it('stores custom fields without a customFieldSetId, sanitized, in the same transaction', async () => {
       const state = baseState({ invoice: null, lines: [] })
       const em = makeFakeEm(state)
@@ -566,6 +589,33 @@ describe('sales invoice write path (#7336)', () => {
       expect(log?.snapshotBefore).toMatchObject({ invoice: { invoiceNumber: 'INV-1' } })
       expect(log?.snapshotAfter).toMatchObject({ invoice: { invoiceNumber: 'INV-2' } })
       expect(log?.changes).toStrictEqual({ invoiceNumber: { from: 'INV-1', to: 'INV-2' } })
+    })
+
+    it('rejects replaceLines with a header total sent as null, before any transaction', async () => {
+      const state = baseState()
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(
+        handler('sales.invoices.update').execute(
+          {
+            ...updateScope,
+            replaceLines: true,
+            lines: [{ quantity: 1, currencyCode: 'EUR', totalNetAmount: 100, totalGrossAmount: 123 }],
+            subtotalNetAmount: 100,
+            subtotalGrossAmount: 123,
+            taxTotalAmount: null,
+            grandTotalNetAmount: 100,
+            grandTotalGrossAmount: 123,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({
+        issues: [expect.objectContaining({ path: ['taxTotalAmount'] })],
+      })
+
+      expect(em.begin).not.toHaveBeenCalled()
+      expect(state.lines).toEqual([makeLine()])
     })
 
     it('answers 403 and rolls back when the caller changes the number without sales.documents.number.edit', async () => {

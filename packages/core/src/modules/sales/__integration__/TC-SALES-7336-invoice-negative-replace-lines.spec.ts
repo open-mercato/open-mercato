@@ -170,6 +170,10 @@ test.describe('TC-SALES-7336: negative invoice amounts and line replacement', ()
       ['negative quantity', { lines: [{ ...productLine, quantity: -1 }] }],
       ['negative discountAmount', { lines: [{ ...productLine, discountAmount: -1 }] }],
       ['negative line without its gross', { lines: [{ quantity: 1, currencyCode: 'EUR', totalNetAmount: -1 }] }],
+      [
+        'negative line with a null gross',
+        { lines: [{ quantity: 1, currencyCode: 'EUR', totalNetAmount: -1, totalGrossAmount: null }] },
+      ],
       ['negative line with net <= 0 and positive gross', { lines: [{ ...discountLine, totalGrossAmount: 5 }] }],
       ['negative grandTotalGrossAmount', { grandTotalGrossAmount: -1 }],
       ['negative subtotalGrossAmount', { subtotalGrossAmount: -1 }],
@@ -265,6 +269,7 @@ test.describe('TC-SALES-7336: negative invoice amounts and line replacement', ()
       for (const [label, data] of [
         ['replaceLines without totals', { replaceLines: true, lines: [productLine] }],
         ['replaceLines with no lines', { replaceLines: true, lines: [], ...totals }],
+        ['replaceLines with a null total', { replaceLines: true, lines: [productLine], ...totals, taxTotalAmount: null }],
         [
           'replaceLines with an unknown order line',
           { replaceLines: true, lines: [{ ...productLine, orderLineId: UNKNOWN_ORDER_LINE_ID }], ...totals },

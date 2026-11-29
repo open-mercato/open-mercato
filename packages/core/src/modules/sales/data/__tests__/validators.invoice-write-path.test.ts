@@ -60,10 +60,17 @@ describe('invoice validators (#7336)', () => {
       })
     })
 
-    it.each([null, '', '  ', false])(
-      'reads a %p total on a negative line as not sent, on create and on update',
-      (unsent) => {
-        const lines = [line({ unitPriceNet: '-5', totalNetAmount: unsent, totalGrossAmount: -6 })]
+    it.each([
+      ['-5', null],
+      ['-5', ''],
+      ['-5', '  '],
+      ['-5', false],
+      ['-5', []],
+      [[-5], null],
+    ])(
+      'reads the total of a line priced %p as not sent when it is %p, on create and on update',
+      (unitPriceNet, unsent) => {
+        const lines = [line({ unitPriceNet, totalNetAmount: unsent, totalGrossAmount: -6 })]
         const expected = {
           message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
           path: ['lines', 0, 'totalNetAmount'],
@@ -144,7 +151,7 @@ describe('invoice validators (#7336)', () => {
       ])
     })
 
-    it.each(Object.keys(totals).flatMap((key) => [null, '', '  ', false].map((unsent) => [key, unsent] as const)))(
+    it.each(Object.keys(totals).flatMap((key) => [null, '', '  ', false, []].map((unsent) => [key, unsent] as const)))(
       'rejects replaceLines with %s sent as %p instead of storing a zero',
       (key, unsent) => {
         const result = invoiceUpdateInputSchema.safeParse({
