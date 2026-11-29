@@ -99,13 +99,13 @@ export function resolveInboundSourcesSelection(
     const option = optionsById.get(entry)
     const key = `inboundSources.${index}`
     if (!option) {
-      fieldErrors[key] = `Unknown source: ${raw}`
+      fieldErrors[key] = `[internal] Unknown source: ${raw}`
       codes[key] = 'unknown_source'
       return
     }
     if (!option.selectable) {
       const code = option.unselectableReason ?? 'not_selectable'
-      fieldErrors[key] = `Source cannot be selected (${code}): ${option.name}`
+      fieldErrors[key] = `[internal] Source cannot be selected (${code}): ${option.name}`
       codes[key] = code
       return
     }

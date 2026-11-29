@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -48,7 +49,11 @@ function validationFieldErrors(error: z.ZodError): Record<string, string> {
 export async function PUT(req: Request, context: RouteContext): Promise<Response> {
   const { id } = await context.params
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: 'Invalid channel id' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.invalidChannelId', 'Invalid channel id') },
+      { status: 400 },
+    )
   }
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
@@ -57,7 +62,11 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const parsed = inboundSourcesBodySchema.safeParse(await readJsonSafe(req, null))
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid inbound sources', code: 'invalid_inbound_sources', fieldErrors: validationFieldErrors(parsed.error) },
+      {
+        error: (await resolveTranslations()).translate('communication_channels.inboundSources.errors.invalidBody', 'Invalid inbound sources'),
+        code: 'invalid_inbound_sources',
+        fieldErrors: validationFieldErrors(parsed.error),
+      },
       { status: 422 },
     )
   }

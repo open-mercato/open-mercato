@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getInboundSources } from '../../../../../commands/set-inbound-sources'
@@ -27,7 +28,11 @@ type RouteContext = {
 export async function GET(req: Request, context: RouteContext): Promise<Response> {
   const { id } = await context.params
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: 'Invalid channel id' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.invalidChannelId', 'Invalid channel id') },
+      { status: 400 },
+    )
   }
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {

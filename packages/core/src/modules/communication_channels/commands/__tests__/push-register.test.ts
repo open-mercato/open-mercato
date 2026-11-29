@@ -259,7 +259,7 @@ it('does not emit registration success when the row disappears during provider I
 })
 
 it('keeps the sync cursor and passes the configured sources when asked to preserve the cursor', async () => {
-  const channel = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'] })
+  const channel = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'] })
   ;(findOneWithDecryption as jest.Mock).mockResolvedValue(channel)
   const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: {
     historyId: '200', pushStatus: 'active', watchExpirationMs: 9000,
@@ -288,8 +288,8 @@ it('registers a default channel without an inboundSources field', async () => {
 })
 
 it('re-registers with the newest labels when the setting changed during the watch call, keeping the cursor', async () => {
-  const started = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
-  const newer = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+  const started = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+  const newer = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
   ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(newer)
   const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: {
     historyId: '999', pushStatus: 'active', watchExpirationMs: 9000,
@@ -312,7 +312,7 @@ it('marks the channel for reconciliation and schedules a retry when the attempt 
   let latest: Record<string, unknown> | null = null
   ;(findOneWithDecryption as jest.Mock).mockImplementation(async () => {
     version += 1
-    latest = buildChannel({ channelState: { historyId: '100' }, inboundSources: [`Label_${version}`], inboundSourcesUpdatedAt: new Date(version * 1000) })
+    latest = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: [`Label_${version}`], inboundSourcesUpdatedAt: new Date(version * 1000) })
     return latest
   })
   const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { historyId: '999', pushStatus: 'active' } })
@@ -354,4 +354,25 @@ it('converges once saves stop: the reconciliation run registers the newest label
   expect(registerPush.mock.calls[0][0].inboundSources).toEqual(['Label_9'])
   expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active' })
   expect(enqueueMock).not.toHaveBeenCalled()
+})
+
+it('does not bring a watch back when push was turned off during an automatic re-register', async () => {
+  const started = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date(1000) })
+  const turnedOff = buildChannel({ channelState: { historyId: '100', pushStatus: 'inactive' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date(1000) })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(turnedOff)
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { pushStatus: 'active', watchExpirationMs: 9000 } })
+  const unregisterPush = jest.fn().mockResolvedValue(undefined)
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush, unregisterPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container, flushSpy } = buildContainer()
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
+  expect(result).toMatchObject({ pushStatus: 'failed', error: { code: 'push_inactive' }, channelState: { pushStatus: 'inactive' } })
+  expect(unregisterPush).toHaveBeenCalledTimes(1)
+  expect(flushSpy).not.toHaveBeenCalled()
+  expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
 })

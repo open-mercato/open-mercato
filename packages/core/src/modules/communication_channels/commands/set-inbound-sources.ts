@@ -5,6 +5,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
@@ -95,7 +96,20 @@ const ERROR_KEYS = {
   notConnected: ['communication_channels.inboundSources.errors.notConnected', 'The channel must be connected to change its inbound sources'],
   providerUnavailable: ['communication_channels.inboundSources.errors.providerUnavailable', 'The mail provider could not be reached'],
   invalid: ['communication_channels.inboundSources.errors.invalid', 'Some sources cannot be selected'],
+  busy: ['communication_channels.inboundSources.errors.busy', 'The channel is busy syncing; try again in a moment'],
+  changedMeanwhile: ['communication_channels.inboundSources.errors.changedMeanwhile', 'The inbound sources were changed in the meantime; reload and try again'],
+  unknownSource: ['communication_channels.inboundSources.errors.unknownSource', 'This source does not exist in the mailbox'],
+  notInbound: ['communication_channels.inboundSources.errors.notInbound', 'This source holds sent or discarded mail'],
+  notSelectable: ['communication_channels.inboundSources.errors.notSelectable', 'This source cannot be selected'],
+  unsupportedSource: ['communication_channels.inboundSources.errors.unsupportedSource', 'This source is not supported'],
 } as const
+
+const FIELD_ERROR_KEYS = {
+  unknown_source: 'unknownSource',
+  not_inbound: 'notInbound',
+  not_selectable: 'notSelectable',
+  unsupported: 'unsupportedSource',
+} as const satisfies Record<string, keyof typeof ERROR_KEYS>
 
 function message(translate: Translate, key: keyof typeof ERROR_KEYS): string {
   const [i18nKey, fallback] = ERROR_KEYS[key]
@@ -263,6 +277,7 @@ export async function setInboundSources(params: {
   if (!isReadableChannel(channel)) {
     throw new CrudHttpError(409, { error: message(translate, 'notConnected'), code: 'channel_not_connected' })
   }
+  const sourcesAdapter = adapter
   await enforceCommandOptimisticLockWithGuards(container, {
     resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
     resourceId: channel.id,
@@ -291,10 +306,13 @@ export async function setInboundSources(params: {
     }
     const selection = resolveInboundSourcesSelection(input.inboundSources, available)
     if (!selection.ok) {
+      const fieldErrors = Object.fromEntries(
+        Object.entries(selection.codes).map(([key, code]) => [key, message(translate, FIELD_ERROR_KEYS[code])]),
+      )
       throw new CrudHttpError(422, {
         error: message(translate, 'invalid'),
         code: 'invalid_inbound_sources',
-        fieldErrors: selection.fieldErrors,
+        fieldErrors,
         codes: selection.codes,
       })
     }
@@ -326,35 +344,59 @@ export async function setInboundSources(params: {
     }
   }
 
-  const committed = await withLockedChannel(em, channel, async (current, transaction) => {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
-      resourceId: current.id,
-      expected: input.expectedVersion,
-      current: inboundSourcesVersion(current),
-    })
-    const lockedPrevious = readStoredInboundSources(current.inboundSources)
-    if (typeof adapter.applyInboundSourcesChange === 'function') {
-      current.channelState = adapter.applyInboundSourcesChange({
-        channelState: { ...(current.channelState ?? {}) },
-        previousSources: lockedPrevious,
-        nextSources,
-        plan,
-      })
+  let committed: Awaited<ReturnType<typeof commitChange>>
+  try {
+    committed = await commitChange()
+  } catch (error) {
+    if (isTransientLockDbError(error)) {
+      throw new CrudHttpError(503, { error: message(translate, 'busy'), code: 'channel_busy' })
     }
-    current.inboundSources = nextSources
-    current.inboundSourcesUpdatedAt = new Date()
-    if (isInboundSourceIssueError(current.lastError)) current.lastError = null
-    await transaction.flush()
-    return {
-      version: inboundSourcesVersion(current),
-      pushActive: (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active',
-      previous: lockedPrevious,
-    }
-  })
+    throw error
+  }
   if (!committed) throw await notFound()
 
+  async function commitChange() {
+    return withLockedChannel(em, channel, async (current, transaction) => {
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
+        resourceId: current.id,
+        expected: input.expectedVersion,
+        current: inboundSourcesVersion(current),
+      })
+      const lockedPrevious = readStoredInboundSources(current.inboundSources)
+      if (!sameSources(lockedPrevious, previousSources)) {
+        throw new CrudHttpError(409, {
+          error: message(translate, 'changedMeanwhile'),
+          code: 'inbound_sources_changed',
+        })
+      }
+      if (typeof sourcesAdapter.applyInboundSourcesChange === 'function') {
+        current.channelState = sourcesAdapter.applyInboundSourcesChange({
+          channelState: { ...(current.channelState ?? {}) },
+          previousSources: lockedPrevious,
+          nextSources,
+          plan,
+        })
+      }
+      current.inboundSources = nextSources
+      const previousVersionMs = current.inboundSourcesUpdatedAt?.getTime() ?? 0
+      current.inboundSourcesUpdatedAt = new Date(Math.max(Date.now(), previousVersionMs + 1))
+      if (isInboundSourceIssueError(current.lastError)) current.lastError = null
+      await transaction.flush()
+      return {
+        version: inboundSourcesVersion(current),
+        pushActive: (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active',
+        previous: lockedPrevious,
+      }
+    })
+  }
+
   let pushStatus: SetInboundSourcesResult['pushStatus']
+  if (committed.pushActive && typeof adapter.registerPush === 'function' && !channel.organizationId) {
+    logger.warn('tenant-wide channel with active push: the watch keeps its previous labels until push is re-registered', {
+      channelId: channel.id,
+    })
+  }
   if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId) {
     try {
       const registration = await pushRegister({

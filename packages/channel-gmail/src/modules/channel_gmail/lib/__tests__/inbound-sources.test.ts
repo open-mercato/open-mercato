@@ -232,6 +232,42 @@ describe('Gmail selected labels', () => {
     expect(listCalls.map((call) => call.labelIds)).toEqual([['Label_1'], ['Label_1'], ['Label_2']])
   })
 
+  it('keeps walking the configured order when a label is deleted mid-drain, dropping its page token', async () => {
+    const { listCalls } = fakeApi({
+      labels: [
+        { id: 'INBOX', name: 'INBOX', type: 'system' },
+        { id: 'Label_1', name: 'Offers', type: 'user' },
+        { id: 'Label_3', name: 'Invoices', type: 'user' },
+      ],
+      lists: { 'Label_3|': [{ messages: [{ id: 'i1', threadId: 't' }] }] },
+      messages: { i1: { labelIds: ['Label_3'] } },
+    })
+    const page = await getGmailChannelAdapter().fetchHistory({
+      conversationId: 'c', credentials, scope,
+      channelState: { pendingMessagesPageToken: 'p7', pendingMessagesHistoryIdSnapshot: '900', pendingMessagesLabelIndex: 1 },
+      inboundSources: ['Label_1', 'Label_2', 'Label_3'],
+    })
+    expect(listCalls).toEqual([{ labelIds: ['Label_3'], maxResults: 50 }])
+    expect(page.sourceIssues).toEqual([{ source: 'Label_2', code: 'not_found' }])
+    expect(state(page.nextCursor)).toEqual({ historyId: '900' })
+  })
+
+  it('watches only the selected labels that still exist, and fails when none does', async () => {
+    const { watchCalls } = fakeApi({})
+    await getGmailChannelAdapter().registerPush({
+      channelId: 'c', credentials, scope, notificationUrl: '', providerConfig: { pubsubTopic: 'projects/p/topics/t' },
+      inboundSources: ['Label_1', 'Label_gone'],
+    })
+    expect(watchCalls).toEqual([{ topicName: 'projects/p/topics/t', labelIds: ['Label_1'], labelFilterBehavior: 'include' }])
+    const failed = await getGmailChannelAdapter().registerPush({
+      channelId: 'c', credentials, scope, notificationUrl: '', providerConfig: { pubsubTopic: 'projects/p/topics/t' },
+      inboundSources: ['Label_gone'],
+    })
+    expect(failed.status).toBe('failed')
+    expect(failed.error?.code).toBe('no_inbound_labels')
+    expect(watchCalls).toHaveLength(1)
+  })
+
   it('watches the selected labels with labelFilterBehavior', async () => {
     const { watchCalls } = fakeApi({})
     const registration = await getGmailChannelAdapter().registerPush({

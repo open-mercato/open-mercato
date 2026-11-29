@@ -399,7 +399,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     const configured = configuredGmailSources(input.inboundSources)
     if (!configured) return this.fetchHistoryPage(api, auth, userCredentials, channelState, limit, null)
     const { sources, issues } = await resolveExistingLabels(api, auth, configured)
-    const page = await this.fetchHistoryPage(api, auth, userCredentials, channelState, limit, sources)
+    const page = await this.fetchHistoryPage(api, auth, userCredentials, channelState, limit, sources, configured)
     return issues.length > 0 ? { ...page, sourceIssues: issues } : page
   }
 
@@ -414,6 +414,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     channelState: GmailChannelState,
     limit: number,
     sources: string[] | null,
+    labelOrder: string[] | null = sources,
   ): Promise<HistoryPage> {
 
     // L3 first-page retry: a prior fallback scan hard-failed on its FIRST page and
@@ -429,6 +430,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         limit,
         sources,
         sources ? channelState.pendingMessagesLabelIndex ?? 0 : 0,
+        labelOrder,
       )
     }
 
@@ -457,6 +459,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         channelState,
         limit,
         sources,
+        labelOrder,
       )
     }
 
@@ -491,6 +494,7 @@ class GmailChannelAdapter implements ChannelAdapter {
           limit,
           sources,
           0,
+          labelOrder,
         )
       }
       throw error
@@ -530,7 +534,19 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
     }
     try {
-      const sources = configuredGmailSources(input.inboundSources)
+      const configured = configuredGmailSources(input.inboundSources)
+      const sources = configured ? (await resolveExistingLabels(api, auth, configured)).sources : null
+      if (sources && sources.length === 0) {
+        return {
+          providerKey: this.providerKey,
+          status: 'failed',
+          channelStatePatch: {
+            pushStatus: 'failed',
+            lastPushError: { code: 'no_inbound_labels', message: 'None of the selected labels exists', at: new Date().toISOString() },
+          },
+          error: { code: 'no_inbound_labels', message: 'None of the selected labels exists' },
+        }
+      }
       const result = sources
         ? await api.watchInbox(auth, { topicName, labelIds: sources, labelFilterBehavior: 'include' })
         : await api.watchInbox(auth, { topicName, labelIds: ['INBOX'] })
@@ -689,9 +705,10 @@ class GmailChannelAdapter implements ChannelAdapter {
     limit: number,
     sources: string[] | null = null,
     labelIndex = 0,
+    labelOrder: string[] | null = sources,
   ): Promise<HistoryPage> {
     if (sources) {
-      return this.walkSourceLabelsFallback(api, auth, accountIdentifier, historyIdSnapshot, limit, sources, labelIndex, undefined)
+      return this.walkSourceLabelsFallback(api, auth, accountIdentifier, historyIdSnapshot, limit, sources, labelIndex, undefined, labelOrder ?? sources)
     }
     const list = await api.listMessages(auth, {
       labelIds: ['INBOX'],
@@ -733,6 +750,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     channelState: GmailChannelState,
     limit: number,
     sources: string[] | null = null,
+    labelOrder: string[] | null = sources,
   ): Promise<HistoryPage> {
     if (sources) {
       return this.walkSourceLabelsFallback(
@@ -744,6 +762,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         sources,
         channelState.pendingMessagesLabelIndex ?? 0,
         channelState.pendingMessagesPageToken,
+        labelOrder ?? sources,
       )
     }
     const list = await api.listMessages(auth, {
@@ -794,35 +813,44 @@ class GmailChannelAdapter implements ChannelAdapter {
     sources: string[],
     labelIndex: number,
     pageToken: string | undefined,
+    labelOrder: string[],
   ): Promise<HistoryPage> {
     const nextState: GmailChannelState = { lastSyncedAt: new Date().toISOString() }
-    if (labelIndex >= sources.length) {
+    // The index points into the configured order, which is stable between ticks;
+    // a label deleted since the last tick is skipped together with its page token.
+    let index = labelIndex
+    let token = pageToken
+    while (index < labelOrder.length && !sources.includes(labelOrder[index])) {
+      index += 1
+      token = undefined
+    }
+    if (index >= labelOrder.length) {
       nextState.historyId = historyIdSnapshot
       return { messages: [], nextCursor: encodeCursor(nextState), hasMore: false }
     }
-    const label = sources[labelIndex]
+    const label = labelOrder[index]
     const list = await api.listMessages(auth, {
       labelIds: [label],
       maxResults: limit,
-      ...(pageToken ? { pageToken } : {}),
+      ...(token ? { pageToken: token } : {}),
     })
     const refs = (list.messages ?? []).map((m) => ({ id: m.id, threadId: m.threadId, labelIds: [label] }))
     const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, refs, accountIdentifier, sources)
     if (hardFailed) {
       nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
-      nextState.pendingMessagesLabelIndex = labelIndex
-      if (pageToken) nextState.pendingMessagesPageToken = pageToken
+      nextState.pendingMessagesLabelIndex = index
+      if (token) nextState.pendingMessagesPageToken = token
       return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
     }
     if (list.nextPageToken) {
       nextState.pendingMessagesPageToken = list.nextPageToken
       nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
-      nextState.pendingMessagesLabelIndex = labelIndex
+      nextState.pendingMessagesLabelIndex = index
       return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
     }
-    if (labelIndex + 1 < sources.length) {
+    if (index + 1 < labelOrder.length) {
       nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
-      nextState.pendingMessagesLabelIndex = labelIndex + 1
+      nextState.pendingMessagesLabelIndex = index + 1
       return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
     }
     nextState.historyId = historyIdSnapshot

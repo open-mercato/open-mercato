@@ -178,6 +178,33 @@ describe('setInboundSources', () => {
     expect(flush).not.toHaveBeenCalled()
   })
 
+  it('returns 409 when another save changed the selection between the read and the lock, without a version header', async () => {
+    const row = buildRow()
+    const locked = buildRow({ inboundSources: ['Invoices'] })
+    const { container, flush } = setup(row, buildAdapter(), locked)
+    await expect(
+      setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } }),
+    ).rejects.toMatchObject({ status: 409, body: { code: 'inbound_sources_changed' } })
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 when the channel row stays locked by ingest batches', async () => {
+    const row = buildRow()
+    const { container } = setup(row, buildAdapter())
+    const em = (container as unknown as { resolve: (name: string) => { transactional: jest.Mock } }).resolve('em')
+    em.transactional.mockRejectedValueOnce(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }))
+    await expect(
+      setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } }),
+    ).rejects.toMatchObject({ status: 503, body: { code: 'channel_busy' } })
+  })
+
+  it('returns translated per-entry field errors keyed by index', async () => {
+    const { container } = setup(buildRow(), buildAdapter())
+    await expect(
+      setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Nope'], expectedVersion: null } }),
+    ).rejects.toMatchObject({ status: 422, body: { fieldErrors: { 'inboundSources.0': 'This source does not exist in the mailbox' } } })
+  })
+
   it('does not depend on the channel updated_at that polls move', async () => {
     const row = buildRow({ updatedAt: new Date('2026-11-29T11:59:59.000Z') })
     const { container } = setup(row, buildAdapter())

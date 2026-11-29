@@ -173,7 +173,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
     }
     const result = response.result
     if (result?.pushStatus === 'failed') {
-      flash(t('communication_channels.profile.inboundSources.flash.pushFailed', 'Saved. Push delivery could not be updated, so new mail arrives by polling until you re-register push.'), 'warning')
+      flash(t('communication_channels.profile.inboundSources.flash.pushFailed', 'Saved. Push delivery is being updated in the background; until then new mail from the selected sources arrives with the next sync.'), 'warning')
     } else if (result?.issues && result.issues.length > 0) {
       flash(t('communication_channels.profile.inboundSources.flash.partial', 'Saved. Some sources could not be read yet and start with the next sync.'), 'warning')
     } else {

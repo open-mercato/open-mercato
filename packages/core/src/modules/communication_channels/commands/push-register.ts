@@ -210,6 +210,7 @@ export async function pushRegister(params: {
   let startingCursor = structuredClone(syncState(channel.channelState))
   let registration: PushRegistration | null = null
   let persistedState: Record<string, unknown> | null | undefined
+  let abandoned = false
   for (let attempt = 1; attempt <= PUSH_REGISTER_MAX_SOURCE_ATTEMPTS; attempt += 1) {
     let attemptRegistration: PushRegistration
     try {
@@ -242,6 +243,10 @@ export async function pushRegister(params: {
           },
         }
       }
+      const pushStillWanted = (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active'
+      if (params.options?.preserveSyncCursor === true && !pushStillWanted) {
+        return { abandoned: true as const, state: current.channelState ?? {} }
+      }
       const patch = { ...attemptRegistration.channelStatePatch }
       if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
         for (const key of Object.keys(patch)) {
@@ -263,6 +268,11 @@ export async function pushRegister(params: {
       persistedState = undefined
       break
     }
+    if (outcome.abandoned) {
+      abandoned = true
+      persistedState = outcome.state
+      break
+    }
     if (outcome.retry) {
       sources = outcome.retry.sources
       sourcesVersion = outcome.retry.version
@@ -277,6 +287,29 @@ export async function pushRegister(params: {
   if (!persistedState || !registration) {
     const { translate } = await resolveTranslations()
     throw createCrudFormError(translate('communication_channels.detail.notFound'), undefined, { status: 404 })
+  }
+
+  // Push was turned off while an automatic re-register (after a save, or a
+  // reconciliation) was in flight: do not bring the watch back.
+  if (abandoned) {
+    if (typeof adapter.unregisterPush === 'function') {
+      try {
+        await adapter.unregisterPush({
+          channelId: channel.id,
+          credentials,
+          scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+          channelState: persistedState,
+        })
+      } catch (error) {
+        logger.warn('could not stop the watch created after push was turned off', { channelId: channel.id, err: error })
+      }
+    }
+    return {
+      channelId: channel.id,
+      pushStatus: 'failed',
+      channelState: persistedState,
+      error: { code: 'push_inactive', message: 'Push delivery was turned off while the watch was being re-registered' },
+    }
   }
 
   if (registration.status === 'active') {
