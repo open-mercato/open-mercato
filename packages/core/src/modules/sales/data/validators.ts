@@ -1121,21 +1121,39 @@ export const INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS = [
 
 const INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS = ['totalNetAmount', 'totalGrossAmount'] as const
 
-const isSentAmount = (value: unknown): boolean => {
-  if (typeof value === 'string') return value.trim().length > 0
-  return value !== null && value !== undefined && typeof value !== 'boolean' && !Array.isArray(value)
+function arrayAmountText(value: unknown[]): string {
+  try {
+    return String(value)
+  } catch {
+    return 'unreadable'
+  }
 }
 
-const coercesBelowZero = (value: unknown): boolean => typeof value !== 'symbol' && Number(value) < 0
+const isSentAmount = (value: unknown): boolean => {
+  if (value === null || value === undefined || typeof value === 'boolean') return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) return arrayAmountText(value).trim().length > 0
+  return true
+}
+
+function coercesBelowZero(value: unknown): boolean {
+  try {
+    return Number(value) < 0
+  } catch {
+    return false
+  }
+}
 
 const isInputRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
- * `z.coerce.number()` reads `null`, a blank string, a boolean and an empty
- * array as 0, so a total the caller must send would pass as a zero nobody sent.
- * Dropping such a key before parsing lets the required-total rules see it as
- * missing. Negative amounts are found with the same `Number()` coercion.
+ * `z.coerce.number()` reads `null`, a blank string, `false` and an array that
+ * reads as blank (`[]`, `[null]`, `['']`) as 0, and `true` as 1, so a total the
+ * caller must send would pass as an amount nobody sent. Dropping such a key
+ * before parsing lets the required-total rules see it as missing. Every other
+ * value stays for zod to coerce or reject, and negative amounts are found with
+ * the same `Number()` coercion, which may throw on an object zod would reject.
  */
 function withoutUnsentAmounts(input: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
   const next = { ...input }

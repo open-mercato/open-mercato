@@ -82,6 +82,50 @@ describe('invoice validators (#7336)', () => {
       },
     )
 
+    it.each([[[-5]], [['-5']], [[[-5]]]])(
+      'finds the negative in a unit price sent as the array %p, so unsent totals are required',
+      (unitPriceNet) => {
+        const lines = [line({ unitPriceNet, totalNetAmount: null, totalGrossAmount: null })]
+        const expected = {
+          message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
+          path: ['lines', 0, 'totalNetAmount'],
+        }
+        expect(invoiceCreateInputSchema.safeParse({ ...scope, lines }).error?.issues).toEqual([
+          expect.objectContaining(expected),
+        ])
+        expect(invoiceUpdateInputSchema.safeParse({ id: INVOICE_ID, lines }).error?.issues).toEqual([
+          expect.objectContaining(expected),
+        ])
+      },
+    )
+
+    it('keeps a total sent as an array holding a number, as the base schema coerces it', () => {
+      const alone = invoiceCreateInputSchema.safeParse({ ...scope, lines: [line({ totalNetAmount: [-5] })] })
+      expect(alone.error?.issues).toEqual([
+        expect.objectContaining({
+          message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
+          path: ['lines', 0, 'totalGrossAmount'],
+        }),
+      ])
+      const both = invoiceCreateInputSchema.safeParse({
+        ...scope,
+        lines: [line({ unitPriceNet: 5, totalNetAmount: [-5], totalGrossAmount: [-6] })],
+      })
+      expect(messages(both)).toEqual([])
+      expect(both.data?.lines?.[0]).toMatchObject({ totalNetAmount: -5, totalGrossAmount: -6 })
+    })
+
+    it.each([
+      [{ valueOf: 1, toString: 1 }],
+      [[{ valueOf: 1, toString: 1 }]],
+    ])('answers a validation issue, not an exception, for the uncoercible amount %p', (unitPriceNet) => {
+      const lines = [line({ unitPriceNet, totalNetAmount: unitPriceNet })]
+      expect(invoiceCreateInputSchema.safeParse({ ...scope, lines }).success).toBe(false)
+      expect(invoiceUpdateInputSchema.safeParse({ id: INVOICE_ID, lines }).success).toBe(false)
+      const totals = { subtotalNetAmount: unitPriceNet }
+      expect(invoiceUpdateInputSchema.safeParse({ id: INVOICE_ID, replaceLines: true, ...totals }).success).toBe(false)
+    })
+
     it('keeps reading a null total on a non-negative line as 0', () => {
       const result = invoiceCreateInputSchema.safeParse({
         ...scope,
@@ -151,7 +195,9 @@ describe('invoice validators (#7336)', () => {
       ])
     })
 
-    it.each(Object.keys(totals).flatMap((key) => [null, '', '  ', false, []].map((unsent) => [key, unsent] as const)))(
+    it.each(
+      Object.keys(totals).flatMap((key) => [null, '', '  ', false, true, [], [null], ['']].map((unsent) => [key, unsent] as const)),
+    )(
       'rejects replaceLines with %s sent as %p instead of storing a zero',
       (key, unsent) => {
         const result = invoiceUpdateInputSchema.safeParse({
@@ -166,6 +212,18 @@ describe('invoice validators (#7336)', () => {
         ])
       },
     )
+
+    it('keeps a replaceLines total sent as an array holding a number, as the base schema coerces it', () => {
+      const result = invoiceUpdateInputSchema.safeParse({
+        id: INVOICE_ID,
+        replaceLines: true,
+        lines: [line()],
+        ...totals,
+        taxTotalAmount: [20.7],
+      })
+      expect(messages(result)).toEqual([])
+      expect(result.data?.taxTotalAmount).toBe(20.7)
+    })
 
     it('accepts replaceLines totals sent as numeric strings, zero included', () => {
       const result = invoiceUpdateInputSchema.safeParse({
