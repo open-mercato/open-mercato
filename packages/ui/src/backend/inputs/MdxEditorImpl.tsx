@@ -5,6 +5,8 @@ import * as React from 'react'
 import {
   MDXEditor,
   type MDXEditorMethods,
+  type Translation,
+  translation$,
   headingsPlugin,
   listsPlugin,
   quotePlugin,
@@ -47,6 +49,10 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
   const latestRef = React.useRef<string>(value)
   const { resolvedTheme } = useTheme()
   const t = useT()
+  const translateEditor = React.useCallback<Translation>(
+    (key, fallback, params) => t(`ui.forms.markdown.${key}`, fallback, params),
+    [t],
+  )
   const nonce = useContentSecurityPolicyNonce()
   const codeMirrorExtensions = React.useMemo(() => nonce ? [EditorView.cspNonce.of(nonce)] : [], [nonce])
 
@@ -67,6 +73,7 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
         ref={editorRef}
         overlayContainer={container.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         markdown={value ?? ''}
+        translation={translateEditor}
         onChange={(markdown, initialMarkdownNormalize) => {
           if (initialMarkdownNormalize || markdown === latestRef.current) return
           latestRef.current = markdown
@@ -78,6 +85,7 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
         )}
         contentEditableClassName="om-mdx-prose"
         plugins={[
+          { update: (realm) => realm.pub(translation$, translateEditor) },
           headingsPlugin(),
           listsPlugin(),
           quotePlugin(),
