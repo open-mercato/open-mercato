@@ -158,7 +158,7 @@ In **Backend → Workflows → Definitions**, open *Deal Health Check (Agent)* a
 ### Dispose as an operator
 Open the proposal in the **Caseload**, then:
 - **Approve** → workflow resumes, `apply` sets the proposed stage.
-- **Edit** → change the stage in the payload (+ reason), then approve → the *edited* stage is applied (proves the payload seam: the effector reads `context.proposalPayload.actions.0.payload.stage`).
+- **Edit** → change the stage in the payload (+ reason), then approve → the *edited* stage is applied (proves the payload seam: the effector reads `context.proposalPayload.options.0.actions.0.payload.stage`).
 - **Reject** (+ reason) → workflow resumes but the guarded `assess → end` transition **skips** the effector; the deal is unchanged.
 
 ---
