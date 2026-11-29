@@ -55,6 +55,10 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 
 const logger = createLogger('customers')
 
+type CompanyDetailOverview = CompanyOverview & {
+  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+}
+
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
@@ -66,7 +70,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
-  const [data, setData] = React.useState<CompanyOverview | null>(null)
+  const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -163,7 +167,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       setRefreshStatus((current) => current === 'failed' ? 'retrying' : current)
     }
     try {
-      const payload = await readApiResultOrThrow<CompanyOverview>(
+      const payload = await readApiResultOrThrow<CompanyDetailOverview>(
         `/api/customers/companies/${encodeURIComponent(id)}`,
         undefined,
         { errorMessage: t('customers.companies.detail.error.load', 'Failed to load company.') },
@@ -288,6 +292,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       interactionType: typeof activity.interactionType === 'string' ? activity.interactionType : undefined,
       title: typeof activity.title === 'string' ? activity.title : null,
       body: typeof activity.body === 'string' ? activity.body : null,
+      bodyFormat: raw.bodyFormat === 'text' || raw.bodyFormat === 'markdown' ? raw.bodyFormat : null,
       scheduledAt: typeof activity.scheduledAt === 'string' ? activity.scheduledAt : null,
       occurredAt: typeof activity.occurredAt === 'string' ? activity.occurredAt : null,
       durationMinutes: durationValue,
@@ -499,6 +504,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           <CompanyDetailHeader
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
+            createdByUserId={data.company.createdByUserId}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
