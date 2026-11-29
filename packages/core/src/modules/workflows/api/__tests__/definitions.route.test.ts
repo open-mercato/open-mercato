@@ -5,6 +5,11 @@
  */
 
 import { NextRequest } from 'next/server'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polishTranslations from '../../i18n/pl.json'
@@ -56,6 +61,8 @@ describe('Workflow Definitions API', () => {
   let mockEm: any
   let mockAuthContext: any
   let mockRbacService: any
+  const mockEventBus = { emitEvent: jest.fn(async () => undefined) }
+  const mockActionLogService = { log: jest.fn(async (_entry: unknown) => null) }
 
   const testTenantId = 'test-tenant-id'
   const testOrgId = 'test-org-id'
@@ -76,6 +83,8 @@ describe('Workflow Definitions API', () => {
     provisionExecutionPrincipalMock.mockClear()
 
     mockEm = {
+      fork: jest.fn(() => mockEm),
+      transactional: jest.fn(async (write: (em: unknown) => Promise<unknown>) => write(mockEm)),
       findOne: jest.fn(),
       find: jest.fn(),
       findAndCount: jest.fn(),
@@ -85,15 +94,21 @@ describe('Workflow Definitions API', () => {
       flush: jest.fn(),
     }
 
+    const commandBus = new CommandBus()
     mockContainer = {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
+        if (name === 'commandBus') return commandBus
+        if (name === 'dataEngine') return dataEngine
+        if (name === 'eventBus') return mockEventBus
+        if (name === 'actionLogService') return mockActionLogService
         if (name === 'authContext') return mockAuthContext
         if (name === 'rbacService') return mockRbacService
         return null
       }),
     }
 
+    const dataEngine = new DefaultDataEngine(mockEm, mockContainer)
     const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
     createRequestContainer.mockResolvedValue(mockContainer)
 
@@ -398,11 +413,8 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
       expect(mockEm.findOne).toHaveBeenCalledWith(
         WorkflowDefinition,
-        expect.objectContaining({
-          workflowId: 'test-workflow',
-          tenantId: testTenantId,
-        }),
-        expect.objectContaining({ orderBy: { version: 'DESC' } })
+        { workflowId: 'test-workflow', tenantId: testTenantId },
+        { fields: ['id'], orderBy: { version: 'DESC' } }
       )
     })
 
@@ -609,7 +621,11 @@ describe('Workflow Definitions API', () => {
       expect(provisionExecutionPrincipalMock).toHaveBeenCalledWith(
         expect.anything(),
         { tenantId: testTenantId, organizationId: testOrgId },
-        expect.objectContaining({ principalKey: `workflow:${created.id}`, features: ['a.view', 'b.view'] }),
+        expect.objectContaining({
+          principalKey: `workflow:${created.id}`,
+          features: ['a.view', 'b.view'],
+          transactionalEm: mockEm,
+        }),
       )
     })
 
@@ -1230,6 +1246,158 @@ describe('Workflow Definitions API', () => {
   // ============================================================================
   // Multi-tenant Isolation Tests
   // ============================================================================
+
+  describe('Workflow definition write side effects', () => {
+    const resourceId = 'definition-write-1'
+    const createUrl = 'http://localhost/api/workflows/definitions'
+    const detailUrl = `${createUrl}/${resourceId}`
+    const detailContext = { params: Promise.resolve({ id: resourceId }) }
+    const validInput = {
+      workflowId: 'definition-write-test',
+      workflowName: 'Definition write test',
+      definition: {
+        steps: [
+          { stepId: 'start', stepName: 'Start', stepType: 'START' },
+          { stepId: 'end', stepName: 'End', stepType: 'END' },
+        ],
+        transitions: [
+          { transitionId: 'finish', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        ],
+      },
+    }
+
+    function registerTestGuard(guard: Pick<MutationGuard, 'validate' | 'afterSuccess'>) {
+      registerMutationGuards([{
+        moduleId: 'test',
+        guards: [{
+          id: 'test.workflow-definition',
+          targetEntity: 'workflows.definition',
+          operations: ['create', 'update', 'delete'],
+          ...guard,
+        }],
+      }])
+    }
+
+    const operations = [
+      {
+        operation: 'create',
+        action: 'created',
+        status: 201,
+        mutate: () => createDefinition(new NextRequest(createUrl, { method: 'POST', body: JSON.stringify(validInput) })),
+      },
+      {
+        operation: 'update',
+        action: 'updated',
+        status: 200,
+        mutate: () => updateDefinition(new NextRequest(detailUrl, { method: 'PUT', body: JSON.stringify({ enabled: false }) }), detailContext),
+      },
+      {
+        operation: 'delete',
+        action: 'deleted',
+        status: 200,
+        mutate: () => deleteDefinition(new NextRequest(detailUrl, { method: 'DELETE' }), detailContext),
+      },
+    ] as const
+
+    afterEach(() => {
+      registerMutationGuards([])
+      registerCommandInterceptors([])
+    })
+
+    it.each(operations.filter(({ operation }) => operation !== 'create'))(
+      'keeps the definition $operation command bound to its guarded target',
+      async ({ operation, mutate }) => {
+        registerCommandInterceptors([{
+          moduleId: 'test',
+          interceptors: [{
+            id: 'test.definition-target',
+            targetCommand: `workflows.definitions.${operation}`,
+            beforeExecute: async () => ({ ok: true, modifiedInput: { id: 'another-definition' } }),
+          }],
+        }])
+
+        const response = await mutate()
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toMatchObject({ code: 'workflow_definition_target_mismatch' })
+        expect(mockEm.findOne).not.toHaveBeenCalled()
+        expect(mockEm.flush).not.toHaveBeenCalled()
+        expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+        expect(mockActionLogService.log).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(operations)('applies the registry guard before a definition $operation command', async ({ operation, mutate }) => {
+      const validate = jest.fn(async () => ({ ok: false, status: 409, body: { error: 'Guard rejected the write' } }))
+      const afterSuccess = jest.fn()
+      registerTestGuard({ validate, afterSuccess })
+
+      const response = await mutate()
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'Guard rejected the write' })
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+        operation,
+        organizationId: testOrgId,
+        tenantId: testTenantId,
+        userId: testUserId,
+      }))
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
+    })
+
+    it.each(operations)('emits and audits a successful definition $operation once', async ({ operation, action, status, mutate }) => {
+      const record = {
+        id: resourceId,
+        ...validInput,
+        version: 1,
+        enabled: true,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(operation === 'create' ? null : record)
+      mockEm.create.mockImplementation((_entity: unknown, data: object) => ({ ...data, id: resourceId }))
+      mockEm.count.mockResolvedValue(0)
+      const afterSuccess = jest.fn(async () => undefined)
+      registerTestGuard({
+        validate: async () => ({
+          ok: true,
+          shouldRunAfterSuccess: true,
+          ...(operation !== 'delete' && { modifiedPayload: { workflowName: 'Guarded name' } }),
+        }),
+        afterSuccess,
+      })
+
+      const response = await mutate()
+      expect(response.status).toBe(status)
+      if (operation !== 'delete') {
+        expect(await response.json()).toMatchObject({ data: { id: resourceId, workflowName: 'Guarded name' } })
+      }
+      expect(mockEventBus.emitEvent).toHaveBeenCalledTimes(1)
+      expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
+        `workflows.definition.${action}`,
+        { id: resourceId, tenantId: testTenantId, organizationId: testOrgId },
+        expect.objectContaining({ persistent: true, tenantId: testTenantId, organizationId: testOrgId }),
+      )
+      expect(mockActionLogService.log).toHaveBeenCalledTimes(1)
+      expect(mockActionLogService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          commandId: `workflows.definitions.${operation}`,
+          resourceKind: 'workflows.definition',
+          resourceId,
+          tenantId: testTenantId,
+          organizationId: testOrgId,
+          actorUserId: testUserId,
+        }),
+      )
+      expect(mockActionLogService.log.mock.calls[0][0]).not.toHaveProperty('commandPayload')
+      expect(afterSuccess).toHaveBeenCalledTimes(1)
+      expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockActionLogService.log.mock.invocationCallOrder[0])
+    })
+  })
 
   describe('Multi-tenant isolation', () => {
     test('should only return definitions for current tenant in list', async () => {
