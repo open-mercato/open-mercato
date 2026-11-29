@@ -908,14 +908,34 @@ class GmailChannelAdapter implements ChannelAdapter {
     const perPage = Math.min(pageSize, budget)
     const refs: Array<{ id: string; threadId: string }> = []
     let listCalls = 0
+    const advanceLabel = () => {
+      pageToken = undefined
+      if (labels && labelIndex + 1 < labels.length) {
+        labelIndex += 1
+        return
+      }
+      labelIndex = 0
+      queryIndex += 1
+      activeQuery = queries[queryIndex]
+    }
     while (refs.length < perPage && queryIndex < queries.length && listCalls < IMPORT_MAX_LIST_CALLS_PER_PAGE) {
       listCalls += 1
-      const list = await api.listMessages(auth, {
-        query: activeQuery,
-        labelIds: labels ? [labels[labelIndex]] : ['INBOX'],
-        pageToken,
-        maxResults: perPage - refs.length,
-      })
+      let list: Awaited<ReturnType<GmailApiClient['listMessages']>>
+      try {
+        list = await api.listMessages(auth, {
+          query: activeQuery,
+          labelIds: labels ? [labels[labelIndex]] : ['INBOX'],
+          pageToken,
+          maxResults: perPage - refs.length,
+        })
+      } catch (error) {
+        if (!labels || !(await labelDeletedSince(api, auth, error, labels[labelIndex]))) throw error
+        // The label list is frozen in the cursor, so the page token always
+        // belongs to this label; a label deleted mid-import is skipped with it.
+        logger.warn('skipping a Gmail label deleted during history import', { label: labels[labelIndex] })
+        advanceLabel()
+        continue
+      }
       for (const message of list.messages ?? []) {
         if (labels && refs.some((ref) => ref.id === message.id)) continue
         refs.push({ id: message.id, threadId: message.threadId })
@@ -924,14 +944,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         pageToken = list.nextPageToken
         continue
       }
-      pageToken = undefined
-      if (labels && labelIndex + 1 < labels.length) {
-        labelIndex += 1
-        continue
-      }
-      labelIndex = 0
-      queryIndex += 1
-      activeQuery = queries[queryIndex]
+      advanceLabel()
     }
 
     const messages = await this.fetchAndNormalizeForImport(api, auth, refs, accountIdentifier, concurrency, labels)
@@ -1265,6 +1278,22 @@ function collectSourceMessageRefs(
  * Drops configured labels that no longer exist (reported as source issues) so
  * the other labels keep syncing. A failing `labels.list` keeps the whole set.
  */
+async function labelDeletedSince(
+  api: GmailApiClient,
+  auth: { accessToken: string },
+  error: unknown,
+  label: string,
+): Promise<boolean> {
+  if (label === GMAIL_INBOX || !(error instanceof GmailApiError) || (error.status !== 400 && error.status !== 404)) return false
+  if (typeof api.listLabels !== 'function') return false
+  try {
+    const response = await api.listLabels(auth)
+    return !(response.labels ?? []).some((candidate) => candidate.id === label)
+  } catch {
+    return false
+  }
+}
+
 async function resolveExistingLabels(
   api: GmailApiClient,
   auth: { accessToken: string },

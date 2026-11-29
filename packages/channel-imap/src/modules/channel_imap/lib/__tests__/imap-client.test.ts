@@ -1,4 +1,5 @@
 import {
+  ImapUidValidityChangedError,
   credentialsToConnection,
   getImapClient,
   pickSentMailbox,
@@ -18,6 +19,7 @@ const mockFetch = jest.fn((_range: string, _query: unknown, _options?: unknown) 
 )
 
 let lastImapFlowOptions: Record<string, unknown> | undefined
+let selectedUidValidity: bigint = BigInt(3)
 let fakeMailboxes: Array<{ path?: string; name?: string; specialUse?: string; flags?: Set<string> }> = []
 const lockSpy = jest.fn((_path: string) => undefined)
 const statusSpy = jest.fn(async (path: string, _query: unknown): Promise<Record<string, unknown>> => {
@@ -35,6 +37,7 @@ jest.mock('node:dns/promises', () => ({
 jest.mock('imapflow', () => {
   class FakeImapFlow {
     secureConnection = true
+    mailbox: { uidValidity: bigint } | null = null
     constructor(options: Record<string, unknown>) {
       lastImapFlowOptions = options
     }
@@ -43,6 +46,7 @@ jest.mock('imapflow', () => {
     async logout() {}
     async getMailboxLock(path: string) {
       lockSpy(path)
+      this.mailbox = { uidValidity: selectedUidValidity }
       return { release() {} }
     }
     async status(path: string, query: unknown) {
@@ -202,6 +206,21 @@ describe('ImapflowClient selected mailboxes', () => {
     await client.fetchUidRange(connection, '1:*', {})
     await client.fetchUidRange(connection, '1:*', { mailbox: 'Offers' })
     expect(lockSpy.mock.calls.map((call) => call[0])).toEqual(['INBOX', 'Offers'])
+  })
+
+  it('refuses to fetch or search a mailbox whose selected UIDVALIDITY differs from the expected one', async () => {
+    const client = getImapClient()
+    selectedUidValidity = BigInt(3)
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers', expectedUidValidity: 3 })).resolves.toHaveLength(1)
+    selectedUidValidity = BigInt(9)
+    mockFetch.mockClear()
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers', expectedUidValidity: 3 })).rejects.toBeInstanceOf(ImapUidValidityChangedError)
+    expect(mockFetch).not.toHaveBeenCalled()
+    await expect(
+      client.searchUidsByFromAndSince(connection, { mailbox: 'Offers', sinceDate: new Date('2026-11-01T00:00:00Z'), expectedUidValidity: 3 }),
+    ).rejects.toMatchObject({ code: 'uid_validity_changed', mailbox: 'Offers', expected: 3, actual: 9 })
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers' })).resolves.toHaveLength(1)
+    selectedUidValidity = BigInt(3)
   })
 
   it('reads STATUS for each mailbox on one connection and reports missing ones per path', async () => {

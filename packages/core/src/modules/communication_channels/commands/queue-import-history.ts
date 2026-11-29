@@ -84,12 +84,15 @@ export interface ChannelImportHistoryJobPayload {
   contactEmails?: string[]
   maxMessages: number
   scope: { tenantId: string; organizationId: string }
+  /** Locale of the operator who queued the import; the worker words its stop messages in it. */
+  locale?: string
 }
 
 export async function queueImportHistory(params: {
   container: AwilixContainer
   scope: QueueImportHistoryScope
   input: QueueImportHistoryInput
+  locale?: string
 }): Promise<QueueImportHistoryResult> {
   const input = getQueueImportHistorySchema().parse(params.input)
   const { container, scope } = params
@@ -220,6 +223,7 @@ export async function queueImportHistory(params: {
     contactEmails: input.contactEmails,
     maxMessages: input.maxMessages,
     scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    ...(params.locale ? { locale: params.locale } : {}),
   }
   const queue = getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.importHistory)
   await queue.enqueue(payload as unknown as Record<string, unknown>)

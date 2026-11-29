@@ -42,6 +42,8 @@
   "communication_channels.errors.threadNotFound": "Thread nicht gefunden",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Ein anderer Kanal ist jetzt für diesen Benutzer als primär festgelegt. Setze ihn auf nicht-primär, bevor du den getrennten Kanal wieder als primär festlegst.",
   "communication_channels.errors.undoRestoreDuplicate": "Dieser Kanal wurde nach dem Löschen erneut verbunden. Lösche die neuere Verbindung, bevor du dieses Löschen rückgängig machst.",
+  "communication_channels.importHistory.stopped.channelRemoved": "Der Verlaufsimport wurde nach {count} Nachrichten beendet, weil der Kanal während des Imports entfernt wurde.",
+  "communication_channels.importHistory.stopped.sourcesChanged": "Der Verlaufsimport wurde nach {count} Nachrichten beendet, weil sich die eingehenden Quellen des Kanals geändert haben. Starten Sie ihn erneut, um aus den neuen Quellen zu importieren.",
   "communication_channels.inboundSources.errors.busy": "Der Kanal synchronisiert gerade; versuchen Sie es gleich noch einmal",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Die Eingangsquellen wurden inzwischen geändert; laden Sie neu und versuchen Sie es erneut",
   "communication_channels.inboundSources.errors.invalid": "Einige Quellen können nicht ausgewählt werden",

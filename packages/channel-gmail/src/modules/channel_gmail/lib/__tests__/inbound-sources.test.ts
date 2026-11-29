@@ -329,6 +329,58 @@ describe('Gmail selected labels', () => {
     expect(page.messages.map((message) => message.channelMetadata.gmailMessageId).sort()).toEqual(['a', 'b'])
     expect(page.hasMore).toBe(false)
   })
+
+  it('skips a label deleted during history import and keeps importing the next one', async () => {
+    const labels = [
+      { id: 'INBOX', name: 'INBOX', type: 'system' },
+      { id: 'Label_1', name: 'Offers', type: 'user' },
+      { id: 'Label_2', name: 'Invoices', type: 'user' },
+    ]
+    fakeApi({ labels, messages: { a: { labelIds: ['Label_1'] }, b: { labelIds: ['Label_2'] } } })
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    const listMessages = jest.fn(async (_auth: unknown, input: GmailMessagesListInput) => {
+      if (input.labelIds?.[0] === 'Label_1') {
+        if (!input.pageToken) return { messages: [{ id: 'a', threadId: 't' }], nextPageToken: 'p1' }
+        throw new GmailApiError('Invalid label: Label_1', 400, 'invalid_label')
+      }
+      if (input.labelIds?.[0] === 'Label_2') return { messages: [{ id: 'b', threadId: 't' }] }
+      return {}
+    })
+    setGmailApiClient({ ...api, listMessages })
+    const adapter = getGmailChannelAdapter()
+    const previous = process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE
+    process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE = '1'
+    try {
+      const first = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1', 'Label_2'] })
+      expect(first.messages.map((message) => message.channelMetadata.gmailMessageId)).toEqual(['a'])
+      expect(first.hasMore).toBe(true)
+      labels.splice(1, 1)
+      const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1', 'Label_2'], cursor: first.nextCursor })
+      expect(second.messages.map((message) => message.channelMetadata.gmailMessageId)).toEqual(['b'])
+      expect(listMessages.mock.calls.map((call) => [call[1].labelIds?.[0], call[1].pageToken])).toEqual([
+        ['Label_1', undefined],
+        ['Label_1', 'p1'],
+        ['Label_2', undefined],
+      ])
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE
+      else process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE = previous
+    }
+  })
+
+  it('fails the import page when a label that still exists cannot be read', async () => {
+    fakeApi({ messages: {} })
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    setGmailApiClient({
+      ...api,
+      listMessages: async () => {
+        throw new GmailApiError('Invalid request', 400, 'bad_request')
+      },
+    })
+    await expect(
+      getGmailChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1'] }),
+    ).rejects.toThrow('Invalid request')
+  })
 })
 
 describe('Gmail source helpers', () => {

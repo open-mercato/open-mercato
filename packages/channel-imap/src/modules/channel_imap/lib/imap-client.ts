@@ -49,6 +49,24 @@ export type ImapMailboxStatus =
   | { path: string; state: ImapFolderState }
   | { path: string; error: { code: 'not_found' | 'unavailable'; message: string } }
 
+/**
+ * Thrown by `fetchUidRange` / `searchUidsByFromAndSince` when the caller passed
+ * `expectedUidValidity` and the mailbox it selected reports another UIDVALIDITY:
+ * the mailbox was rebuilt, so UIDs read under the expected epoch now name
+ * different messages.
+ */
+export class ImapUidValidityChangedError extends Error {
+  readonly code = 'uid_validity_changed'
+  constructor(
+    readonly mailbox: string,
+    readonly expected: number,
+    readonly actual: number | undefined,
+  ) {
+    super('[internal] mailbox UIDVALIDITY changed since its UIDs were read')
+    this.name = 'ImapUidValidityChangedError'
+  }
+}
+
 export interface ImapFetchedMessage {
   uid: number
   rawBody: Buffer
@@ -66,7 +84,7 @@ export interface ImapClient {
   fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts?: { limit?: number; mailbox?: string },
+    opts?: { limit?: number; mailbox?: string; expectedUidValidity?: number },
   ): Promise<ImapFetchedMessage[]>
   /**
    * Run an IMAP `SEARCH` (with `UID` flag) and return matching UIDs.
@@ -80,7 +98,7 @@ export interface ImapClient {
    */
   searchUidsByFromAndSince(
     options: ImapConnectionOptions,
-    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string },
+    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string; expectedUidValidity?: number },
   ): Promise<number[]>
   /** `LIST` every mailbox with its SPECIAL-USE attribute and flags. */
   listMailboxes?(options: ImapConnectionOptions): Promise<ImapMailboxInfo[]>
@@ -197,13 +215,14 @@ class ImapflowClient implements ImapClient {
   async fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts: { limit?: number; mailbox?: string } = {},
+    opts: { limit?: number; mailbox?: string; expectedUidValidity?: number } = {},
   ): Promise<ImapFetchedMessage[]> {
     const client = await this.openConnection(options)
     const out: ImapFetchedMessage[] = []
     try {
       const lock = await client.getMailboxLock(opts.mailbox ?? 'INBOX')
       try {
+        assertSelectedUidValidity(client, opts.mailbox ?? 'INBOX', opts.expectedUidValidity)
         // `{ uid: true }` as the THIRD arg (FetchOptions) makes imapflow treat
         // `range` as a UID range. Without it the range is read as message-sequence
         // numbers, and a sequence range like "200:*" collapses to the single newest
@@ -237,12 +256,13 @@ class ImapflowClient implements ImapClient {
 
   async searchUidsByFromAndSince(
     options: ImapConnectionOptions,
-    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string },
+    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string; expectedUidValidity?: number },
   ): Promise<number[]> {
     const client = await this.openConnection(options)
     try {
       const lock = await client.getMailboxLock(criteria.mailbox ?? 'INBOX')
       try {
+        assertSelectedUidValidity(client, criteria.mailbox ?? 'INBOX', criteria.expectedUidValidity)
         // imapflow's search() takes a SearchQuery object. We construct one that
         // mirrors `SEARCH (OR FROM ... FROM ...) SINCE DD-Mon-YYYY` using its
         // documented shapes:
@@ -368,6 +388,13 @@ async function resolveSentMailbox(client: ImapflowConnection): Promise<string> {
     // LIST failed (server quirk / transient) — fall back to the conventional folder.
     return 'Sent'
   }
+}
+
+function assertSelectedUidValidity(client: ImapflowConnection, mailbox: string, expected: number | undefined): void {
+  if (expected === undefined) return
+  const selected = client.mailbox as { uidValidity?: number | bigint } | null
+  const actual = toOptionalNumber(selected?.uidValidity)
+  if (actual !== expected) throw new ImapUidValidityChangedError(mailbox, expected, actual)
 }
 
 function toOptionalNumber(value: unknown): number | undefined {

@@ -31,6 +31,7 @@ import {
   getImapClient,
   type ImapClient,
   type ImapConnectionOptions,
+  ImapUidValidityChangedError,
   type ImapFetchedMessage,
   type ImapMailboxStatus,
 } from './imap-client'
@@ -429,8 +430,17 @@ class ImapChannelAdapter implements ChannelAdapter {
       }
       let fetched: ImapFetchedMessage[]
       try {
-        fetched = await imap.fetchUidRange(connection, `${fromUid}:*`, { limit: remaining + 1, mailbox: path })
+        fetched = await imap.fetchUidRange(connection, `${fromUid}:*`, {
+          limit: remaining + 1,
+          mailbox: path,
+          ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
+        })
       } catch (error) {
+        if (error instanceof ImapUidValidityChangedError) {
+          logger.info('UIDVALIDITY changed while fetching a selected mailbox; the next poll restarts it', { mailbox: path })
+          nextCursors.set(path, { uidValidity, uidNext: fromUid })
+          continue
+        }
         logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
         issues.push({ source: path, code: 'unavailable', message: error instanceof Error ? error.message.slice(0, 200) : undefined })
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
@@ -606,18 +616,23 @@ class ImapChannelAdapter implements ChannelAdapter {
         }
         const uidSet = new Set<number>()
         try {
+          const epoch = status.state.uidValidity !== undefined ? { expectedUidValidity: status.state.uidValidity } : {}
           if (senders.length === 0) {
-            for (const uid of await imap.searchUidsByFromAndSince(connection, { sinceDate, mailbox: status.path })) uidSet.add(uid)
+            for (const uid of await imap.searchUidsByFromAndSince(connection, { sinceDate, mailbox: status.path, ...epoch })) uidSet.add(uid)
           } else {
             for (let index = 0; index < senders.length; index += IMPORT_SENDER_CHUNK_SIZE) {
               const chunk = senders.slice(index, index + IMPORT_SENDER_CHUNK_SIZE)
-              for (const uid of await imap.searchUidsByFromAndSince(connection, { fromAddresses: chunk, sinceDate, mailbox: status.path })) {
+              for (const uid of await imap.searchUidsByFromAndSince(connection, { fromAddresses: chunk, sinceDate, mailbox: status.path, ...epoch })) {
                 uidSet.add(uid)
               }
             }
           }
         } catch (error) {
-          logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
+          if (error instanceof ImapUidValidityChangedError) {
+            logger.warn('skipping a mailbox whose UIDVALIDITY changed while it was searched during history import', { mailbox: status.path })
+          } else {
+            logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
+          }
           continue
         }
         const uids = Array.from(uidSet).sort((left, right) => right - left).slice(0, budget)
@@ -654,16 +669,32 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (!('error' in status)) currentValidity.set(status.path, status.state.uidValidity)
     }
     const messages: NormalizedInboundMessage[] = []
+    const rebuiltFolders = new Set<number>()
     for (const batch of batches) {
       const folder = cursor.folders[batch.folder]
       if (!folder) continue
       // The UIDs were found under this UIDVALIDITY; a mailbox rebuilt (or
       // removed) since then would map them to different messages, so skip it.
+      // The fetch re-checks the epoch on the mailbox it selects, which closes
+      // the window between this STATUS and the fetch.
       if (!currentValidity.has(folder.path) || currentValidity.get(folder.path) !== folder.uidValidity) {
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
+        if (currentValidity.has(folder.path)) rebuiltFolders.add(batch.folder)
         continue
       }
-      const fetched = await imap.fetchUidRange(connection, batch.uids.join(','), { limit: batch.uids.length, mailbox: folder.path })
+      let fetched: ImapFetchedMessage[]
+      try {
+        fetched = await imap.fetchUidRange(connection, batch.uids.join(','), {
+          limit: batch.uids.length,
+          mailbox: folder.path,
+          ...(folder.uidValidity !== undefined ? { expectedUidValidity: folder.uidValidity } : {}),
+        })
+      } catch (error) {
+        if (!(error instanceof ImapUidValidityChangedError)) throw error
+        logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
+        rebuiltFolders.add(batch.folder)
+        continue
+      }
       for (const item of fetched) {
         messages.push(
           await normalizeInboundImapMessage({
@@ -679,8 +710,9 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const collected = cursor.collected + messages.length
-    const hasMore = rest.length > 0 && collected < cursor.maxMessages
-    const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: rest, collected } satisfies FolderImportCursor) : undefined
+    const remainingGroups = rebuiltFolders.size > 0 ? rest.filter((group) => !rebuiltFolders.has(group.folder)) : rest
+    const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
+    const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
     return { messages, nextCursor, hasMore, totalCandidates }
   }
 

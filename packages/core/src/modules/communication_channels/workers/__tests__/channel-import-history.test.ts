@@ -3,6 +3,9 @@
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  loadDictionary: jest.fn(async () => ({})),
+}))
 jest.mock('../../lib/inbound-sources-fence', () => ({
   withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => ({ current: true, value: await work({ canStartMessage: () => true }) })),
 }))
@@ -12,6 +15,7 @@ jest.mock('../../lib/credential-refresh', () => ({
 
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { ChannelImportHistoryJobPayload } from '../../commands/queue-import-history'
@@ -207,6 +211,38 @@ describe('channel-import-history worker', () => {
       expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),
       expect.any(Object),
     )
+  })
+
+  it('words the stop message in the locale of the operator who queued the import', async () => {
+    ;(loadDictionary as jest.Mock).mockImplementation(async (locale: string) =>
+      locale === 'pl'
+        ? { 'communication_channels.importHistory.stopped.channelRemoved': 'Import zatrzymany po {count} wiadomościach: kanał usunięto.' }
+        : {},
+    )
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    ;(withInboundSourcesFence as jest.Mock).mockResolvedValueOnce({ current: false, reason: 'missing' })
+    const polish = buildCtx({ importHistory: jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], hasMore: false }) })
+    await handler(buildJob({ locale: 'pl' }), polish.ctx as never)
+    expect(loadDictionary).toHaveBeenLastCalledWith('pl')
+    expect(polish.progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      { errorMessage: 'Import zatrzymany po 0 wiadomościach: kanał usunięto.' },
+      expect.any(Object),
+    )
+
+    ;(withInboundSourcesFence as jest.Mock).mockResolvedValueOnce({ current: false, reason: 'changed' })
+    const unknown = buildCtx({ importHistory: jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], hasMore: false }) })
+    await handler(buildJob({ locale: 'xx-unknown' }), unknown.ctx as never)
+    expect(loadDictionary).toHaveBeenLastCalledWith('en')
+    expect(unknown.progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import stopped after 0 messages because the channel inbound sources changed. Start it again to import from the new sources.',
+      },
+      expect.any(Object),
+    )
+    ;(loadDictionary as jest.Mock).mockImplementation(async () => ({}))
   })
 
   it('uses totalCandidates from the first page as ProgressJob.totalCount', async () => {

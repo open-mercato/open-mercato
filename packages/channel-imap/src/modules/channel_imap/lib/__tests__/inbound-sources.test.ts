@@ -1,4 +1,4 @@
-import { classifyMailboxError, setImapClient, type ImapClient, type ImapMailboxStatus } from '../imap-client'
+import { ImapUidValidityChangedError, classifyMailboxError, setImapClient, type ImapClient, type ImapMailboxStatus } from '../imap-client'
 import { getImapChannelAdapter } from '../adapter'
 import { buildInboundSourceOptions, configuredImapSources, rebaseImapStateForSources } from '../inbound-sources'
 import { decodeCursor } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
@@ -36,7 +36,7 @@ function mime(messageId: string | null, body = 'Hello'): Buffer {
   )
 }
 
-type FetchCall = { range: string; opts?: { limit?: number; mailbox?: string } }
+type FetchCall = { range: string; opts?: { limit?: number; mailbox?: string; expectedUidValidity?: number } }
 
 function fakeClient(options: {
   statuses?: ImapMailboxStatus[]
@@ -44,11 +44,18 @@ function fakeClient(options: {
   inbox?: { uidValidity?: number; uidNext?: number }
   fetchErrors?: string[]
   search?: Record<string, number[]>
+  selectedValidity?: Record<string, number>
 }) {
   const fetchCalls: FetchCall[] = []
   const statusCalls: string[][] = []
   const selectCalls: number[] = []
-  const searchCalls: Array<{ mailbox?: string; fromAddresses?: string[] }> = []
+  const searchCalls: Array<{ mailbox?: string; fromAddresses?: string[]; expectedUidValidity?: number }> = []
+  const assertEpoch = (mailbox: string, expected: number | undefined) => {
+    const selected = options.selectedValidity?.[mailbox]
+    if (expected !== undefined && selected !== undefined && selected !== expected) {
+      throw new ImapUidValidityChangedError(mailbox, expected, selected)
+    }
+  }
   const client: ImapClient = {
     connectAndValidate: async () => ({ capabilities: [] }),
     selectInbox: async () => {
@@ -59,6 +66,7 @@ function fakeClient(options: {
       fetchCalls.push({ range, opts })
       const mailbox = opts?.mailbox ?? 'INBOX'
       if (options.fetchErrors?.includes(mailbox)) throw new Error('Mailbox is locked')
+      assertEpoch(mailbox, opts?.expectedUidValidity)
       const all = options.messages?.[mailbox] ?? []
       let selected: typeof all
       if (range.includes(':')) {
@@ -73,7 +81,8 @@ function fakeClient(options: {
       return limited.map((message) => ({ uid: message.uid, rawBody: mime(message.messageId), internalDate: new Date('2026-11-29T08:00:00Z') }))
     },
     searchUidsByFromAndSince: async (_connection, criteria) => {
-      searchCalls.push({ mailbox: criteria.mailbox, fromAddresses: criteria.fromAddresses })
+      searchCalls.push({ mailbox: criteria.mailbox, fromAddresses: criteria.fromAddresses, expectedUidValidity: criteria.expectedUidValidity })
+      assertEpoch(criteria.mailbox ?? 'INBOX', criteria.expectedUidValidity)
       return options.search?.[criteria.mailbox ?? 'INBOX'] ?? []
     },
     statusMailboxes: async (_connection, paths) => {
@@ -131,7 +140,7 @@ describe('IMAP selected mailboxes', () => {
       inboundSources: ['Offers'],
     })
     expect(selectCalls).toHaveLength(0)
-    expect(fetchCalls).toEqual([{ range: '4:*', opts: { limit: 201, mailbox: 'Offers' } }])
+    expect(fetchCalls).toEqual([{ range: '4:*', opts: { limit: 201, mailbox: 'Offers', expectedUidValidity: 3 } }])
     expect(page.messages.map((message) => message.externalMessageId)).toEqual(['offer-1@x', 'offer-2@x'])
     expect(page.messages[0].channelMetadata).toMatchObject({ uid: 4, mailbox: 'Offers' })
     expect(decodeState(page.nextCursor)).toEqual({ folders: { Offers: { uidValidity: 3, uidNext: 6 } } })
@@ -170,7 +179,7 @@ describe('IMAP selected mailboxes', () => {
       channelState: { uidValidity: 7, uidNext: 20, lastFolder: 'INBOX', folders: { Offers: { uidValidity: 3, uidNext: 5 } } },
       inboundSources: ['INBOX', 'Offers'],
     })
-    expect(fetchCalls).toEqual([{ range: '5:*', opts: { limit: 201, mailbox: 'Offers' } }])
+    expect(fetchCalls).toEqual([{ range: '5:*', opts: { limit: 201, mailbox: 'Offers', expectedUidValidity: 3 } }])
     expect(decodeState(page.nextCursor)).toEqual({
       uidValidity: 7,
       uidNext: 20,
@@ -247,6 +256,22 @@ describe('IMAP selected mailboxes', () => {
       channelState: { folders: { Offers: { uidValidity: 3, uidNext: 5 } } }, inboundSources: ['Offers'],
     })
     expect(page.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable', message: 'Mailbox is locked' }])
+    expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
+  })
+
+  it('keeps the cursor without reporting an issue when the folder is rebuilt between STATUS and the fetch', async () => {
+    const { fetchCalls } = fakeClient({
+      statuses: [{ path: 'Offers', state: { uidValidity: 3, uidNext: 9 } }],
+      selectedValidity: { Offers: 77 },
+      messages: { Offers: [{ uid: 6, messageId: 'o6@x' }] },
+    })
+    const page = await getImapChannelAdapter().fetchHistory({
+      conversationId: 'alice@example.com', credentials, scope,
+      channelState: { folders: { Offers: { uidValidity: 3, uidNext: 5 } } }, inboundSources: ['Offers'],
+    })
+    expect(fetchCalls[0]?.opts?.expectedUidValidity).toBe(3)
+    expect(page.messages).toEqual([])
+    expect(page.sourceIssues).toBeUndefined()
     expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
   })
 
@@ -447,6 +472,58 @@ describe('IMAP history import over selected mailboxes', () => {
       if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
       else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
     }
+  })
+
+  it('checks the epoch on the selected mailbox and drops a folder rebuilt after the STATUS of its page', async () => {
+    const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+    process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'
+    try {
+      const selectedValidity: Record<string, number> = {}
+      const { fetchCalls } = fakeClient({
+        statuses: [
+          { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } },
+          { path: 'Invoices', state: { uidValidity: 4, uidNext: 10 } },
+        ],
+        search: { Offers: [1, 5], Invoices: [2] },
+        selectedValidity,
+        messages: {
+          Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 5, messageId: 'o5@x' }],
+          Invoices: [{ uid: 2, messageId: 'i2@x' }],
+        },
+      })
+      const adapter = getImapChannelAdapter()
+      const first = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'] })
+      expect(first.messages.map((message) => message.externalMessageId)).toEqual(['o5@x'])
+      selectedValidity.Offers = 99
+      const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: first.nextCursor })
+      expect(second.messages).toEqual([])
+      expect(fetchCalls[1]?.opts).toEqual(expect.objectContaining({ mailbox: 'Offers', expectedUidValidity: 3 }))
+      expect(second.hasMore).toBe(true)
+      const third = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: second.nextCursor })
+      expect(third.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
+      expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Offers', 'Offers', 'Invoices'])
+      expect(third.hasMore).toBe(false)
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+      else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
+    }
+  })
+
+  it('skips a folder rebuilt between its STATUS and its search when the import starts', async () => {
+    const { searchCalls, fetchCalls } = fakeClient({
+      statuses: [
+        { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } },
+        { path: 'Invoices', state: { uidValidity: 4, uidNext: 10 } },
+      ],
+      search: { Offers: [1], Invoices: [2] },
+      selectedValidity: { Offers: 99 },
+      messages: { Offers: [{ uid: 1, messageId: 'o1@x' }], Invoices: [{ uid: 2, messageId: 'i2@x' }] },
+    })
+    const page = await getImapChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'] })
+    expect(searchCalls.map((call) => [call.mailbox, call.expectedUidValidity])).toEqual([['Offers', 3], ['Invoices', 4]])
+    expect(page.totalCandidates).toBe(1)
+    expect(page.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
+    expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Invoices'])
   })
 
   it('keeps the INBOX-only import for a default channel', async () => {

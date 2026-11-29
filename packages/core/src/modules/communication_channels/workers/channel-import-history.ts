@@ -23,12 +23,42 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
+import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
 const CHANNEL_REMOVED_REASON = 'the channel was removed during the import'
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
+
+type FenceStopReason = 'channel_removed' | 'sources_changed'
+
+const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: string }> = {
+  channel_removed: {
+    key: 'communication_channels.importHistory.stopped.channelRemoved',
+    fallback: 'History import stopped after {count} messages because the channel was removed during the import.',
+  },
+  sources_changed: {
+    key: 'communication_channels.importHistory.stopped.sourcesChanged',
+    fallback:
+      'History import stopped after {count} messages because the channel inbound sources changed. Start it again to import from the new sources.',
+  },
+}
+
+async function fenceStopMessage(reason: FenceStopReason, processedCount: number, locale: string | undefined): Promise<string> {
+  const { key, fallback } = FENCE_STOP_MESSAGES[reason]
+  const normalized = locale ? normalizeLocaleCode(locale) : ''
+  const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
+  try {
+    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { count: processedCount })
+  } catch (error) {
+    logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
+    return createFallbackTranslator({})(key, fallback, { count: processedCount })
+  }
+}
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -179,6 +209,7 @@ export default async function handle(
     const maxPages = resolveImportHistoryPageBudget(maxMessages)
     let consecutiveEmptyPages = 0
     let truncationReason: string | null = null
+    let fenceStop: FenceStopReason | null = null
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       if (await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)) {
         await progressService.markCancelled(progressJobId, progressContext)
@@ -255,7 +286,8 @@ export default async function handle(
           }
         })
         if (!fenced.current) {
-          truncationReason = fenced.reason === 'missing' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
+          fenceStop = fenced.reason === 'missing' ? 'channel_removed' : 'sources_changed'
+          truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
           break
         }
       }
@@ -282,7 +314,9 @@ export default async function handle(
       await progressService.failJob(
         progressJobId,
         {
-          errorMessage: `History import stopped early after ${processedCount} messages: ${truncationReason}`,
+          errorMessage: fenceStop
+            ? await fenceStopMessage(fenceStop, processedCount, payload.locale)
+            : `History import stopped early after ${processedCount} messages: ${truncationReason}`,
         },
         progressContext,
       )
