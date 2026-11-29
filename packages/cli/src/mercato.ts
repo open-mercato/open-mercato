@@ -11,7 +11,15 @@ import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
-import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
+import {
+  completeInitialization,
+  decideExistingDatabase,
+  formatIncompleteInitializationMessage,
+  formatSkipIfInitializedMessage,
+  hasIncompleteInitialization,
+  startInitialization,
+  withInitializationClient,
+} from './lib/init-existing-database'
 import {
   resolveAutoSpawnWorkersMode,
   resolveLazySpawnMode,
@@ -1232,30 +1240,31 @@ export async function run(argv = process.argv) {
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            `SELECT to_regclass('public.users') AS regclass`,
+            "SELECT to_regclass(format('%I.users', current_schema())) AS regclass",
           )
-          const hasUsersTable = Boolean(tableCheck.rows?.[0]?.regclass)
-          if (hasUsersTable) {
-            const countResult = await client.query<{ count: string }>(
-              'SELECT COUNT(*)::text AS count FROM users',
+          const countResult = tableCheck.rows[0]?.regclass
+            ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
+            : null
+          const existingUsersCount = Number.parseInt(countResult?.rows[0]?.count ?? '0', 10)
+          if (await hasIncompleteInitialization(client)) {
+            console.error(formatIncompleteInitializationMessage(dbUrl))
+            return 1
+          }
+          const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
+          if (existingDatabase === 'skip') {
+            for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
+            return 0
+          }
+          if (existingDatabase === 'abort') {
+            console.error(
+              `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
             )
-            const existingUsersCount = Number.parseInt(countResult.rows?.[0]?.count ?? '0', 10)
-            const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
-            if (existingDatabase === 'skip') {
-              for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
-              return 0
-            }
-            if (existingDatabase === 'abort') {
-              console.error(
-                `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
-              )
-              console.error(
-                '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
-              )
-              console.error('   Standalone shortcut: yarn setup --reinstall')
-              console.error('   Shortcut script: yarn reinstall')
-              return 1
-            }
+            console.error(
+              '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
+            )
+            console.error('   Standalone shortcut: yarn setup --reinstall')
+            console.error('   Shortcut script: yarn reinstall')
+            return 1
           }
         } finally {
           try {
@@ -1298,6 +1307,10 @@ export async function run(argv = process.argv) {
 
       // Step 5: Build all modules for CLI commands
       const allModules = await buildAllModules()
+
+      const dbUrl = process.env.DATABASE_URL
+      if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
+      const initializationId = await withInitializationClient(dbUrl, startInitialization)
 
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
@@ -1371,19 +1384,16 @@ export async function run(argv = process.argv) {
         setupArgs.push('--skip-password-policy')
       }
       await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
-      // Query DB to get tenant/org IDs using pg directly
-      const { Client } = await import('pg')
-      const dbUrl = process.env.DATABASE_URL
-      const pgClient = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
-      await pgClient.connect()
-      const orgResult = await pgClient.query(
-        `SELECT o.id as org_id, o.tenant_id FROM organizations o
-         JOIN users u ON u.organization_id = o.id
-         LIMIT 1`
-      )
-      await pgClient.end()
-      const tenantId = orgResult?.rows?.[0]?.tenant_id ?? null
-      const orgId = orgResult?.rows?.[0]?.org_id ?? null
+      const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
+        const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
+          `SELECT o.id AS org_id, o.tenant_id FROM organizations o
+           JOIN users u ON u.organization_id = o.id
+           LIMIT 1`,
+        )
+        return orgResult.rows[0]
+      })
+      const tenantId = initializedOrganization?.tenant_id
+      const orgId = initializedOrganization?.org_id
       if (!tenantId || !orgId) {
         throw new Error('Auth setup failed to create a tenant/org. Aborting init.')
       }
@@ -1508,6 +1518,8 @@ export async function run(argv = process.argv) {
       } else {
         console.log('')
       }
+
+      await withInitializationClient(dbUrl, (client) => completeInitialization(client, initializationId))
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword

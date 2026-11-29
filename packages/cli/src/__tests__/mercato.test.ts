@@ -1127,6 +1127,7 @@ describe('init command failure output', () => {
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
         query: jest.fn().mockResolvedValue({
+          rowCount: 1,
           rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
         }),
         end: jest.fn().mockResolvedValue(undefined),
@@ -1234,7 +1235,7 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({ rows: [] }),
+        query: jest.fn().mockResolvedValue({ rowCount: 1, rows: [] }),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1298,8 +1299,15 @@ describe('init command failure output', () => {
 
   function mockInitDependencies({
     authSetup,
+    databaseQuery = jest.fn().mockResolvedValue({
+      rowCount: 1,
+      rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
+    }),
+    seedEncryption = jest.fn().mockResolvedValue(undefined),
   }: {
     authSetup: jest.Mock
+    databaseQuery?: jest.Mock
+    seedEncryption?: jest.Mock
   }) {
     jest.doMock('child_process', () => ({
       execSync: jest.fn(),
@@ -1307,9 +1315,7 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        query: databaseQuery,
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1347,7 +1353,7 @@ describe('init command failure output', () => {
           },
           {
             id: 'entities',
-            cli: [{ command: 'seed-encryption', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'seed-encryption', run: seedEncryption }],
           },
           {
             id: 'query_index',
@@ -1369,6 +1375,57 @@ describe('init command failure output', () => {
       { virtual: true },
     )
   }
+
+  it.each([false, true])('requires initialization to finish before a later startup can skip it (completed: %s)', async (completed) => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation()
+    const previousLocale = process.env.LC_ALL
+    process.env.LC_ALL = 'en'
+    let usersCount = 0
+    let marker: { id: string; completed: boolean } | undefined
+    const authSetup = jest.fn(async () => { usersCount = 1 })
+    const seedEncryption = completed
+      ? jest.fn().mockResolvedValue(undefined)
+      : jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
+    const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
+      if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
+      if (sql.includes('to_regclass')) return { rows: [{ regclass: 'present' }] }
+      if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
+      if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
+      if (sql.startsWith('INSERT INTO app_initializations')) {
+        marker = { id: params![0], completed: false }
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('UPDATE app_initializations')) {
+        if (!marker || marker.id !== params?.[0]) return { rowCount: 0, rows: [] }
+        marker.completed = true
+        return { rowCount: 1, rows: [] }
+      }
+      return { rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }] }
+    })
+    mockInitDependencies({ authSetup, databaseQuery, seedEncryption })
+    try {
+      const mercato = await import('../mercato')
+      const expectedExitCode = completed ? 0 : 1
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(expectedExitCode)
+      expect(marker?.completed).toBe(completed)
+      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(expectedExitCode)
+      expect(authSetup).toHaveBeenCalledTimes(1)
+      expect(seedEncryption).toHaveBeenCalledTimes(1)
+      const logs = consoleLog.mock.calls.flat().join('\n')
+      const errors = consoleError.mock.calls.flat().join('\n')
+      if (completed) {
+        expect(logs).toContain('Database already initialized')
+      } else {
+        expect(logs).not.toContain('Database already initialized')
+        expect(errors).toContain('Initialization has started but has not completed')
+        expect(errors).toContain('--reinstall')
+      }
+    } finally {
+      if (previousLocale === undefined) delete process.env.LC_ALL
+      else process.env.LC_ALL = previousLocale
+    }
+  })
 
   it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
     const previousEnv = { ...process.env }
