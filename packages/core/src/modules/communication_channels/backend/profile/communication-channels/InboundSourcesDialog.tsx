@@ -239,7 +239,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
             ) : null}
             <fieldset className="space-y-2" aria-label={title}>
               {selectableOptions.map((option) => {
-                const inputId = `inbound-source-${option.id}`
+                const inputId = `inbound-source-${encodeURIComponent(option.id)}`
                 return (
                   <div key={option.id} className="flex items-center gap-2">
                     <Checkbox
@@ -252,7 +252,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
                 )
               })}
               {missing.map((id) => {
-                const inputId = `inbound-source-missing-${id}`
+                const inputId = `inbound-source-missing-${encodeURIComponent(id)}`
                 return (
                   <div key={id} className="flex items-center gap-2">
                     <Checkbox id={inputId} checked={selected.includes(id)} onCheckedChange={(checked) => toggle(id, checked === true)} />
@@ -264,7 +264,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
               })}
               {unselectableOptions.map((option) => (
                 <div key={option.id} className="flex items-center gap-2">
-                  <Checkbox id={`inbound-source-${option.id}`} checked={false} disabled />
+                  <Checkbox id={`inbound-source-${encodeURIComponent(option.id)}`} checked={false} disabled />
                   <span className="text-sm text-muted-foreground">
                     {option.name} — {reasonLabel(option.unselectableReason)}
                   </span>

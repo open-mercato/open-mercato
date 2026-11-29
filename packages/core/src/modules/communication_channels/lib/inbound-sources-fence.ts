@@ -82,7 +82,7 @@ function fenceSlots(): FenceSlots {
 async function acquireSlot(): Promise<() => void> {
   const slots = fenceSlots()
   const poolMax = positiveIntFromEnv('DB_POOL_MAX', 20)
-  const limit = Math.max(1, Math.min(positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_MAX_HOLDERS', DEFAULT_MAX_HOLDERS), poolMax - 1))
+  const limit = Math.max(1, Math.min(positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_MAX_HOLDERS', DEFAULT_MAX_HOLDERS), Math.floor(poolMax / 2)))
   if (slots.active >= limit) {
     await new Promise<void>((resolve) => slots.waiters.push(resolve))
   } else {

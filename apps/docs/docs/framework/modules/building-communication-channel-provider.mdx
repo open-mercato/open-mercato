@@ -607,8 +607,9 @@ A mailbox-style provider can let its owners pick the folders or labels the chann
   your provider made before; report an unreadable source in `HistoryPage.sourceIssues` instead of
   failing the whole page.
 
-The hub owns the rest: the owner-only `GET` / `PUT /api/communication_channels/channels/{id}/inbound-sources`
-route, the setting's version, and the ingest fence that keeps mail from a removed source out once a
+The hub owns the rest: the `GET` / `PUT /api/communication_channels/channels/{id}/inbound-sources`
+route (the owner of a personal channel, or a holder of `communication_channels.channel.inbound_sources.manage`
+for a shared one), the setting's version, and the ingest fence that keeps mail from a removed source out once a
 change is saved.
 
 ### 8. Integration manifest, health check and DI
