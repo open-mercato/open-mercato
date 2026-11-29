@@ -1,8 +1,11 @@
 import {
   normalizeColumnName,
   resetCiphertextLikeWarnCache,
+  warnOnCiphertextEqualityFilter,
   warnOnCiphertextLikeFallback,
+  warnOnQueryCiphertextEqualityFilters,
 } from '../ciphertext-search-warning'
+import { normalizeFilters, partitionFilters, resolveJoins } from '../join-utils'
 import { createLogger } from '../../logger'
 
 jest.mock('../../logger', () => {
@@ -202,6 +205,81 @@ describe('normalizeColumnName', () => {
     expect(normalizeColumnName('primaryEmail')).toBe('primary_email')
     expect(normalizeColumnName('display_name')).toBe('display_name')
     expect(normalizeColumnName('Email')).toBe('email')
+  })
+})
+
+describe('encrypted equality diagnostics', () => {
+  beforeEach(() => {
+    resetCiphertextLikeWarnCache()
+    loggerModule.__warn.mockClear()
+    loggerModule.__debug.mockClear()
+  })
+
+  it('warns once per tenant and field independently of the text warning', async () => {
+    const service = createService(['email'])
+    const target = { entity: 'auth:user', fields: ['email'], tenantId: 'synthetic-scope', service }
+    await warnOnCiphertextLikeFallback({ ...target, reason: 'no-search-tokens' })
+    await warnOnCiphertextEqualityFilter(target)
+    await warnOnCiphertextEqualityFilter(target)
+    await warnOnCiphertextEqualityFilter({ ...target, tenantId: 'synthetic-other-scope' })
+
+    expect(service.getEncryptedFieldNames).toHaveBeenCalledTimes(3)
+    expect(loggerModule.__warn.mock.calls.map(([, details]) => details.reason)).toEqual([
+      'no-search-tokens', 'equality-on-ciphertext', 'equality-on-ciphertext',
+    ])
+  })
+
+  it('resolves grouped joined predicates against the joined entity encryption map', async () => {
+    const joinMap = new Map(resolveJoins('roles', [{
+      alias: 'member', entityId: 'auth:user', table: 'users',
+      from: { field: 'id' }, to: { field: 'role_id' },
+    }], () => null).map((join) => [join.alias, join]))
+    const filters = normalizeFilters({ $or: [
+      { 'member.email': { $eq: 'synthetic-match' } },
+      { 'base.name': { $ne: null }, description: { $in: [] }, notes: { $nin: [null] } },
+    ] })
+    const service = createService(['email'])
+    await warnOnQueryCiphertextEqualityFilters({
+      ...partitionFilters('roles', filters, joinMap), joinMap,
+      entity: 'auth:role', tenantId: 'synthetic-scope', getService: () => service,
+    })
+
+    expect(service.getEncryptedFieldNames.mock.calls).toEqual([['auth:user', 'synthetic-scope', null]])
+    expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
+    expect(loggerModule.__warn.mock.calls[0][1]).toMatchObject({ entity: 'auth:user', field: 'email' })
+  })
+
+  it('skips the production warning and encryption lookup', async () => {
+    const environment = process.env.NODE_ENV
+    process.env.NODE_ENV = 'production'
+    try {
+      const service = createService(['email'])
+      await warnOnCiphertextEqualityFilter({
+        entity: 'auth:user', fields: ['email'], tenantId: 'synthetic-scope', service,
+      })
+      const getService = jest.fn(() => service)
+      const joinMap = new Map()
+      await warnOnQueryCiphertextEqualityFilters({
+        ...partitionFilters('users', normalizeFilters({ email: 'synthetic-match' }), joinMap),
+        joinMap, entity: 'auth:user', tenantId: 'synthetic-scope', getService,
+      })
+      expect(getService).not.toHaveBeenCalled()
+      expect(service.getEncryptedFieldNames).not.toHaveBeenCalled()
+      expect(loggerModule.__warn).not.toHaveBeenCalled()
+    } finally {
+      process.env.NODE_ENV = environment
+    }
+  })
+
+  it('continues when the encryption lookup fails and leaves the error detail out of logs', async () => {
+    const service = createService([], {
+      getEncryptedFieldNames: jest.fn().mockRejectedValue(new Error('synthetic-error-detail')),
+    })
+    await expect(warnOnCiphertextEqualityFilter({
+      entity: 'auth:user', fields: ['email'], tenantId: null, service,
+    })).resolves.toBeUndefined()
+    expect(loggerModule.__warn).not.toHaveBeenCalled()
+    expect(loggerModule.__debug).toHaveBeenCalledWith('Ciphertext search warning check failed', { entity: 'auth:user' })
   })
 })
 

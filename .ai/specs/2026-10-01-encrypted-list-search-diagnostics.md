@@ -18,6 +18,8 @@ The installed shared package guide owns the filtering contract. The standalone s
 
 `warnOnCiphertextLikeFallback` receives an optional diagnostic callback without changing its return type. Outside production it reports safe metadata independently of warn-once logging. BasicQueryEngine and HybridQueryEngine collect request-local diagnostics and append `meta.ciphertextSearchWarnings` after the extension pipeline. No process-global response collector or additional detection algorithm is introduced.
 
+For #11151, the query engines and direct ORM decryption helpers log `equality-on-ciphertext` outside production when an equality or membership comparison targets an encrypted column. The hint points to a configured deterministic hash column or comparison after decryption. These warnings use a separate warn-once key from text warnings and stay in server logs.
+
 ## Data Model
 
 No database, migration, encryption format, token format, or index policy changes.
@@ -54,5 +56,6 @@ Additive public metadata only; no new dependency, cross-module ORM access, schem
 
 ## Changelog
 
+- 2026-11-29: Document development warnings for equality-family predicates on encrypted columns in #11151. SQL predicates and response metadata retain their existing behavior.
 - 2026-10-25: Compact standalone routing while preserving encrypted-search guidance and existing hard caps; measure compatibility budgets with the classic module-fact index. The unchanged knowledge controller proves failure before the correction and success afterward. Live certification remains blocked by automatic approval review and unsupported Win32 containment.
 - 2026-10-01: Document #6729 correction, additive development diagnostics, and explicit dependency-bound harness scope.
