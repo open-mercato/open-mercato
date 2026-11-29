@@ -18,6 +18,18 @@ When the model's answer does not match an object-mode agent's `output` schema, o
 
 Clients that treated this 500 as a server fault can retry on `structured_output_invalid`. The request contract and response fields are unchanged. No database migration or configuration change is required.
 
+## Audit-log scope (#10788)
+
+`GET /api/audit_logs/audit-logs/actions`, `/actions/export` and `/access` show rows of other actors only when the caller holds `audit_logs.view_tenant` for the organization the request reads. `actions` and `actions/export` used to check the caller's default organization and then read the one named in `?organizationId=`. A read without an organization covers the whole tenant, so it now needs a `view_tenant` grant that is not limited to particular organizations.
+
+A caller without that grant still gets `200` with its own rows, and `canViewTenant` is `false` in the list response. Status codes and response fields are unchanged, except that `access` now answers `400` instead of `500` for an `organizationId` that is not a UUID.
+
+Role grants cover an organization and its descendants. A user-level ACL or an organization-bound API key covers only the organizations it lists, so a parent organization's grant no longer shows other actors' rows of a child organization.
+
+Action for operators and integrators: a user or API key whose `view_tenant` role is limited to some organizations must name one of them in `?organizationId=` to list or export other actors' rows. To read every organization in one request, grant `audit_logs.view_tenant` through a role without an organization restriction. No database migration or configuration change is required.
+
+[Compatibility spec](.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md).
+
 ## An empty organization scope is stopped at the feature guard (#10503)
 
 A non-super-admin principal whose organization scope resolves to **no organization** is now denied
@@ -120,6 +132,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 
 - **Full exports keep row scope (#9015).** `?format=…&exportScope=full` now always runs the route's `buildFilters` (with an empty query, or with the before-interceptor's rewritten query when one rewrote it). Rows a caller cannot see in the list (own records only, project membership, deny-all) are no longer exported. **Action:** none; a route whose `buildFilters` needs query params to be correct should handle an empty query.
 - **Advanced filters cannot override route scope (#9016, #9896).** Client `filter[conditions]` are AND-combined with `buildFilters` output (`$and`) instead of spread over it.
+- **CRUD lists apply v2 advanced filters (#10701).** When a list route passes advanced filter parameters through its query schema, the factory now applies `filter[v]=2&filter[root][...]` alongside the route's own predicates. Legacy v1 filters still work, and a valid v2 tree takes precedence when both formats are present. If a custom route already merges v2 filters, delegate that merge to the factory or use `consumeAdvancedFilterState` with `mergeAdvancedFilterTree` at the route boundary. Keep the original filter state available to hooks that use it for aggregates. Cached advanced-filter responses are recomputed on the first request after upgrading.
 - **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
 - **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
 - **WMS commands check features in-command (#7673).** Every WMS write command requires the same feature its HTTP route requires, so notification actions, workflows and AI tools dispatching through the command bus cannot bypass it. `wms.inventory.adjust` accepts `wms.adjust_inventory` or `wms.import`; `wms.putaway-tasks.complete` also requires `wms.adjust_inventory`, as its routes do. Actor-less server dispatches (`auth: null`) are unaffected. **Action:** custom roles that dispatch WMS commands outside the HTTP routes need the matching feature. Catalog product and variant writes with a recognized WMS profile intent require `wms.manage_inventory` before either record changes (#10486). Without the feature, the API returns 403. Catalog-only clients should omit the WMS profile intent header.
@@ -379,6 +392,25 @@ amount against that same row. Protected current-head financial QA remains open.
 `customers` now seeds the `sales.deal_loss_reason` dictionary (key unchanged); `seedSalesStatusDictionaries` and `mercato sales seed-statuses` no longer create it. Existing tenants get it from the `customers.seed-deal-loss-reasons` upgrade action; as a fallback run `mercato seed:defaults --module customers` or `mercato sales backfill-deal-loss-reasons`. Seeding restores a deleted loss-reason dictionary, because the deal-lost dialog needs it, and keeps tenant-set colors and icons.
 
 `backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` exported from `sales/lib/dictionaries` are deprecated (removal no earlier than 0.12.0); import them from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+
+## Event subscribers and worker jobs receive the real DI container (eComm Release 5, step F2)
+
+**Additive (`events`, `cli`, `shared`).** `SubscriberContext` gains an optional `container`: the real DI container behind `ctx.resolve`. Its lifetime is the scope that `ctx.resolve` already uses:
+
+- **Inline delivery:** the container of the caller that resolved the event bus — the current API request or queue job container, also when `OM_BOOTSTRAP_CACHE` replays the bus into later requests and under `OM_PROCESS_CONTAINER_ROOT`. It is never the container that ran `bootstrap`, except for an emit outside any request or job scope through the global bus. The emitter and every other inline subscriber of that request share this container. A `register()` call on it therefore stays for the rest of that request or job, and is not undone when the handler returns.
+- **Queued delivery (events worker):** the job's own per-job container, created for that job and dropped after it. When no job container is passed, the bus's container is used only if the bus's own resolver is used too, so `ctx.resolve` and `ctx.container` always share one scope.
+
+`CreateBusOptions.container`, the optional second argument of the `createScopedEventBusFactory` caller factory, and the fifth `EventBus.dispatchQueued(..., container?)` argument carry it. A queue worker's job context gets `container` too, but only when the per-job container factory returns one with `register()` (`WorkerJobContainer.register?` is new and optional). Queued subscribers for the same event run concurrently and share the job container. Only change a registration from a queued subscriber if the change is safe for every subscriber in that job. A subscriber that needs a private override before nested command resolution cannot get one by changing a registration in this shared container. Inline subscribers must not override registrations on `ctx.container` unless the change may apply to the entire emitter scope. For private registrations on a real Awilix container, create a child with `createScope()`, register the override there, resolve scoped services such as `promotionsService` from that child, and dispose it when finished. The parent and sibling scopes keep their own registrations. `@open-mercato/shared/lib/di/scopedContainer` adds `buildScopedContainerFromResolve(resolve)`, a fallback overlay for callers that only hold a bound `resolve`. Its `register()` is visible only to its own callers, not to services already bound to the real container. Subscribers that read only `ctx.resolve` are unchanged.
+
+**Behaviour change (`forms`).** Three `forms` subscribers read `ctx.container` and never got one. `forms.pdf-snapshot.submitted` failed with a `TypeError` on every delivery; the other two swallowed the error and did nothing. They now run:
+
+- `forms.pdf-snapshot.submitted` (`forms.submission.submitted`) enqueues the PDF snapshot of a submitted form. The snapshot is stored as a submission attachment of `kind: 'snapshot'`, so it appears in the submission's attachments and in the GDPR export.
+- `forms.consent-projector.submitted` (`forms.submission.submitted`) writes consent records for submitted consent fields and emits `forms.consent.recorded`.
+- `forms.invitation-email` (`forms.invitation.sent`) sends the reminder e-mail. It sends it only for `forms.invitation.send` (send and resend). `forms.invitation.create` already e-mails the personal link and now marks its `forms.invitation.sent` payload with the additive optional field `source: 'create'`, which the subscriber skips; send and resend emit `source: 'send'`.
+
+The Forms emitters pass the persisted tenant and organization in event options. Invitation reminders, consent projection and snapshot generation require both identifiers and load the record within that scope. Queued events created before this change can lack those options and are skipped by these handlers.
+
+If you relied on a submission having no attachments, filter out `kind: 'snapshot'`. If you consume `forms.invitation.sent` and want to tell the two paths apart, read `source` (absent on events emitted before this release).
 
 ## Notification mark-all-read follows the bell scope (#9244)
 
@@ -7107,6 +7139,14 @@ must pass trusted scope in emit options. An all-tenant reindex requires
 ## MCP Code Mode execution requires explicit direct mode
 
 MCP hides Code Mode `execute` when the mutation mode is unset, including reads through that tool. Code Mode discovery and typed tools retain their existing exposure rules. Clients can switch to typed read or write tools, including the approval workflow when configured. Operators who intentionally permit direct Code Mode execution can set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. The full-app Compose manifests forward the variable from the project environment to both the app and the MCP sidecar. Hosts supplying an exposure configuration programmatically must set `explicitDirectMode: true` together with `mutationMode: 'direct'`.
+
+## Task fields (#9142)
+
+Staff and portal task completion (`POST /api/workflows/tasks/:id/complete`, `POST /api/workflows/portal/tasks/:id/complete`) now refuse, with HTTP 400, any `formData` key the task's form schema does not declare, and every engine-reserved key (`__`-prefixed keys, `_pendingAsyncActivities`). The response lists the refused keys in `invalidFields`. Previously every submitted key was merged into the run context, so an assignee could overwrite values later steps act on. A task without a form schema now accepts only empty `formData`. The built-in task page, portal task page and order-approval widget already send only declared fields and need no change.
+
+Integrations that call these endpoints must send only fields declared in the task's `formSchema` (either the JSON Schema `properties` shape or the Studio `fields` shape) and submit a decision through `decisionId`, never `formData.__decision`. To pass a value into the run, declare it as a form field on the USER_TASK step. This includes steps rendered by a custom `registerTaskFormRenderer` renderer (`userTaskConfig.formKey`): every key the renderer emits must be declared in the step's `formSchema`, and a renderer step with no `formSchema` now accepts only empty `formData`. A task copies its schema when it is created, so editing a definition does not change tasks that are already pending; review pending tasks before rollout. No database migration, environment variable or configuration change is required. Existing run context is not rewritten; review suspicious past completions separately.
+
+**Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
 
 ## Vector-index entity authorization (#10693)
 
