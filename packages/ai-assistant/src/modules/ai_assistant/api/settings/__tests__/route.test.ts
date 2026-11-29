@@ -1,3 +1,4 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AwilixContainer } from 'awilix'
 
 /**
@@ -143,6 +144,19 @@ describe('PUT /api/ai_assistant/settings', () => {
     })
     readBaseurlAllowlistMock.mockReturnValue(['openrouter.ai'])
     isBaseurlAllowlistedMock.mockReturnValue(true)
+  })
+
+
+  it('transports a stale settings save as the shared structured409', async () => {
+    const expected = '2026-11-29T00:00:00.000Z'
+    const current = '2026-11-29T00:00:01.000Z'
+    upsertDefaultMock.mockRejectedValueOnce(new CrudHttpError(409, { code: 'optimistic_lock_conflict', currentUpdatedAt: current, expectedUpdatedAt: expected }))
+    const request = buildRequest('PUT', { modelId: 'gpt-4o-mini' })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', expected)
+    const response = await PUT(request as Parameters<typeof PUT>[0])
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'optimistic_lock_conflict', currentUpdatedAt: current, expectedUpdatedAt: expected })
+    expect(upsertDefaultMock).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ expectedUpdatedAt: expected }))
   })
 
   afterEach(() => {

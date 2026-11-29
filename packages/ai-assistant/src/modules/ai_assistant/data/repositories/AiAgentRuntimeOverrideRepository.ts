@@ -1,4 +1,6 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { enforceCommandOptimisticLock, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { llmProviderRegistry } from '../../lib/llm-registry'
 import { canonicalProviderId } from '../../lib/model-allowlist'
 import { AiAgentRuntimeOverride } from '../entities'
@@ -8,6 +10,7 @@ export interface AiAgentRuntimeOverrideContext {
   tenantId: string
   organizationId?: string | null
   userId?: string | null
+  expectedUpdatedAt?: string | null
 }
 
 export interface AiAgentRuntimeOverrideLoopInput {
@@ -246,14 +249,20 @@ export class AiAgentRuntimeOverrideRepository {
     const hasAllowedOverrideModels = Object.prototype.hasOwnProperty.call(input, 'allowedOverrideModelsByProvider')
 
     return this.em.transactional(async (tx) => {
-      const existing = await tx.findOne(AiAgentRuntimeOverride, {
+      const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
         agentId: agentIdFilter,
         deletedAt: null,
-      } satisfies FilterQuery<AiAgentRuntimeOverride>)
+      } satisfies FilterQuery<AiAgentRuntimeOverride>, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId: ctx.tenantId, organizationId: orgFilter })
 
       if (existing) {
+        enforceCommandOptimisticLock({
+          resourceKind: 'ai_assistant.agent_runtime_override',
+          resourceId: existing.id,
+          current: existing.updatedAt,
+          expected: ctx.expectedUpdatedAt,
+        })
         if (hasProviderId) existing.providerId = normalizedProviderId
         if (hasModelId) existing.modelId = input.modelId ?? null
         if (hasBaseURL) existing.baseUrl = input.baseURL ?? null
@@ -264,7 +273,7 @@ export class AiAgentRuntimeOverrideRepository {
           existing.allowedOverrideModelsByProvider = input.allowedOverrideModelsByProvider ?? {}
         }
         existing.updatedByUserId = ctx.userId ?? null
-        existing.updatedAt = new Date()
+        existing.updatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
         if ('loopDisabled' in input) existing.loopDisabled = input.loopDisabled ?? null
         if ('loopMaxSteps' in input) existing.loopMaxSteps = input.loopMaxSteps ?? null
         if ('loopMaxToolCalls' in input) existing.loopMaxToolCalls = input.loopMaxToolCalls ?? null
@@ -277,6 +286,11 @@ export class AiAgentRuntimeOverrideRepository {
         return existing
       }
 
+      enforceRecordGoneIsConflict({
+        resourceKind: 'ai_assistant.agent_runtime_override',
+        resourceId: agentIdFilter ?? 'tenant-default',
+        expected: ctx.expectedUpdatedAt,
+      })
       const row = tx.create(AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -314,6 +328,7 @@ export class AiAgentRuntimeOverrideRepository {
     tenantId: string
     organizationId?: string | null
     agentId?: string | null
+    expectedUpdatedAt?: string | null
   }): Promise<boolean> {
     if (!ctx?.tenantId) return false
 
@@ -321,13 +336,26 @@ export class AiAgentRuntimeOverrideRepository {
     const agentIdFilter = ctx.agentId ?? null
 
     return this.em.transactional(async (tx) => {
-      const existing = await tx.findOne(AiAgentRuntimeOverride, {
+      const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
         agentId: agentIdFilter,
         deletedAt: null,
-      } satisfies FilterQuery<AiAgentRuntimeOverride>)
-      if (!existing) return false
+      } satisfies FilterQuery<AiAgentRuntimeOverride>, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId: ctx.tenantId, organizationId: orgFilter })
+      if (!existing) {
+        enforceRecordGoneIsConflict({
+          resourceKind: 'ai_assistant.agent_runtime_override',
+          resourceId: agentIdFilter ?? 'tenant-default',
+          expected: ctx.expectedUpdatedAt,
+        })
+        return false
+      }
+      enforceCommandOptimisticLock({
+        resourceKind: 'ai_assistant.agent_runtime_override',
+        resourceId: existing.id,
+        current: existing.updatedAt,
+        expected: ctx.expectedUpdatedAt,
+      })
       if (
         existing.allowedOverrideProviders != null ||
         Object.keys(existing.allowedOverrideModelsByProvider ?? {}).length > 0
@@ -335,7 +363,7 @@ export class AiAgentRuntimeOverrideRepository {
         existing.providerId = null
         existing.modelId = null
         existing.baseUrl = null
-        existing.updatedAt = new Date()
+        existing.updatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
         await tx.persist(existing).flush()
         return true
       }

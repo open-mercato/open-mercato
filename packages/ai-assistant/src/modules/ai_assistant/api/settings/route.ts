@@ -1,3 +1,5 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { existsSync, readFileSync } from 'node:fs'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -758,9 +760,10 @@ export async function PUT(req: NextRequest) {
         ? { inputModeration: bodyResult.data.inputModeration ?? null }
         : {}),
     }
+    const expectedUpdatedAt = readOptimisticLockExpected(req)
     const row = await repo.upsertDefault(
       upsertInput,
-      { ...scope, userId: auth.sub },
+      { ...scope, userId: auth.sub, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
     )
     return NextResponse.json({
       id: row.id,
@@ -782,6 +785,7 @@ export async function PUT(req: NextRequest) {
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return NextResponse.json({ error: error.message, code: 'provider_unknown' }, { status: 400 })
     }
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Settings — PUT error', { err: error })
     return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
@@ -830,13 +834,16 @@ export async function DELETE(req: NextRequest) {
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiAgentRuntimeOverrideRepository(em)
+    const expectedUpdatedAt = readOptimisticLockExpected(req)
     const cleared = await repo.clearDefault({
       tenantId: auth.tenantId ?? '',
       organizationId: auth.orgId ?? null,
       agentId: bodyResult.data.agentId ?? null,
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
     })
     return NextResponse.json({ cleared })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Settings — DELETE error', { err: error })
     return NextResponse.json({ error: 'Failed to clear runtime override.' }, { status: 500 })
   }

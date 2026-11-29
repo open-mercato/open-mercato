@@ -363,7 +363,7 @@ describe('POST /api/ai/chat', () => {
     expect(callArg.trace?.correlationId).not.toBe(callArg.runId)
   })
 
-  it('persists the user message before dispatch and the assistant message after the stream finishes', async () => {
+  it('persists the accepted user message and the assistant message after the stream finishes', async () => {
     seedAgentRegistryForTests([
       makeAgent({
         id: 'customers.assistant',
@@ -458,6 +458,20 @@ describe('POST /api/ai/chat', () => {
         userId: 'user-1',
       }),
     )
+  })
+
+
+  it('does not persist a user message when runtime provider validation rejects after the precheck', async () => {
+    const { RuntimeBaseurlNotAllowlistedError } = await import('../../../../lib/baseurl-allowlist')
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    runAiAgentTextMock.mockRejectedValueOnce(new RuntimeBaseurlNotAllowlistedError())
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { conversationId: 'rejected-provider-turn', messages: [{ id: 'rejected-message', role: 'user', content: 'hello' }] },
+    }) as Parameters<typeof POST>[0])
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
+    expect(appendConversationMessageMock).not.toHaveBeenCalled()
   })
 
   it('maps AgentPolicyError thrown by the runtime to the canonical HTTP status', async () => {

@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { UIMessage } from 'ai'
 import { randomUUID } from 'node:crypto'
@@ -312,8 +313,9 @@ async function persistChatTurnStart(input: {
   pageContext?: Record<string, unknown>
   messages: AiChatRequest['messages']
   attachmentIds?: string[]
-}): Promise<{ conversationId: string; userClientMessageId: string | null } | null> {
+}): Promise<{ conversationId: string; userClientMessageId: string | null; persistUserMessage?: () => Promise<unknown> } | null> {
   if (!input.tenantId || !input.conversationId) return null
+  const conversationId = input.conversationId
   const repo = createConversationStorage(input.container)
   const ctx = {
     tenantId: input.tenantId,
@@ -322,38 +324,39 @@ async function persistChatTurnStart(input: {
   }
   await repo.createOrGet(
     {
-      conversationId: input.conversationId,
+      conversationId,
       agentId: input.agentId,
       pageContext: input.pageContext ?? null,
     },
     ctx,
   )
   const userMessage = [...input.messages].reverse().find((message) => message.role === 'user')
-  if (!userMessage) return { conversationId: input.conversationId, userClientMessageId: null }
-  await repo.appendMessage(
-    input.conversationId,
-    {
-      clientMessageId: userMessage.id,
-      role: 'user',
-      content: userMessage.content,
-      uiParts: userMessage.uiParts,
-      attachmentIds: input.attachmentIds,
-      files: userMessage.files?.map((file, index) => {
-        const id = file.id ?? input.attachmentIds?.[index]
-        const mimeType = file.mimeType ?? file.type
-        return {
-          ...(id ? { id } : {}),
-          ...(file.name ? { name: file.name } : {}),
-          ...(mimeType ? { mimeType } : {}),
-          ...(typeof file.size === 'number' ? { size: file.size } : {}),
-        }
-      }),
-    },
-    ctx,
-  )
+  if (!userMessage) return { conversationId, userClientMessageId: null }
+
   return {
-    conversationId: input.conversationId,
+    conversationId,
     userClientMessageId: userMessage.id ?? null,
+    persistUserMessage: () => repo.appendMessage(
+      conversationId,
+      {
+        clientMessageId: userMessage.id,
+        role: 'user',
+        content: userMessage.content,
+        uiParts: userMessage.uiParts,
+        attachmentIds: input.attachmentIds,
+        files: userMessage.files?.map((file, index) => {
+          const id = file.id ?? input.attachmentIds?.[index]
+          const mimeType = file.mimeType ?? file.type
+          return {
+            ...(id ? { id } : {}),
+            ...(file.name ? { name: file.name } : {}),
+            ...(mimeType ? { mimeType } : {}),
+            ...(typeof file.size === 'number' ? { size: file.size } : {}),
+          }
+        }),
+      },
+      ctx,
+    ),
   }
 }
 
@@ -675,9 +678,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         : undefined
 
     const effectiveConversationId = bodyResult.data.sessionId ?? bodyResult.data.conversationId ?? null
-    let persistedTurn:
-      | { conversationId: string; userClientMessageId: string | null }
-      | null = null
+    let persistedTurn: Awaited<ReturnType<typeof persistChatTurnStart>> = null
     try {
       persistedTurn = await persistChatTurnStart({
         container,
@@ -724,6 +725,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       emitLoopTrace: true,
     })
     if (!persistedTurn) return response
+    try {
+      await persistedTurn.persistUserMessage?.()
+    } catch (error) {
+      reportAiAssistantError(error, 'ai_assistant.chat_user_message_persistence_failed')
+      logger.error('AI Chat Agent — Failed to persist user message', { err: error })
+    }
     return persistAssistantOnStreamCompletion({
       response,
       container,

@@ -558,3 +558,22 @@ describe('AiAgentRuntimeOverrideRepository — loop override validation (Phase 1
     })
   })
 })
+
+
+describe('runtime override optimistic versions', () => {
+  it('preserves a newer model when a stale editor saves or clears', async () => {
+    const manager = mockEm()
+    const repository = new AiAgentRuntimeOverrideRepository(manager)
+    const scope = { tenantId: 'version-tenant', organizationId: 'version-org' }
+    const first = await repository.upsertDefault({ providerId: 'openai', modelId: 'gpt-4o-mini' }, scope)
+    const expectedUpdatedAt = first.updatedAt.toISOString()
+    const second = await repository.upsertDefault({ modelId: 'gpt-4o' }, { ...scope, expectedUpdatedAt })
+    expect(second.updatedAt.toISOString()).not.toBe(expectedUpdatedAt)
+    await expect(repository.upsertDefault({ modelId: 'gpt-4o-mini', baseURL: 'https://proxy.example.invalid' }, { ...scope, expectedUpdatedAt }))
+      .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    await expect(repository.clearDefault({ ...scope, expectedUpdatedAt }))
+      .rejects.toMatchObject({ status: 409 })
+    expect((await repository.getExact(scope))?.modelId).toBe('gpt-4o')
+    expect((await repository.getExact(scope))?.baseUrl).toBeNull()
+  })
+})
