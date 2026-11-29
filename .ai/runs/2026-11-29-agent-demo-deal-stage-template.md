@@ -37,6 +37,8 @@ The suspected "encrypted payload reaches the context as a JSON string" cause was
 
 ## Progress
 
+PR: #11225
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix the template and guard it
