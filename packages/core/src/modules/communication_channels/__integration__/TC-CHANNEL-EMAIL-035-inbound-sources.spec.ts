@@ -1,0 +1,200 @@
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  deleteChannelIfExists,
+  isChannelSeedingAvailable,
+  seedConnectedChannel,
+} from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+
+/**
+ * TC-CHANNEL-EMAIL-035 — inbound sources (selected IMAP folders / Gmail labels, #11160).
+ *
+ * Drives `GET` / `PUT /api/communication_channels/channels/{id}/inbound-sources`
+ * against a network-free test-seed mailbox whose adapter lists a fixed set of
+ * folders (INBOX, Offers, Invoices, Sent, Archive), plus the profile dialog.
+ * Provider behaviour (IMAP STATUS cursors, Gmail labelAdded history, SENT/DRAFT
+ * skipping, push re-registration) needs a live mailbox and is covered by the
+ * adapter unit tests and the manual scenario
+ * `.ai/qa/scenarios/TC-CHANNEL-EMAIL-035-inbound-sources.md`.
+ */
+
+const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
+
+type SourcesView = {
+  supported: boolean
+  inboundSources: string[] | null
+  effectiveSources: string[]
+  version: string | null
+  available: Array<{ id: string; selectable: boolean; unselectableReason?: string }>
+  missing: string[]
+}
+
+function sourcesPath(channelId: string): string {
+  return `/api/communication_channels/channels/${encodeURIComponent(channelId)}/inbound-sources`
+}
+
+async function readSources(request: APIRequestContext, token: string, channelId: string): Promise<SourcesView> {
+  const response = await apiRequest(request, 'GET', sourcesPath(channelId), { token })
+  expect(response.status(), 'GET inbound-sources should return 200').toBe(200)
+  const body = await readJsonSafe<SourcesView>(response)
+  if (!body) throw new Error('[internal] inbound-sources response was empty')
+  return body
+}
+
+async function putSources(
+  request: APIRequestContext,
+  token: string,
+  channelId: string,
+  inboundSources: unknown,
+  version?: string | null,
+) {
+  return apiRequest(request, 'PUT', sourcesPath(channelId), {
+    token,
+    data: { inboundSources },
+    ...(version ? { headers: { [LOCK_HEADER]: version } } : {}),
+  })
+}
+
+test.describe('TC-CHANNEL-EMAIL-035: channel inbound sources', () => {
+  test('rejects unauthenticated and malformed requests', async ({ request }) => {
+    const fakeId = '00000000-0000-4000-8000-000000000035'
+    expect((await apiRequest(request, 'GET', sourcesPath(fakeId), { token: '' })).status()).toBe(401)
+    expect((await apiRequest(request, 'PUT', sourcesPath(fakeId), { token: '', data: { inboundSources: ['Offers'] } })).status()).toBe(401)
+    const token = await getAuthToken(request, 'admin')
+    expect((await apiRequest(request, 'GET', sourcesPath('not-a-uuid'), { token })).status()).toBe(400)
+    expect((await apiRequest(request, 'GET', sourcesPath(fakeId), { token })).status()).toBe(404)
+    expect((await putSources(request, token, fakeId, ['Offers'])).status()).toBe(404)
+  })
+
+  test('validates, stores, versions and restores the selection', async ({ request }) => {
+    const stamp = Date.now()
+    let token: string | null = null
+    let channelId: string | null = null
+    try {
+      token = await getAuthToken(request, 'admin')
+      test.skip(!(await isChannelSeedingAvailable(request, token)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+      channelId = await seedConnectedChannel(request, token, {
+        displayName: `Inbound sources ${stamp}`,
+        externalIdentifier: `inbound-sources-${stamp}@example.com`,
+      })
+
+      const initial = await readSources(request, token, channelId)
+      expect(initial.supported).toBe(true)
+      expect(initial.inboundSources).toBeNull()
+      expect(initial.effectiveSources).toEqual(['INBOX'])
+      expect(initial.available.find((option) => option.id === 'Sent')).toMatchObject({ selectable: false, unselectableReason: 'not_inbound' })
+      expect(initial.version).toBeTruthy()
+
+      const listResponse = await apiRequest(request, 'GET', '/api/communication_channels/me/channels', { token })
+      const listBody = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(listResponse)
+      const row = listBody?.items?.find((item) => item.id === channelId)
+      expect(row).toMatchObject({ inboundSources: null, supportsInboundSources: true, inboundSourcesVersion: initial.version })
+
+      expect((await putSources(request, token, channelId, [])).status()).toBe(422)
+      const tooMany = Array.from({ length: 21 }, (_, index) => `Folder ${index}`)
+      expect((await putSources(request, token, channelId, tooMany)).status()).toBe(422)
+      const unknown = await putSources(request, token, channelId, ['Offers', 'Nope'])
+      expect(unknown.status()).toBe(422)
+      expect((await readJsonSafe<{ codes?: Record<string, string> }>(unknown))?.codes).toEqual({ 'inboundSources.1': 'unknown_source' })
+      const outbound = await putSources(request, token, channelId, ['Sent'])
+      expect(outbound.status()).toBe(422)
+      expect((await readJsonSafe<{ codes?: Record<string, string> }>(outbound))?.codes).toEqual({ 'inboundSources.0': 'not_inbound' })
+
+      const saved = await putSources(request, token, channelId, ['Offers', 'inbox'], initial.version)
+      expect(saved.status()).toBe(200)
+      const savedBody = await readJsonSafe<{ inboundSources: string[]; version: string }>(saved)
+      expect(savedBody?.inboundSources).toEqual(['Offers', 'INBOX'])
+      expect(savedBody?.version).not.toBe(initial.version)
+      expect((await readSources(request, token, channelId)).inboundSources).toEqual(['Offers', 'INBOX'])
+
+      const stale = await putSources(request, token, channelId, ['Invoices'], initial.version)
+      expect(stale.status()).toBe(409)
+
+      const visibility = await apiRequest(request, 'PUT', `/api/communication_channels/channels/${channelId}/visibility`, {
+        token,
+        data: { visibility: 'shared' },
+      })
+      expect(visibility.status(), 'an unrelated channel write should succeed').toBe(200)
+      const afterUnrelatedWrite = await putSources(request, token, channelId, ['Invoices'], savedBody?.version)
+      expect(afterUnrelatedWrite.status(), 'a write that moves updated_at must not conflict with the setting').toBe(200)
+
+      const restored = await putSources(request, token, channelId, ['INBOX'])
+      expect(restored.status()).toBe(200)
+      expect((await readJsonSafe<{ inboundSources: unknown }>(restored))?.inboundSources).toBeNull()
+      expect((await readSources(request, token, channelId)).inboundSources).toBeNull()
+    } finally {
+      await deleteChannelIfExists(request, token, channelId)
+    }
+  })
+
+  test('hides another user’s personal channel and rejects providers without the capability', async ({ request }) => {
+    const stamp = Date.now()
+    let token: string | null = null
+    let channelId: string | null = null
+    let chatChannelId: string | null = null
+    try {
+      token = await getAuthToken(request, 'admin')
+      test.skip(!(await isChannelSeedingAvailable(request, token)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+      channelId = await seedConnectedChannel(request, token, {
+        displayName: `Owner mailbox ${stamp}`,
+        externalIdentifier: `owner-${stamp}@example.com`,
+      })
+      const otherToken = await getAuthToken(request, 'employee')
+      expect((await apiRequest(request, 'GET', sourcesPath(channelId), { token: otherToken })).status()).toBe(404)
+      expect((await putSources(request, otherToken, channelId, ['Offers'])).status()).toBe(404)
+      expect((await readSources(request, token, channelId)).inboundSources).toBeNull()
+
+      chatChannelId = await seedConnectedChannel(request, token, {
+        displayName: `Chat ${stamp}`,
+        providerFlavor: 'chat',
+      })
+      expect((await readSources(request, token, chatChannelId)).supported).toBe(false)
+      const unsupported = await putSources(request, token, chatChannelId, ['Offers'])
+      expect(unsupported.status()).toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(unsupported))?.code).toBe('inbound_sources_unsupported')
+    } finally {
+      await deleteChannelIfExists(request, token, channelId)
+      await deleteChannelIfExists(request, token, chatChannelId)
+    }
+  })
+
+  test('lets the owner pick folders in the profile dialog', async ({ page, request }) => {
+    const stamp = Date.now()
+    let token: string | null = null
+    let channelId: string | null = null
+    const displayName = `Dialog mailbox ${stamp}`
+    try {
+      token = await getAuthToken(request, 'admin')
+      test.skip(!(await isChannelSeedingAvailable(request, token)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+      channelId = await seedConnectedChannel(request, token, {
+        displayName,
+        externalIdentifier: `dialog-${stamp}@example.com`,
+      })
+
+      await login(page, 'admin')
+      await page.goto('/backend/profile/communication-channels')
+      const row = page.getByRole('row').filter({ hasText: displayName })
+      await row.getByRole('button', { name: 'Open actions' }).click()
+      await page.getByRole('menuitem', { name: 'Inbound folders' }).click()
+
+      const dialog = page.getByRole('dialog', { name: 'Inbound folders' })
+      await expect(dialog.getByLabel('INBOX')).toHaveAttribute('data-state', 'checked')
+      await expect(dialog.getByText('Sent — Holds sent or discarded mail')).toBeVisible()
+      await dialog.getByLabel('Offers').click()
+      await dialog.getByLabel('INBOX').click()
+      await dialog.getByRole('button', { name: 'Save' }).click()
+      await expect(dialog).toBeHidden()
+
+      await expect.poll(async () => (await readSources(request, token as string, channelId as string)).inboundSources).toEqual(['Offers'])
+
+      await page.reload()
+      await page.getByRole('row').filter({ hasText: displayName }).getByRole('button', { name: 'Open actions' }).click()
+      await page.getByRole('menuitem', { name: 'Inbound folders' }).click()
+      await expect(page.getByRole('dialog', { name: 'Inbound folders' }).getByLabel('Offers')).toHaveAttribute('data-state', 'checked')
+    } finally {
+      await deleteChannelIfExists(request, token, channelId)
+    }
+  })
+})
