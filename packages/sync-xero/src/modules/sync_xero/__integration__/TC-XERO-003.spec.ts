@@ -14,7 +14,7 @@ import { isXeroTestFakesAvailable, resetXeroFakes, seedXeroFakes, startXeroFakes
 
 const XERO_ORGANISATION = { tenantId: 'a1b2c3d4-0000-4000-8000-0000000000a1', connectionId: 'c1c1c1c1-0000-4000-8000-0000000000c1', name: 'Demo Company (Global)' }
 const CONTACT_ID = 'c0ffee00-0000-4000-8000-000000000003'
-const PASSWORD = 'Valid1!Pass'
+const PASSWORD = 'StrongSecret123!'
 
 async function signIn(page: Page, email: string, context: { tenantId: string; organizationId: string }): Promise<void> {
   const response = await page.request.post('/api/auth/login', {

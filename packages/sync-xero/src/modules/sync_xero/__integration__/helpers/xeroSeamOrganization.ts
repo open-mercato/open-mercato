@@ -41,7 +41,7 @@ export async function openXeroSeamOrganization(
   const { tenantId } = getTokenScope(adminToken)
   const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   const email = `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${stamp}@example.com`
-  const password = 'Secret123!'
+  const password = 'StrongSecret123!'
   const organization: XeroSeamOrganization = {
     organizationId: await createOrganizationInDb({ name: `${label} ${stamp}`, tenantId }),
     roleId: null,
