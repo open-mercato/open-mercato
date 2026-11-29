@@ -36,8 +36,22 @@ describe('infinispan settings schema', () => {
       })
       const tls = { enabled: true, caFiles: ['/ca.pem'] }
       expect(infinispanSettingsSchema.safeParse({ ...minimal, tls }).success).toBe(true)
-      process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
-      expect(infinispanSettingsSchema.safeParse({ ...minimal, tls }).success).toBe(false)
+    } finally {
+      env.restore()
+    }
+  })
+
+  it('rejects TLS configuration when Node certificate verification is disabled', () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_TLS_REJECT_UNAUTHORIZED: '0',
+    })
+    try {
+      const tls = { enabled: true, caFiles: ['/ca.pem'] }
+      expect(infinispanSettingsSchema.safeParse({ ...minimal, tls })).toMatchObject({
+        success: false,
+        error: { issues: [expect.objectContaining({ path: ['tls'] })] },
+      })
     } finally {
       env.restore()
     }
