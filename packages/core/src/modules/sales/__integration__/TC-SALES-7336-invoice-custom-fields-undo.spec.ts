@@ -236,6 +236,10 @@ test.describe('TC-SALES-7336: invoice custom fields and undo', () => {
       })
       const cleared = await readInvoice(request, token, invoiceId)
       expect(cleared?.[`cf_${scalar}`] ?? null).toBeNull()
+      expect(
+        (cleared?.[`cf_${multi}`] as string[] | null | undefined) ?? [],
+        'the cleared multi-value field must read back empty',
+      ).toEqual([])
 
       const undo = await undoByToken(request, token, update.undoToken)
       expect(undo.status(), 'a cleared field reads back empty and must not make the undo stale').toBe(200)
