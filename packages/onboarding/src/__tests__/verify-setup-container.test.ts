@@ -21,7 +21,7 @@ test('verification uses the live onboarding container and manager for tenant set
   })
 
   try {
-    const manager = {
+    const manager: { getUnitOfWork: () => { unsetIdentity: jest.Mock }; fork: () => unknown } = {
       getUnitOfWork: () => ({ unsetIdentity: jest.fn() }),
       fork: () => manager,
     }
