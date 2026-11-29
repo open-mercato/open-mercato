@@ -20141,7 +20141,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 261444
+          "maxBytes": 261767
         }
       ],
       "sourceReferenceIds": [
@@ -22126,8 +22126,8 @@
       "patterns.forbidden"
     ],
     "maxContextFiles": 16,
-    "maxInitialContextBytes": 73728,
-    "maxTotalContextBytes": 385024,
+    "maxInitialContextBytes": 77824,
+    "maxTotalContextBytes": 385235,
     "relatedCases": [
       "OMH-030",
       "OMH-088",
