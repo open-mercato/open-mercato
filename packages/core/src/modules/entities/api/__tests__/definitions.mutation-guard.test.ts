@@ -4,6 +4,7 @@ import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-g
 
 const validateGuard = jest.fn()
 const afterSuccess = jest.fn()
+const getGrantedFeatures = jest.fn(async (subject: string) => subject === 'api_key:test-key' ? ['entities.test-key-guard'] : [])
 
 type Where = Record<string, unknown>
 
@@ -26,6 +27,7 @@ const mockCache = {
 
 const container = {
   resolve: (key: string) => {
+    if (key === 'rbacService') return { getGrantedFeatures }
     if (key === 'em') return mockEm
     if (key === 'cache') return mockCache
     return null
@@ -38,7 +40,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({
-    sub: 'user-1',
+    sub: 'api_key:test-key',
+    isApiKey: true,
     userId: 'user-1',
     tenantId: 'tenant-1',
     orgId: 'org-1',
@@ -111,6 +114,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       guards: [{
         id: 'entities.test-guard',
         targetEntity: 'entities.*',
+        features: ['entities.test-key-guard'],
         operations: ['create', 'update', 'delete'],
         validate: validateGuard,
         afterSuccess,
@@ -130,8 +134,9 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       block()
       const response = await ENTITIES_POST(jsonRequest('http://x/api/entities/entities', 'POST', body))
       expect(response.status).toBe(423)
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', { tenantId: 'tenant-1', organizationId: 'org-1' })
       expect(validateGuard).toHaveBeenCalledWith(
-        expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create', tenantId: 'tenant-1' }),
+        expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create', tenantId: 'tenant-1', userId: 'user-1' }),
       )
       expect(mockEm.flush).not.toHaveBeenCalled()
       expect(afterSuccess).not.toHaveBeenCalled()

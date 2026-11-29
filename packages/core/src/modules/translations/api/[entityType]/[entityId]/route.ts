@@ -129,6 +129,13 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     let translations = translationBodySchema.parse(rawBody)
     await assertTranslationFields(translations, allowedFields)
 
+    const existingVersion = await loadTranslationRowVersion(
+      context.db,
+      entityType,
+      entityId,
+      context.tenantId,
+      context.organizationId,
+    )
     const guardUserId = resolveTranslationsActorId(context.auth)
     const guardResult = await runRouteMutationGuards({
       container: context.container,
@@ -139,11 +146,12 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
         userId: guardUserId,
       },
       input: {
-        resourceKind: 'translations.translation',
+        resourceKind: TRANSLATION_RESOURCE_KIND,
         resourceId: `${entityType}:${entityId}`,
-        operation: 'update',
+        operation: existingVersion ? 'update' : 'create',
         mutationPayload: { entityType, entityId, translations },
       },
+      legacyOperation: 'update',
     })
     if (!guardResult.ok) {
       return guardResult.response
@@ -158,13 +166,6 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     // started from an out-of-date view cannot silently clobber a concurrent edit.
     // Strictly additive — no expected-version header → no-op. Skipped when no row
     // exists yet (first save has no prior version to conflict with).
-    const existingVersion = await loadTranslationRowVersion(
-      context.db as any,
-      entityType,
-      entityId,
-      context.tenantId,
-      context.organizationId,
-    )
     if (existingVersion) {
       await enforceCommandOptimisticLockWithGuards(context.container, {
         resourceKind: TRANSLATION_RESOURCE_KIND,

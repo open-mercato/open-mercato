@@ -131,21 +131,19 @@ export async function GET(req: Request) {
   return NextResponse.json({ items })
 }
 
+const entityWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   let body: any
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-  const parsed = upsertCustomEntitySchema.safeParse(body)
+  const parsed = entityWriteSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
   let input = parsed.data
-  // Distinguish "caller did not send the field" (apply tenant default-restricted
-  // policy on create) from "caller explicitly chose false".
-  const accessRestrictedExplicit = body != null && typeof body === 'object'
-    && Object.prototype.hasOwnProperty.call(body, 'accessRestricted')
 
   const container = await createRequestContainer()
   const { resolve } = container
@@ -190,7 +188,7 @@ export async function POST(req: Request) {
   })
   if (guard.blockedResponse) return guard.blockedResponse
   if (guard.modifiedPayload) {
-    const transformed = upsertCustomEntitySchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
+    const transformed = entityWriteSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
     if (!transformed.success) {
       return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
     }
@@ -205,12 +203,8 @@ export async function POST(req: Request) {
   ent.labelField = input.labelField ?? ent.labelField ?? null
   ent.defaultEditor = input.defaultEditor ?? ent.defaultEditor ?? null
   ent.showInSidebar = input.showInSidebar ?? ent.showInSidebar ?? false
-  // Never silently flip a security control on a partial upsert. `access_restricted`
-  // changes ONLY when the caller explicitly sends the field. On create without it,
-  // fall back to the tenant default-restricted policy; on update without it, keep
-  // the entity's current value (a metadata-only update must not un-restrict).
-  if (accessRestrictedExplicit || input.accessRestricted) {
-    ent.accessRestricted = input.accessRestricted === true
+  if (input.accessRestricted !== undefined) {
+    ent.accessRestricted = input.accessRestricted
   } else if (isCreate) {
     let policyDefault = false
     try {

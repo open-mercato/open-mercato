@@ -95,6 +95,7 @@ export async function POST(req: Request) {
         tenantId: auth.tenantId,
         organizationId: scope.organizationId,
         userId: actorUserId,
+        featurePrincipalId: auth.sub,
       },
       input: {
         resourceKind: gatewayTransactionResourceKind,

@@ -115,7 +115,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     input: {
       resourceKind: 'agent_orchestrator.agent_run',
       resourceId: sourceRun.agentId,
-      operation: 'custom',
+      operation: 'create',
     },
     legacyOperation: 'custom',
   })

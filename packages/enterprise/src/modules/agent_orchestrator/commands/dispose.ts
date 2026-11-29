@@ -134,7 +134,12 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       guardResult = await runRouteMutationGuards({
         container,
         req: ctx.request ?? { method: 'POST', headers: new Headers() },
-        auth: { tenantId: input.tenantId, organizationId: input.organizationId, userId: actorUserId },
+        auth: {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: actorUserId,
+          featurePrincipalId: ctx.auth?.sub,
+        },
         input: { resourceKind: RESOURCE_KIND_GUARD, resourceId: input.proposalId, operation: 'update' },
       })
       if (!guardResult.ok) {

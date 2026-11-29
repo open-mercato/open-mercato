@@ -54,6 +54,7 @@ jest.mock('@open-mercato/core/modules/translations/lib/target-access', () => ({
 
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { GET, PUT, DELETE } from '../route'
 
 const makePutRequest = () =>
@@ -159,6 +160,29 @@ describe('translations entity write routes mutation guard', () => {
         metadata: { token: 'guard' },
       }),
     )
+  })
+
+  describe('operation-specific registry guards', () => {
+    afterEach(() => registerMutationGuards([]))
+
+    it.each(['create', 'update'] as const)('runs a %s-only guard when saving translations', async (operation) => {
+      const validate = jest.fn().mockResolvedValue({ ok: false, status: 423, message: 'Translation is locked' })
+      registerMutationGuards([{
+        moduleId: 'translations',
+        guards: [{ id: 'translations.test-lock', targetEntity: 'translations.translation', operations: [operation], validate }],
+      }])
+      if (operation === 'create') db.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      const response = await PUT(makePutRequest(), routeParams)
+
+      expect(response.status).toBe(423)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId, organizationId, resourceKind: 'translations.translation', resourceId: `${entityType}:${entityId}`, operation,
+      }))
+      expect(mutationGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'update' }))
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+    })
   })
 
   it('skips the after-success hook when the guard does not request it (PUT)', async () => {

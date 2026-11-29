@@ -126,6 +126,7 @@ export async function PUT(req: Request) {
         tenantId: scope.tenantId,
         organizationId: organizationId ?? null,
         userId: guardUserId,
+        featurePrincipalId: ctx.auth?.sub,
       },
       legacyOperation: 'update',
       input: {

@@ -100,7 +100,7 @@ export async function POST(req: Request) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId },
+      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId, featurePrincipalId: auth.sub },
       input: {
         resourceKind,
         resourceId: body.entityId,

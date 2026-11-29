@@ -49,7 +49,12 @@ const revokeGrantCommand: CommandHandler<RevokeGrantCommandInput, RevokeGrantCom
     const guardResult = await runRouteMutationGuards({
       container,
       req: ctx.request ?? { method: 'POST', headers: new Headers() },
-      auth: { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId },
+      auth: {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: input.userId,
+        featurePrincipalId: ctx.auth?.sub,
+      },
       input: { resourceKind: RESOURCE_KIND_GUARD, resourceId: input.grantId, operation: 'update' },
     })
     if (!guardResult.ok) {

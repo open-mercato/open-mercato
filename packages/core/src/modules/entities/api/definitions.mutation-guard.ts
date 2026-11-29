@@ -42,7 +42,7 @@ export async function beginEntitiesMutationGuard(
   const guard = await runRouteMutationGuards({
     container: ctx.container,
     req: ctx.req,
-    auth: { tenantId, organizationId: ctx.auth.orgId, userId },
+    auth: { tenantId, organizationId: ctx.auth.orgId, userId, featurePrincipalId: ctx.auth.sub },
     legacyOperation: ctx.operation,
     input: {
       resourceKind: ctx.resourceKind,

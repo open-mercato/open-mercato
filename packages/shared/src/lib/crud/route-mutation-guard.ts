@@ -28,6 +28,8 @@ export type RouteMutationGuardOperation = 'create' | 'update' | 'delete' | 'cust
 
 export type RouteMutationGuardAuth = {
   userId: string
+  /** Authenticated subject to use for RBAC when the callback actor represents a different user. */
+  featurePrincipalId?: string
   tenantId: string
   organizationId?: string | null
   organizationScope?: OrganizationScope | null
@@ -101,7 +103,7 @@ async function resolveRouteUserFeatures(
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
     if (rbac?.getGrantedFeatures) {
-      return await rbac.getGrantedFeatures(auth.userId, {
+      return await rbac.getGrantedFeatures(auth.featurePrincipalId ?? auth.userId, {
         tenantId: auth.tenantId,
         organizationId: auth.organizationId ?? null,
       })
