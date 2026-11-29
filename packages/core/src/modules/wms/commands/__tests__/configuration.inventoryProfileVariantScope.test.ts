@@ -31,10 +31,10 @@ jest.mock('../../events', () => {
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
-const PRODUCT_A = '33333333-3333-4333-8333-333333333333'
-const PRODUCT_B = '44444444-4444-4444-8444-444444444444'
-const VARIANT_OF_A = '55555555-5555-4555-8555-555555555555'
-const VARIANT_OF_B = '66666666-6666-4666-8666-666666666666'
+const PRODUCT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const PRODUCT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const VARIANT_OF_A = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const VARIANT_OF_B = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const PROFILE_ID = '77777777-7777-4777-8777-777777777777'
 
 const variantProducts: Record<string, string> = {
@@ -57,8 +57,8 @@ type ProfileRecord = {
 
 function buildCtx(existing: ProfileRecord | null = null) {
   const execute = jest.fn(async (_sql: string, params: unknown[]) => {
-    const productId = variantProducts[String(params[0])]
-    return productId ? [{ product_id: productId.toUpperCase() }] : []
+    const productId = variantProducts[String(params[0]).toLowerCase()]
+    return productId ? [{ product_id: productId }] : []
   })
   const em = {
     findOne: jest.fn(async (_entity: unknown, filters: Record<string, unknown>) =>
@@ -159,6 +159,19 @@ describe('WMS inventory profile variant/product pairing', () => {
       expect.anything(),
       expect.objectContaining({ catalogProductId: PRODUCT_A, catalogVariantId: VARIANT_OF_A }),
     )
+  })
+
+  it('accepts the pair when ids differ only in letter case', async () => {
+    const { ctx, em } = buildCtx()
+    const handler = commandRegistry.get('wms.inventoryProfiles.create')!
+
+    const result = await handler.execute(
+      { ...baseInput, catalogProductId: PRODUCT_A.toUpperCase(), catalogVariantId: VARIANT_OF_A.toUpperCase() },
+      ctx,
+    )
+
+    expect(result).toEqual({ profileId: PROFILE_ID })
+    expect(em.create).toHaveBeenCalled()
   })
 
   it('rejects updating a profile to a variant of a different product', async () => {

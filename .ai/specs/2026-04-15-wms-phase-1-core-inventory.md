@@ -680,6 +680,9 @@ None.
 
 ## Changelog
 
+### 2026-11-29
+- An inventory profile's `catalogVariantId` must be a live variant of its `catalogProductId` in the same tenant and organization. `wms.inventoryProfiles.create` and `.update` now answer `422` with a `catalogVariantId` field error instead of saving a variant of another product. Update only re-checks when the product or variant changes, so existing mismatched profiles stay editable and are not repaired; undo restores the stored pair as before. Coverage: `configuration.inventoryProfileVariantScope.test.ts`, `TC-WMS-PROFILE-SCOPE-001`.
+
 ### 2026-11-22
 - A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.
 

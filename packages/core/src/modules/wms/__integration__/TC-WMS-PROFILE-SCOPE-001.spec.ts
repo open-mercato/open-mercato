@@ -20,6 +20,7 @@ export const integrationMeta = {
 }
 
 const MISMATCH_MESSAGE = 'The selected variant does not belong to the selected product.'
+const MISMATCH_MESSAGE_PL = 'Wybrany wariant nie należy do wybranego produktu.'
 
 type ErrorBody = { error?: string; fieldErrors?: Record<string, string> }
 type ProfileListResponse = { items?: Array<{ id?: string; catalog_variant_id?: string | null }> }
@@ -27,6 +28,7 @@ type ProfileListResponse = { items?: Array<{ id?: string; catalog_variant_id?: s
 type CatalogFixtures = {
   productIds: string[]
   variantIds: string[]
+  profileIds: string[]
 }
 
 async function createCatalogPair(
@@ -51,6 +53,9 @@ async function createCatalogPair(
 
 async function cleanupFixtures(request: APIRequestContext, token: string | null, fixtures: CatalogFixtures) {
   if (!token) return
+  for (const profileId of fixtures.profileIds) {
+    await deleteGeneralEntityIfExists(request, token, '/api/wms/inventory-profiles', profileId)
+  }
   for (const variantId of fixtures.variantIds) {
     const profiles = await listProfilesForVariant(request, token, variantId).catch(() => [])
     for (const profile of profiles) {
@@ -96,7 +101,7 @@ async function pickComboboxOption(page: Page, dialog: Locator, fieldId: string, 
 test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong to its product', () => {
   test('API rejects a variant of another product on create and update', async ({ request }) => {
     let token: string | null = null
-    const fixtures: CatalogFixtures = { productIds: [], variantIds: [] }
+    const fixtures: CatalogFixtures = { productIds: [], variantIds: [], profileIds: [] }
 
     try {
       token = await getAuthToken(request, 'admin')
@@ -121,12 +126,21 @@ test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong t
       expect(mismatchedBody?.fieldErrors?.catalogVariantId).toBe(MISMATCH_MESSAGE)
       expect(await listProfilesForVariant(request, token, pairB.variantId)).toHaveLength(0)
 
+      const mismatchedPl = await apiRequest(request, 'POST', '/api/wms/inventory-profiles', {
+        token,
+        data: { ...baseProfile, catalogProductId: pairA.productId, catalogVariantId: pairB.variantId },
+        headers: { 'Accept-Language': 'pl' },
+      })
+      expect(mismatchedPl.status()).toBe(422)
+      expect((await readJsonSafe<ErrorBody>(mismatchedPl))?.fieldErrors?.catalogVariantId).toBe(MISMATCH_MESSAGE_PL)
+
       const matched = await apiRequest(request, 'POST', '/api/wms/inventory-profiles', {
         token,
         data: { ...baseProfile, catalogProductId: pairA.productId, catalogVariantId: pairA.variantId },
       })
       expect(matched.ok(), `matched create should succeed: ${matched.status()}`).toBeTruthy()
       const profileId = expectId((await readJsonSafe<{ id?: string }>(matched))?.id, 'Missing inventory profile id')
+      fixtures.profileIds.push(profileId)
 
       const updateToOtherVariant = await apiRequest(request, 'PUT', '/api/wms/inventory-profiles', {
         token,
@@ -146,7 +160,7 @@ test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong t
   test('configuration dialog shows the translated mismatch error and saves nothing', async ({ page, request }) => {
     test.slow()
     let token: string | null = null
-    const fixtures: CatalogFixtures = { productIds: [], variantIds: [] }
+    const fixtures: CatalogFixtures = { productIds: [], variantIds: [], profileIds: [] }
 
     try {
       token = await getAuthToken(request, 'admin')
