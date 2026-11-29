@@ -30,9 +30,9 @@
 
 **Q1, which gates Phases 2 and 3:** may `sales.invoices.create` and `sales.invoices.update` store the amounts the caller sends, without deriving header totals from the lines, including:
 - negative amounts on the five line fields, on any line `kind`, and on `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount`, while the gross totals stay ≥ 0;
-- replacing every line through `replaceLines: true`, also on an invoice that has payment allocations?
+- replacing every line through `replaceLines: true`? An invoice that a payment allocation references is left out: until #7202 settles how allocations maintain an invoice's paid and outstanding amounts, a replacement on it answers 409.
 
-*Why:* an imported invoice was already issued by the source system. Recomputing it with Open Mercato's prices, tax rates and rounding could change amounts the customer was billed, and the Xero App Spec's Phase 2 acceptance criteria require header and line amounts identical to Xero's. Odoo and ERPNext also allow negative lines while refusing a negative total (Market Reference, under [Overview](#overview)). [Design Decisions](#design-decisions) gives the reason for each item: negative amounts on any `kind`, the three header fields, and replacement on an invoice with allocations, since nothing computes from invoice lines.
+*Why:* an imported invoice was already issued by the source system. Recomputing it with Open Mercato's prices, tax rates and rounding could change amounts the customer was billed, and the Xero App Spec's Phase 2 acceptance criteria require header and line amounts identical to Xero's. Odoo and ERPNext also allow negative lines while refusing a negative total (Market Reference, under [Overview](#overview)). [Design Decisions](#design-decisions) gives the reason for each item: negative amounts on any `kind`, the three header fields, and why replacement waits on an invoice with allocations.
 
 **Q2, which gates only the `sales/AGENTS.md` line and the Xero App Spec:** may an invoice that mirrors an external ledger exist without an order, and so without a channel, which invoices do not have?
 
@@ -84,7 +84,7 @@ Phase 1 does not depend on the answers. Phases 2 and 3 need Q1 confirmed before 
 | Negative amounts are allowed on every line `kind` | `kind` describes what the line is, not its sign. A source system can put a negative amount on a product line (a correction), and remapping it to `adjustment` would change the source document and complicate a later re-sync |
 | `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount` may be negative | They are components of the total, and a negative line can push one below 0 while the total stays ≥ 0: a taxed discount line pushes tax below 0, a tax-free deposit line pushes net below 0 |
 | `subtotalGrossAmount` and `grandTotalGrossAmount` stay ≥ 0 | A document with a negative total is a credit memo, and `SalesCreditMemo` covers that |
-| Line replacement is allowed on an invoice with payment allocations | Nothing computes from invoice lines today (the allocation loop at `commands/payments.ts:628` does not recompute invoice totals). #7202 may revisit this. The command allows it; the Xero adapter does not use it on such an invoice until then (App Spec § 6.2 rule 4) |
+| Line replacement answers 409 on an invoice a payment allocation references, until #7202 | Nothing computes from invoice lines today (the allocation loop at `commands/payments.ts:628` does not recompute invoice totals), so a replacement would work, but no rule says yet how an allocation relates to lines and totals that change under it. Refusing now and allowing later is additive; the reverse would break callers. The update, and the undo of a replacement, take `FOR UPDATE` on the invoice row before counting allocations, because the foreign-key `KEY SHARE` lock of an allocation insert passes `FOR NO KEY UPDATE`. A header-only update stays allowed. The Xero adapter holds such lines back (App Spec § 6.2 rule 4) |
 | Undo answers 409 unless the invoice still matches the write's `after`, header-only updates included | `buildCustomFieldResetMap` writes back every key in `before`, not only the keys the update changed, so an unchecked undo would overwrite another actor's custom field, or put old totals on newer lines |
 | The row lock and stale check ship in Phase 1 | Phase 1 is the first undo that touches custom fields, and neither piece depends on the maintainers' decision |
 | Create undo answers 409 when a payment allocation, credit memo or note references the invoice | Allocation and credit memo foreign keys are `on delete set null`, and notes have no foreign key, so the delete would succeed and silently strand them |
@@ -203,13 +203,14 @@ Undo entries written before deployment already carry `customFields`, because `lo
 - With `replaceLines: true`, `lines` is required and non-empty, and the update replaces every line.
 - It requires `subtotalNetAmount`, `subtotalGrossAmount`, `taxTotalAmount`, `grandTotalNetAmount` and `grandTotalGrossAmount`, and answers 400 otherwise. `discountTotalAmount`, `paidTotalAmount` and `outstandingAmount` stay optional and keep their values when omitted.
 - Without the flag, or with `replaceLines: false`, `lines` stays accepted and ignored, as today.
+- A replacement on an invoice that a `SalesPaymentAllocation` row references answers 409 with `code: 'invoice_lines_held_by_payment'` and the translated `sales.invoices.errors.replaceLinesHeldByPayment`. The update reads the invoice with `FOR UPDATE` and counts the allocations, scoped by organization and tenant, before it changes anything.
 - The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, a blank string, a boolean or an array that reads as blank, so the request answers 400 instead of storing an amount nobody sent. Every other value stays for zod to coerce or reject, and other amounts keep reading those values as before. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
 - Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists.
 - The audit keeps lines in `snapshotBefore` and `snapshotAfter`, as for orders.
 
-**Update undo with lines.** It touches lines only when the update replaced them, which means the ids of `before.lines` and `after.lines` differ. Then it deletes the current lines and re-inserts the before-snapshot lines with their ids. A header-only undo leaves the lines alone.
+**Update undo with lines.** It touches lines only when the update replaced them, which means the ids of `before.lines` and `after.lines` differ. Then it deletes the current lines and re-inserts the before-snapshot lines with their ids. A header-only undo leaves the lines alone. An undo that would restore lines answers the same 409 when a payment allocation references the invoice by then, checked under `FOR UPDATE` like the update.
 
-**Redo** re-runs the stored input, so it takes the row lock and writes new line ids. As today, it has no stale check.
+**Redo** re-runs the stored input, so it takes the row lock and writes new line ids, and a replacement answers 409 when a payment allocation references the invoice. As today, it has no stale check.
 
 **Search index.** Replaced lines are removed from the index with `queueDeletionSideEffects(dataEngine, previousLines, E.sales.sales_invoice_line)` after commit. `previousLines` are the line ids of the snapshot read under the lock, with the invoice's scope.
 
@@ -284,7 +285,7 @@ A caller that sends `invoiceNumber` on create, or a different one on update, als
 | 400 | `replaceLines: true` without `lines`, with `lines: []` or without the required totals; a line without `quantity` or `currencyCode`; a negative line missing a total, or with a net ≤ 0 and a positive gross |
 | 403 | The invoice's organization is outside the caller's scope, from `ensureOrganizationScope` |
 | 404 | The invoice is missing, soft-deleted, or not in the request's organization (the body's `organizationId`, else the selected one). Today this is a 500 |
-| 409 | The row-level optimistic lock, as today, and the same comparison against the row read under the lock |
+| 409 | The row-level optimistic lock, as today, and the same comparison against the row read under the lock. Also `replaceLines: true` on an invoice a payment allocation references, with `code: 'invoice_lines_held_by_payment'` |
 
 The OpenAPI description says `lines` has no effect without `replaceLines`.
 
@@ -299,7 +300,7 @@ The OpenAPI description says `lines` has no effect without `replaceLines`.
 | 200 | The invoice still matches `after` |
 | 400 `Undo token not available` | The undo route refuses before the handler runs: the caller's organization differs from the log entry's, or the same actor has a later undoable entry, a later delete included. Existing behavior |
 | 403 | Only a tenant-level undoer with no selected organization and a restricted scope reaches the handler from outside the organization |
-| 409 | It no longer matches, it was deleted, or (for create undo) a payment allocation, credit memo or note references it. The body carries the translated `undoStaleInvoice` message. The undo route's `openApi` lists this status |
+| 409 | It no longer matches, it was deleted, or (for create undo) a payment allocation, credit memo or note references it. The body carries the translated `undoStaleInvoice` message. Undo of a line replacement also answers 409, with the `replaceLinesHeldByPayment` message and `code: 'invoice_lines_held_by_payment'`, when a payment allocation references the invoice. The undo route's `openApi` lists this status |
 
 ## Internationalization (i18n)
 
@@ -309,7 +310,7 @@ Add to all five locale files in `sales/i18n/`:
 - `sales.documents.errors.invoiceNotFound`: “Invoice not found.” (Phase 1)
 - `sales.documents.errors.invoiceOrderLineNotFound`: “Referenced order line not found in current scope.”
 - `sales.invoices.errors.negativeLineTotalsRequired` and `sales.invoices.errors.negativeNetPositiveGross` (Phase 2)
-- `sales.invoices.errors.replaceLinesRequiresLines` and `sales.invoices.errors.replaceLinesRequiresTotals` (Phase 3)
+- `sales.invoices.errors.replaceLinesRequiresLines`, `sales.invoices.errors.replaceLinesRequiresTotals` and `sales.invoices.errors.replaceLinesHeldByPayment` (Phase 3)
 
 `makeCrudRoute` returns zod failures as `{ error: 'Invalid input', details }`. The validation keys are the zod issue messages in `details`, so an API client can translate them; the route does not translate them itself.
 
@@ -336,7 +337,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | PUT `/api/sales/invoices` | A live invoice id from another tenant keeps its 403 (Phase 1) | Unchanged |
 | Redo of `sales.invoices.update` | Answers 404 instead of `400 Redo failed` when the invoice is gone; the redo route's `openApi` lists 404 and the undo route's lists 409 (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
 | `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceCreateInputSchema`, `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
-| PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line (Phase 3) | Behavior change, `UPGRADE_NOTES.md` |
+| PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line, and answers 409 while a payment allocation references the invoice (Phase 3) | Behavior change, `UPGRADE_NOTES.md` |
 | Invoice create and update undo | A command-bus caller outside the organization gets 403 even when the invoice is gone; it used to report success. The undo route refuses such a caller earlier with 400, as before (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
 | `sales.invoices.update` audit log | `changes` include `customFields`; redo replays them and undo resets them (Phase 1) | Additive |
 | POST and PUT `/api/sales/invoices` | Custom-field values that cannot be stored, such as more than 128 keys or a non-numeric value for an integer definition, used to be dropped with a 2xx. They now answer 500 and roll the invoice back; the 500 is not retryable, because the same body fails again (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
@@ -450,7 +451,9 @@ Unit tests live in the new `commands/__tests__/documents.invoice-write-path.test
 - Undo removes the lines the update added from the index.
 - `replaceLines: true` without `lines`, with `lines: []` or without the required totals is rejected; `replaceLines: false` is accepted and leaves the lines untouched.
 - Redo of an undone `replaceLines` update replaces the lines again.
-- A `replaceLines` update succeeds on an invoice with payment allocations and leaves them linked.
+- A `replaceLines` update on an invoice with a payment allocation answers 409 with `invoice_lines_held_by_payment` and leaves lines and allocation alone; a header-only update of it succeeds; with the allocation gone the replacement goes through.
+- A replacement that waits on an allocation insert in flight answers 409 once the insert commits (it fails without `FOR UPDATE`).
+- Undo of a replacement answers 409 after a payment was allocated to the invoice, and keeps the replacement.
 
 ## Out of Scope
 
@@ -495,11 +498,11 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 - **Residual risk**: Third-party code cannot be checked from here.
 
 #### Replacing lines on a partly paid invoice
-- **Scenario**: Lines change on an invoice with payment allocations.
+- **Scenario**: A caller replaces the lines of an invoice that a payment allocation references, so the allocation points at an invoice whose lines and totals changed under it.
 - **Severity**: Low
-- **Affected area**: Future allocation work in #7202
-- **Mitigation**: Nothing computes from invoice lines today, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent. The Xero adapter does not replace lines on such an invoice (App Spec § 6.2 rule 4).
-- **Residual risk**: #7202 may add a rule.
+- **Affected area**: Payment allocations, future work in #7202
+- **Mitigation**: The update and the undo of a replacement answer 409 while an allocation references the invoice, counted under `FOR UPDATE` so an insert in flight is seen. Header-only updates stay allowed, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent. The Xero adapter holds such lines back (App Spec § 6.2 rule 4).
+- **Residual risk**: A source correction does not reach the lines until the allocation is removed. An allocation created after a replacement commits is not affected. #7202 may relax the rule.
 
 #### Line replacement or create undo on a posted invoice
 - **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, not implemented yet) has posted an invoice and stored a revenue account per line id. A `replaceLines` update or its undo gives the invoice other line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
@@ -640,6 +643,7 @@ Fully compliant for Phase 1. Phases 2 and 3 follow the recommended answer to Q1 
 - [x] P3.1 `replaceLines` and `invoiceUpdateInputSchema`
 - [x] P3.2 Line replacement phase and index removal of the replaced lines
 - [x] P3.3 Line restore in update undo
+- [x] P3.4 Replacement and its undo refused while a payment allocation references the invoice
 - [x] Invoice lines store `orderLineId` as the `orderLine` relation on create, replacement and both undo paths, checked against the invoice's scope; undo skips order lines whose row is gone
 
 Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests__/validators.invoice-write-path.test.ts`, the adapted `documents.invoice-credit-memo-update.test.ts`, and `__integration__/TC-SALES-7336-*.spec.ts`. The two-transaction cases run against a real database: an allocation insert held open while create undo waits for its `FOR UPDATE` lock, and two concurrent `replaceLines` updates. Unit tests pin the lock calls (mode, table, scope, order before the stale read), so removing a lock fails them. Create undo counts soft-deleted notes too, as well as soft-deleted credit memos.
@@ -649,6 +653,7 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 ### 2026-11-29
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
 - A sent `invoiceNumber` needs `sales.documents.number.edit` (#10206)
+- `replaceLines` and the undo of a replacement answer 409 while a payment allocation references the invoice, until #7202
 - The Xero adapter holds back the lines of an invoice with payment allocations until #7202 (App Spec § 6.2 rule 4)
 - The Xero adapter sends amounts as decimal strings (App Spec § 6.2a rule 5)
 - GL posting (#9903) will read invoice lines; a guard against line replacement and create undo on a posted invoice belongs to its module
