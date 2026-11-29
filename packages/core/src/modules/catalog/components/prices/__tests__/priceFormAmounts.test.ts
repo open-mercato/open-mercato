@@ -18,23 +18,23 @@ describe('flat price-rule monetary input', () => {
     expect(normalizePriceFormAmounts({}, 'pl', t)).toEqual({})
   })
 
-  it.each([
-    ['1000000000000', '1000000000000'],
-    ['1,23456', '1.23456'],
-    ['999999999999.12345', '999999999999.12345'],
-    ['999999999999,12345', '999999999999.12345'],
-    ['0.00001', '0.00001'],
-  ])('preserves exact prices beyond the legacy limits (%s)', (raw, exact) => {
-    expect(normalizePriceFormAmounts({ unitPriceNet: raw, unitPriceGross: raw }, 'pl', t))
-      .toEqual({ unitPriceNet: exact, unitPriceGross: exact })
-  })
-
   it.each(['12,3,4', '1 2', 'abc', 'NaN', 'Infinity', '1e999', '-1', '−0,01', '-1e-999', '−1e-999', '1e-999'])('refuses %s with localized errors on both fields', (raw) => {
     expect(() => normalizePriceFormAmounts({ unitPriceNet: raw, unitPriceGross: raw }, 'pl', t))
       .toThrow(expect.objectContaining({
         message: 'Podaj poprawną, nieujemną cenę.',
         fieldErrors: { unitPriceNet: 'Podaj poprawną, nieujemną cenę.', unitPriceGross: 'Podaj poprawną, nieujemną cenę.' },
       }))
+  })
+
+  it.each([
+    ['1000000000000', '1000000000000'],
+    ['1,23456', '1.23456'],
+    ['999999999999.12345', '999999999999.12345'],
+    ['999999999999,12345', '999999999999.12345'],
+    ['0.00001', '0.00001'],
+  ])('accepts %s without a digit limit and keeps it exact', (raw, expected) => {
+    expect(normalizePriceFormAmounts({ unitPriceNet: raw, unitPriceGross: raw }, 'pl', t))
+      .toEqual({ unitPriceNet: expected, unitPriceGross: expected })
   })
 
   it.each(['pl', 'en'])('preserves exact decimal text and grouped input under %s', (locale) => {
