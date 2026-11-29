@@ -20,7 +20,13 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { activityCreateSchema, activityUpdateSchema, interactionUpdateSchema } from '../../data/validators'
+import {
+  activityCreateSchema,
+  activityUpdateSchema,
+  interactionBodyFormatSchema,
+  interactionUpdateSchema,
+  type InteractionBodyFormat,
+} from '../../data/validators'
 import { calendarDayStartInstant, calendarWallTimeToInstant, defaultCalendarTimezone } from '../../lib/calendar/timezone'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import {
@@ -130,6 +136,7 @@ type ActivityItem = {
   activityType: string
   subject?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
   appearanceIcon?: string | null
@@ -884,6 +891,7 @@ const activityListItemSchema = z
     activityType: z.string(),
     subject: z.string().nullable().optional(),
     body: z.string().nullable().optional(),
+    bodyFormat: interactionBodyFormatSchema.nullish(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
     appearanceIcon: z.string().nullable().optional(),
