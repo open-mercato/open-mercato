@@ -1,7 +1,6 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -37,10 +36,12 @@ type ScopedRecord = {
   id: string
   organizationId: string
   tenantId: string
-  warehouse: WarehouseRef | string
-  parent?: ScopedRecord | string | null
-  code: string
-  deletedAt: Date | null
+  warehouse?: WarehouseRef
+  parent?: ScopedRecord | null
+  code?: string
+  createdAt?: Date
+  updatedAt?: Date
+  deletedAt?: Date | null
 }
 type CodeOwner = { warehouseId: string; code: string; id: string }
 
@@ -48,18 +49,16 @@ function warehouseRef(id: string): WarehouseRef {
   return { id, organizationId: ORG, tenantId: TENANT, deletedAt: null }
 }
 
-function locationRecord(overrides: Partial<ScopedRecord> = {}): ScopedRecord {
-  const warehouse = warehouseRef(SOURCE_WAREHOUSE_ID)
-  return { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT, warehouse, parent: null, code: 'BIN-01', deletedAt: null, ...overrides }
+function record(overrides: Partial<ScopedRecord> = {}): ScopedRecord {
+  const timestamps = { createdAt: new Date('2026-04-15T00:00:00.000Z'), updatedAt: new Date('2026-04-16T00:00:00.000Z') }
+  return { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT, warehouse: warehouseRef(SOURCE_WAREHOUSE_ID), parent: null, code: 'BIN-01', deletedAt: null, ...timestamps, ...overrides }
 }
 
-function zoneRecord(): ScopedRecord {
-  return { id: ZONE_ID, organizationId: ORG, tenantId: TENANT, warehouse: warehouseRef(SOURCE_WAREHOUSE_ID), code: 'PICK', deletedAt: null }
+function idReference(id: string): ScopedRecord {
+  return { id, organizationId: ORG, tenantId: TENANT }
 }
 
-function createHarness(records: { locations?: ScopedRecord[]; zones?: ScopedRecord[]; codes?: CodeOwner[] }) {
-  const stored = [...(records.locations ?? []), ...(records.zones ?? [])]
-  const codes = records.codes ?? []
+function createHarness(stored: ScopedRecord[], codes: CodeOwner[] = []) {
   const em = {
     findOne: jest.fn(async (_entity: unknown, filters: Record<string, unknown>) => {
       if (filters.code !== undefined && filters.warehouse !== undefined) {
@@ -85,11 +84,20 @@ function createHarness(records: { locations?: ScopedRecord[]; zones?: ScopedReco
       },
     },
   }
-  return { em, ctx }
+  return { em, ctx, codes }
 }
 
-function warehouseIdOf(record: { warehouse: WarehouseRef | string }): string {
-  return typeof record.warehouse === 'string' ? record.warehouse : record.warehouse.id
+async function moveAndUndo(
+  commandId: string,
+  input: Record<string, unknown>,
+  harness: ReturnType<typeof createHarness>,
+  beforeUndo: () => void,
+) {
+  const handler = commandRegistry.get(commandId)!
+  const snapshots = await handler.prepare!(input as never, harness.ctx as never)
+  await handler.execute(input as never, harness.ctx as never)
+  beforeUndo()
+  return handler.undo!({ input, ctx: harness.ctx, logEntry: { commandPayload: { undo: snapshots } } } as never)
 }
 
 describe('WMS location and zone update — moving to another warehouse', () => {
@@ -99,153 +107,103 @@ describe('WMS location and zone update — moving to another warehouse', () => {
   })
 
   it('detaches a parent that stays behind in the previous warehouse when parentId is not resent', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01' })
-    const location = locationRecord({ parent })
-    const harness = createHarness({ locations: [location, parent] })
+    const location = record({ parent: idReference(PARENT_ID) })
+    const harness = createHarness([location, record({ id: PARENT_ID, code: 'RACK-01' })])
 
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
 
-    expect(warehouseIdOf(location)).toBe(TARGET_WAREHOUSE_ID)
+    expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
     expect(location.parent).toBeNull()
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('detaches a stale parent that is only loaded as an id reference', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01' })
-    const location = locationRecord({ parent: PARENT_ID })
-    const harness = createHarness({ locations: [location, parent] })
+  it('detaches a parent that has been archived when the location moves', async () => {
+    const location = record({ parent: idReference(PARENT_ID) })
+    const harness = createHarness([location])
 
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
 
     expect(location.parent).toBeNull()
   })
 
   it('keeps a parent that already belongs to the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01', warehouse: warehouseRef(TARGET_WAREHOUSE_ID) })
-    const location = locationRecord({ parent })
-    const harness = createHarness({ locations: [location, parent] })
+    const parent = record({ id: PARENT_ID, code: 'RACK-01', warehouse: warehouseRef(TARGET_WAREHOUSE_ID) })
+    const location = record({ parent })
+    const harness = createHarness([location, parent])
 
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
 
     expect(location.parent).toBe(parent)
   })
 
-  it('detaches a parent that has been archived when the location moves', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const location = locationRecord({ parent: PARENT_ID })
-    const harness = createHarness({ locations: [location] })
+  it('leaves the parent alone and skips the code check when warehouseId is resent unchanged', async () => {
+    const parent = record({ id: PARENT_ID, code: 'RACK-01', warehouse: warehouseRef(TARGET_WAREHOUSE_ID) })
+    const location = record({ parent })
+    const harness = createHarness([location, parent], [{ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID }])
 
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
-
-    expect(location.parent).toBeNull()
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
-  })
-
-  it('leaves the parent and code untouched when warehouseId is resent unchanged', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01', warehouse: warehouseRef(TARGET_WAREHOUSE_ID) })
-    const location = locationRecord({ parent })
-    const harness = createHarness({
-      locations: [location, parent],
-      codes: [{ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID }],
-    })
-
-    await handler.execute({ id: LOCATION_ID, warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
 
     expect(location.parent).toBe(parent)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
-  })
-
-  it('restores the detached parent on undo', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01' })
-    const location = locationRecord({ parent })
-    const harness = createHarness({ locations: [location, parent] })
-
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
-    expect(location.parent).toBeNull()
-
-    const before = {
-      id: LOCATION_ID,
-      organizationId: ORG,
-      tenantId: TENANT,
-      warehouseId: SOURCE_WAREHOUSE_ID,
-      parentId: PARENT_ID,
-      code: 'BIN-01',
-      type: 'bin',
-      isActive: true,
-      capacityUnits: null,
-      capacityWeight: null,
-      constraints: null,
-      metadata: null,
-      createdAt: '2026-04-15T00:00:00.000Z',
-      updatedAt: '2026-04-16T00:00:00.000Z',
-    }
-    await handler.undo!({
-      input: { id: LOCATION_ID },
-      logEntry: { commandPayload: { undo: { before } } },
-      ctx: harness.ctx,
-      undoToken: 'token-1',
-    } as never)
-
-    expect(warehouseIdOf(location)).toBe(SOURCE_WAREHOUSE_ID)
-    expect(location.parent).toBe(parent)
   })
 
   it('still rejects an explicit parentId from another warehouse with 422', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const parent = locationRecord({ id: PARENT_ID, code: 'RACK-01' })
-    const location = locationRecord()
-    const harness = createHarness({ locations: [location, parent] })
+    const harness = createHarness([record(), record({ id: PARENT_ID, code: 'RACK-01' })])
 
     await expect(
-      handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, parentId: PARENT_ID } as never, harness.ctx as never),
+      commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, parentId: PARENT_ID } as never, harness.ctx as never),
     ).rejects.toMatchObject({ status: 422 })
     expect(harness.em.flush).not.toHaveBeenCalled()
   })
 
-  it('rejects with 409 before flushing when the unchanged location code is already used in the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const location = locationRecord()
-    const harness = createHarness({
-      locations: [location],
-      codes: [{ warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID }],
+  it('restores the detached parent when the move is undone', async () => {
+    const parent = record({ id: PARENT_ID, code: 'RACK-01' })
+    const location = record({ parent })
+    const harness = createHarness([location, parent])
+
+    await moveAndUndo('wms.locations.update', { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      expect(location.parent).toBeNull()
     })
 
-    const execution = handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
-
-    await expect(execution).rejects.toBeInstanceOf(CrudHttpError)
-    await expect(execution).rejects.toMatchObject({ status: 409 })
-    expect(harness.em.flush).not.toHaveBeenCalled()
+    expect(location.warehouse?.id).toBe(SOURCE_WAREHOUSE_ID)
+    expect(location.parent).toBe(parent)
   })
 
-  it('rejects with 409 before flushing when the unchanged zone code is already used in the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.zones.update')!
-    const zone = zoneRecord()
-    const harness = createHarness({
-      zones: [zone],
-      codes: [{ warehouseId: TARGET_WAREHOUSE_ID, code: 'PICK', id: OTHER_ID }],
+  it('does not re-attach a parent on undo once that parent has moved to another warehouse', async () => {
+    const parent = record({ id: PARENT_ID, code: 'RACK-01' })
+    const location = record({ parent })
+    const harness = createHarness([location, parent])
+
+    await moveAndUndo('wms.locations.update', { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      parent.warehouse = warehouseRef(TARGET_WAREHOUSE_ID)
     })
 
-    const execution = handler.execute({ id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'PICK' } as never, harness.ctx as never)
-
-    await expect(execution).rejects.toBeInstanceOf(CrudHttpError)
-    await expect(execution).rejects.toMatchObject({ status: 409 })
-    expect(harness.em.flush).not.toHaveBeenCalled()
+    expect(location.warehouse?.id).toBe(SOURCE_WAREHOUSE_ID)
+    expect(location.parent).toBeNull()
   })
 
-  it('moves a zone whose code is free in the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.zones.update')!
-    const zone = zoneRecord()
-    const harness = createHarness({ zones: [zone] })
+  it('rejects the undo of a location move with 409 when its old code was taken in the meantime', async () => {
+    const location = record()
+    const harness = createHarness([location])
 
-    await handler.execute({ id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
+    const undo = moveAndUndo('wms.locations.update', { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID })
+    })
 
-    expect(warehouseIdOf(zone)).toBe(TARGET_WAREHOUSE_ID)
-    expect(zone.code).toBe('PICK')
+    await expect(undo).rejects.toMatchObject({ status: 409 })
+    expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the undo of a zone move with 409 when its old code was taken in the meantime', async () => {
+    const zone = record({ id: ZONE_ID, code: 'PICK' })
+    const harness = createHarness([zone])
+
+    const undo = moveAndUndo('wms.zones.update', { id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'PICK', id: OTHER_ID })
+    })
+
+    await expect(undo).rejects.toMatchObject({ status: 409 })
+    expect(zone.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 })

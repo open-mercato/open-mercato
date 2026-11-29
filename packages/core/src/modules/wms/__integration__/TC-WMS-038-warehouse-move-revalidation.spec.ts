@@ -4,16 +4,14 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   deleteGeneralEntityIfExists,
+  expectId,
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createCrudFixture, ensureRoleFeatures } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['wms'],
 }
-
-const WMS_CONFIG_FEATURES = ['wms.view', 'wms.manage_warehouses', 'wms.manage_zones', 'wms.manage_locations']
 
 type ListResponse = { items?: Array<Record<string, unknown>> }
 
@@ -31,17 +29,15 @@ async function readRecord(
 
 async function setupFixtures(request: APIRequestContext) {
   const adminToken = await getAuthToken(request, 'admin')
-  const superadminToken = await getAuthToken(request, 'superadmin')
   const scope = getTokenScope(adminToken)
   const suffix = randomUUID().slice(0, 8)
-  const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', WMS_CONFIG_FEATURES)
   const created: Array<{ path: string; id: string }> = []
   const create = async (path: string, data: Record<string, unknown>) => {
-    const id = await createCrudFixture(request, adminToken, path, {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      ...data,
+    const response = await apiRequest(request, 'POST', path, {
+      token: adminToken,
+      data: { organizationId: scope.organizationId, tenantId: scope.tenantId, ...data },
     })
+    const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, `Failed POST ${path}: ${response.status()}`)
     created.push({ path, id })
     return id
   }
@@ -49,13 +45,12 @@ async function setupFixtures(request: APIRequestContext) {
     for (const entry of [...created].reverse()) {
       await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id)
     }
-    await restoreAdminAcl()
   }
   return { adminToken, suffix, create, cleanup }
 }
 
 test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-checks parent and code', () => {
-  test('a move without parentId or a changed code detaches the stale parent and returns 409 on a code clash', async ({ request }) => {
+  test('a move without a changed code returns 409 on a code clash, and a move without parentId detaches the stale parent', async ({ request }) => {
     const { adminToken, suffix, create, cleanup } = await setupFixtures(request)
 
     try {
@@ -68,6 +63,26 @@ test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-che
       const zoneId = await create('/api/wms/zones', { warehouseId: sourceId, code: `ZONE-${suffix}`, name: `Zone ${suffix}` })
       await create('/api/wms/zones', { warehouseId: targetId, code: `ZONE-${suffix}`, name: `Zone ${suffix}` })
 
+      const locationClash = await apiRequest(request, 'PUT', '/api/wms/locations', {
+        token: adminToken,
+        data: { id: clashId, warehouseId: targetId, code: `CLASH-${suffix}` },
+      })
+      expect.soft(locationClash.status()).toBe(409)
+      expect.soft(await readJsonSafe<{ error?: string }>(locationClash)).toMatchObject({
+        error: 'Location code already exists in this warehouse.',
+      })
+      expect.soft((await readRecord(request, adminToken, '/api/wms/locations', clashId))?.warehouse_id).toBe(sourceId)
+
+      const zoneClash = await apiRequest(request, 'PUT', '/api/wms/zones', {
+        token: adminToken,
+        data: { id: zoneId, warehouseId: targetId },
+      })
+      expect.soft(zoneClash.status()).toBe(409)
+      expect.soft(await readJsonSafe<{ error?: string }>(zoneClash)).toMatchObject({
+        error: 'Zone code already exists in this warehouse.',
+      })
+      expect.soft((await readRecord(request, adminToken, '/api/wms/zones', zoneId))?.warehouse_id).toBe(sourceId)
+
       const moved = await apiRequest(request, 'PUT', '/api/wms/locations', {
         token: adminToken,
         data: { id: binId, warehouseId: targetId, code: `BIN-${suffix}` },
@@ -76,26 +91,6 @@ test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-che
       const movedBin = await readRecord(request, adminToken, '/api/wms/locations', binId)
       expect(movedBin?.warehouse_id).toBe(targetId)
       expect(movedBin?.parent_id ?? null).toBeNull()
-
-      const locationClash = await apiRequest(request, 'PUT', '/api/wms/locations', {
-        token: adminToken,
-        data: { id: clashId, warehouseId: targetId, code: `CLASH-${suffix}` },
-      })
-      expect(locationClash.status()).toBe(409)
-      expect(await readJsonSafe<{ error?: string }>(locationClash)).toMatchObject({
-        error: 'Location code already exists in this warehouse.',
-      })
-      expect((await readRecord(request, adminToken, '/api/wms/locations', clashId))?.warehouse_id).toBe(sourceId)
-
-      const zoneClash = await apiRequest(request, 'PUT', '/api/wms/zones', {
-        token: adminToken,
-        data: { id: zoneId, warehouseId: targetId },
-      })
-      expect(zoneClash.status()).toBe(409)
-      expect(await readJsonSafe<{ error?: string }>(zoneClash)).toMatchObject({
-        error: 'Zone code already exists in this warehouse.',
-      })
-      expect((await readRecord(request, adminToken, '/api/wms/zones', zoneId))?.warehouse_id).toBe(sourceId)
     } finally {
       await cleanup()
     }

@@ -1276,6 +1276,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, payload?.after?.custom))
@@ -1328,6 +1329,8 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
   let parentRef: WarehouseLocation | null = null
   if (before.parentId) {
     parentRef = await findOneWithDecryption(em, WarehouseLocation, { id: before.parentId }, undefined, scope)
+    const parentWarehouseId = parentRef ? (typeof parentRef.warehouse === 'string' ? parentRef.warehouse : parentRef.warehouse.id) : null
+    if (parentWarehouseId !== before.warehouseId) parentRef = null
     // Parent may have been deleted independently — fall back to root level
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
@@ -1448,8 +1451,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
     } else if (warehouseChanged && parent) {
       const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
-      const parentId = typeof parent === 'string' ? parent : parent.id
-      const current = await findOneWithDecryption(em, WarehouseLocation, { id: parentId, ...scope, deletedAt: null }, undefined, scope)
+      const current = await findOneWithDecryption(em, WarehouseLocation, { id: parent.id, ...scope, deletedAt: null }, undefined, scope)
       const parentWarehouseId = current ? (typeof current.warehouse === 'string' ? current.warehouse : current.warehouse.id) : null
       if (parentWarehouseId !== warehouseId) parent = null
     }
@@ -1493,6 +1495,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
