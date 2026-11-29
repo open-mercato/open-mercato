@@ -933,7 +933,17 @@ class GmailChannelAdapter implements ChannelAdapter {
         // The label list is frozen in the cursor, so the page token always
         // belongs to this label; a label deleted mid-import is skipped with it.
         logger.warn('skipping a Gmail label deleted during history import', { label: labels[labelIndex] })
-        advanceLabel()
+        labels.splice(labelIndex, 1)
+        pageToken = undefined
+        if (labels.length === 0) {
+          queryIndex = queries.length
+          break
+        }
+        if (labelIndex >= labels.length) {
+          labelIndex = 0
+          queryIndex += 1
+          activeQuery = queries[queryIndex]
+        }
         continue
       }
       for (const message of list.messages ?? []) {
@@ -1275,8 +1285,8 @@ function collectSourceMessageRefs(
 }
 
 /**
- * Drops configured labels that no longer exist (reported as source issues) so
- * the other labels keep syncing. A failing `labels.list` keeps the whole set.
+ * `true` when `messages.list` rejected `label` and `labels.list` confirms it is
+ * gone; any other failure (or a failing `labels.list`) is left to the caller.
  */
 async function labelDeletedSince(
   api: GmailApiClient,
@@ -1294,6 +1304,10 @@ async function labelDeletedSince(
   }
 }
 
+/**
+ * Drops configured labels that no longer exist (reported as source issues) so
+ * the other labels keep syncing. A failing `labels.list` keeps the whole set.
+ */
 async function resolveExistingLabels(
   api: GmailApiClient,
   auth: { accessToken: string },

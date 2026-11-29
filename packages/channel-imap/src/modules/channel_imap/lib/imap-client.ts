@@ -60,7 +60,7 @@ export class ImapUidValidityChangedError extends Error {
   constructor(
     readonly mailbox: string,
     readonly expected: number,
-    readonly actual: number | undefined,
+    readonly actual: number,
   ) {
     super('[internal] mailbox UIDVALIDITY changed since its UIDs were read')
     this.name = 'ImapUidValidityChangedError'
@@ -394,7 +394,7 @@ function assertSelectedUidValidity(client: ImapflowConnection, mailbox: string, 
   if (expected === undefined) return
   const selected = client.mailbox as { uidValidity?: number | bigint } | null
   const actual = toOptionalNumber(selected?.uidValidity)
-  if (actual !== expected) throw new ImapUidValidityChangedError(mailbox, expected, actual)
+  if (actual !== undefined && actual !== expected) throw new ImapUidValidityChangedError(mailbox, expected, actual)
 }
 
 function toOptionalNumber(value: unknown): number | undefined {

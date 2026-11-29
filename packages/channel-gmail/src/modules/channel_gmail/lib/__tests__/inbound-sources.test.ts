@@ -357,6 +357,7 @@ describe('Gmail selected labels', () => {
       labels.splice(1, 1)
       const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1', 'Label_2'], cursor: first.nextCursor })
       expect(second.messages.map((message) => message.channelMetadata.gmailMessageId)).toEqual(['b'])
+      expect(second.hasMore).toBe(false)
       expect(listMessages.mock.calls.map((call) => [call[1].labelIds?.[0], call[1].pageToken])).toEqual([
         ['Label_1', undefined],
         ['Label_1', 'p1'],

@@ -238,7 +238,7 @@ describe('channel-import-history worker', () => {
       'progress-1',
       {
         errorMessage:
-          'History import stopped after 0 messages because the channel inbound sources changed. Start it again to import from the new sources.',
+          'History import stopped because the channel inbound sources changed. Messages imported before the stop: 0. Start it again to import from the new sources.',
       },
       expect.any(Object),
     )

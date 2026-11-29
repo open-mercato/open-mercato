@@ -39,12 +39,12 @@ type FenceStopReason = 'channel_removed' | 'sources_changed'
 const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: string }> = {
   channel_removed: {
     key: 'communication_channels.importHistory.stopped.channelRemoved',
-    fallback: 'History import stopped after {count} messages because the channel was removed during the import.',
+    fallback: 'History import stopped because the channel was removed during the import. Messages imported before the stop: {count}.',
   },
   sources_changed: {
     key: 'communication_channels.importHistory.stopped.sourcesChanged',
     fallback:
-      'History import stopped after {count} messages because the channel inbound sources changed. Start it again to import from the new sources.',
+      'History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.',
   },
 }
 
