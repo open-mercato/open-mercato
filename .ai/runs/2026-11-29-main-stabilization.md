@@ -40,6 +40,10 @@ Two independent read-only tasks at most: first, investigate main CI failure evid
 - Runner: local (no running compose app). First gate reached `yarn test` and stopped because this cockpit lacked `unzip`; a Debian unzip binary was extracted under `/tmp/om-e829` for validation without changing repository dependencies. The full ordered gate is being rerun. TMPDIR is short to avoid the cockpit's Unix-socket path-length limit.
 - First read-only subtask did not start: unsupported restricted tool grant. Its failure produced no source changes. Parent performed the investigation. The only remaining child is reserved for final independent review without that unsupported grant.
 
+- Scheduled resume 2026-11-29: reused PR #11083 instead of opening a duplicate. All eight configured local commands passed in order on source head `181805706b28d4f30ac3305f323bb31de8f22355` (package build, generate, package rebuild, translation sync/usage, typecheck, unit tests, app build). Initial local unit failure was the cockpit's Unix socket path limit, resolved by shortening `TMPDIR`, `TMP` and `TEMP`; the affected bootstrap tests pass 2/2. No repository change was needed for that host issue.
+- Hosted full run [46203762783](https://github.com/open-mercato/open-mercato/actions/runs/46203762783) passed all 15 integration shards and the remaining CI jobs on that same source head. Latest main run [46232058837](https://github.com/open-mercato/open-mercato/actions/runs/46232058837) is also green at `7de1b4483ae33b1a96fde1a8d234155eac07fe9e`.
+- Local reruns: workflow regressions 28 passed; Support Inbox regression 2 passed; script suite 2,090 passed with 8 opt-in skips. Browser screenshot from the passing hosted Support Inbox regression is attached in [PR evidence](https://github.com/open-mercato/open-mercato/pull/11083#issuecomment-7252337307).
+
 ## Risks
 
 - Main has an active full run; older failures may already be fixed. Do not change code for historical failures without confirming relevance.
@@ -63,6 +67,6 @@ PR: #11083
 
 ### Phase 3: Verify and review
 
-- [ ] 3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green.
+- [x] 3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green. — 181805706b28d4f30ac3305f323bb31de8f22355
 - [ ] 3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion.
 - [ ] 3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green.
