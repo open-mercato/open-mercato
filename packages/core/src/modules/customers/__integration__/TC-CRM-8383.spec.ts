@@ -20,6 +20,7 @@ async function openPipeline(page: Page, pipelineName: string) {
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('radio', { name: pipelineName, exact: true }) })
   await dialog.getByRole('radio', { name: pipelineName, exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect(page.getByRole('button', { name: `Pipeline: ${pipelineName}`, exact: true })).toBeVisible()
 }
 
 test('TC-CRM-8383: stage colors persist and render on the Kanban board', async ({ page, request }) => {
@@ -46,7 +47,10 @@ test('TC-CRM-8383: stage colors persist and render on the Kanban board', async (
     await login(page, 'admin')
     await openPipeline(page, pipelineName)
     await expect(page.getByText(stageLabel, { exact: true })).toBeVisible()
-    const accent = page.locator('div[aria-hidden="true"][class~="h-1.5"][class~="rounded-sm"]')
+    const accentSelector = 'div[aria-hidden="true"][class~="h-1.5"][class~="rounded-sm"]'
+    const accent = page.locator(`div:has(> ${accentSelector})`)
+      .filter({ has: page.getByText(stageLabel, { exact: true }) })
+      .locator(`:scope > ${accentSelector}`)
     await expect(accent).toHaveClass(/bg-status-pink-icon/)
 
     const toneEdit = await apiRequest(request, 'PUT', stagesPath, { token, data: { id: stageId, color: 'brand' } })
