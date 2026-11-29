@@ -409,12 +409,9 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
   }
 
-  // A draft is filed on its parent's thread and skips the compose route's
-  // channel gate, so sending it publicly must pass the same gate (#6432).
-  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
   if (
     input.isDraft === false &&
-    (finalVisibility === 'public' || input.senderChannelId) &&
+    input.senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
