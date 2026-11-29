@@ -2217,6 +2217,27 @@ export async function acquireEphemeralRuntimeLock(
   }
 }
 
+/**
+ * Behavioral settings shared by the fresh and the reused integration environments, so test
+ * commands and the queue-drain children they spawn behave the same in both modes. Host values
+ * win, including ones that turn a flag off (for example `0` or `false`).
+ */
+export function buildIntegrationBehavioralEnv(hostEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return {
+    // Disable the feature-toggle resolution cache. Tests flip overrides
+    // (e.g. example_customers_sync enabled/bidirectional) between cases; the
+    // 1-minute resolution cache can serve a stale value across set/clear
+    // under fast churn, which made the example.todo.* persistent subscribers
+    // skip enqueueing inbound sync jobs (TC-CRM-028 inbound trio flake).
+    // Fresh DB reads make flag-gated sync deterministic in tests only.
+    OM_FEATURE_TOGGLES_CACHE_DISABLED: hostEnv.OM_FEATURE_TOGGLES_CACHE_DISABLED ?? '1',
+    // Tests assert on access_logs immediately after CRUD reads; keep the
+    // blocking write path on inside the integration runtime so tests do
+    // not have to call flushPendingCrudAccessLogs() explicitly.
+    OM_CRUD_ACCESS_LOG_BLOCKING: hostEnv.OM_CRUD_ACCESS_LOG_BLOCKING ?? '1',
+  }
+}
+
 function buildReusableEnvironment(
   baseUrl: string,
   databaseUrl: string,
@@ -2295,10 +2316,7 @@ function buildReusableEnvironment(
     // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
     // integration test can wait out. Poll immediately instead.
     OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
-    // Tests assert on access_logs immediately after CRUD reads; keep the
-    // blocking write path on inside the integration runtime so tests do
-    // not have to call flushPendingCrudAccessLogs() explicitly.
-    OM_CRUD_ACCESS_LOG_BLOCKING: process.env.OM_CRUD_ACCESS_LOG_BLOCKING ?? '1',
+    ...buildIntegrationBehavioralEnv(),
     OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
     // TC-ONB-001/002 drive the self-service signup flow, whose routes are not
     // mounted while the feature is off. `apps/mercato/.env` ships it disabled,
@@ -3761,6 +3779,163 @@ async function promptAfterRun(
   return 'menu'
 }
 
+/**
+ * Child-process environment of a fresh ephemeral integration run. The app server, the Playwright
+ * process and the queue-drain children it spawns all inherit it.
+ */
+export function buildFreshEnvironment({
+  databaseUrl,
+  applicationBaseUrl,
+  applicationPort,
+  captureScreenshots,
+  environmentOverrides,
+}: {
+  databaseUrl: string
+  applicationBaseUrl: string
+  applicationPort: number
+  captureScreenshots: boolean
+  environmentOverrides?: NodeJS.ProcessEnv
+}): NodeJS.ProcessEnv {
+  const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
+  return buildEnvironment({
+    DATABASE_URL: databaseUrl,
+    CACHE_STRATEGY: 'sqlite',
+    CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
+    BASE_URL: applicationBaseUrl,
+    APP_URL: applicationBaseUrl,
+    NEXT_PUBLIC_APP_URL: applicationBaseUrl,
+    PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
+    JWT_SECRET: resolveEphemeralJwtSecret(),
+    OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
+    // The forms module refuses its DEV-ONLY deterministic KMS adapter under
+    // NODE_ENV=production (which is how this app runs), so without a master key
+    // `formsEncryptionService` fails to resolve and every encrypted-payload
+    // route answers a bare 500: the whole public/portal runtime, the submissions
+    // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
+    // keeps working, which is what makes the omission easy to miss.
+    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
+      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+    NODE_ENV: 'production',
+    // See the auth-probe block above: pin derived-user passwords to the
+    // documented 'secret' so the ephemeral login probe converges under
+    // NODE_ENV=production.
+    OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
+    OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
+    // Production init refuses a missing or placeholder superadmin password
+    // (#8896). Integration auth helpers read OM_INIT_SUPERADMIN_PASSWORD, so
+    // the Playwright runner logs in with the same value.
+    OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
+    // Pool sizing for the ephemeral integration runtime. Defaults were once
+    // very aggressive (max=5, idle=1000) which exposed flaky 'timeout exceeded
+    // when trying to connect' errors on `progressService.createJob`-backed
+    // endpoints (sync_excel.import, data_sync.run, progress.jobs) — each
+    // request acquires a transaction connection plus a separate connection
+    // for the encryption subscriber's fetchMap probe, and with 1s idle close
+    // the pool thrashes faster than pg-pool can repopulate. These values
+    // still keep the pool tighter than production but give enough headroom
+    // for the legitimate query bursts.
+    DB_POOL_MIN: '2',
+    DB_POOL_MAX: '20',
+    DB_POOL_IDLE_TIMEOUT: '10000',
+    DB_POOL_ACQUIRE_TIMEOUT: '15000',
+    DB_IDLE_SESSION_TIMEOUT_MS: '30000',
+    DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
+    OM_INTEGRATION_TEST: 'true',
+    OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
+    OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
+    OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
+    OM_TEST_MODE: '1',
+    OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
+    OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
+    // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
+    // could only cover the enabled path by booting the OTel web SDK on every page of every
+    // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
+    // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
+    OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
+    OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
+    OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
+    OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
+    OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
+    OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
+    OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
+    SYSTEM_EMAIL_PROVIDER: '__test_seed__',
+    EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
+    NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
+    // Register the network-free `push_stub` channel adapter so push integration
+    // specs (TC-PUSH-003) can drive the strategy → delivery-row → send-push worker
+    // → sendMessage chain end-to-end without a real FCM/APNs/Expo provider. The
+    // adapter is production-safe (registered only under this flag) and inert unless
+    // a delivery row carries `provider='push_stub'` — i.e. a test seeded a matching
+    // push channel + device. Applies to the app server, the Playwright process, and
+    // any drain/worker child that inherits this environment.
+    OM_ENABLE_PUSH_STUB_ADAPTER: process.env.OM_ENABLE_PUSH_STUB_ADAPTER ?? '1',
+    // Swap the FCM/APNs/Expo SDK clients for network-free fakes (TC-CHANNEL-PUSH-005+) so the REAL
+    // provider adapters — native message construction, credential parsing, client caching, and every
+    // error → `device_unregistered` mapping — run end-to-end without live keys. Unlike
+    // `push_stub`, which replaces the whole adapter, this replaces only each SDK client, and is
+    // registered only under this flag. Applies to the app server, the Playwright process, and any
+    // drain/worker child that inherits this environment.
+    OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+    // Expo's receipt reaper ignores rows younger than 15 minutes by default (it polls a real
+    // provider's async receipts). No integration test can wait that out — poll immediately.
+    OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
+    // Delivery stays ON here (it was '1' before the pluggable-provider work) because
+    // `SYSTEM_EMAIL_PROVIDER='__test_seed__'` above routes every send into the local
+    // capture file rather than a network provider. The email integration specs assert
+    // on those captured messages, so disabling delivery would black-hole them.
+    OM_DISABLE_EMAIL_DELIVERY: '0',
+    OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
+    // Read at build time as well as at runtime, so this block has to carry it:
+    // the app build and `yarn start` both run with this environment. See the
+    // matching note on the Playwright-process env block above.
+    SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
+    ENABLE_CRUD_API_CACHE: 'true',
+    MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
+    MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
+    // The mock inbound adapter refuses the dev-secret fallback under
+    // NODE_ENV=production; without this the app 400s every mock_inbound
+    // verification and the TC-WEBHOOK suite fails locally (CI exports the
+    // var at the workflow level, masking the gap). Keep in sync with the
+    // Playwright-process env block above.
+    MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+    NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
+    CI: 'true',
+    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
+    AUTO_SPAWN_WORKERS: process.env.AUTO_SPAWN_WORKERS ?? 'true',
+    // Process persistent event subscribers INLINE in the request that emits
+    // the event (legacy dual-dispatch), rather than the production default of
+    // worker-only single delivery. Integration specs assert event side effects
+    // (sync mappings, workflow-trigger instances, notifications) immediately
+    // after the emitting API call and poll for them on short budgets; routing
+    // those subscribers through the async events worker makes the side effect
+    // race the poll under the 15-shard CI load, which surfaced as flaky
+    // timeouts in TC-CRM-028 (inbound sync mapping) and TC-WF-008 (event-
+    // triggered workflow) once single-delivery became default-ON. Inline
+    // delivery makes the side effects deterministic for tests; production keeps
+    // the single-delivery default. Honor an explicit override if the caller set one.
+    OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
+    AUTO_SPAWN_SCHEDULER: 'false',
+    // Hide the demo feedback floating action button — it lives at
+    // `fixed bottom-6 right-6 z-banner` and consistently intercepts pointer
+    // events on row-action menus and other bottom-of-viewport UI elements
+    // (e.g. TC-WF-006 Delete menuitem click). The widget is already gated
+    // on `DEMO_MODE !== 'false'` in the backend layout, so opting out here
+    // only affects the integration test runtime — dev + prod stay unchanged.
+    DEMO_MODE: 'false',
+    ...buildIntegrationBehavioralEnv(),
+    OM_CLI_QUIET: '1',
+    MERCATO_QUIET: '1',
+    QUEUE_BASE_DIR: EPHEMERAL_QUEUE_BASE_DIR,
+    [PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY]:
+      process.env[PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY] ?? EPHEMERAL_PRIVATE_ATTACHMENTS_ROOT,
+    NODE_NO_WARNINGS: '1',
+    PORT: String(applicationPort),
+    PW_CAPTURE_SCREENSHOTS: captureScreenshots ? '1' : '0',
+    ...(environmentOverrides ?? {}),
+  })
+}
+
 export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions): Promise<EphemeralEnvironmentHandle> {
   assertNode24Runtime()
 
@@ -3840,149 +4015,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-wal`, { force: true }).catch(() => undefined)
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-shm`, { force: true }).catch(() => undefined)
     await rm(EPHEMERAL_QUEUE_BASE_DIR, { recursive: true, force: true }).catch(() => undefined)
-    const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
-    const commandEnvironment = buildEnvironment({
-      DATABASE_URL: databaseUrl,
-      CACHE_STRATEGY: 'sqlite',
-      CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      BASE_URL: applicationBaseUrl,
-      APP_URL: applicationBaseUrl,
-      NEXT_PUBLIC_APP_URL: applicationBaseUrl,
-      PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
-      JWT_SECRET: resolveEphemeralJwtSecret(),
-      OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
-    // The forms module refuses its DEV-ONLY deterministic KMS adapter under
-    // NODE_ENV=production (which is how this app runs), so without a master key
-    // `formsEncryptionService` fails to resolve and every encrypted-payload
-    // route answers a bare 500: the whole public/portal runtime, the submissions
-    // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
-    // keeps working, which is what makes the omission easy to miss.
-    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
-      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
-      NODE_ENV: 'production',
-      // See the auth-probe block above: pin derived-user passwords to the
-      // documented 'secret' so the ephemeral login probe converges under
-      // NODE_ENV=production.
-      OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
-      OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
-      // Production init refuses a missing or placeholder superadmin password
-      // (#8896). Integration auth helpers read OM_INIT_SUPERADMIN_PASSWORD, so
-      // the Playwright runner logs in with the same value.
-      OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
-      // Pool sizing for the ephemeral integration runtime. Defaults were once
-      // very aggressive (max=5, idle=1000) which exposed flaky 'timeout exceeded
-      // when trying to connect' errors on `progressService.createJob`-backed
-      // endpoints (sync_excel.import, data_sync.run, progress.jobs) — each
-      // request acquires a transaction connection plus a separate connection
-      // for the encryption subscriber's fetchMap probe, and with 1s idle close
-      // the pool thrashes faster than pg-pool can repopulate. These values
-      // still keep the pool tighter than production but give enough headroom
-      // for the legitimate query bursts.
-      DB_POOL_MIN: '2',
-      DB_POOL_MAX: '20',
-      DB_POOL_IDLE_TIMEOUT: '10000',
-      DB_POOL_ACQUIRE_TIMEOUT: '15000',
-      DB_IDLE_SESSION_TIMEOUT_MS: '30000',
-      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
-      OM_INTEGRATION_TEST: 'true',
-      OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
-      OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
-      OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
-      OM_TEST_MODE: '1',
-      OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
-      OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
-      // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
-      // could only cover the enabled path by booting the OTel web SDK on every page of every
-      // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
-      // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
-      OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
-      OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
-      OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
-      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
-      OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
-      OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
-      OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
-      SYSTEM_EMAIL_PROVIDER: '__test_seed__',
-      EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
-      NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
-      ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
-      // Register the network-free `push_stub` channel adapter so push integration
-      // specs (TC-PUSH-003) can drive the strategy → delivery-row → send-push worker
-      // → sendMessage chain end-to-end without a real FCM/APNs/Expo provider. The
-      // adapter is production-safe (registered only under this flag) and inert unless
-      // a delivery row carries `provider='push_stub'` — i.e. a test seeded a matching
-      // push channel + device. Applies to the app server, the Playwright process, and
-      // any drain/worker child that inherits this environment.
-      OM_ENABLE_PUSH_STUB_ADAPTER: process.env.OM_ENABLE_PUSH_STUB_ADAPTER ?? '1',
-      // Swap the FCM/APNs/Expo SDK clients for network-free fakes (TC-CHANNEL-PUSH-005+) so the REAL
-      // provider adapters — native message construction, credential parsing, client caching, and every
-      // error → `device_unregistered` mapping — run end-to-end without live keys. Unlike
-      // `push_stub`, which replaces the whole adapter, this replaces only each SDK client, and is
-      // registered only under this flag. Applies to the app server, the Playwright process, and any
-      // drain/worker child that inherits this environment.
-      OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
-      // Expo's receipt reaper ignores rows younger than 15 minutes by default (it polls a real
-      // provider's async receipts). No integration test can wait that out — poll immediately.
-      OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
-      // Delivery stays ON here (it was '1' before the pluggable-provider work) because
-      // `SYSTEM_EMAIL_PROVIDER='__test_seed__'` above routes every send into the local
-      // capture file rather than a network provider. The email integration specs assert
-      // on those captured messages, so disabling delivery would black-hole them.
-      OM_DISABLE_EMAIL_DELIVERY: '0',
-      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
-      // Read at build time as well as at runtime, so this block has to carry it:
-      // the app build and `yarn start` both run with this environment. See the
-      // matching note on the Playwright-process env block above.
-      SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      ENABLE_CRUD_API_CACHE: 'true',
-      MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-      MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
-      // The mock inbound adapter refuses the dev-secret fallback under
-      // NODE_ENV=production; without this the app 400s every mock_inbound
-      // verification and the TC-WEBHOOK suite fails locally (CI exports the
-      // var at the workflow level, masking the gap). Keep in sync with the
-      // Playwright-process env block above.
-      MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
-      NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
-      CI: 'true',
-      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
-      AUTO_SPAWN_WORKERS: process.env.AUTO_SPAWN_WORKERS ?? 'true',
-      // Process persistent event subscribers INLINE in the request that emits
-      // the event (legacy dual-dispatch), rather than the production default of
-      // worker-only single delivery. Integration specs assert event side effects
-      // (sync mappings, workflow-trigger instances, notifications) immediately
-      // after the emitting API call and poll for them on short budgets; routing
-      // those subscribers through the async events worker makes the side effect
-      // race the poll under the 15-shard CI load, which surfaced as flaky
-      // timeouts in TC-CRM-028 (inbound sync mapping) and TC-WF-008 (event-
-      // triggered workflow) once single-delivery became default-ON. Inline
-      // delivery makes the side effects deterministic for tests; production keeps
-      // the single-delivery default. Honor an explicit override if the caller set one.
-      OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-      AUTO_SPAWN_SCHEDULER: 'false',
-      // Hide the demo feedback floating action button — it lives at
-      // `fixed bottom-6 right-6 z-banner` and consistently intercepts pointer
-      // events on row-action menus and other bottom-of-viewport UI elements
-      // (e.g. TC-WF-006 Delete menuitem click). The widget is already gated
-      // on `DEMO_MODE !== 'false'` in the backend layout, so opting out here
-      // only affects the integration test runtime — dev + prod stay unchanged.
-      DEMO_MODE: 'false',
-      // Disable the feature-toggle resolution cache. Tests flip overrides
-      // (e.g. example_customers_sync enabled/bidirectional) between cases; the
-      // 1-minute resolution cache can serve a stale value across set/clear
-      // under fast churn, which made the example.todo.* persistent subscribers
-      // skip enqueueing inbound sync jobs (TC-CRM-028 inbound trio flake).
-      // Fresh DB reads make flag-gated sync deterministic in tests only.
-      OM_FEATURE_TOGGLES_CACHE_DISABLED: '1',
-      OM_CLI_QUIET: '1',
-      MERCATO_QUIET: '1',
-      QUEUE_BASE_DIR: EPHEMERAL_QUEUE_BASE_DIR,
-      [PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY]:
-        process.env[PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY] ?? EPHEMERAL_PRIVATE_ATTACHMENTS_ROOT,
-      NODE_NO_WARNINGS: '1',
-      PORT: String(applicationPort),
-      PW_CAPTURE_SCREENSHOTS: options.captureScreenshots ? '1' : '0',
-      ...(options.environmentOverrides ?? {}),
+    const commandEnvironment = buildFreshEnvironment({
+      databaseUrl,
+      applicationBaseUrl,
+      applicationPort,
+      captureScreenshots: options.captureScreenshots,
+      environmentOverrides: options.environmentOverrides,
     })
 
     const runtimeLock = await acquireEphemeralRuntimeLock(options.logPrefix)

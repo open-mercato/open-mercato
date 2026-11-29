@@ -29,6 +29,8 @@ import {
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
   withoutCoverageEnvironment,
+  buildIntegrationBehavioralEnv,
+  buildFreshEnvironment,
 } from '../integration'
 import type { CapturedOutputProcess, ShutdownProcessRef } from '../integration'
 import { resolveSpawnCommand } from '../../spawn'
@@ -208,6 +210,105 @@ describe('integration cache and options', () => {
       fetchSpy.mockRestore()
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)
+
+  const behavioralKeys = ['OM_FEATURE_TOGGLES_CACHE_DISABLED', 'OM_CRUD_ACCESS_LOG_BLOCKING'] as const
+  const behavioralHostValues = [undefined, '1', '0', 'false']
+  const behavioralCases = behavioralHostValues.flatMap((featureCache) =>
+    behavioralHostValues.map((accessLogBlocking) => [featureCache, accessLogBlocking] as const))
+
+  const buildFreshAndReusedEnvironments = async (hostValues: readonly (string | undefined)[]) => {
+    behavioralKeys.forEach((key, index) => {
+      const hostValue = hostValues[index]
+      if (hostValue === undefined) delete process.env[key]
+      else process.env[key] = hostValue
+    })
+    const fresh = buildFreshEnvironment({
+      databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+      applicationBaseUrl: 'http://127.0.0.1:5001',
+      applicationPort: 5001,
+      captureScreenshots: false,
+    })
+    await writeEphemeralEnvironmentState({
+      baseUrl: 'http://127.0.0.1:5001',
+      port: 5001,
+      databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+      queueBaseDir: '/tmp/open-mercato-queue',
+      logPrefix: 'integration',
+      captureScreenshots: false,
+    })
+    const reused = await tryReuseExistingEnvironment({
+      verbose: false,
+      captureScreenshots: false,
+      logPrefix: 'integration',
+      forceRebuild: false,
+    })
+    if (!reused) throw new Error('Expected the existing environment to be reused')
+    return { fresh, reused }
+  }
+
+  const withBehavioralHostEnv = async (run: () => Promise<void>) => {
+    const originalValues = behavioralKeys.map((key) => process.env[key])
+    const fetchSpy = mockHealthyReadinessFetch()
+    try {
+      await run()
+    } finally {
+      fetchSpy.mockRestore()
+      behavioralKeys.forEach((key, index) => {
+        const original = originalValues[index]
+        if (original === undefined) delete process.env[key]
+        else process.env[key] = original
+      })
+    }
+  }
+
+  it.each(behavioralCases)(
+    'gives fresh and reused environments the same behavioral flags (host feature cache %s, access-log blocking %s)',
+    async (...hostValues) => withBehavioralHostEnv(async () => {
+      const { fresh, reused } = await buildFreshAndReusedEnvironments(hostValues)
+
+      behavioralKeys.forEach((key, index) => {
+        expect(fresh[key]).toBe(hostValues[index] ?? '1')
+        expect(reused.commandEnvironment[key]).toBe(fresh[key])
+      })
+      expect(buildIntegrationBehavioralEnv(process.env)).toEqual({
+        OM_FEATURE_TOGGLES_CACHE_DISABLED: hostValues[0] ?? '1',
+        OM_CRUD_ACCESS_LOG_BLOCKING: hostValues[1] ?? '1',
+      })
+
+      // Reuse attaches to the running server instead of owning it: stopping the handle leaves the
+      // recorded environment in place.
+      expect(reused.ownedByCurrentProcess).toBe(false)
+      await reused.stop()
+      expect(await readEphemeralEnvironmentState()).not.toBeNull()
+    }),
+    REUSE_ENV_TEST_TIMEOUT_MS,
+  )
+
+  it.each([
+    [undefined, undefined],
+    ['0', 'false'],
+  ])(
+    'passes the same behavioral flags to a queue-drain child in both modes (host %s / %s)',
+    async (...hostValues) => withBehavioralHostEnv(async () => {
+      const { fresh, reused } = await buildFreshAndReusedEnvironments(hostValues)
+      const readChildFlags = (env: NodeJS.ProcessEnv) => new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, [
+          '-e',
+          `process.stdout.write(JSON.stringify(${JSON.stringify(behavioralKeys)}.map((key) => process.env[key] ?? null)))`,
+        ], { env })
+        let output = ''
+        child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString() })
+        child.on('error', reject)
+        child.on('exit', () => resolve(output))
+      })
+
+      const freshChild = JSON.parse(await readChildFlags(fresh))
+      const reusedChild = JSON.parse(await readChildFlags(reused.commandEnvironment))
+      expect(freshChild).toEqual(hostValues.map((value) => value ?? '1'))
+      expect(reusedChild).toEqual(freshChild)
+    }),
+    REUSE_ENV_TEST_TIMEOUT_MS,
+  )
 
   it('reuses an existing environment with checkout wrapper injections only when explicitly enabled', async () => {
     const baseUrl = 'http://127.0.0.1:5001'
