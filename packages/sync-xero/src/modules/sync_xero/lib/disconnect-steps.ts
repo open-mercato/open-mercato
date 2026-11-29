@@ -33,15 +33,27 @@ type StateWriter = {
   upsert(integrationId: string, input: { isEnabled: boolean }, scope: XeroScope): Promise<{ isEnabled: boolean; reauthRequired: boolean }>
 }
 
+const STEP_FAILURE_CODES: Record<keyof DisconnectSteps, string> = {
+  healthCheck: 'sync_xero.disconnect_healthCheck_failed',
+  disable: 'sync_xero.disconnect_disable_failed',
+  removeClientCredentials: 'sync_xero.disconnect_removeClientCredentials_failed',
+}
+
+const STEP_EVENT_FAILURE_CODES: Record<keyof DisconnectSteps, string> = {
+  healthCheck: 'sync_xero.disconnect_healthCheck_event_failed',
+  disable: 'sync_xero.disconnect_disable_event_failed',
+  removeClientCredentials: 'sync_xero.disconnect_removeClientCredentials_event_failed',
+}
+
 function reportStepFailure(error: unknown, step: keyof DisconnectSteps): void {
-  getTelemetryRuntime()?.reportError(error, { module: 'sync_xero', code: `sync_xero.disconnect_${step}_failed` })
+  getTelemetryRuntime()?.reportError(error, { module: 'sync_xero', code: STEP_FAILURE_CODES[step] })
 }
 
 async function emitStepEvent(step: keyof DisconnectSteps, emit: () => Promise<void>): Promise<void> {
   try {
     await emit()
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { module: 'sync_xero', code: `sync_xero.disconnect_${step}_event_failed` })
+    getTelemetryRuntime()?.reportError(error, { module: 'sync_xero', code: STEP_EVENT_FAILURE_CODES[step] })
   }
 }
 
