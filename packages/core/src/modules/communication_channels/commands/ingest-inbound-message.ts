@@ -573,7 +573,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           externalMessageId: m.externalMessageId,
           tenantId: input.scope.tenantId,
         },
-        undefined,
+        { fields: ['id', 'organizationId', 'conversationId', 'direction'] },
         dscope,
       )
       if (storedExternal) {
@@ -609,7 +609,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           externalConversationId: conversation.id,
           tenantId: input.scope.tenantId,
         },
-        undefined,
+        { fields: ['id', 'organizationId'] },
         dscope,
       )
       if (
