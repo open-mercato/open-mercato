@@ -31,7 +31,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
-import { assertActorCanGrantAcl, assertActorCanGrantRoles, resolveUserDestinationRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { createCurrentGrantChecks, resolveUserDestinationRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   lockRoleWriterAuthorizationState,
@@ -324,20 +324,20 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
         const existing = await config.loadAcl(em, input)
         if ((existing || config.loadCurrentRoles) && ctx.auth && ctx.systemActor !== true) {
           const rbacService = ctx.container.resolve<RbacService>('rbacService')
-          const actor = {
+          const grantChecks = createCurrentGrantChecks({
             em,
             rbacService,
             actorUserId: ctx.auth.sub,
             tenantId: input.tenantId,
             organizationId: resolveOrganizationId(ctx, input.tenantId),
-          }
+          })
           if (config.loadCurrentRoles) {
             const roles = await config.loadCurrentRoles(em, input)
-            await assertActorCanGrantRoles({ ...actor, roles })
+            await grantChecks.assertRoles(roles)
           }
           if (existing) {
-            await assertActorCanGrantAcl({
-              ...actor,
+            await grantChecks.assertAcl({
+              tenantId: input.tenantId,
               features: existing.featuresJson,
               isSuperAdmin: existing.isSuperAdmin,
               organizations: existing.organizationsJson ?? null,

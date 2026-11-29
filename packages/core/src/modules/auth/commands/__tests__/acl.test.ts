@@ -88,7 +88,7 @@ describe('auth ACL audit commands', () => {
     ctx: CommandRuntimeContext
     rows: AclRow[]
     removed: AclRow[]
-    calls: { begin: number; commit: number; rollback: number; flush: number }
+    calls: { begin: number; commit: number; rollback: number; flush: number; actorAclLoads: number }
     invalidatedTenants: string[]
     invalidatedUsers: string[]
     deletedTags: string[]
@@ -120,7 +120,7 @@ describe('auth ACL audit commands', () => {
   ): Harness {
     const rows: AclRow[] = existing ? [existing] : []
     const removed: AclRow[] = []
-    const calls = { begin: 0, commit: 0, rollback: 0, flush: 0 }
+    const calls = { begin: 0, commit: 0, rollback: 0, flush: 0, actorAclLoads: 0 }
     const invalidatedTenants: string[] = []
     const invalidatedUsers: string[] = []
     const deletedTags: string[] = []
@@ -178,11 +178,14 @@ describe('auth ACL audit commands', () => {
     } as unknown as EntityManager
 
     const rbacService = {
-      loadAclWithEntityManager: async () => ({
-        isSuperAdmin: options.actorFeatures === undefined,
-        features: options.actorFeatures ?? [],
-        organizations: null,
-      }),
+      loadAclWithEntityManager: async () => {
+        calls.actorAclLoads += 1
+        return {
+          isSuperAdmin: options.actorFeatures === undefined,
+          features: options.actorFeatures ?? [],
+          organizations: null,
+        }
+      },
       invalidateTenantCache: async (id: string) => {
         if (options.failInvalidate) throw new Error('cache adapter unavailable')
         invalidatedTenants.push(id)
@@ -511,6 +514,22 @@ describe('auth ACL audit commands', () => {
 
       expect(harness.rows).toHaveLength(0)
       expect(harness.calls.rollback).toBe(1)
+    })
+
+    it('loads the actor ACL once when checking the assigned role and existing override', async () => {
+      const features = ['audit_logs.view_self']
+      const harness = makeHarness(
+        { id: 'user-acl', isSuperAdmin: false, featuresJson: features, tenantId },
+        {
+          actorFeatures: features,
+          assignedRoleAcl: { id: 'role-acl', isSuperAdmin: false, featuresJson: features, tenantId },
+        },
+      )
+
+      await userHandler().execute(userInput, harness.ctx)
+
+      expect(harness.calls.actorAclLoads).toBe(1)
+      expect(harness.calls.commit).toBe(1)
     })
 
     it('creates the user ACL override when none exists', async () => {

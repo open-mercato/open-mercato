@@ -97,6 +97,18 @@ test('staff changes preserve the current target grant ceiling', async ({ request
     })
     expect(deniedUserAcl.status()).toBe(403)
 
+    const deniedFirstUserAcl = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
+      token: operator,
+      data: { userId: protectedUser, features: [permitted], organizations: [organizationId] },
+    })
+    expect(deniedFirstUserAcl.status()).toBe(403)
+    const protectedUserAcl = await apiRequest(request, 'GET', `/api/auth/users/acl?userId=${protectedUser}`, {
+      token: superadmin,
+    })
+    expect(protectedUserAcl.status()).toBe(200)
+    expect(await readJsonSafe<{ hasCustomAcl: boolean }>(protectedUserAcl))
+      .toMatchObject({ hasCustomAcl: false })
+
     await setRoleAclFeatures(request, superadmin, {
       roleId: protectedRole, features: [permitted], organizations: [organizationId],
     })

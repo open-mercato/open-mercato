@@ -60,8 +60,8 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
+  createCurrentGrantChecks,
   assertActorCanGrantRoleTokens,
-  assertActorCanGrantRoles,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
   throwUserDestinationOrganizationNotFound,
@@ -1876,24 +1876,23 @@ async function assertCommandActorCanManageCurrentUser(
   const tenantId = target.tenantId ? String(target.tenantId) : null
   const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantContext = {
+  const grantChecks = createCurrentGrantChecks({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
     tenantId,
     organizationId,
     requireBoundRbac: options?.requireBoundRbac,
-  }
+  })
   const roles = await resolveUserDestinationRoles({
     em,
     targetUserId: String(target.id),
     destinationTenantId: tenantId,
     roleTokens: undefined,
   })
-  await assertActorCanGrantRoles({ ...grantContext, roles })
+  await grantChecks.assertRoles(roles)
   for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await assertActorCanGrantAcl({
-      ...grantContext,
+    await grantChecks.assertAcl({
       tenantId: acl.tenantId,
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
