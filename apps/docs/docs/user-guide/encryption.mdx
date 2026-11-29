@@ -234,7 +234,7 @@ yarn mercato customers phone-digests:backfill --tenant <tenant-uuid> --org <orga
 
 The dry run reports how many digests need updating. The write run stores digests for readable plaintext and encrypted phones and reports unreadable rows and concurrent edits. Resolve key or encryption-policy issues, then rerun to cover unreadable rows. Rerun after concurrent edits or after rotating the lookup pepper, while the application still accepts the previous pepper.
 
-The CRM phone check uses indexed matches as soon as they are available. During a rolling deployment, an older writer can change a phone while leaving its previous digest in place. With encryption disabled, the plaintext lookup checks the current digits regardless of the digest. With encryption enabled, lookup checks up to 500 unindexed contacts and, on a miss, up to 500 recently updated indexed contacts for a stale digest. After all older writers have stopped, rerun the backfill for each organization to restore indexed lookups for all readable phones.
+The CRM phone check uses indexed matches as soon as they are available. During a rolling deployment, an older writer can change a phone while leaving its previous digest in place. With encryption disabled, the plaintext lookup checks the current digits regardless of the digest. With encryption enabled, lookup checks up to 500 of the newest contacts by creation time and, on a miss, up to 500 recently updated indexed contacts for a stale digest. After all older writers have stopped, rerun the backfill for each organization to restore indexed lookups for all readable phones.
 
 ## Backfilling system-scoped records
 

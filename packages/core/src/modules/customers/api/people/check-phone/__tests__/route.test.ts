@@ -190,7 +190,7 @@ describe('customers people check-phone route', () => {
     )
   })
 
-  it('rejects a stale hit and checks unindexed rows first with an active lookup secret', async () => {
+  it('rejects a stale hit and checks the legacy window with an active lookup secret', async () => {
     process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
     mockFindWithDecryption
       .mockResolvedValueOnce([{ id: 'stale', primaryPhone: '5555' }])
@@ -200,8 +200,8 @@ describe('customers people check-phone route', () => {
       match: { id: 'legacy', displayName: 'Legacy Person' },
     })
     expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
-      2, expect.anything(), expect.anything(), expect.objectContaining({ primaryPhoneDigitsHash: null }),
-      expect.objectContaining({ limit: 500 }), expect.anything(),
+      2, expect.anything(), expect.anything(), expect.not.objectContaining({ primaryPhoneDigitsHash: expect.anything() }),
+      expect.objectContaining({ limit: 500, orderBy: { createdAt: 'DESC' } }), expect.anything(),
     )
   })
 
@@ -213,9 +213,9 @@ describe('customers people check-phone route', () => {
       primaryPhoneDigitsHash: hashPersonPhoneDigits('12125550100', 'org-1'),
       displayName: 'Mixed Version',
     }
-    mockFindWithDecryption.mockImplementation(async (_em, _entity, where) => {
+    mockFindWithDecryption.mockImplementation(async (_em, _entity, where, options) => {
       const digest = where.primaryPhoneDigitsHash
-      if (digest === null || (digest?.$in && !digest.$in.includes(stalePerson.primaryPhoneDigitsHash))) return []
+      if (options.orderBy.createdAt || (digest?.$in && !digest.$in.includes(stalePerson.primaryPhoneDigitsHash))) return []
       return [stalePerson]
     })
 
@@ -232,6 +232,20 @@ describe('customers people check-phone route', () => {
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(await (await GET(requestFor('12125550100'))).json()).toEqual({ match: null })
+  })
+
+  it('recovers a stale digest in the original creation-ordered window', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
+    const person = { id: 'legacy-window', primaryPhone: '+1 415 555 0148', displayName: 'Legacy Window' }
+    mockFindWithDecryption
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(async (_em, _entity, where, options) =>
+        !Object.hasOwn(where, 'primaryPhoneDigitsHash') && options.orderBy.createdAt === 'DESC' ? [person] : [],
+      )
+
+    expect(await (await GET(requestFor('14155550148'))).json()).toEqual({
+      match: { id: person.id, displayName: person.displayName },
+    })
   })
 
   it('looks up current plaintext digits independently of the digest left by an older writer', async () => {

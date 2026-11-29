@@ -116,9 +116,8 @@ export async function GET(req: Request) {
   }
 
   const hasPepper = hasPersonPhoneLookupPepper()
-  const fallbackWhere = hasPepper ? { ...where, primaryPhoneDigitsHash: null } : where
   const legacy = await findWithDecryption(
-    em, CustomerEntity, fallbackWhere, { limit: MATCH_CANDIDATE_LIMIT, orderBy: { createdAt: 'DESC' }, fields }, decryptScope,
+    em, CustomerEntity, where, { limit: MATCH_CANDIDATE_LIMIT, orderBy: { createdAt: 'DESC' }, fields }, decryptScope,
   )
   const match = legacy.find(matchesDigits) ?? await findIndexedMatch()
   if (match || !hasPepper) return respondWithMatch(match)
