@@ -44,7 +44,7 @@ Two independent read-only tasks at most: first, investigate main CI failure evid
 - Hosted full run [46203762783](https://github.com/open-mercato/open-mercato/actions/runs/46203762783) passed all 15 integration shards and the remaining CI jobs on that same source head. Latest main run [46232058837](https://github.com/open-mercato/open-mercato/actions/runs/46232058837) is also green at `7de1b4483ae33b1a96fde1a8d234155eac07fe9e`.
 - Local reruns: workflow regressions 28 passed; Support Inbox regression 2 passed; script suite 2,090 passed with 8 opt-in skips. Browser screenshot from the passing hosted Support Inbox regression is attached in [PR evidence](https://github.com/open-mercato/open-mercato/pull/11083#issuecomment-7252337307).
 
-- Final independent review [6101989237](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6101989237) found one intermittent script-suite failure: the stale-session test read a child result file between creation and completion of its JSON write. Commit `0e93919503` now writes a sibling temporary file and atomically renames it in both child outcome paths, preserving the conflict and ownership assertions. The isolated file passes 15/15; the full script suite passes 2,090 with 8 opt-in skips; 20 independent repeated race-test runs pass. No runtime source changed after the ordered local gate. Independent verification of this correction is pending.
+- Final independent review [6101989237](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6101989237) found one intermittent script-suite failure: the stale-session test read a child result file between creation and completion of its JSON write. Commit `0e93919503` now writes a sibling temporary file and atomically renames it in both child outcome paths, preserving the conflict and ownership assertions. The isolated file passes 15/15; the full script suite passes 2,090 with 8 opt-in skips; 20 independent repeated race-test runs pass. No runtime source changed after the ordered local gate. Independent [follow-up review 6102007085](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6102007085) approved the correction on `2d8d2a90ab850c5460d031d721324f74f002f8fc`: isolated 15/15, scripts 2,090 pass with 8 skips, and 20 repeated race-test runs passed. The same-App identity cannot formally self-approve, so the explicit independent verdict is recorded as a COMMENT and does not replace any host-required approval.
 
 ## Risks
 
@@ -70,5 +70,5 @@ PR: #11083
 ### Phase 3: Verify and review
 
 - [x] 3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green. — 181805706b28d4f30ac3305f323bb31de8f22355
-- [ ] 3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion.
+- [x] 3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion. — 0e939195033a6629906079066e500b8389152506
 - [ ] 3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green.
