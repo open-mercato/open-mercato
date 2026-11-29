@@ -23,6 +23,7 @@ import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import '../../events'
 import '../../../payment_gateways/events'
 import '../../../query_index/events'
+import '../../../sales/events'
 import { WorkflowInstance } from '../../data/entities'
 import * as activityExecutor from '../activity-executor'
 import type { ActivityDefinition, ActivityContext } from '../activity-executor'
@@ -326,7 +327,7 @@ describe('Activity Executor (Unit Tests)', () => {
         activityName: 'Order Created Event',
         activityType: 'EMIT_EVENT',
         config: {
-          eventName: 'order.created',
+          eventName: 'workflows.example.order_created',
           payload: {
             orderId: 'order-123',
             status: 'pending',
@@ -346,10 +347,10 @@ describe('Activity Executor (Unit Tests)', () => {
 
       expect(result.success).toBe(true)
       expect(result.output.emitted).toBe(true)
-      expect(result.output.eventName).toBe('order.created')
+      expect(result.output.eventName).toBe('workflows.example.order_created')
       expect(result.output.payload).not.toHaveProperty('organizationIds')
       expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
-        'order.created',
+        'workflows.example.order_created',
         expect.objectContaining({
           orderId: 'order-123',
           status: 'pending',
