@@ -72,7 +72,7 @@ Phase 1 does not depend on the answers. Phases 2 and 3 need Q1 confirmed before 
 1. **Custom fields** follow the path #4951 gave order and quote create, and the path the order update already uses (`commands/documents.ts:1585-1601`). They are narrowed as `setDocumentCustomFieldsIfSupplied` narrows them, sanitized, and written with `setRecordCustomFields` inside the command's atomic flush, and undo resets what the write changed.
 2. **Negative amounts** are allowed on five line fields and three header fields. A gross total stays ≥ 0, because a document with a negative total is a credit memo.
 3. **Line replacement** is opt-in through `replaceLines: true`. An update without the flag keeps ignoring `lines`.
-4. **Every invoice update and its undo** run as one phased, row-locked transaction from Phase 1. Undo answers 409 if the invoice no longer matches what the write left behind, or if a create undo would strand a payment allocation, credit memo or note.
+4. **Every invoice update and its undo** run as one phased, row-locked transaction from Phase 1. Undo answers 409 if the invoice no longer matches what the write left behind, if a create undo would strand a payment allocation, credit memo or note, or if it would restore lines on an invoice a payment allocation references.
 
 ### Design Decisions
 
@@ -336,7 +336,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | PUT `/api/sales/invoices` | A missing or soft-deleted invoice, or one in another organization the caller may access, answers 404 instead of 500; `sales.invoices.update` throws `CrudHttpError(404)` instead of MikroORM `NotFoundError` (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
 | PUT `/api/sales/invoices` | A live invoice id from another tenant keeps its 403 (Phase 1) | Unchanged |
 | Redo of `sales.invoices.update` | Answers 404 instead of `400 Redo failed` when the invoice is gone; the redo route's `openApi` lists 404 and the undo route's lists 409 (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
-| `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceCreateInputSchema`, `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
+| `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceCreateInputSchema`, `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS`, `INVOICE_LINES_HELD_BY_PAYMENT_CODE` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
 | PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line, and answers 409 while a payment allocation references the invoice (Phase 3) | Behavior change, `UPGRADE_NOTES.md` |
 | Invoice create and update undo | A command-bus caller outside the organization gets 403 even when the invoice is gone; it used to report success. The undo route refuses such a caller earlier with 400, as before (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
 | `sales.invoices.update` audit log | `changes` include `customFields`; redo replays them and undo resets them (Phase 1) | Additive |
@@ -379,6 +379,7 @@ Built on the recommended answer to Q1 and on Phases 1 and 2; it merges only once
 1. Add `replaceLines` and `invoiceUpdateInputSchema`, with OpenAPI, keys and compatibility rows. Test: the rejections; an update without the flag leaves lines untouched.
 2. Replace lines in their phase and remove old lines from the index. Test: replacement stores lines and totals; concurrent updates end with one line set.
 3. Restore lines in update undo. Test: original ids come back; a failed undo leaves lines unchanged.
+4. Refuse a replacement and the undo of one while a payment allocation references the invoice, under `FOR UPDATE`. Test: 409 with its code and rollback; a header-only update passes; an allocation insert in flight is seen.
 
 ### File Manifest
 
@@ -387,7 +388,7 @@ Built on the recommended answer to Q1 and on Phases 1 and 2; it merges only once
 | `sales/data/validators.ts` | Modify | `customFields`, negative rules, `replaceLines`, `invoiceCreateInputSchema`, `invoiceUpdateInputSchema` |
 | `sales/api/invoices/route.ts` | Modify | Fold `custom`, use the refined schema, `openApi` |
 | `sales/commands/documents.ts` | Modify | Create, update, undo and `throwDocumentUndoStale` |
-| `sales/commands/shared.ts` | Modify | `sales_invoices` in `lockSalesDocumentRow` |
+| `sales/commands/shared.ts` | Modify | `sales_invoices` in `lockSalesDocumentRow`; `INVOICE_LINES_HELD_BY_PAYMENT_CODE` |
 | `sales/i18n/*.json` | Modify | New keys |
 | `sales/AGENTS.md` | Modify | Exemption, in Phase 2 |
 | `BACKWARD_COMPATIBILITY.md`, `UPGRADE_NOTES.md` | Modify | Dated entries, per phase |
@@ -479,7 +480,7 @@ No schema change. Phases 1 and 2 deploy in either order, Phase 3 needs both, and
 
 ### Operational Risks
 
-The blast radius is limited to invoices. A large replacement holds one row lock for the length of its transaction. Each `replaceLines` stores the lines several times in the action log (redo input, undo payload, audit snapshots), so a large import grows the audit tables faster than a header update does. A refused undo reaches only the operator who asked; no alert watches 409 rates, because a refusal leaves data unchanged.
+The blast radius is limited to invoices and to writers that reference one. A replacement, and the undo of one, hold `FOR UPDATE` on the invoice row for the length of their transaction, so an allocation or credit memo insert for that invoice waits for it; a waiting `sales.payments.create` keeps the `FOR UPDATE` locks it already took on its orders, so writers of those orders queue behind it until the replacement commits. Header-only updates keep the weaker `FOR NO KEY UPDATE`. Each `replaceLines` stores the lines several times in the action log (redo input, undo payload, audit snapshots), so a large import grows the audit tables faster than a header update does. A refused undo reaches only the operator who asked; no alert watches 409 rates, because a refusal leaves data unchanged.
 
 ### Risk Register
 
@@ -628,7 +629,7 @@ Fully compliant for Phase 1. Phases 2 and 3 follow the recommended answer to Q1 
 |-------|--------|------|-------|
 | Phase 1 — Custom fields and safe undo | Done | 2026-11-08 | Steps 1–5; unit and integration tests |
 | Phase 2 — Negative amounts | Done | 2026-11-08 | Implemented on the recommended answer (invoice commands keep amounts as sent; only imported invoices may lack an order or a channel); the exemption is one line in `sales/AGENTS.md` and still needs the sales maintainers' confirmation |
-| Phase 3 — Line replacement | Done | 2026-11-08 | Steps 1–3 |
+| Phase 3 — Line replacement | Done | 2026-11-29 | Steps 1–4 |
 | Xero App Spec alignment | Not started | — | Its own PR, now that #7335 has merged |
 
 ### Detailed Progress
@@ -646,7 +647,7 @@ Fully compliant for Phase 1. Phases 2 and 3 follow the recommended answer to Q1 
 - [x] P3.4 Replacement and its undo refused while a payment allocation references the invoice
 - [x] Invoice lines store `orderLineId` as the `orderLine` relation on create, replacement and both undo paths, checked against the invoice's scope; undo skips order lines whose row is gone
 
-Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests__/validators.invoice-write-path.test.ts`, the adapted `documents.invoice-credit-memo-update.test.ts`, and `__integration__/TC-SALES-7336-*.spec.ts`. The two-transaction cases run against a real database: an allocation insert held open while create undo waits for its `FOR UPDATE` lock, and two concurrent `replaceLines` updates. Unit tests pin the lock calls (mode, table, scope, order before the stale read), so removing a lock fails them. Create undo counts soft-deleted notes too, as well as soft-deleted credit memos.
+Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests__/validators.invoice-write-path.test.ts`, the adapted `documents.invoice-credit-memo-update.test.ts`, and `__integration__/TC-SALES-7336-*.spec.ts`. The two-transaction cases run against a real database: an allocation insert held open while create undo waits for its `FOR UPDATE` lock, the same insert held open while a line replacement waits, and two concurrent `replaceLines` updates. Unit tests pin the lock calls (mode, table, scope, order before the stale read), so removing a lock fails them. Create undo counts soft-deleted notes too, as well as soft-deleted credit memos.
 
 ## Changelog
 

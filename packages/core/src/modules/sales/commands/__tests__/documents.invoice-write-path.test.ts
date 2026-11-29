@@ -1047,11 +1047,19 @@ describe('sales invoice write path (#7336)', () => {
         body: { code: INVOICE_LINES_HELD_BY_PAYMENT_CODE },
       })
 
-      expect(em.findOne).toHaveBeenCalledWith(
-        SalesInvoice,
-        expect.objectContaining({ id: INVOICE_ID }),
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      const lockedRead = em.findOne.mock.calls.findIndex(
+        ([, , options]) => (options as Row | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE,
       )
+      const allocationCount = em.count.mock.calls.findIndex(([entity]) => entity === SalesPaymentAllocation)
+      expect(lockedRead).toBeGreaterThanOrEqual(0)
+      expect(em.findOne.mock.invocationCallOrder[lockedRead]).toBeLessThan(
+        em.count.mock.invocationCallOrder[allocationCount],
+      )
+      expect(em.count).toHaveBeenCalledWith(SalesPaymentAllocation, {
+        invoice: INVOICE_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+      })
       expect(em.calls.rollbacks).toBe(1)
       expect(state.lines.map((line) => line.id)).toEqual([replacedLineId])
       expect(state.invoice?.grandTotalGrossAmount).toBe('36.9')

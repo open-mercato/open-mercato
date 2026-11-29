@@ -207,7 +207,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description:
-            'The record changed after the action being undone, so undo would overwrite newer data. The body carries a translated message.',
+            'The record changed after the action being undone, so undo would overwrite newer data, or the command refuses the undo in the record\'s current state (for example restoring invoice lines while a payment is allocated to the invoice). The body carries a translated message and may carry a `code`.',
           schema: errorSchema,
         },
         {

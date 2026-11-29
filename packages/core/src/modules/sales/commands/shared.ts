@@ -22,10 +22,10 @@ export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 export const SALES_RESOURCE_KIND_INVOICE = 'sales.invoice'
 export const SALES_RESOURCE_KIND_ORDER = 'sales.order'
 export const SALES_RESOURCE_KIND_QUOTE = 'sales.quote'
+export const SALES_RESOURCE_KIND_RETURN = 'sales.return'
 
 /** `code` of the 409 an invoice line replacement answers while a payment is allocated to the invoice. */
 export const INVOICE_LINES_HELD_BY_PAYMENT_CODE = 'invoice_lines_held_by_payment'
-export const SALES_RESOURCE_KIND_RETURN = 'sales.return'
 
 /**
  * Enforce the document-aggregate OSS optimistic lock for a sales sub-resource

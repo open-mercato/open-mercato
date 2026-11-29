@@ -601,6 +601,7 @@ test.describe('TC-SALES-7336: negative invoice amounts and line replacement', ()
     let invoiceId: string | null = null
     try {
       invoiceId = await createInvoice(request, token, { lines: [productLine], grandTotalGrossAmount: 123 })
+      const originalLineIds = (await readLines(invoiceId)).map((line) => line.id)
       const replace = await apiRequest(request, 'PUT', INVOICES, {
         token,
         data: { id: invoiceId, replaceLines: true, lines: [discountLine, productLine], ...totals },
@@ -611,8 +612,14 @@ test.describe('TC-SALES-7336: negative invoice amounts and line replacement', ()
 
       const undo = await undoByToken(request, token, operation.undoToken)
       expect(undo.status(), 'the undo would replace lines on an invoice with a payment').toBe(409)
+      expect((await readJsonSafe<JsonMap>(undo))?.code, 'the hold, not a stale-undo refusal').toBe(HELD_BY_PAYMENT_CODE)
       expect(await readLines(invoiceId), 'a refused undo keeps the replacement').toEqual(replacedLines)
       expect(await allocationCount(invoiceId)).toBe(1)
+
+      await removeAllocations(invoiceId)
+      const retried = await undoByToken(request, token, operation.undoToken)
+      expect(retried.status(), 'with the allocation gone the same undo goes through').toBe(200)
+      expect((await readLines(invoiceId)).map((line) => line.id)).toEqual(originalLineIds)
     } finally {
       await removeAllocations(invoiceId)
       await purgeInvoice(invoiceId)

@@ -279,6 +279,12 @@ export const openApi: OpenApiRouteDoc = {
           description: 'The record the action targets no longer exists. The body carries a translated message.',
           schema: errorSchema,
         },
+        {
+          status: 409,
+          description:
+            'The command refuses the action in the record\'s current state, for example an invoice line replacement while a payment is allocated to the invoice. The body carries a translated message and may carry a `code`.',
+          schema: errorSchema,
+        },
       ],
     },
   },
