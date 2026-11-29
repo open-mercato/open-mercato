@@ -151,7 +151,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       ['row-1', tenantId, organizationId, plaintext, plaintext])
     const original = (await pool.query('SELECT context_json::text AS jsonb_text, legacy_json::text AS json_text FROM access_logs')).rows[0]
 
-    await run('rotate-encryption-key', [])
+    await run('rotate-encryption-key', ['--acknowledge-unprotected-key-rotation'])
 
     const encrypted = (await pool.query('SELECT context_json, legacy_json FROM access_logs')).rows[0]
     expect(decryptWithAesGcm(encrypted.context_json, mockKey)).toBe(original.jsonb_text.trim())

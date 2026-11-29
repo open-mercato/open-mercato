@@ -238,13 +238,13 @@ describe('entities rotate-encryption-key CLI', () => {
   ])('preserves structured plaintext JSON during initial encryption: %s', async (plaintext) => {
     const encrypt = cli.find((candidate) => candidate.command === 'rotate-encryption-key')!
     singleMapFixture()
-    execute.mockResolvedValueOnce([
+    execute.mockResolvedValueOnce([]).mockResolvedValueOnce([
       { id: 'row-1', resource_id: null, context_json: plaintext },
     ])
 
-    await encrypt.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+    await encrypt.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
 
-    expect(execute.mock.calls[1][1]).toContain(JSON.stringify(`enc:${plaintext.trim()}`))
+    expect(execute.mock.calls[2][1]).toContain(JSON.stringify(`enc:${plaintext.trim()}`))
   })
 
   // Regression for #5951: a row sealed under neither --old-key nor the current tenant key
