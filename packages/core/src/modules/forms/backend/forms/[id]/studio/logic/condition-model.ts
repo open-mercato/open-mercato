@@ -169,7 +169,10 @@ export function parseComparisonNumber(value: ConditionRow['value']): number | un
   const text = value.trim()
   if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(text)) return undefined
   const parsed = Number(text.replace(',', '.'))
-  return Number.isFinite(parsed) ? parsed : undefined
+  if (!Number.isFinite(parsed)) return undefined
+  const significand = text.replace(/[eE].*$/, '')
+  if (parsed === 0 && /[1-9]/.test(significand)) return undefined
+  return parsed
 }
 
 /**

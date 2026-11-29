@@ -109,7 +109,7 @@ describe('ConditionBuilder rule editing', () => {
     const onChange = renderBuilder({ '>=': [{ var: 'age' }, 18] })
     const operand = screen.getByRole('textbox')
 
-    for (const value of ['', 'invalid', '12,']) {
+    for (const value of ['', 'invalid', '12,', '1e-324']) {
       fireEvent.change(operand, { target: { value } })
       expect(operand).toHaveValue(value)
       expect(operand).toHaveAttribute('aria-invalid', 'true')

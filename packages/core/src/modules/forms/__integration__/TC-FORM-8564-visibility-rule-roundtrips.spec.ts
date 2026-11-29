@@ -18,6 +18,7 @@ type VersionDetail = {
   updatedAt: string
   schema: {
     properties: Record<string, { type: string; 'x-om-visibility-if'?: unknown }>
+    required?: string[]
   }
 }
 
@@ -235,10 +236,28 @@ test.describe('TC-FORM-8564: visibility rule browser roundtrips', () => {
       await saveAndReload(page, request, fixture, predicate(13.5), 'pl')
       await expect(operand).toHaveValue('13.5')
 
-      for (const invalid of ['', 'not-a-number']) {
+      for (const [invalid, required] of [['', true], ['not-a-number', false], ['1e-324', true]] as const) {
         await operand.fill(invalid)
         await expect(operand).toHaveAttribute('aria-invalid', 'true')
         await expect(operand).toHaveAccessibleDescription('Wpisz prawidłową liczbę, aby zapisać tę regułę.')
+
+        await page.getByRole('tab', { name: 'Pole', exact: true }).click()
+        const fieldPanel = page.getByRole('tabpanel', { name: 'Pole', exact: true })
+        await fieldPanel.getByRole('checkbox', { name: 'Wymagane', exact: true }).click()
+
+        await expect.poll(async () => {
+          const response = await apiRequest(request, 'GET', fixture.versionPath, { token: fixture.token })
+          expect(response.status()).toBe(200)
+          const version = await readJsonSafe<VersionDetail>(response)
+          return {
+            required: version?.schema.required?.includes('details') ?? false,
+            predicate: version?.schema.properties.details['x-om-visibility-if'],
+          }
+        }, { message: 'Autosaving a separate draft edit preserves the last valid visibility rule' }).toEqual({
+          required,
+          predicate: predicate(13.5),
+        })
+
         await saveAndReload(page, request, fixture, predicate(13.5), 'pl')
         await expect(operand).toHaveValue('13.5')
       }
