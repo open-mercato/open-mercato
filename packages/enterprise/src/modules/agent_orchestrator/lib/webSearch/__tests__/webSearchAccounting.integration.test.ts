@@ -145,7 +145,7 @@ it('preserves cached adapter provenance and page text with no new adapter or pag
   const { adapterSearch, usage, context } = fixture()
   const search = (query: string) => webSearchTool.handler({ query, includeContent: true }, context)
 
-  const cold = await search('first')
+  const cold = (await search('first')) as { diagnostics: { cached: boolean } }
   expect(cold).toMatchObject({
     ok: true,
     diagnostics: {
