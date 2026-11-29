@@ -8,6 +8,52 @@ During a rolling upgrade, clients must treat an absent `created_by_user_id` in a
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
+## API handlers reuse the dispatcher's auth resolution (#2958)
+
+The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
+it checks route permissions. It now hands that result to the route handler, so
+`getAuthFromRequest(req)` and `resolveAuthFromRequestDetailed(req)` inside the handler,
+including the CRUD factory's `ensureAuth`, return it instead of building another request
+container and re-running the session, role and super-admin checks. Every authenticated API
+request saves one full auth pass.
+
+- **Behavior:** handlers see the same auth object they received before, including the
+  super-admin tenant and organization cookie scope. Only `authenticated` resolutions are
+  shared. Requests with missing, invalid or temporarily unverifiable credentials still
+  re-resolve inside the handler.
+- **Who should check:** a custom handler that changes the caller's own session or roles
+  and then calls `getAuthFromRequest(req)` again in the same request now gets the
+  dispatcher's result, not a fresh one. Resolve the new state from the database directly,
+  or pass a new `Request`.
+- **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
+  before. App code: `shareDispatcherAuthResolution` from
+  `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
+  dispatcher, so copy the one-line call from the template to get the saving.
+
+## Encryption policy read once per request (#8990)
+
+`TenantDataEncryptionService` decides which fields to encrypt or decrypt from the
+`encryption_maps` table. It used to memoize that read per EntityManager only, and calls
+made without an EntityManager were never memoized. A single request touches several
+EntityManagers, so the same map was read many times per request. Within one request
+or worker job (an owned request scope), every EntityManager and EntityManager-less call
+now shares one read per entity and scope.
+
+- **Freshness:**
+  - Entries are re-read after `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS` (default 5000 ms).
+  - Every map write in the process, and every flush in the request, drops them
+    immediately, as before.
+  - The only new window is a map changed **by another process** during the same
+    request, bounded by that setting.
+- **Transactions:** reads made on an EntityManager inside an open transaction keep their
+  own transaction-scoped memo. They never use or fill the request memo, so a map written
+  in an uncommitted transaction is not visible to other reads.
+- **Kill switch:** `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS=0` restores per-EntityManager
+  memoization.
+- **For module authors:** `getRequestScopeSlot(slot, create)` from
+  `@open-mercato/shared/lib/di/request-scope` gives other per-request memos the same
+  lifetime. It returns `null` outside an owned request scope.
+
 ## Overdue staff MFA enrollment denies business API requests (#9152)
 
 When enterprise MFA enforcement requires an interactive staff user to enroll, their business API requests now return HTTP 403. The staff session and its refresh flow remain available. Complete enrollment through the existing security profile flow, then retry the request. Enrollment policies apply to staff accounts with a stored tenant. API keys continue to follow their own issuance, scope, and revocation rules.
@@ -116,6 +162,23 @@ For each result, create a destination partition with a new code in the attachmen
 An AI agent that declares `allowRuntimeOverride: false` (or the deprecated `allowRuntimeModelOverride: false`) now also rejects per-call model `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, penalties). Previously they were merged over the agent's `modelSettings` regardless of the flag. `runAiAgentText` / `runAiAgentObject` throw `AgentPolicyError` with code `runtime_override_disabled`, and `POST /api/ai_assistant/ai/run-object` returns HTTP 400 with the same code — matching what the chat dispatcher already returns for provider/model overrides.
 
 Callers that send `callSettings` to such an agent must drop them, or the agent author must allow runtime overrides. The agent's own `modelSettings` still apply, an empty `callSettings` object is treated as absent, and agents without the flag (the default, permissive) are unaffected. No first-party agent sets the flag to `false`. No database migration or configuration change is required.
+
+## System dictionary preservation (#10341)
+
+Dictionary PATCH and DELETE return HTTP 400 with a localized error when a request
+would archive a system dictionary or change its lookup key. Clients can still
+update the display name, description, and entry sort order. Use a custom
+dictionary for lists that need a mutable key or an archive lifecycle. On main,
+#10543 introduced the restriction. Metadata edits can echo the exact stored
+spelling of a legacy system key.
+
+Operators should review scripts that retire dictionaries and limit them to
+custom dictionaries. If a module's dictionary is already missing, consult that
+module's recovery procedure and check for an archived row before reseeding. This
+release does not repair prior changes or require a database migration. The
+security exception requires named maintainer approval for a backport that
+introduces the restriction. See the
+[dictionary key specification](.ai/specs/2026-09-18-dictionary-key-namespaces.md#system-dictionary-preservation-10341).
 
 ## Production fullapp LocalStack binds to loopback (#10342)
 
