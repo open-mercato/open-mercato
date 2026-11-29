@@ -35,11 +35,11 @@ describe('AddressEditor — the contact fields are the caller\'s to offer', () =
 
     act(() => {
       fireEvent.change(screen.getByPlaceholderText('Label'), { target: { value: 'Site' } })
-      fireEvent.change(screen.getByPlaceholderText('Address line 1'), { target: { value: '12 Discovery Street' } })
+      fireEvent.change(screen.getByPlaceholderText('Street'), { target: { value: '12 Discovery Street' } })
     })
 
     expect(screen.getByPlaceholderText('Label')).toHaveValue('Site')
-    expect(screen.getByPlaceholderText('Address line 1')).toHaveValue('12 Discovery Street')
+    expect(screen.getByPlaceholderText('Street')).toHaveValue('12 Discovery Street')
   })
 
   it('offers the phone without the tax id, and the other way round', () => {
