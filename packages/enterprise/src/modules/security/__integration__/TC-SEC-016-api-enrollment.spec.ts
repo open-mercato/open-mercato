@@ -45,7 +45,7 @@ test('TC-SEC-016: a valid tenantless staff account retains authenticated API acc
 
 for (const features of [
   ['*'],
-  ['sales.*', 'dashboards.*', 'security.profile.*', 'security.mfa.manage', 'api_keys.create', 'api_keys.delete'],
+  ['sales.*', 'dashboards.*', 'security.profile.view', 'security.mfa.manage', 'api_keys.create', 'api_keys.delete'],
 ]) {
   test(`TC-SEC-016: enrollment gates direct business APIs with ${features[0]} ACLs`, async ({ request }) => {
     const adminToken = await createSuperadminApiToken(request)
@@ -105,6 +105,7 @@ for (const features of [
         const cookie = { cookie: `auth_token=${encodeURIComponent(session.token)}` }
         const issuerCookie = { cookie: `auth_token=${encodeURIComponent(issuerSession.token)}` }
         expect((await isolated.get(READ_PATH, { headers: cookie })).status()).toBe(200)
+        expect((await isolated.get('/api/security/profile', { headers: cookie })).status()).toBe(200)
         expect((await isolated.get(READ_PATH, { headers: issuerCookie })).status()).toBe(200)
         expect((await isolated.post(CUSTOM_WRITE_PATH, { headers: cookie, data: {} })).status()).toBe(400)
 
