@@ -12,6 +12,7 @@
 
 import { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   UserTask,
   WorkflowInstance,
@@ -632,7 +633,13 @@ export async function claimUserTask(
   }
 
   // Refresh the identity map without issuing a second, unguarded write.
-  await em.findOne(UserTask, { id: taskId, ...scope }, { refresh: true })
+  await findOneWithDecryption(
+    em as import('@mikro-orm/postgresql').EntityManager,
+    UserTask,
+    { id: taskId, ...scope },
+    { refresh: true },
+    scope,
+  )
 
   // Log event
   const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
@@ -721,7 +728,13 @@ export async function releaseUserTask(
     )
   }
 
-  await em.findOne(UserTask, { id: taskId, ...scope }, { refresh: true })
+  await findOneWithDecryption(
+    em as import('@mikro-orm/postgresql').EntityManager,
+    UserTask,
+    { id: taskId, ...scope },
+    { refresh: true },
+    scope,
+  )
 
   const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
   if (instance) {

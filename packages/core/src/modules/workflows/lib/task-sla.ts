@@ -18,7 +18,7 @@
  * scheduling arithmetic is unit-testable without a workflow.
  */
 
-import type { EntityManager } from '@mikro-orm/core'
+import { LockMode, type EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
 import type { TaskOnBreach, TaskReminder } from '../data/validators'
@@ -534,53 +534,61 @@ async function resumeAfterBreachRoute(
   route: { stepId: string; toStepId: string; transitionId?: string }
 ): Promise<void> {
   try {
-    const instance = await em.findOne(WorkflowInstance, {
-      id: options.workflowInstanceId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
+    await em.transactional(async (transactionEm) => {
+      const scope = { tenantId: options.tenantId, organizationId: options.organizationId }
+      const instance = await findOneWithDecryption(
+        transactionEm as import('@mikro-orm/postgresql').EntityManager,
+        WorkflowInstance,
+        { id: options.workflowInstanceId, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!instance || isRunClosedToUserTasks(instance.status)) return
+
+      const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
+      const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
+      const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
+
+      const stepInstance = await findOneWithDecryption(
+        transactionEm as import('@mikro-orm/postgresql').EntityManager,
+        StepInstance,
+        { id: options.stepInstanceId, workflowInstanceId: instance.id, status: 'ACTIVE', ...scope },
+        {},
+        scope,
+      )
+      if (stepInstance) {
+        await stepHandler.exitStep(transactionEm, stepInstance, {
+          userTaskId: task.id,
+          slaBreached: true,
+        })
+      }
+
+      const transitionResult = await transitionHandler.executeTransition(
+        transactionEm,
+        container,
+        instance,
+        route.stepId,
+        route.toStepId,
+        {
+          workflowContext: instance.context,
+          userId: options.userId,
+          transitionId: route.transitionId,
+        },
+      )
+
+      if (!transitionResult.success) {
+        const { handleTransitionFailure } = await import('./workflow-executor')
+        const failure = await handleTransitionFailure(transactionEm, container, instance, transitionResult, {
+          evalContext: { workflowContext: instance.context, userId: options.userId },
+          fromStepId: route.stepId,
+          toStepId: route.toStepId,
+          source: 'task-sla-breach',
+        })
+        if (failure.kind === 'failed' || failure.kind === 'parked') return
+      }
+
+      await workflowExecutor.executeWorkflow(transactionEm, container, instance.id, { userId: options.userId })
     })
-    if (!instance) return
-
-    const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
-    const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
-    const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
-
-    const stepInstance = await em.findOne(StepInstance, {
-      id: options.stepInstanceId,
-      status: 'ACTIVE',
-    })
-    if (stepInstance) {
-      await stepHandler.exitStep(em, stepInstance, {
-        userTaskId: task.id,
-        slaBreached: true,
-      })
-    }
-
-    const transitionResult = await transitionHandler.executeTransition(
-      em,
-      container,
-      instance,
-      route.stepId,
-      route.toStepId,
-      {
-        workflowContext: instance.context,
-        userId: options.userId,
-        transitionId: route.transitionId,
-      },
-    )
-
-    if (!transitionResult.success) {
-      const { handleTransitionFailure } = await import('./workflow-executor')
-      const failure = await handleTransitionFailure(em, container, instance, transitionResult, {
-        evalContext: { workflowContext: instance.context, userId: options.userId },
-        fromStepId: route.stepId,
-        toStepId: route.toStepId,
-        source: 'task-sla-breach',
-      })
-      if (failure.kind === 'failed' || failure.kind === 'parked') return
-    }
-
-    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: options.userId })
   } catch (error) {
     logger.error('Failed to follow the SLA-breach route', {
       component: 'task-sla',
