@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Workflow event trigger exclusions (#11094)
+
+Workflow workers now honor the event declaration's `excludeFromTriggers` flag for exact and wildcard triggers. To identify affected definitions, list excluded IDs with `GET /api/events?excludeTriggerExcluded=false`, then compare them with the event patterns in enabled workflow definitions, including code-defined workflows. Use an eligible domain event for any automation that relied on an excluded event. Portal notifications and other event delivery continue through their existing channels.
+
+During a rolling upgrade, workers on the earlier version can still start workflows for excluded events. Restart or replace all workflow event workers to apply the exclusion consistently.
+
 ## Overdue staff MFA enrollment denies business API requests (#9152)
 
 When enterprise MFA enforcement requires an interactive staff user to enroll, their business API requests now return HTTP 403. The staff session and its refresh flow remain available. Complete enrollment through the existing security profile flow, then retry the request. Enrollment policies apply to staff accounts with a stored tenant. API keys continue to follow their own issuance, scope, and revocation rules.
