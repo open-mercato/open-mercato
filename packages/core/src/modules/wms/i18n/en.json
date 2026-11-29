@@ -1040,7 +1040,7 @@
   "wms.backend.putaway.columns.target": "Target",
   "wms.backend.putaway.columns.variant": "Variant",
   "wms.backend.putaway.complete.dialog.cancel": "Cancel",
-  "wms.backend.putaway.complete.dialog.description": "Confirm quantity and destination bin to move stock from staging.",
+  "wms.backend.putaway.complete.dialog.description": "Confirm quantity and destination location to move stock from staging.",
   "wms.backend.putaway.complete.dialog.shortcutHint": "to complete",
   "wms.backend.putaway.complete.dialog.submit": "Complete putaway",
   "wms.backend.putaway.complete.dialog.title": "Complete putaway",

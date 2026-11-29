@@ -280,7 +280,7 @@ export function CompletePutawayTaskDialog({
             <DialogDescription>
               {t(
                 'wms.backend.putaway.complete.dialog.description',
-                'Confirm quantity and destination bin to move stock from staging.',
+                'Confirm quantity and destination location to move stock from staging.',
               )}
             </DialogDescription>
           </DialogHeader>
