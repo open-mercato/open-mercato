@@ -46,6 +46,8 @@ Two independent read-only tasks at most: first, investigate main CI failure evid
 
 - Final independent review [6101989237](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6101989237) found one intermittent script-suite failure: the stale-session test read a child result file between creation and completion of its JSON write. Commit `0e93919503` now writes a sibling temporary file and atomically renames it in both child outcome paths, preserving the conflict and ownership assertions. The isolated file passes 15/15; the full script suite passes 2,090 with 8 opt-in skips; 20 independent repeated race-test runs pass. No runtime source changed after the ordered local gate. Independent [follow-up review 6102007085](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6102007085) approved the correction on `2d8d2a90ab850c5460d031d721324f74f002f8fc`: isolated 15/15, scripts 2,090 pass with 8 skips, and 20 repeated race-test runs passed. The same-App identity cannot formally self-approve, so the explicit independent verdict is recorded as a COMMENT and does not replace any host-required approval.
 
+- Completion: [full CI run 46240494751](https://github.com/open-mercato/open-mercato/actions/runs/46240494751) passed all 15 shards on reviewed head `2d8d2a90ab850c5460d031d721324f74f002f8fc`; every reported active check and exact-head workflow completed successfully. `automerge` was applied only after that verification. The final plan-only commits and draft promotion trigger fresh CI; the run summary on the PR tracks that final-head follow-up without generating more bookkeeping commits. No merge into main was performed.
+
 ## Risks
 
 - Main has an active full run; older failures may already be fixed. Do not change code for historical failures without confirming relevance.
@@ -71,4 +73,4 @@ PR: #11083
 
 - [x] 3.1 Run the configured validation commands in order and the full 15-shard PR suite; repair failures until green. — 181805706b28d4f30ac3305f323bb31de8f22355
 - [x] 3.2 Dispatch one final independent review task using the cockpit and address its verdict before reporting completion. — 0e939195033a6629906079066e500b8389152506
-- [ ] 3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green.
+- [x] 3.3 Publish evidence, finalize the PR, and apply `automerge` only after exact-head checks and workflows are green. — 2d8d2a90ab850c5460d031d721324f74f002f8fc
