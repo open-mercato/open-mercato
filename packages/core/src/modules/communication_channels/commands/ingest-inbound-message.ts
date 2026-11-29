@@ -78,13 +78,15 @@ export type IngestInboundMessageResult = {
   contactPersonId?: string | null
   /**
    * `ExternalConversation` row id, with the same name and meaning as in the
-   * `communication_channels.message.received` payload. Set on `created` and,
-   * when the stored rows are in this organization, on `duplicate`.
+   * `communication_channels.message.received` payload. Set on `created`. On
+   * `duplicate`, set only when a stored row in this organization matched;
+   * absent otherwise.
    */
   conversationId?: string
   /**
    * Only on `duplicate`: the direction of the stored hub row. `'outbound'` for
    * the user's own sent copy, `'inbound'` for a re-delivered inbound message.
+   * Absent when no stored row in this organization matched.
    */
   existingDirection?: 'inbound' | 'outbound'
 }
@@ -596,18 +598,25 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // inbound key, so `message` is the row to link. Known limit: it was
       // composed with no parent (no mapping existed then), so it stays the
       // root of its own platform thread; `messages` has no re-thread command.
+      // Read by the violated index's own key, so a mapping that clashes but
+      // sits in another organization is seen and not retried forever.
       const winningMapping = await findOneWithDecryption(
         recoveryEm,
         ChannelThreadMapping,
         {
           externalConversationId: conversation.id,
           tenantId: input.scope.tenantId,
-          organizationId: input.scope.organizationId ?? null,
         },
         undefined,
         dscope,
       )
-      if (!winningMapping) throw transientIngestError('thread mapping race left no mapping', flushErr)
+      if (
+        !winningMapping ||
+        (winningMapping.organizationId ?? null) !== (input.scope.organizationId ?? null)
+      ) {
+        reportUnexplainedUniqueViolation(flushErr, input, violatedConstraint)
+        return { status: 'duplicate', ...legacyIds }
+      }
       const retried = persistHubRecords(recoveryEm, hubRecordInput)
       try {
         await recoveryEm.flush()

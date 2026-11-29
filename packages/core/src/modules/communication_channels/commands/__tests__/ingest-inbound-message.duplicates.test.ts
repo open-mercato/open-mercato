@@ -469,11 +469,11 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect(receivedEvents()).toHaveLength(0)
   })
 
-  it('throws a transient error when the winning mapping cannot be read back', async () => {
+  it('reports a mapping clash with another organization as a duplicate instead of retrying forever', async () => {
     const store = createStore()
     seedChannel(store)
     const conversation = seedConversation(store)
-    const { ctx } = createRuntime(store, async () => {
+    const { ctx, forks } = createRuntime(store, async () => {
       store.table(ChannelThreadMapping).push({
         id: randomUUID(),
         externalConversationId: conversation.id,
@@ -483,11 +483,61 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
       })
     })
 
-    const failure = await ingestInboundMessageCommand
-      .execute(emailInput() as never, ctx)
-      .then(() => null, (err: unknown) => err)
+    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
 
-    expect(classifyOutboundError(failure).transient).toBe(true)
+    expect(result).toEqual({
+      status: 'duplicate',
+      externalConversationId: conversation.id,
+      externalMessageId: 'gmail-message-1',
+    })
+    expect(forks[1].persist).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(receivedEvents()).toHaveLength(0)
+  })
+
+  it('treats the same message whose mapping clashed first as a duplicate of the stored rows', async () => {
+    const store = createStore()
+    seedChannel(store)
+    const conversation = seedConversation(store)
+    let stored: ReturnType<typeof seedStoredMessage> | null = null
+    const { ctx, forks } = createRuntime(store, async () => {
+      store.table(ChannelThreadMapping).push({
+        id: randomUUID(),
+        externalConversationId: conversation.id,
+        messageThreadId: randomUUID(),
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      stored = seedStoredMessage(store, conversation, { direction: 'inbound' })
+    })
+    const rootEm = ctx.container.resolve('em')
+    const originalFork = rootEm.fork
+    let forkCount = 0
+    rootEm.fork = () => {
+      const em = originalFork()
+      forkCount += 1
+      if (forkCount === 1) {
+        const commit = em.flush
+        let flushCount = 0
+        em.flush = jest.fn(async () => {
+          flushCount += 1
+          if (flushCount === 2) throw uniqueViolation('channel_thread_mappings_ext_conv_uq')
+          return commit()
+        })
+      }
+      return em
+    }
+
+    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+
+    expect(result).toMatchObject({
+      status: 'duplicate',
+      messageId: stored!.link.messageId,
+      channelLinkId: stored!.link.id,
+      existingDirection: 'inbound',
+    })
+    expect(forks[1].persist).not.toHaveBeenCalled()
+    expect(mockReportError).not.toHaveBeenCalled()
     expect(receivedEvents()).toHaveLength(0)
   })
 
