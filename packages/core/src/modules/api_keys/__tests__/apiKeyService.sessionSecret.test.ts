@@ -255,6 +255,37 @@ describe('session secret through a Vault outage on the process KMS', () => {
     expect(result?.secret).toBe(secret)
     expect(fetchMock.mock.calls.length).toBe(vaultReadsBeforeLookup)
   })
+
+  it.each([
+    ['with a derived-key fallback', 'fallback-secret-for-cold-cache-test'],
+    ['with Vault only', undefined],
+  ])('recovers a Vault-sealed session from another process during cooldown (%s)', async (_label, fallbackSecret) => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.VAULT_ADDR = 'http://vault.test'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = String(60 * 60 * 1000)
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    if (fallbackSecret) process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = fallbackSecret
+    else delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    const fetchMock = stubVault(generateDek())
+    mockCreateKmsService.mockImplementation(actualKms.createKmsService)
+    const { em } = buildEm()
+    const { secret } = await createSessionApiKey(em as never, {
+      sessionToken: 'sess_alice',
+      userId: 'user-alice',
+      userRoles: ['admin'],
+      tenantId: TENANT,
+      organizationId: 'org-1',
+    })
+    const kms = actualKms.createKmsService()
+    await kms.getTenantDek('tenant-whose-read-fails')
+    const vaultReadsBeforeLookup = fetchMock.mock.calls.length
+
+    const result = await findSessionApiKeyWithSecret(em as never, 'sess_alice', { kms, retryWithFreshKms: true })
+
+    expect(result?.secret).toBe(secret)
+    expect(fetchMock.mock.calls.length).toBe(vaultReadsBeforeLookup + 1)
+  })
 })
 
 describe('session secret owner eligibility', () => {

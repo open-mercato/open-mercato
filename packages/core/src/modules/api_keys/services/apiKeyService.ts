@@ -99,9 +99,7 @@ async function decryptSessionSecret(
   if (!looksLikeEncryptedPayload(stored)) return stored
 
   const dek = cachedDek ?? await kms.getTenantDek(tenantId)
-  if (!dek) return null
-
-  return decryptWithAesGcm(stored, dek.key)
+  return dek ? decryptWithAesGcm(stored, dek.key) : null
 }
 
 export type CreateApiKeyInput = {
@@ -253,6 +251,8 @@ export function hashSessionToken(sessionToken: string): string {
 export type SessionSecretOptions = {
   /** The process KMS (DI `kmsService`); without it each call builds its own, losing its DEK cache. */
   kms?: KmsService
+  /** Retry recovery through the default KMS when the supplied provider cannot open a session. */
+  retryWithFreshKms?: boolean
 }
 
 export async function createSessionApiKey(
@@ -440,7 +440,11 @@ export async function findSessionApiKeyWithSecret(
   if (!tenant) return null
 
   // Decrypt the secret
-  const secret = await decryptSessionSecret(record.sessionSecretEncrypted, record.tenantId ?? null, options.kms)
+  const storedSecret = record.sessionSecretEncrypted
+  let secret = await decryptSessionSecret(storedSecret, tenantId, options.kms)
+  if (secret === null && options.kms && options.retryWithFreshKms) {
+    secret = await decryptSessionSecret(storedSecret, tenantId)
+  }
   if (!secret) {
     logger.warn('Failed to decrypt session secret', { apiKeyId: record.id })
     return null

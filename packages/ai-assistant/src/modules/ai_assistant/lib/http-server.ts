@@ -176,6 +176,7 @@ async function resolveSessionContext(
     // Look up ephemeral key by session token with decrypted secret
     const sessionResult = await findSessionApiKeyWithSecret(em, sessionToken, {
       kms: resolveProcessKmsService(baseContext.container),
+      retryWithFreshKms: true,
     })
     if (!sessionResult) {
       if (debug) {
