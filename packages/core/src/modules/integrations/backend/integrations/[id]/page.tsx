@@ -952,19 +952,32 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     )) ?? null,
     [logs],
   )
-  const storedHealthPayload = latestHealthLog?.payload ?? latestOperationalLog?.payload
+  const storedHealthPayload = latestHealthLog?.payload
+  const storedOperationalPayload = latestOperationalLog?.payload
   const storedHealthMessage = typeof storedHealthPayload?.message === 'string'
     ? storedHealthPayload.message
     : typeof storedHealthPayload?.summary === 'string'
       ? storedHealthPayload.summary
       : null
+  const storedOperationalMessage = typeof storedOperationalPayload?.message === 'string'
+    ? storedOperationalPayload.message
+    : typeof storedOperationalPayload?.summary === 'string'
+      ? storedOperationalPayload.summary
+      : null
   const healthDiagnostic = resolveIntegrationHealthDiagnostic(latestHealthResult, {
     message: storedHealthMessage,
-    details: extractHealthDetails(storedHealthPayload),
-  })
-  const healthDetails = !latestHealthResult && latestHealthLog?.code
-    ? { ...healthDiagnostic.details, code: latestHealthLog.code }
-    : healthDiagnostic.details
+    details: {
+      ...extractHealthDetails(storedHealthPayload),
+      ...(latestHealthLog?.code ? { code: latestHealthLog.code } : {}),
+    },
+  }, latestOperationalLog ? {
+    message: storedOperationalMessage,
+    details: {
+      ...extractHealthDetails(storedOperationalPayload),
+      ...(latestOperationalLog?.code ? { code: latestOperationalLog.code } : {}),
+    },
+  } : undefined)
+  const healthDetails = healthDiagnostic.details
   const healthMessage = localizeIntegrationHealthMessage(healthDiagnostic.message, healthDiagnostic.details, t)
   const healthDetailEntries = Object.entries(healthDetails)
   const resolvedIntegration = detail?.integration ?? null

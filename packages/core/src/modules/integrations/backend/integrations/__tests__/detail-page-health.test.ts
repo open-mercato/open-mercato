@@ -58,4 +58,36 @@ describe('integration health result selection', () => {
     expect(localizeIntegrationHealthMessage(result.message, result.details, createTranslator(pl)))
       .toBe('Sekret stanu OAuth nie jest skonfigurowany.')
   })
+
+  it('keeps the operational failure diagnostic when a saved healthy probe has no message', () => {
+    const operationalResult = {
+      message: 'Product import failed',
+      details: { operationalStatus: 'failed', code: 'data_sync.import_failed', failedCount: 3 },
+    }
+
+    expect(resolveIntegrationHealthDiagnostic(null, {
+      message: null,
+      details: { status: 'healthy', code: 'integrations.health_checked' },
+    }, operationalResult)).toEqual(operationalResult)
+  })
+
+  it('keeps a stored health failure with its own details instead of operational details', () => {
+    expect(resolveIntegrationHealthDiagnostic(null, storedResult, {
+      message: 'Import cancelled',
+      details: { code: 'data_sync.import_cancelled' },
+    })).toEqual(storedResult)
+  })
+
+  it('preserves saved healthy probe details when there is no operational log', () => {
+    expect(resolveIntegrationHealthDiagnostic(null, {
+      details: { code: 'integrations.health_checked', latencyMs: 12 },
+    })).toEqual({ message: null, details: { code: 'integrations.health_checked', latencyMs: 12 } })
+  })
+
+  it('never attaches either stored diagnostic to a fresh healthy result without a message', () => {
+    expect(resolveIntegrationHealthDiagnostic({}, storedResult, {
+      message: 'Import failed',
+      details: { code: 'data_sync.import_failed' },
+    })).toEqual({ message: null, details: {} })
+  })
 })

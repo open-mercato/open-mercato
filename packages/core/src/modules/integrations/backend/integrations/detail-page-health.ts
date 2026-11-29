@@ -19,7 +19,9 @@ type IntegrationHealthDiagnostic = {
 export function resolveIntegrationHealthDiagnostic(
   currentResult: IntegrationHealthDiagnostic | null,
   storedResult: IntegrationHealthDiagnostic,
+  operationalResult?: IntegrationHealthDiagnostic,
 ): { message: string | null; details: Record<string, unknown> } {
-  const result = currentResult ?? storedResult
+  const storedDiagnostic = storedResult.message ? storedResult : operationalResult ?? storedResult
+  const result = currentResult ?? storedDiagnostic
   return { message: result.message ?? null, details: result.details ?? {} }
 }
