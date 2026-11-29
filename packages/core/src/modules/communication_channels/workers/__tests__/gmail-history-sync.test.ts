@@ -3,6 +3,16 @@ import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
 
+jest.mock('../../lib/inbound-sources-fence', () => ({
+  inboundSourcesFenceBatchSize: () => 10,
+  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+    const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+    const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+    if (current && currentVersion !== version) return { current: false }
+    return { current: true, value: await work() }
+  }),
+}))
+
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
   const actual = jest.requireActual('../../lib/queue')

@@ -8,6 +8,10 @@ const channelStub = {
   credentialsRef: null,
 }
 
+jest.mock('../lib/inbound-sources-fence', () => ({
+  inboundSourcesFenceBatchSize: () => 10,
+  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => ({ current: true, value: await work() })),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async () => channelStub,
   findWithDecryption: async () => [],

@@ -2,6 +2,16 @@ import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayloa
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
 
+jest.mock('../../lib/inbound-sources-fence', () => ({
+  inboundSourcesFenceBatchSize: () => 10,
+  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+    const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+    const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+    if (current && currentVersion !== version) return { current: false }
+    return { current: true, value: await work() }
+  }),
+}))
+
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),

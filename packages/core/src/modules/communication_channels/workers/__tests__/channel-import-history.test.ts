@@ -3,11 +3,16 @@
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
+jest.mock('../../lib/inbound-sources-fence', () => ({
+  inboundSourcesFenceBatchSize: () => 10,
+  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => ({ current: true, value: await work() })),
+}))
 jest.mock('../../lib/credential-refresh', () => ({
   refreshCredentialsIfNeeded: jest.fn(async ({ credentials }) => ({ credentials })),
 }))
 
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { ChannelImportHistoryJobPayload } from '../../commands/queue-import-history'
@@ -189,15 +194,15 @@ describe('channel-import-history worker', () => {
     expect('inboundSources' in defaults.mock.calls[0][0]).toBe(false)
   })
 
-  it('stops without ingesting the page when the inbound sources change mid-import', async () => {
-    const started = { ...buildChannel(), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') }
-    const changed = { ...started, inboundSources: ['Invoices'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') }
-    ;(findOneWithDecryption as jest.Mock).mockReset()
-    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(changed)
+  it('stops without ingesting the batch when the fence reports changed inbound sources', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    ;(withInboundSourcesFence as jest.Mock).mockResolvedValueOnce({ current: false })
     const importHistory = jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], nextCursor: 'p2', hasMore: true })
     const { ctx, progressService, commandBus } = buildCtx({ importHistory })
     await handler(buildJob(), ctx as never)
+    expect(withInboundSourcesFence).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: CHANNEL }), new Date('2026-11-01T00:00:00.000Z').getTime(), expect.any(Function))
     expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(importHistory).toHaveBeenCalledTimes(1)
     expect(progressService.failJob).toHaveBeenCalledWith(
       'progress-1',
       expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),

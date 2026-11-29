@@ -11,6 +11,11 @@ jest.mock('../../lib/adapter-registry-singleton', () => ({
 jest.mock('../../lib/credential-refresh', () => ({
   refreshCredentialsIfNeeded: jest.fn(),
 }))
+const enqueueMock = jest.fn(async () => 'job')
+jest.mock('../../lib/queue', () => {
+  const actual = jest.requireActual('../../lib/queue')
+  return { ...actual, getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })) }
+})
 jest.mock('../../events', () => ({
   emitCommunicationChannelsEvent: jest.fn().mockResolvedValue(undefined),
 }))
@@ -302,17 +307,51 @@ it('re-registers with the newest labels when the setting changed during the watc
   expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active', watchExpirationMs: 9000 })
 })
 
-it('stops re-registering after a bounded number of attempts', async () => {
+it('marks the channel for reconciliation and schedules a retry when the attempt budget runs out', async () => {
   let version = 1
+  let latest: Record<string, unknown> | null = null
   ;(findOneWithDecryption as jest.Mock).mockImplementation(async () => {
     version += 1
-    return buildChannel({ channelState: { historyId: '100' }, inboundSources: [`Label_${version}`], inboundSourcesUpdatedAt: new Date(version * 1000) })
+    latest = buildChannel({ channelState: { historyId: '100' }, inboundSources: [`Label_${version}`], inboundSourcesUpdatedAt: new Date(version * 1000) })
+    return latest
   })
-  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { pushStatus: 'active' } })
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { historyId: '999', pushStatus: 'active' } })
   ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
   ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
   const { container } = buildContainer()
-  const result = await pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
   expect(registerPush).toHaveBeenCalledTimes(3)
-  expect(result.pushStatus).toBe('active')
+  expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active', pushReconcilePending: true })
+  expect(enqueueMock).toHaveBeenCalledWith(
+    { scope: { tenantId: TENANT, organizationId: ORG }, channelId: CHANNEL },
+    { delayMs: 60_000 },
+  )
+})
+
+it('converges once saves stop: the reconciliation run registers the newest labels and clears the marker', async () => {
+  const settled = buildChannel({
+    channelState: { historyId: '100', pushStatus: 'active', pushReconcilePending: true },
+    inboundSources: ['Label_9'],
+    inboundSourcesUpdatedAt: new Date(9000),
+  })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue(settled)
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { historyId: '999', pushStatus: 'active' } })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
+  expect(registerPush).toHaveBeenCalledTimes(1)
+  expect(registerPush.mock.calls[0][0].inboundSources).toEqual(['Label_9'])
+  expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active' })
+  expect(enqueueMock).not.toHaveBeenCalled()
 })

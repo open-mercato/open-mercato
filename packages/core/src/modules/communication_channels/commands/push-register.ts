@@ -11,8 +11,32 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { PUSH_STATE_KEYS } from '../lib/push-state'
 import { readStoredInboundSources } from '../lib/inbound-sources'
+import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const logger = createLogger('communication_channels').child({ component: 'push-register' })
 
 const PUSH_REGISTER_MAX_SOURCE_ATTEMPTS = 3
+const WATCH_RECONCILE_DELAY_MS = 60_000
+
+/**
+ * The attempt budget ran out while saves kept landing: the channel is marked
+ * `pushReconcilePending` and the renewal worker re-registers it against the
+ * newest saved labels shortly after, keeping the sync cursor.
+ */
+async function scheduleWatchReconciliation(
+  channel: Pick<CommunicationChannel, 'id'>,
+  scope: PushRegisterScope,
+): Promise<void> {
+  try {
+    await getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch).enqueue(
+      { scope: { tenantId: scope.tenantId, organizationId: scope.organizationId }, channelId: channel.id },
+      { delayMs: WATCH_RECONCILE_DELAY_MS },
+    )
+  } catch (error) {
+    logger.warn('could not schedule watch reconciliation; the next renewal run picks it up', { channelId: channel.id, err: error })
+  }
+}
 import type { PushRegistration } from '../lib/adapter'
 
 /**
@@ -214,12 +238,16 @@ export async function pushRegister(params: {
           if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
         }
       }
-      current.channelState = { ...(current.channelState ?? {}), ...patch }
+      const reconcilePending = currentVersion !== sourcesVersion
+      const nextState: Record<string, unknown> = { ...(current.channelState ?? {}), ...patch }
+      if (reconcilePending) nextState.pushReconcilePending = true
+      else delete nextState.pushReconcilePending
+      current.channelState = nextState
       if (attemptRegistration.status === 'active' && typeof attemptRegistration.recommendedPollIntervalSeconds === 'number') {
         current.pollIntervalSeconds = attemptRegistration.recommendedPollIntervalSeconds
       }
       await transaction.flush()
-      return { state: current.channelState }
+      return { state: current.channelState, reconcilePending }
     })
     if (!outcome) {
       persistedState = undefined
@@ -232,6 +260,7 @@ export async function pushRegister(params: {
       continue
     }
     persistedState = outcome.state
+    if (outcome.reconcilePending) await scheduleWatchReconciliation(channel, scope)
     break
   }
 

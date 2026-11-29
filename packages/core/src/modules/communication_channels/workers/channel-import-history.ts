@@ -24,7 +24,7 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readStoredInboundSources } from '../lib/inbound-sources'
-import { inboundSourcesStillCurrent } from '../lib/inbound-sources-fence'
+import { inboundSourcesFenceBatchSize, withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
@@ -221,36 +221,42 @@ export default async function handle(
         firstPage = false
       }
 
-      for (const message of page.messages) {
-        if (processedCount >= maxMessages) break
-        if (!(await inboundSourcesStillCurrent(em, channel, startingInboundSourcesVersion))) {
+      const fenceBatchSize = inboundSourcesFenceBatchSize()
+      for (let offset = 0; offset < page.messages.length && processedCount < maxMessages; offset += fenceBatchSize) {
+        const batch = page.messages.slice(offset, offset + fenceBatchSize)
+        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
+          for (const message of batch) {
+            if (processedCount >= maxMessages) return
+            try {
+              const input: IngestInboundMessageInput = {
+                channelId: channel.id,
+                providerKey: channel.providerKey,
+                channelType: channel.channelType,
+                scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+                message,
+              }
+              await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+                input,
+                ctx: commandCtx as never,
+              })
+            } catch (err) {
+              // Import-history is best-effort per-message. Same classification
+              // logic as poll-channel: a transient failure aborts the whole job
+              // (the operator can retry), permanent failures are logged and
+              // skipped (the bad message would loop forever otherwise).
+              const classification = classifyOutboundError(err)
+              if (classification.transient) {
+                throw err
+              }
+              logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+            }
+            processedCount += 1
+          }
+        })
+        if (!fenced.current) {
           truncationReason = INBOUND_SOURCES_CHANGED_REASON
           break
         }
-        try {
-          const input: IngestInboundMessageInput = {
-            channelId: channel.id,
-            providerKey: channel.providerKey,
-            channelType: channel.channelType,
-            scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
-            message,
-          }
-          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-            input,
-            ctx: commandCtx as never,
-          })
-        } catch (err) {
-          // Import-history is best-effort per-message. Same classification
-          // logic as poll-channel: a transient failure aborts the whole job
-          // (the operator can retry), permanent failures are logged and
-          // skipped (the bad message would loop forever otherwise).
-          const classification = classifyOutboundError(err)
-          if (classification.transient) {
-            throw err
-          }
-          logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
-        }
-        processedCount += 1
       }
 
       await progressService.updateProgress(
