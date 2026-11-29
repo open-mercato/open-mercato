@@ -8,6 +8,9 @@ const ignores = [
   '.next/**',
   '.mercato/**',
   '.ai/framework-context/**',
+  // Playwright HTML report and artifacts (see .ai/qa/tests/playwright.config.ts).
+  // Flat config does not read .gitignore, so generated trace bundles must be listed here.
+  '.ai/qa/test-results/**',
   'dist/**',
   'out/**',
   'build/**',
