@@ -239,7 +239,7 @@ type AclCommandConfig<TInput extends AclCommandInput> = {
   labelFallback: string
   resourceId: (input: TInput) => string
   lockParent: (em: EntityManager, input: TInput) => Promise<void>
-  assertCurrentRoles?: (em: EntityManager, input: TInput, actor: Parameters<typeof assertActorCanGrantRoles>[0]) => Promise<void>
+  loadCurrentRoles?: (em: EntityManager, input: TInput) => Promise<Role[]>
   loadAcl: (em: EntityManager, input: TInput) => Promise<AclRecord | null>
   /**
    * Returns the persisted row (or `null` when the write cleared it), so `execute`
@@ -322,7 +322,7 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
       await withAtomicFlush(em, [async () => {
         await config.lockParent(em, input)
         const existing = await config.loadAcl(em, input)
-        if ((existing || config.assertCurrentRoles) && ctx.auth && ctx.systemActor !== true) {
+        if ((existing || config.loadCurrentRoles) && ctx.auth && ctx.systemActor !== true) {
           const rbacService = ctx.container.resolve<RbacService>('rbacService')
           const actor = {
             em,
@@ -331,7 +331,10 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
             tenantId: input.tenantId,
             organizationId: resolveOrganizationId(ctx, input.tenantId),
           }
-          await config.assertCurrentRoles?.(em, input, actor)
+          if (config.loadCurrentRoles) {
+            const roles = await config.loadCurrentRoles(em, input)
+            await assertActorCanGrantRoles({ ...actor, roles })
+          }
           if (existing) {
             await assertActorCanGrantAcl({
               ...actor,
@@ -474,15 +477,13 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   lockParent: async (em, input) => {
     await lockUserAclWriterAuthorizationState(em, [input.userId])
   },
-  assertCurrentRoles: async (em, input, actor) => {
-    const roles = await resolveUserDestinationRoles({
+  loadCurrentRoles: (em, input) =>
+    resolveUserDestinationRoles({
       em,
       targetUserId: input.userId,
       destinationTenantId: input.tenantId,
       roleTokens: undefined,
-    })
-    await assertActorCanGrantRoles({ ...actor, roles })
-  },
+    }),
   loadAcl: (em, input) =>
     em.findOne(UserAcl, { user: input.userId as unknown as User, tenantId: input.tenantId, deletedAt: null }),
   persist: async ({ em, input, existing }) => {
