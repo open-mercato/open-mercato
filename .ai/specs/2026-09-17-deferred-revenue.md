@@ -340,9 +340,9 @@ independent implementations of the same pattern, not a shared library
     (`packages/shared/src/lib/commands/types.ts:63-69`: "When set,
     command handlers that support it MUST run their writes within this
     existing transactional EntityManager … instead of opening their own
-    transaction"), and the bus otherwise falls back to
-    `ctx.container.resolve('em')` and opens its own transaction on a
-    fork (`packages/shared/src/lib/commands/command-bus.ts:69`). Left
+    transaction"). Without that manager, the pinned ledger handler's
+    `withPostingTransaction` forks the context's manager and opens its
+    own transaction (see Pinned ledger contract below). Left
     implicit, that fork commits the journal independently of the
     deferral marker: a crash between the two commits leaves a posted
     journal entry with `accruedAt` still null, and the retry posts a
@@ -752,8 +752,17 @@ draft named no features at all):
 requires `deferred_revenue.accrue` (separated from `.manage` because,
 matching `accrueDepreciation`'s own precedent, accrual is typically run
 by a different operational role than the one deciding what to defer or
-stop); all read routes require `deferred_revenue.deferrals.view`. Every
-route file exports `openApi` (via `buildModuleCrudOpenApi` for the two
+stop). Reading saved deferrals and schedules requires
+`deferred_revenue.deferrals.view`. Preview also requires that feature.
+Both preview and create read a source invoice line, so each also requires
+`sales.invoices.manage`, the feature used by `GET /api/sales/invoices`.
+Both features for the requested operation must be granted in the caller's
+scope before looking up the line. Resolve the line and its parent invoice
+using the invoice read route's visibility rules, including tenant, organization
+and the parent's soft-delete filter. A missing, deleted or out-of-scope
+source returns the same 404 before any invoice-specific validation or calculation.
+
+Every route file exports `openApi` (via `buildModuleCrudOpenApi` for the two
 `makeCrudRoute` list/detail routes, plus a hand-written schema for the
 four custom command routes and the `preview` read route — **added,
 spec-checklist pass, 2026-09-21**, matching the per-route requirement
@@ -906,6 +915,7 @@ discussion, now added here for the identical reason.
 a preview-before-commit schedule with no backing read contract).
 
 - **Query**: `{ invoiceLineId, serviceStartDate, serviceEndDate }`.
+- **Access** requires both `deferred_revenue.deferrals.view` and `sales.invoices.manage`. An unauthenticated request receives **401**. A caller missing either feature receives **403** before the source lookup.
 - Computes the schedule exactly as `deferRevenueRecognition` would
   (Design decision 11) **without writing anything** — same
   validation/error codes as `POST .../deferrals` below, returned
@@ -915,9 +925,10 @@ a preview-before-commit schedule with no backing read contract).
 
 ### `POST /api/deferred_revenue/deferrals`
 
+- **Access** requires both `deferred_revenue.deferrals.manage` and `sales.invoices.manage`. Apply the same authentication and scoped source lookup as preview before creating a deferral.
 - **Body**: `{ invoiceLineId, serviceStartDate, serviceEndDate, reclassificationDate? }`, where `reclassificationDate` is `'INVOICE_DATE'` (default) or `'CURRENT_DATE'` (Design decision 15).
 - **400**: `serviceEndDate <= serviceStartDate`; the invoice line
-  already has a `RevenueDeferral` (one per line, no re-deferral).
+  already has a non-deleted `RevenueDeferral` (Design decision 16 frees the line after cancellation).
 - **404**: no `SalesInvoiceLineRevenueAccount` row for this line (line
   not yet posted to GL — nothing to reclassify).
 - **422 `DEFERRED_REVENUE_ACCOUNT_UNSET`**: `deferredRevenueLiabilityAccountId`
@@ -1038,7 +1049,8 @@ found or out of scope for the caller's organization/tenant.
 ## UI/UX
 
 A "Defer recognition" action on an already-posted `SalesInvoiceLine`
-row (visible only once `SalesInvoiceLineRevenueAccount` exists for it),
+row (visible when `SalesInvoiceLineRevenueAccount` exists and the caller
+has the features required to preview and create a deferral),
 asking for the service period and showing the computed monthly schedule
 before confirming — backed by `GET .../deferrals/preview` (**added,
 maintainer-review round** — API Contracts), the same preview-before-commit
@@ -1454,18 +1466,19 @@ HTTP status, not just the UI state:
 
 | Route / path | Cases |
 |---|---|
-| `GET /api/deferred_revenue/deferrals/preview` | 200 for a `deferred_revenue.deferrals.view` holder; 403 without the feature; 401 unauthenticated; another organization's invoice line resolves as 404, never cross-org data |
-| `POST /api/deferred_revenue/deferrals` | 201 + persisted schedule; 403 without `deferred_revenue.deferrals.manage`; 422 `DEFERRED_REVENUE_ACCOUNT_UNSET`, `..._CORRECTION_EXISTS`, `..._CURRENCY_UNSUPPORTED`; 409 `FISCAL_PERIOD_LOCKED`; 409 duplicate deferral for the same line; another tenant's line → 404 |
-| `GET /api/deferred_revenue/deferrals` and `/:id` | 200 with the list/detail shape, `updatedAt` present for optimistic locking; 403 without `...deferrals.view`; 404 for another organization's id |
-| `POST /api/deferred_revenue/accrue` | 200 with the three buckets; 403 without `deferred_revenue.accrue`; 409 stale optimistic-lock version (concurrent edit conflict, re-read and retry) |
-| `POST /api/deferred_revenue/deferrals/:id/stop` | 200 with `finalRecognitionJournalEntryId`; 403 without `...deferrals.manage`; 400/409 `STOP_DATE_BEFORE_LAST_ACCRUAL`; 409 `STOP_CATCH_UP_INCOMPLETE` (skipped, failed and correction held); **409 stale-version conflict** (missing/old `updatedAt` header) with no state change |
-| `POST /api/deferred_revenue/deferrals/:id/cancel` | 200; 403 without `...deferrals.manage`; 409 `DEFERRAL_HAS_ACCRUALS`; 409 stale-version conflict with no state change |
+| `GET /api/deferred_revenue/deferrals/preview` | 200 for a caller with both deferral view and invoice access on a scoped, posted line without an existing deferral. Each single-feature role receives 403 for a known line and an unknown ID, without schedule amounts. Unauthenticated requests receive 401. With both features, an unknown line, a deleted parent invoice and a line from another organization or tenant return the same 404. |
+| `POST /api/deferred_revenue/deferrals` | 201 and a persisted schedule with both deferral management and invoice access. Each single-feature role receives 403 and creates no deferral or journal entry. Unauthenticated requests receive 401. With both features, an unknown or out-of-scope source or a missing GL posting returns 404. Invalid service dates and a duplicate live deferral return 400. An unset account, correction or unsupported currency returns its documented 422. A locked fiscal period returns 409. |
+| `GET /api/deferred_revenue/deferrals` and `/:id` | 200 for deferral view with `updatedAt` present, including for a reader without invoice access. Missing deferral view returns 403. The list omits other organizations' deferrals and detail returns 404 for their IDs. |
+| `POST /api/deferred_revenue/accrue` | 200 with `accrued`, `skipped`, `blockedByCorrection` and `failed`. Missing `deferred_revenue.accrue` returns 403. Concurrent runs post each due row once (case 1). |
+| `POST /api/deferred_revenue/deferrals/:id/stop` | 200 with `finalRecognitionJournalEntryId`. Missing management access returns 403. A date outside the service period returns 400. A date before the last accrual returns 409 `STOP_DATE_BEFORE_LAST_ACCRUAL`. Exercise the documented 409s for terminal status, locked periods, existing corrections and incomplete catch-up. A stale supplied version returns 409 with no change. |
+| `POST /api/deferred_revenue/deferrals/:id/cancel` | 200 with the reversal entry ID. Missing management access returns 403. Exercise the documented 409s for terminal or cancelled deferrals, accrued rows and a locked fiscal period. A stale supplied version returns 409 with no change. |
 
 UI acceptance cases (Playwright, same self-contained fixtures):
 
 - **Preview → confirm → persisted schedule** — the preview rows the
   accountant sees are exactly the rows the list/detail shows after
   confirming, including the rounding remainder on the last row.
+- **Invoice action access** — an invoice reader without deferral management cannot start the action. A deferral viewer without invoice access can still open an existing deferral's schedule.
 - **Stop with the no-refund confirmation** — the dialog states that the
   remaining amount is recognized immediately and cannot be refunded
   (Design decision 6), requires the confirmation, and the detail view
@@ -1552,12 +1565,12 @@ uses.
 | `packages/core/src/modules/deferred_revenue/commands/accrueRevenueRecognition.ts` | New |
 | `packages/core/src/modules/deferred_revenue/commands/stopRevenueRecognitionSchedule.ts` | New |
 | `packages/core/src/modules/deferred_revenue/commands/cancelRevenueDeferral.ts` | New (**added, 2026-10-15 review round**) |
-| `packages/core/src/modules/deferred_revenue/api/deferrals/route.ts` | New — list/create/preview routes (**added, maintainer-review round**) |
+| `packages/core/src/modules/deferred_revenue/api/deferrals/route.ts` | New — list and create routes |
+| `packages/core/src/modules/deferred_revenue/api/deferrals/preview/route.ts` | New — preview route with the invoice read permission |
 | `packages/core/src/modules/deferred_revenue/api/deferrals/[id]/route.ts` | New — detail route (**added, maintainer-review round**) |
 | `packages/core/src/modules/deferred_revenue/api/deferrals/[id]/stop/route.ts` | New |
 | `packages/core/src/modules/deferred_revenue/api/deferrals/[id]/cancel/route.ts` | New (**added, 2026-10-15 review round**) |
 | `packages/core/src/modules/deferred_revenue/api/accrue/route.ts` | New |
-| `.ai/specs/2026-09-15-default-chart-of-accounts.md` | Patch — `840` RMP account |
 
 ## Literature & Prior Art
 
@@ -1991,3 +2004,11 @@ as specification edits (no implementation in this PR):
   confirmation, correction alert, locked-period choice, cancellation
   availability, conflict recovery), all self-contained with fixture
   creation and cleanup.
+
+### 2026-11-29 — Invoice access on preview and creation
+
+Preview and create require the sales invoice read permission as well as
+their operation-specific deferral permission. The API and UI acceptance
+cases cover each permission independently and check source scope before
+financial amounts are calculated. The route matrix also follows the
+documented create, accrue, stop and cancel responses.
