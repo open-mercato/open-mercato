@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -43,8 +44,6 @@ import {
  * Driven via the env-gated test-seed fixture (`OM_ENABLE_TEST_CHANNEL_SEEDING`) and
  * the REAL `ingest_inbound_message` command; skips when the gate is off.
  */
-const PASSWORD = 'Valid1!Pass'
-
 type ListItem = { id: string; status?: string }
 
 function readTokenUserId(token: string): string {
@@ -94,6 +93,7 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       )
 
       const stamp = Date.now()
+      const password = `${randomUUID()}Aa1!`
       const { organizationId, tenantId } = getTokenContext(adminToken)
       const adminUserId = readTokenUserId(adminToken)
 
@@ -122,20 +122,20 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       const outsiderEmail = `qa-tc-channel-inbox-001-out-${stamp}@test.invalid`
       operatorUserId = await createUserFixture(request, adminToken, {
         email: operatorEmail,
-        password: PASSWORD,
+        password,
         organizationId,
         roles: [operatorRoleId],
         name: 'QA TC-CHANNEL-INBOX-001 Operator',
       })
       outsiderUserId = await createUserFixture(request, adminToken, {
         email: outsiderEmail,
-        password: PASSWORD,
+        password,
         organizationId,
         roles: [outsiderRoleId],
         name: 'QA TC-CHANNEL-INBOX-001 Outsider',
       })
-      const operatorToken = await getAuthToken(request, operatorEmail, PASSWORD)
-      const outsiderToken = await getAuthToken(request, outsiderEmail, PASSWORD)
+      const operatorToken = await getAuthToken(request, operatorEmail, password)
+      const outsiderToken = await getAuthToken(request, outsiderEmail, password)
 
       // A shared channel has no default assignee: its inbound messages are unassigned.
       sharedChannelId = await seedConnectedChannel(request, adminToken, {
