@@ -292,4 +292,26 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     const payload = await submitMove()
     expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
   })
+
+  it('uses the lot again when the original variant is selected back', async () => {
+    renderFromLotRow()
+    const variantInput = screen.getByPlaceholderText('Search variant or SKU')
+    fireEvent.change(variantInput, { target: { value: variantB } })
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantB }),
+      )
+    })
+    mockFetchBalanceAvailable.mockClear()
+
+    fireEvent.change(variantInput, { target: { value: variantA } })
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantA, lotId }),
+      )
+    })
+
+    const payload = await submitMove()
+    expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
+  })
 })
