@@ -10,7 +10,9 @@ Undo of a sensitive staff update or user creation also checks that ceiling.
 Clients should handle HTTP 403 by directing the request to an authorized
 administrator. Operators should review the target's current role and direct
 grants before delegating these administrative changes. No schema migration is
-required.
+required. These checks also apply to self-edits of user ACL overrides.
+See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
+and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
 
 ## Overdue staff MFA enrollment denies business API requests (#9152)
 

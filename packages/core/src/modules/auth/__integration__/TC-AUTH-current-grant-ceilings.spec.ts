@@ -105,6 +105,11 @@ test('staff changes preserve the current target grant ceiling', async ({ request
       data: { id: protectedUser, email: `grant-allowed-${suffix}@example.test` },
     })
     expect(allowedUpdate.status()).toBe(200)
+    const allowedUserAcl = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
+      token: operator,
+      data: { userId: protectedUser, features: [permitted], organizations: [organizationId] },
+    })
+    expect(allowedUserAcl.status()).toBe(200)
     const allowedRoleAcl = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
       token: operator,
       data: { roleId: basicRole, features: [], organizations: [organizationId] },

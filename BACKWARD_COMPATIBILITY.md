@@ -717,7 +717,7 @@ STABLE command/API: unrestricted attribution permits forgery; a bridge retains i
 
 ## 2026-11 — CRUD security (#3827, #9154, #9106)
 
-STABLE API limits sorts, deleted rows, labels and global reads. Relation options need owner policies (2026-11-24). Bridges leak data. Use Staff timesheet APIs. Waiver pending. [Upgrade][up].
+STABLE API limits sorts, deleted rows, labels and global reads. Relation options need owner policy (2026-11-24). Bridges leak data. Use Staff timesheets. Named waiver pending. [Upgrade][up].
 
 ## 2026-11-19 — Entity translation authorization (#9139)
 
@@ -779,6 +779,6 @@ STABLE PATCH/DELETE. Backports need a named waiver.
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
 
-## Staff/ACL grant ceilings (2026-11-26, #10687)
+## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
-STABLE staff/ACL HTTP writes cap target grants. A bridge permits unauthorized writes. [Upgrade](UPGRADE_NOTES.md#staff-and-acl-changes-respect-current-target-privileges). Named waiver pending.
+STABLE staff/ACL HTTP writes cap target grants. A bridge permits unauthorized writes. Waiver cleared by @kmrosiek. [Upgrade and spec](UPGRADE_NOTES.md#staff-and-acl-changes-respect-current-target-privileges).
