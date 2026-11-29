@@ -193,7 +193,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 ### Negative amounts (Phase 2)
 
 - Allow negative `unitPriceNet`, `unitPriceGross`, `taxAmount`, `totalNetAmount` and `totalGrossAmount` on invoice lines. Keep `quantity` and `discountAmount` ≥ 0.
-- A line with any of those five fields below 0 must send both `totalNetAmount` and `totalGrossAmount`. A `null`, blank or non-numeric total counts as not sent; `z.coerce.number()` would read it as 0.
+- A line with any of those five fields below 0 must send both `totalNetAmount` and `totalGrossAmount`. A total sent as `null`, a blank string, a boolean or an array that reads as blank counts as not sent; `z.coerce.number()` would read it as 0 or 1.
 - On such a line, a net ≤ 0 with a positive gross is rejected, because `deriveExactLineNetFromGross` rewrites that state (`commands/shared.ts`), and that function stays unchanged. These lines are rejected today, so this narrows nothing.
 - The negative-line rule sits on the `lines` array, not on the line object: under zod 4 a refined object throws on `.partial()` and `.pick()`, so the exported line object stays unrefined.
 - Allow negative `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount` in the header.
@@ -203,7 +203,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 - With `replaceLines: true`, `lines` is required and non-empty, and the update replaces every line.
 - It requires `subtotalNetAmount`, `subtotalGrossAmount`, `taxTotalAmount`, `grandTotalNetAmount` and `grandTotalGrossAmount`, and answers 400 otherwise. `discountTotalAmount`, `paidTotalAmount` and `outstandingAmount` stay optional and keep their values when omitted.
 - Without the flag, or with `replaceLines: false`, `lines` stays accepted and ignored, as today.
-- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, blank or a non-number, so the request answers 400 instead of storing a zero. Other amounts keep reading those values as 0. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
+- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, a blank string, a boolean or an array that reads as blank, so the request answers 400 instead of storing an amount nobody sent. Every other value stays for zod to coerce or reject, and other amounts keep reading those values as before. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
 - Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists.
 - The audit keeps lines in `snapshotBefore` and `snapshotAfter`, as for orders.
 
@@ -222,7 +222,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 |---|---|---|
 | `sales` → `entities` custom-field helpers | Existing imports used by every sales document | Not optional |
 | `sync-xero` → `sales`, writes | Command ids, as App Spec § 6.2 rule 1 requires, because its own mutation guard blocks the API. No ORM link | `sync-xero` requires `sales` |
-| `sync-xero` → `sales`, reads | App Spec § 6.2 rule 3 compares lines before writing, and no API returns them. The adapter reads `SalesInvoiceLine` by invoice id, scoped, through the class `sales` registers in DI (`di.ts:172`). It holds no ORM relation, and no route is added | `sync-xero` requires `sales` |
+| `sync-xero` → `sales`, reads | App Spec § 6.2 rule 3 compares lines before writing, and no API returns them. The adapter reads `SalesInvoiceLine` by invoice id, scoped, through the class `sales` registers in DI (`di.ts:177`), and counts `SalesPaymentAllocation` rows the same way for App Spec § 6.2 rule 4 (`di.ts:181`). It holds no ORM relation, and no route is added | `sync-xero` requires `sales` |
 
 ### Relation to the Xero App Spec
 
@@ -238,7 +238,7 @@ This spec differs from App Spec § 0.2.3, § 6.2a and § 10 #19 on `main`, which
 
 That change lands in its own PR, before Xero Phase 2 starts.
 
-Two rules are already in the App Spec, because they do not depend on the answers above. Until #7202 is settled, the adapter does not change the lines of an invoice that has payment allocations, and refuses such an item with a warning (App Spec § 6.2 rule 4). And the adapter derives, compares and sends invoice amounts as decimal strings, `<field>Exact` included (#7324), never as JS numbers (App Spec § 6.2a rule 5).
+Two rules are already in the App Spec, because they do not depend on the answers above. Until #7202 is settled, the adapter holds back the lines of an invoice that has payment allocations, with the header values that describe them, writes every other differing value and logs a warning (App Spec § 6.2 rule 4). And the adapter derives invoice amounts with decimal arithmetic and sends them as decimal strings, `<field>Exact` included (#7324) (App Spec § 6.2a rule 5).
 
 ## Data Models
 
@@ -349,7 +349,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | Invoice undo side effects | Undo of create and update now runs index side effects, and replaced lines leave the index; no `sales.invoice.*` event is published (Phases 1 and 3) | Additive |
 | Events, DB schema, import paths, widget spots, ACL, notification IDs, DI, CLI, generated files | None | N/A |
 
-Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting is specified (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, #9903) and not implemented on `main` yet. It will read invoice lines and header totals, keep a revenue account per invoice line id, and refuse negative lines and totals that differ from the lines before it writes. A `replaceLines` update or a create undo on a posted invoice would leave its journal entry and per-line rows pointing at lines that no longer exist. `sales` does not depend on that module and cannot check this, so the posting module has to refuse those writes itself (command interceptors run before execute and before undo), and its owners plan to keep posting off for an organization whose invoices mirror an external ledger.
+Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting is specified (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, #9903) and not implemented on `main` yet. It will read invoice lines and header totals, keep a revenue account per invoice line id, and refuse negative lines and totals that differ from the lines before it writes. A `replaceLines` update or a create undo on a posted invoice would leave its journal entry and per-line rows pointing at lines that no longer exist. `sales` does not depend on that module and cannot check this. The posting spec has no guard for it yet and lists a later edit of a posted invoice as an accepted risk; a guard would belong to that module, which can refuse both writes through command interceptors (they run before execute and before undo). Its author's comment on PR #9641 (2026-11-24) plans to keep posting off for an organization whose invoices mirror an external ledger. See [Risks](#risk-register).
 
 ## Implementation Plan
 
@@ -498,8 +498,15 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 - **Scenario**: Lines change on an invoice with payment allocations.
 - **Severity**: Low
 - **Affected area**: Future allocation work in #7202
-- **Mitigation**: Nothing computes from invoice lines today, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent. The Xero adapter refuses to replace lines on such an invoice (App Spec § 6.2 rule 4).
+- **Mitigation**: Nothing computes from invoice lines today, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent. The Xero adapter does not replace lines on such an invoice (App Spec § 6.2 rule 4).
 - **Residual risk**: #7202 may add a rule.
+
+#### Line replacement or create undo on a posted invoice
+- **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, not implemented yet) has posted an invoice and stored a revenue account per line id. A `replaceLines` update gives the invoice new line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
+- **Severity**: Medium once posting ships; none today
+- **Affected area**: The GL posting module
+- **Mitigation**: None in `sales`, which does not depend on that module. Command interceptors run before execute and before undo, so the posting module can refuse both writes for a posted invoice. An organization that mirrors an external ledger is not expected to post in Open Mercato.
+- **Residual risk**: The posting spec accepts a later edit of a posted invoice as a risk and has no guard yet; this spec adds a second way to reach it.
 
 #### New lines are missing from search until a reindex
 - **Scenario**: After a replacement, old lines leave the index and new ones are absent.
@@ -642,9 +649,9 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 ### 2026-11-29
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
 - A sent `invoiceNumber` needs `sales.documents.number.edit` (#10206)
-- The Xero adapter leaves the lines of an invoice with payment allocations alone until #7202 (App Spec § 6.2 rule 4)
-- The Xero adapter sends and compares amounts as decimal strings (App Spec § 6.2a rule 5)
-- GL posting (#9903) will read invoice lines; its module refuses line replacement and create undo on a posted invoice
+- The Xero adapter holds back the lines of an invoice with payment allocations until #7202 (App Spec § 6.2 rule 4)
+- The Xero adapter sends amounts as decimal strings (App Spec § 6.2a rule 5)
+- GL posting (#9903) will read invoice lines; a guard against line replacement and create undo on a posted invoice belongs to its module
 
 ### 2026-11-17
 - Invoice lines store their order line
