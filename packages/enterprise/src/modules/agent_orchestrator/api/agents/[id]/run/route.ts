@@ -5,7 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import { invokerFromAuth, invokeDeniedErrorSchema, principalMissingErrorSchema } from '../../../../lib/access/invokeDenial'
@@ -61,18 +61,19 @@ export async function POST(req: Request, ctx: RouteContext) {
     )
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: id,
+      operation: 'custom',
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   const runIdObserver = createRunIdObserver()
@@ -94,19 +95,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     return agentRunErrorResponse(err, id, runIdObserver.runId())
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return agentRunSuccessResponse(container, result, runIdObserver.runId(), {
     tenantId: auth.tenantId,

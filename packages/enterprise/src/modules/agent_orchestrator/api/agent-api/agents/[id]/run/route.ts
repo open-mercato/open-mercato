@@ -6,7 +6,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveCorrelationId, CORRELATION_ID_HEADER } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-audit'
 import { agentRunRequestSchema } from '../../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../../lib/runtime/agentRuntime'
@@ -99,18 +99,19 @@ export async function POST(req: Request, ctx: RouteContext) {
   const tenantId = claims.tenantId
   const organizationId = claims.organizationId
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId,
-    userId: claims.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId, organizationId, userId: claims.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: id,
+      operation: 'custom',
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   const runIdObserver = createRunIdObserver()
@@ -139,19 +140,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     return agentRunErrorResponse(err, id, runIdObserver.runId(), { exposeReason: false })
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId,
-      organizationId,
-      userId: claims.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return agentRunSuccessResponse(container, result, runIdObserver.runId(), { tenantId, organizationId })
 }

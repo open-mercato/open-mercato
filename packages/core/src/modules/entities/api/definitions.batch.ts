@@ -97,7 +97,7 @@ export async function POST(req: Request) {
 
   const parsed = batchSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
-  const { entityId, definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false } = parsed.data
+  const { entityId } = parsed.data
 
   const container = await createRequestContainer()
   const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
@@ -115,9 +115,14 @@ export async function POST(req: Request) {
     resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
     resourceId: entityId,
     operation: 'custom',
-    mutationPayload: { entityId, definitionCount: definitions.length },
+    mutationPayload: { entityId, definitionCount: parsed.data.definitions.length },
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  const guarded = guard.modifiedPayload
+    ? batchSchema.safeParse({ ...parsed.data, ...guard.modifiedPayload, entityId })
+    : parsed
+  if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
+  const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false } = guarded.data
 
   // Optimistic locking (issue #3152): the batch upserts a whole definition set,
   // so guard the entity's aggregate schema version (the newest updated_at across

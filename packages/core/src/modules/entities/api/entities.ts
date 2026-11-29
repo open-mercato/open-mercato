@@ -141,7 +141,7 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
-  const input = parsed.data
+  let input = parsed.data
   // Distinguish "caller did not send the field" (apply tenant default-restricted
   // policy on create) from "caller explicitly chose false".
   const accessRestrictedExplicit = body != null && typeof body === 'object'
@@ -189,6 +189,13 @@ export async function POST(req: Request) {
     mutationPayload: input as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  if (guard.modifiedPayload) {
+    const transformed = upsertCustomEntitySchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
+    if (!transformed.success) {
+      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+    }
+    input = transformed.data
+  }
 
   const isCreate = !ent
   if (!ent) ent = em.create(CustomEntity, { ...where, createdAt: new Date() })
@@ -202,7 +209,7 @@ export async function POST(req: Request) {
   // changes ONLY when the caller explicitly sends the field. On create without it,
   // fall back to the tenant default-restricted policy; on update without it, keep
   // the entity's current value (a metadata-only update must not un-restrict).
-  if (accessRestrictedExplicit) {
+  if (accessRestrictedExplicit || input.accessRestricted) {
     ent.accessRestricted = input.accessRestricted === true
   } else if (isCreate) {
     let policyDefault = false

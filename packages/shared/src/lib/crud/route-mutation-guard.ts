@@ -69,7 +69,7 @@ export type RouteMutationGuardPassed = {
    * failures are caught and logged so a committed write still succeeds — call
    * this only after the mutation has committed.
    */
-  runAfterSuccess: () => Promise<void>
+  runAfterSuccess: (resourceId?: string) => Promise<void>
 }
 
 export type RouteMutationGuardResult = RouteMutationGuardBlocked | RouteMutationGuardPassed
@@ -120,15 +120,17 @@ async function resolveRouteUserFeatures(
  */
 export async function runRouteMutationGuards(params: {
   container: AwilixContainer
-  req: Request
+  req: Pick<Request, 'method' | 'headers'>
   auth: RouteMutationGuardAuth
   input: RouteMutationGuardInput
+  /** Original operation for routes migrating from the legacy, four-operation DI contract. */
+  legacyOperation?: RouteMutationGuardOperation
 }): Promise<RouteMutationGuardResult> {
   const { container, req, auth, input } = params
   const operation = toRegistryMutationOperation(input.operation)
 
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope)
+  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope, params.legacyOperation)
   if (legacyGuard) allGuards.push(legacyGuard)
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)
@@ -163,7 +165,7 @@ export async function runRouteMutationGuards(params: {
   return {
     ok: true,
     modifiedPayload: guardResult.modifiedPayload,
-    runAfterSuccess: async () => {
+    runAfterSuccess: async (resourceId = input.resourceId ?? '') => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
           await guard.afterSuccess!({
@@ -171,7 +173,7 @@ export async function runRouteMutationGuards(params: {
             organizationId: auth.organizationId ?? null,
             userId: auth.userId,
             resourceKind: input.resourceKind,
-            resourceId: input.resourceId ?? '',
+            resourceId,
             operation,
             requestMethod: req.method,
             requestHeaders: req.headers,

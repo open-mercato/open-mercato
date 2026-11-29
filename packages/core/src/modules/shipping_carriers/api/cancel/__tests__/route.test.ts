@@ -6,8 +6,7 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const shipmentId = '44444444-4444-4444-8444-444444444444'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const cancelShipmentMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -21,17 +20,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (name: string) => {
+      if (name === 'crudMutationGuardService') return mutationGuard
       if (name === 'shippingCarrierService') {
         return { cancelShipment: cancelShipmentMock }
       }
       throw new Error(`Unexpected container resolve: ${name}`)
     },
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 function createMockRequest(body: unknown): Request {
@@ -51,8 +46,8 @@ const validCancelPayload = {
 describe('shipping carrier cancel route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     cancelShipmentMock.mockResolvedValue({ status: 'cancelled' })
   })
 
@@ -60,8 +55,7 @@ describe('shipping carrier cancel route', () => {
     const response = await POST(createMockRequest(validCancelPayload))
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      expect.any(Object),
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -79,8 +73,7 @@ describe('shipping carrier cancel route', () => {
     const response = await POST(createMockRequest(validCancelPayload))
 
     expect(response.status).toBe(200)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      expect.any(Object),
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -95,21 +88,21 @@ describe('shipping carrier cancel route', () => {
   })
 
   it('returns the guard error response when the guard blocks cancellation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 422, body: { error: 'blocked' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 422, body: { error: 'blocked' } })
 
     const response = await POST(createMockRequest(validCancelPayload))
 
     expect(response.status).toBe(422)
     expect(cancelShipmentMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('does not run the after-success hook when the guard does not request it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
 
     const response = await POST(createMockRequest(validCancelPayload))
 
     expect(response.status).toBe(200)
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })
