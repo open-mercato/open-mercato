@@ -26,6 +26,7 @@ import {
 } from '../../data/entities'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { invoiceUpdateInputSchema } from '../../data/validators'
+import { INVOICE_LINES_HELD_BY_PAYMENT_CODE } from '../shared'
 import { withExactInvoiceInput } from '../../lib/exactAmountFields'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -796,6 +797,66 @@ describe('sales invoice write path (#7336)', () => {
       expect(state.lines).toEqual([makeLine()])
     })
 
+    it('answers 409 and rolls back a line replacement while a payment allocation references the invoice', async () => {
+      const state = baseState()
+      state.dependants = { allocations: 1, creditMemos: 0, notes: 0 }
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(
+        handler('sales.invoices.update').execute(
+          {
+            ...updateScope,
+            replaceLines: true,
+            lines: [{ quantity: 3, currencyCode: 'EUR', totalNetAmount: 30, totalGrossAmount: 36.9 }],
+            subtotalNetAmount: 30,
+            subtotalGrossAmount: 36.9,
+            taxTotalAmount: 6.9,
+            grandTotalNetAmount: 30,
+            grandTotalGrossAmount: 36.9,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({ status: 409, body: { code: INVOICE_LINES_HELD_BY_PAYMENT_CODE } })
+
+      const lockedRead = em.findOne.mock.calls.findIndex(
+        ([, , options]) => (options as Row | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE,
+      )
+      const allocationCount = em.count.mock.calls.findIndex(([entity]) => entity === SalesPaymentAllocation)
+      expect(lockedRead).toBeGreaterThanOrEqual(0)
+      expect(em.findOne.mock.invocationCallOrder[lockedRead]).toBeLessThan(
+        em.count.mock.invocationCallOrder[allocationCount],
+      )
+      expect(em.count).toHaveBeenCalledWith(SalesPaymentAllocation, {
+        invoice: INVOICE_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+      })
+      expect(em.calls.rollbacks).toBe(1)
+      expect(em.calls.lineDeletes).toBe(0)
+      expect(state.lines).toEqual([makeLine()])
+      expect(state.invoice?.grandTotalGrossAmount).toBe('123')
+    })
+
+    it('updates the header of an invoice with a payment allocation, without the stronger lock or the count', async () => {
+      const state = baseState()
+      state.dependants = { allocations: 1, creditMemos: 0, notes: 0 }
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await handler('sales.invoices.update').execute(
+        { ...updateScope, outstandingAmount: 23, lines: [{ quantity: 1, currencyCode: 'EUR' }] } as never,
+        ctx,
+      )
+
+      expect(state.invoice?.outstandingAmount).toBe('23')
+      expect(state.lines).toEqual([makeLine()])
+      expect(em.count).not.toHaveBeenCalledWith(SalesPaymentAllocation, expect.anything())
+      expect(
+        em.findOne.mock.calls.some(([, , options]) => (options as Row | undefined)?.lockMode !== undefined),
+      ).toBe(false)
+    })
+
     it('replaces every line with replaceLines and removes the old lines from the index', async () => {
       const state = baseState()
       const em = makeFakeEm(state)
@@ -963,6 +1024,50 @@ describe('sales invoice write path (#7336)', () => {
       expect(markOrmEntityChange).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'updated', indexer: { entityType: E.sales.sales_invoice } }),
       )
+    })
+
+    it('answers 409 and keeps the replacement when a payment was allocated to the invoice afterwards', async () => {
+      const state = baseState()
+      const undo = await updateAndCapture(state, {
+        replaceLines: true,
+        lines: [{ quantity: 3, currencyCode: 'EUR', totalNetAmount: 30, totalGrossAmount: 36.9 }],
+        subtotalNetAmount: 30,
+        subtotalGrossAmount: 36.9,
+        taxTotalAmount: 6.9,
+        grandTotalNetAmount: 30,
+        grandTotalGrossAmount: 36.9,
+      })
+      const replacedLineId = state.lines[0].id
+      state.dependants = { allocations: 1, creditMemos: 0, notes: 0 }
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(runUndo('sales.invoices.update', undo, ctx)).rejects.toMatchObject({
+        status: 409,
+        body: { code: INVOICE_LINES_HELD_BY_PAYMENT_CODE },
+      })
+
+      expect(em.findOne).toHaveBeenCalledWith(
+        SalesInvoice,
+        expect.objectContaining({ id: INVOICE_ID }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      )
+      expect(em.calls.rollbacks).toBe(1)
+      expect(state.lines.map((line) => line.id)).toEqual([replacedLineId])
+      expect(state.invoice?.grandTotalGrossAmount).toBe('36.9')
+    })
+
+    it('undoes a header-only update of an invoice with a payment allocation', async () => {
+      const state = baseState()
+      state.dependants = { allocations: 1, creditMemos: 0, notes: 0 }
+      const undo = await updateAndCapture(state, { outstandingAmount: 23 })
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await runUndo('sales.invoices.update', undo, ctx)
+
+      expect(state.invoice?.outstandingAmount).toBe('123')
+      expect(em.count).not.toHaveBeenCalledWith(SalesPaymentAllocation, expect.anything())
     })
 
     it('restores the original lines with their ids after a line replacement', async () => {

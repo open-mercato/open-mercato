@@ -122,6 +122,7 @@ import {
   resolveOrderPaymentTotals,
   enforceSalesDocumentOptimisticLock,
   lockSalesDocumentRow,
+  INVOICE_LINES_HELD_BY_PAYMENT_CODE,
   SALES_RESOURCE_KIND_INVOICE,
   SALES_RESOURCE_KIND_ORDER,
   SALES_RESOURCE_KIND_QUOTE,
@@ -10701,6 +10702,35 @@ async function countInvoiceDependants(
 }
 
 /**
+ * Refuses a line replacement on an invoice a payment allocation references, until
+ * #7202 settles how allocations maintain the invoice's paid and outstanding
+ * amounts. The caller holds `FOR UPDATE` on the invoice row: an allocation
+ * insert takes a foreign-key `KEY SHARE` lock, which `FOR NO KEY UPDATE` admits,
+ * so under the weaker lock one could commit between this count and the
+ * replacement.
+ */
+async function assertInvoiceLinesNotHeldByPayment(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+): Promise<void> {
+  const allocationCount = await em.count(SalesPaymentAllocation, {
+    invoice: invoiceId,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+  });
+  if (allocationCount === 0) return;
+  const { translate } = await resolveTranslations();
+  throw new CrudHttpError(409, {
+    error: translate(
+      "sales.invoices.errors.replaceLinesHeldByPayment",
+      "Invoice lines cannot be replaced while a payment is allocated to the invoice.",
+    ),
+    code: INVOICE_LINES_HELD_BY_PAYMENT_CODE,
+  });
+}
+
+/**
  * Locks the invoice for create undo with `FOR UPDATE`, not `lockSalesDocumentRow`:
  * `FOR NO KEY UPDATE` still admits the `KEY SHARE` lock of a foreign-key insert,
  * so an allocation committed after the dependant count would be unlinked by the delete.
@@ -11119,7 +11149,7 @@ const updateInvoiceCommand: CommandHandler<
             em,
             SalesInvoice,
             { id, deletedAt: null, ...scope },
-            { refresh: true },
+            replacementLines ? { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE } : { refresh: true },
             scope,
           );
           if (!locked) throw notFound(missingMessage);
@@ -11127,6 +11157,7 @@ const updateInvoiceCommand: CommandHandler<
           if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== locked.invoiceNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
           }
+          if (replacementLines) await assertInvoiceLinesNotHeldByPayment(em, locked.id, scope);
           invoice = locked;
           const lockedBefore = await loadInvoiceSnapshot(em, invoice.id);
           before = lockedBefore;
@@ -11264,10 +11295,11 @@ const updateInvoiceCommand: CommandHandler<
             em,
             SalesInvoice,
             { id: before.invoice.id, deletedAt: null, ...scope },
-            {},
+            linesReplaced ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {},
             scope,
           );
           if (!invoice) return throwDocumentUndoStale("invoice");
+          if (linesReplaced) await assertInvoiceLinesNotHeldByPayment(em, invoice.id, scope);
           restoreInvoiceHeader(invoice, before);
           restored.invoice = invoice;
         },

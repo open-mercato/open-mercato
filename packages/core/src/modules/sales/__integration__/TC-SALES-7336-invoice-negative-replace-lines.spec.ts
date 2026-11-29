@@ -31,6 +31,7 @@ type StoredLine = {
 }
 
 const UNKNOWN_ORDER_LINE_ID = '00000000-0000-4000-8000-000000000001'
+const HELD_BY_PAYMENT_CODE = 'invoice_lines_held_by_payment'
 
 const totals = {
   subtotalNetAmount: 90,
@@ -74,6 +75,47 @@ async function waitForLockWaiters(client: IntegrationDbClient, expected: number,
     if (Date.now() > deadline) throw new Error(`expected ${expected} lock waiter(s) within ${timeoutMs}ms`)
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
+}
+
+/** Inserts a payment with one allocation to the invoice, on the given connection so a test can hold it open. */
+async function insertAllocation(client: IntegrationDbClient, invoiceId: string): Promise<void> {
+  const scope = await client.query<{ organization_id: string; tenant_id: string }>(
+    'select organization_id, tenant_id from sales_invoices where id = $1',
+    [invoiceId],
+  )
+  const { organization_id: organizationId, tenant_id: tenantId } = scope.rows[0]
+  const payment = await client.query<{ id: string }>(
+    `insert into sales_payments (id, organization_id, tenant_id, currency_code, created_at, updated_at)
+     values (gen_random_uuid(), $1, $2, 'EUR', now(), now()) returning id`,
+    [organizationId, tenantId],
+  )
+  await client.query(
+    `insert into sales_payment_allocations (id, payment_id, invoice_id, organization_id, tenant_id, currency_code)
+     values (gen_random_uuid(), $1, $2, $3, $4, 'EUR')`,
+    [payment.rows[0].id, invoiceId, organizationId, tenantId],
+  )
+}
+
+async function allocationCount(invoiceId: string): Promise<number> {
+  return withClient(async (client) => {
+    const result = await client.query<{ count: string }>(
+      'select count(*)::text as count from sales_payment_allocations where invoice_id = $1',
+      [invoiceId],
+    )
+    return Number(result.rows[0]?.count ?? 0)
+  })
+}
+
+async function removeAllocations(invoiceId: string | null): Promise<void> {
+  if (!invoiceId) return
+  await withClient(async (client) => {
+    const payments = await client.query<{ payment_id: string }>(
+      'delete from sales_payment_allocations where invoice_id = $1 returning payment_id',
+      [invoiceId],
+    )
+    const paymentIds = payments.rows.map((row) => row.payment_id)
+    if (paymentIds.length) await client.query('delete from sales_payments where id = any($1::uuid[])', [paymentIds])
+  })
 }
 
 async function readLines(invoiceId: string): Promise<StoredLine[]> {
@@ -489,50 +531,90 @@ test.describe('TC-SALES-7336: negative invoice amounts and line replacement', ()
     }
   })
 
-  test('replaces lines on an invoice with a payment allocation and leaves the allocation linked', async ({ request }) => {
+  test('refuses to replace lines while a payment allocation references the invoice, and replaces them once it is gone', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     let invoiceId: string | null = null
-    let paymentId: string | null = null
     try {
       invoiceId = await createInvoice(request, token, { lines: [productLine], grandTotalGrossAmount: 123 })
-      paymentId = await withClient(async (client) => {
-        const scope = await client.query<{ organization_id: string; tenant_id: string }>(
-          'select organization_id, tenant_id from sales_invoices where id = $1',
-          [invoiceId],
-        )
-        const { organization_id: organizationId, tenant_id: tenantId } = scope.rows[0]
-        const payment = await client.query<{ id: string }>(
-          `insert into sales_payments (id, organization_id, tenant_id, currency_code, created_at, updated_at)
-           values (gen_random_uuid(), $1, $2, 'EUR', now(), now()) returning id`,
-          [organizationId, tenantId],
-        )
-        await client.query(
-          `insert into sales_payment_allocations (id, payment_id, invoice_id, organization_id, tenant_id, currency_code)
-           values (gen_random_uuid(), $1, $2, $3, $4, 'EUR')`,
-          [payment.rows[0].id, invoiceId, organizationId, tenantId],
-        )
-        return payment.rows[0].id
-      })
+      const original = await readLines(invoiceId)
+      await withClient((client) => insertAllocation(client, invoiceId as string))
 
-      const replace = await apiRequest(request, 'PUT', INVOICES, {
+      const refused = await apiRequest(request, 'PUT', INVOICES, {
         token,
         data: { id: invoiceId, replaceLines: true, lines: [productLine, discountLine], ...totals },
       })
-      expect(replace.status()).toBe(200)
+      expect(refused.status(), 'a line replacement on an invoice with a payment must be refused').toBe(409)
+      expect((await readJsonSafe<JsonMap>(refused))?.code).toBe(HELD_BY_PAYMENT_CODE)
+      expect(await readLines(invoiceId), 'a refused replacement leaves the lines alone').toEqual(original)
+      expect(await allocationCount(invoiceId)).toBe(1)
+
+      const header = await apiRequest(request, 'PUT', INVOICES, {
+        token,
+        data: { id: invoiceId, outstandingAmount: 23 },
+      })
+      expect(header.status(), 'a header-only update stays allowed').toBe(200)
+      expect(amount(await readInvoice(request, token, invoiceId), 'outstandingAmount', 'outstanding_amount')).toBe(23)
+
+      await removeAllocations(invoiceId)
+      const replaced = await apiRequest(request, 'PUT', INVOICES, {
+        token,
+        data: { id: invoiceId, replaceLines: true, lines: [productLine, discountLine], ...totals },
+      })
+      expect(replaced.status(), 'with the allocation gone the replacement goes through').toBe(200)
       expect(await readLines(invoiceId)).toHaveLength(2)
-      const linked = await withClient(async (client) => {
-        const result = await client.query<{ count: string }>(
-          'select count(*)::text as count from sales_payment_allocations where invoice_id = $1',
-          [invoiceId],
-        )
-        return Number(result.rows[0]?.count ?? 0)
-      })
-      expect(linked).toBe(1)
     } finally {
-      await withClient(async (client) => {
-        await client.query('delete from sales_payment_allocations where invoice_id = $1', [invoiceId])
-        if (paymentId) await client.query('delete from sales_payments where id = $1', [paymentId])
+      await removeAllocations(invoiceId)
+      await purgeInvoice(invoiceId)
+    }
+  })
+
+  test('a line replacement that waits on an allocation insert in flight refuses with 409 once it commits', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    let invoiceId: string | null = null
+    try {
+      invoiceId = await createInvoice(request, token, { lines: [productLine], grandTotalGrossAmount: 123 })
+      const original = await readLines(invoiceId)
+      const status = await withClient(async (client) => {
+        await client.query('begin')
+        // The foreign-key insert holds KEY SHARE on the invoice row until commit,
+        // which blocks the replacement's FOR UPDATE lock.
+        await insertAllocation(client, invoiceId as string)
+        const replace = apiRequest(request, 'PUT', INVOICES, {
+          token,
+          data: { id: invoiceId, replaceLines: true, lines: [productLine, discountLine], ...totals },
+        })
+        await waitForLockWaiters(client, 1)
+        await client.query('commit')
+        return (await replace).status()
       })
+      expect(status, 'the replacement must see the allocation committed while it waited').toBe(409)
+      expect(await readLines(invoiceId)).toEqual(original)
+    } finally {
+      await removeAllocations(invoiceId)
+      await purgeInvoice(invoiceId)
+    }
+  })
+
+  test('refuses to undo a line replacement after a payment was allocated to the invoice', async ({ request }) => {
+    skipIfUndoTestsDisabled()
+    const token = await getAuthToken(request, 'admin')
+    let invoiceId: string | null = null
+    try {
+      invoiceId = await createInvoice(request, token, { lines: [productLine], grandTotalGrossAmount: 123 })
+      const replace = await apiRequest(request, 'PUT', INVOICES, {
+        token,
+        data: { id: invoiceId, replaceLines: true, lines: [discountLine, productLine], ...totals },
+      })
+      const operation = expectOperation(replace, 'invoice line replacement')
+      const replacedLines = await readLines(invoiceId)
+      await withClient((client) => insertAllocation(client, invoiceId as string))
+
+      const undo = await undoByToken(request, token, operation.undoToken)
+      expect(undo.status(), 'the undo would replace lines on an invoice with a payment').toBe(409)
+      expect(await readLines(invoiceId), 'a refused undo keeps the replacement').toEqual(replacedLines)
+      expect(await allocationCount(invoiceId)).toBe(1)
+    } finally {
+      await removeAllocations(invoiceId)
       await purgeInvoice(invoiceId)
     }
   })

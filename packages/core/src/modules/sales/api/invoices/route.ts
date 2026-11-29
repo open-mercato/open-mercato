@@ -189,7 +189,7 @@ export const openApi = createSalesCrudOpenApi({
     schema: invoiceUpdateRequestSchema,
     responseSchema: z.object({ invoiceId: z.string().uuid() }),
     description:
-      `Update an invoice. \`lines\` is ignored unless \`replaceLines\` is true. \`replaceLines: true\` replaces every invoice line and requires a non-empty \`lines\` and subtotalNetAmount, subtotalGrossAmount, taxTotalAmount, grandTotalNetAmount and grandTotalGrossAmount (missing, null, a blank string, a boolean or a blank array answers 400). Answers 404 when the invoice is missing or outside the request organization, and 403 when its tenant or organization is outside the caller scope. ${customFieldsDescription}`,
+      `Update an invoice. \`lines\` is ignored unless \`replaceLines\` is true. \`replaceLines: true\` replaces every invoice line and requires a non-empty \`lines\` and subtotalNetAmount, subtotalGrossAmount, taxTotalAmount, grandTotalNetAmount and grandTotalGrossAmount (missing, null, a blank string, a boolean or a blank array answers 400). While a payment allocation references the invoice, replaceLines answers 409 with code invoice_lines_held_by_payment. Answers 404 when the invoice is missing or outside the request organization, and 403 when its tenant or organization is outside the caller scope. ${customFieldsDescription}`,
   },
   del: { schema: defaultDeleteRequestSchema, responseSchema: z.object({ invoiceId: z.string().uuid() }), description: 'Delete an invoice' },
 })
