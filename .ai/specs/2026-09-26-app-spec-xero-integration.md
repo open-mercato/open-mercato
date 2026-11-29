@@ -891,6 +891,7 @@ Rules for every row:
 2. **A value OM's validators would reject is left out** — an email that is not an address, a phone without a country code (common in Xero), a website that is not a URL — so the rest of the record still syncs; the adapter logs an item warning naming the field (§ 1.3, § 6.5). The left-out value takes no part in the comparison, so it causes no write on later runs.
 3. **Text longer than OM's limit is truncated to it** (Xero allows 255 characters for `Name`, OM 200), with a warning; the comparison uses the truncated value. `addressLine2`, which joins up to three Xero lines, is truncated the same way; a postal code longer than OM's 30 characters is left out instead (rule 2), since a truncated code is a wrong one.
 4. **Compare-before-write** (§ 6.2 rule 3) compares exactly the values these tables produce, after rules 1–3.
+5. **Invoice amounts travel as decimal strings.** The adapter derives and compares amounts with decimal arithmetic and passes each one to the sales commands as a decimal string, in the field itself or as its `<field>Exact` companion (#7324); it reads stored amounts as the decimal strings the invoice and its lines hold. A JS `number` is a double: a sum or difference of two of them can differ from the stored four-decimal value, which would break the exact match (US-3.1) and make rule 4 see a change on every pass.
 
 **Company (Phase 1)** — `customers.companies.create` / `.update`:
 
@@ -1314,6 +1315,7 @@ N/A — this is a real feature for a real product, not a reference/example app.
 
 ### 2026-11-29
 - § 6.2 rule 4, § 1.3: the adapter does not change the lines of an invoice that has OM payment allocations until #7202 is settled; such an item is refused with `xero.invoice_lines_held_by_payment`.
+- § 6.2a rule 5: invoice amounts are derived, compared and sent as decimal strings (`<field>Exact`, #7324), never as JS numbers.
 
 ### 2026-11-06
 - § 6.1: the tax-number fallback skips a Company whose marker names another Contact of the same Organisation; a fallback match claimed meanwhile goes back to step 1 without that candidate; a Company another Contact mapped meanwhile stays; `xero.company_match_ambiguous` names at most 20 candidates plus the total.

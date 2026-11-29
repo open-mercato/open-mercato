@@ -238,7 +238,7 @@ This spec differs from App Spec § 0.2.3, § 6.2a and § 10 #19 on `main`, which
 
 That change lands in its own PR, before Xero Phase 2 starts.
 
-One rule is already in the App Spec, because it does not depend on the answers above: until #7202 is settled, the adapter does not change the lines of an invoice that has payment allocations, and refuses such an item with a warning (App Spec § 6.2 rule 4).
+Two rules are already in the App Spec, because they do not depend on the answers above. Until #7202 is settled, the adapter does not change the lines of an invoice that has payment allocations, and refuses such an item with a warning (App Spec § 6.2 rule 4). And the adapter derives, compares and sends invoice amounts as decimal strings, `<field>Exact` included (#7324), never as JS numbers (App Spec § 6.2a rule 5).
 
 ## Data Models
 
@@ -349,7 +349,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | Invoice undo side effects | Undo of create and update now runs index side effects, and replaced lines leave the index; no `sales.invoice.*` event is published (Phases 1 and 3) | Additive |
 | Events, DB schema, import paths, widget spots, ACL, notification IDs, DI, CLI, generated files | None | N/A |
 
-Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting (PR #6046) is not on `main` yet and would see negative lines only from callers that send them.
+Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting is specified (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, #9903) and not implemented on `main` yet. It will read invoice lines and header totals, keep a revenue account per invoice line id, and refuse negative lines and totals that differ from the lines before it writes. A `replaceLines` update or a create undo on a posted invoice would leave its journal entry and per-line rows pointing at lines that no longer exist. `sales` does not depend on that module and cannot check this, so the posting module has to refuse those writes itself (command interceptors run before execute and before undo), and its owners plan to keep posting off for an organization whose invoices mirror an external ledger.
 
 ## Implementation Plan
 
@@ -566,7 +566,7 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 
 ## Related
 
-`.ai/specs/2026-10-21-sales-recurring-orders.md`, #4951 (the order and quote fix Phase 1 mirrors), #4143 (duplicate-invoice race), #7202, #100, PR #6046.
+`.ai/specs/2026-10-21-sales-recurring-orders.md`, #4951 (the order and quote fix Phase 1 mirrors), #4143 (duplicate-invoice race), #7202, #100, the GL posting spec (#9903).
 
 ## Final Compliance Report — 2026-11-06
 
@@ -643,6 +643,8 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
 - A sent `invoiceNumber` needs `sales.documents.number.edit` (#10206)
 - The Xero adapter leaves the lines of an invoice with payment allocations alone until #7202 (App Spec § 6.2 rule 4)
+- The Xero adapter sends and compares amounts as decimal strings (App Spec § 6.2a rule 5)
+- GL posting (#9903) will read invoice lines; its module refuses line replacement and create undo on a posted invoice
 
 ### 2026-11-17
 - Invoice lines store their order line
