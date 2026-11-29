@@ -5,6 +5,15 @@ import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomFieldDef, CustomFieldValue } from '../../data/entities'
 import { setRecordCustomFields, setRecordCustomFieldsBatch } from '../helpers'
 
+const reportErrorMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+afterEach(() => {
+  reportErrorMock.mockClear()
+})
+
 type StoredDefinition = Record<string, unknown>
 
 // Mirrors PostgreSQL comparison semantics for the operators the definition
@@ -176,6 +185,36 @@ describe('setRecordCustomFields', () => {
       expect(onChanged).toHaveBeenCalledWith(scope)
       expect(emMock.commit).toHaveBeenCalledTimes(2)
       expect(emMock.rollback).not.toHaveBeenCalled()
+    })
+
+    it('reports a failing onChanged callback through telemetry instead of swallowing it, and still resolves', async () => {
+      const { em } = createValueStore()
+      const callbackError = new Error('[internal] indexing unavailable')
+      const onChanged = jest.fn(async () => { throw callbackError })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 }, onChanged })).resolves.toBeUndefined()
+
+      expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+        module: 'entities',
+        code: 'entities.custom_field_on_changed_failed',
+        attributes: expect.objectContaining({ entityId: scope.entityId, recordId: scope.recordId }),
+      }))
+    })
+
+    it('reports a failing rollback through telemetry while still surfacing the original error', async () => {
+      const { em, emMock } = createValueStore()
+      const rollbackError = new Error('[internal] rollback unavailable')
+      emMock.rollback.mockRejectedValueOnce(rollbackError)
+      const writeError = new Error('[internal] write failed')
+      emMock.flush.mockRejectedValueOnce(writeError)
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 } })).rejects.toBe(writeError)
+
+      expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+        module: 'entities',
+        code: 'entities.custom_field_write_rollback_failed',
+        attributes: expect.objectContaining({ entityId: scope.entityId, recordId: scope.recordId }),
+      }))
     })
 
     it.each([
@@ -1086,6 +1125,28 @@ describe('setRecordCustomFieldsBatch (#10904 review — N-child write cost)', ()
     expect(emMock.commit.mock.invocationCallOrder[0]).toBeLessThan(onChangedItem1.mock.invocationCallOrder[0])
   })
 
+  it('reports one failing child onChanged through telemetry without blocking the other children', async () => {
+    const { em } = makeEm([define('priority')], [])
+    const callbackError = new Error('[internal] indexing unavailable for item-1')
+    const onChangedItem1 = jest.fn(async () => { throw callbackError })
+    const onChangedItem2 = jest.fn()
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' }, onChanged: onChangedItem1 },
+        { recordId: 'item-2', values: { priority: 'low' }, onChanged: onChangedItem2 },
+      ],
+    })
+
+    expect(onChangedItem2).toHaveBeenCalledTimes(1)
+    expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+      module: 'entities',
+      code: 'entities.custom_field_on_changed_failed',
+      attributes: expect.objectContaining({ entityId: scope.entityId, recordId: 'item-1' }),
+    }))
+  })
+
   it('falls back to the single-record path (and definition cache) for exactly one item', async () => {
     const { em, findCalls } = makeEm([define('priority')], [])
 
@@ -1111,6 +1172,28 @@ describe('setRecordCustomFieldsBatch (#10904 review — N-child write cost)', ()
 
     expect(emMock.rollback).toHaveBeenCalledTimes(1)
     expect(emMock.commit).not.toHaveBeenCalled()
+  })
+
+  it('reports a failing batch rollback through telemetry while still surfacing the original error', async () => {
+    const { em, emMock } = makeEm([define('priority')], [])
+    const rollbackError = new Error('[internal] rollback unavailable')
+    emMock.rollback.mockRejectedValueOnce(rollbackError)
+    const writeError = new Error('boom')
+    emMock.create.mockImplementationOnce(() => { throw writeError })
+
+    await expect(setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' } },
+        { recordId: 'item-2', values: { priority: 'low' } },
+      ],
+    })).rejects.toBe(writeError)
+
+    expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+      module: 'entities',
+      code: 'entities.custom_field_write_rollback_failed',
+      attributes: expect.objectContaining({ entityId: scope.entityId, recordCount: 2 }),
+    }))
   })
 
   it('is a no-op for an empty item list', async () => {

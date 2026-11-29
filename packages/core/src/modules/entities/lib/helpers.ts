@@ -5,10 +5,24 @@ import {
   MAX_CUSTOM_FIELD_KEYS_PER_RECORD,
   TOO_MANY_CUSTOM_FIELDS_ERROR,
 } from '@open-mercato/shared/modules/entities/validation'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomFieldDef, CustomFieldValue } from '../data/entities'
 import { loadScopedCustomFieldDefs } from './scoped-field-defs'
 import { encryptCustomEntityDocument } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+
+// Both setRecordCustomFields and setRecordCustomFieldsBatch treat a rollback
+// failure and an onChanged callback failure as best-effort: the write itself
+// already committed (or is being re-thrown for its own, more important,
+// error), so neither should mask the original error or block the caller. They
+// must still be observable rather than silently discarded (#10904 review).
+function reportBestEffortFailure(
+  err: unknown,
+  code: string,
+  attributes: Record<string, string | number | boolean | undefined>,
+) {
+  getTelemetryRuntime()?.reportError(err, { module: 'entities', code, attributes })
+}
 
 /** @internal */
 export async function encryptCustomEntityRecordDocument(
@@ -385,7 +399,12 @@ export async function setRecordCustomFields(
     if (ownCustomFieldTransaction) await txEm.commit!()
   } catch (err) {
     if (ownCustomFieldTransaction) {
-      try { await txEm.rollback!() } catch { /* surface the original error, not a rollback failure */ }
+      try {
+        await txEm.rollback!()
+      } catch (rollbackErr) {
+        // Surface the original error, not a rollback failure — but still observe it.
+        reportBestEffortFailure(rollbackErr, 'entities.custom_field_write_rollback_failed', { entityId, recordId })
+      }
     }
     throw err
   }
@@ -395,8 +414,9 @@ export async function setRecordCustomFields(
     if (typeof opts.onChanged === 'function') {
       await opts.onChanged({ entityId, recordId, organizationId, tenantId })
     }
-  } catch {
-    // Non-blocking
+  } catch (onChangedErr) {
+    // Non-blocking: the custom-field write already committed.
+    reportBestEffortFailure(onChangedErr, 'entities.custom_field_on_changed_failed', { entityId, recordId })
   }
 }
 
@@ -462,7 +482,7 @@ export async function setRecordCustomFieldsBatch(
   const encryptionCache = new Map<string | null, string | null>()
   const getEncryptionService = () => {
     if (encryptionService !== undefined) return encryptionService
-    encryptionService = resolveTenantEncryptionService(em as any, opts.encryptionService)
+    encryptionService = resolveTenantEncryptionService(em, opts.encryptionService)
     return encryptionService
   }
 
@@ -550,7 +570,12 @@ export async function setRecordCustomFieldsBatch(
     if (ownCustomFieldTransaction) await txEm.commit!()
   } catch (err) {
     if (ownCustomFieldTransaction) {
-      try { await txEm.rollback!() } catch { /* surface the original error, not a rollback failure */ }
+      try {
+        await txEm.rollback!()
+      } catch (rollbackErr) {
+        // Surface the original error, not a rollback failure — but still observe it.
+        reportBestEffortFailure(rollbackErr, 'entities.custom_field_write_rollback_failed', { entityId, recordCount: items.length })
+      }
     }
     throw err
   }
@@ -559,8 +584,9 @@ export async function setRecordCustomFieldsBatch(
     if (typeof entry.onChanged !== 'function') continue
     try {
       await entry.onChanged({ entityId, recordId: entry.recordId, organizationId, tenantId })
-    } catch {
-      // Non-blocking
+    } catch (onChangedErr) {
+      // Non-blocking: the custom-field write already committed.
+      reportBestEffortFailure(onChangedErr, 'entities.custom_field_on_changed_failed', { entityId, recordId: entry.recordId })
     }
   }
 }
