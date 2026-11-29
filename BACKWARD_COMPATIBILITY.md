@@ -781,4 +781,4 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
-STABLE staff/ACL HTTP writes cap target grants. A bridge permits unauthorized writes. Waiver cleared by @kmrosiek. [Upgrade and spec](UPGRADE_NOTES.md#staff-and-acl-changes-respect-current-target-privileges).
+STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
