@@ -200,6 +200,8 @@ PUT runs the mutation guards through `runRouteMutationGuards` (registry guards p
 
 #### Migration & Backward Compatibility
 
+See the [upgrade instructions](../../../UPGRADE_NOTES.md#dashboard-user-widget-target-scope-8281) for request selectors, guard behavior and legacy rows.
+
 - Before this change the row was keyed by the caller's session scope. Overrides saved for a user in another organization or tenant answered `200` but never applied. They now apply.
 - New `403` on GET and PUT for non-superadmin callers whose organization visibility excludes the target's organization, and for callers whose `dashboards.admin.assign-widgets` grant does not cover the target's organization. Before, both answered `200`. There is no bridge: keeping the old behaviour would let a restricted assigner change the dashboard of users in organizations they cannot see, now that the override takes effect.
 - Rows saved under the wrong scope are not migrated. They are ignored unless the target user later moves into that organization, when the stale override would apply. Operators can delete them from `dashboard_user_widgets`.
@@ -621,6 +623,10 @@ failure when the widget registry is unavailable. This CLI-only repair changes
 no API or browser path; existing widget feature-filter tests cover its consumer.
 
 ## Changelog
+
+### 2026-11-29
+
+- Documented the upgrade actions for the target selector, mutation guards and legacy override rows.
 
 ### 2026-11-25
 
