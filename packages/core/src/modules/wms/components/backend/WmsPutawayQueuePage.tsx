@@ -15,6 +15,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -169,7 +170,20 @@ export default function WmsPutawayQueuePage() {
     void Promise.allSettled(
       missing.map(async ([id, resolve]) => [id, await resolve(id)] as const),
     ).then((results) => {
-      const entries = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+      const entries: Array<readonly [string, string | null]> = []
+      results.forEach((result, index) => {
+        const [id] = missing[index]
+        if (result.status === 'fulfilled') {
+          entries.push(result.value)
+          // A transient failure (ok:false, no label) retries on the next refetch;
+          // only a resolved label stays permanently deduplicated.
+          if (!result.value[1]) requestedLabelIdsRef.current.delete(id)
+          return
+        }
+        // A 403 is a permission gap, not a transient failure: keep it suppressed
+        // so it isn't retried (and re-flashed) on every refetch.
+        if (!(result.reason instanceof ForbiddenError)) requestedLabelIdsRef.current.delete(id)
+      })
       if (!entries.some(([, label]) => label)) return
       setLabelCache((prev) => {
         const next = { ...prev }

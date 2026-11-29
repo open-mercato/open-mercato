@@ -112,6 +112,10 @@ function calledUrls(prefix: string): string[] {
   return apiCallMock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith(prefix))
 }
 
+function locationUrlCountFor(id: string): number {
+  return calledUrls('/api/wms/locations').filter((url) => url.includes(id)).length
+}
+
 function cell(rowId: string, columnId: string): HTMLElement {
   const element = screen.getByTestId(`row-${rowId}`).querySelector<HTMLElement>(`[data-column="${columnId}"]`)
   if (!element) throw new Error(`cell ${columnId} not rendered`)
@@ -142,6 +146,50 @@ describe('WMS putaway queue labels', () => {
     await waitFor(() => expect(calledUrls('/api/wms/putaway-tasks').length).toBeGreaterThan(tasksBefore))
     expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
     expect(cell('task-1', 'source').textContent).toBe('DOCK-01')
+  })
+
+  it('retries a failed location lookup after refetch, unlike a permanently forbidden one', async () => {
+    let locationCallCount = 0
+    let taskVersion = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      const params = new URLSearchParams(url.split('?')[1])
+      if (url.startsWith('/api/wms/putaway-tasks')) {
+        taskVersion += 1
+        return pagedResult([
+          {
+            id: 'task-1',
+            status: 'open',
+            updated_at: `2026-11-29T10:00:0${taskVersion}.000Z`,
+            catalog_variant_id: VARIANT_ID,
+            source_location_id: SOURCE_ID,
+            target_location_id: TARGET_ID,
+            quantity: 1,
+          },
+        ])
+      }
+      if (url.startsWith('/api/catalog/variants')) {
+        return pagedResult([{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }])
+      }
+      if (url.startsWith('/api/wms/locations')) {
+        locationCallCount += 1
+        // The first lookup (the source location) fails transiently; every other call succeeds.
+        if (locationCallCount === 1) return { ok: false, status: 500, result: null }
+        const ids = (params.get('ids') ?? '').split(',').filter((id) => LOCATION_CODES[id])
+        return pagedResult(ids.map((id) => ({ id, code: LOCATION_CODES[id] })))
+      }
+      return pagedResult([])
+    })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderWithProviders(<WmsPutawayQueuePage />, { queryClient })
+
+    await waitFor(() => expect(cell('task-1', 'target').textContent).toBe('A1'))
+    expect(cell('task-1', 'source').textContent).toBe(SOURCE_ID.slice(0, 8))
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+    })
+    await waitFor(() => expect(cell('task-1', 'source').textContent).toBe('DOCK-01'))
+    expect(locationUrlCountFor(SOURCE_ID)).toBeGreaterThan(1)
   })
 
   it('looks up variants only in the catalog and locations only in WMS', async () => {
