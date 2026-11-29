@@ -142,7 +142,7 @@ test.describe('TC-STAFF-SUP-015: Support Inbox customer filter and live refresh'
     }
   })
 
-  test('an open inbox shows a new ticket and an assignee change without a reload', async ({ browser, request }) => {
+  test('an open inbox shows a new ticket and an assignee change without a reload', async ({ browser, request }, testInfo) => {
     test.setTimeout(180_000)
     const cleanup = new Cleanup()
     try {
@@ -168,6 +168,9 @@ test.describe('TC-STAFF-SUP-015: Support Inbox customer filter and live refresh'
       await staff.goto(INBOX_PATH, { waitUntil: 'domcontentloaded' })
       await Promise.all([listLoaded, streamOpened])
       await dismissNotices(staff)
+      await staff.waitForFunction(
+        () => (window as unknown as { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
+      )
       let reloads = 0
       staff.on('framenavigated', (frame) => {
         if (frame === staff.mainFrame()) reloads += 1
@@ -184,6 +187,7 @@ test.describe('TC-STAFF-SUP-015: Support Inbox customer filter and live refresh'
       expect(claim.status()).toBe(200)
       await expect(row).toContainText(assigner.displayName, { timeout: 30_000 })
       expect(reloads, 'the inbox must update in place, not by navigating').toBe(0)
+      await staff.screenshot({ path: testInfo.outputPath('support-inbox-live-refresh.png') })
     } finally {
       await cleanup.run()
     }

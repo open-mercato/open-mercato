@@ -381,7 +381,11 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   color: dictionaryColorSchema.nullable().optional(),
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
-}).superRefine(validateDictionaryBehavior)
+  createOnly: z.boolean().optional(),
+}).superRefine(validateDictionaryBehavior).refine(
+  (entry) => !entry.createOnly || entry.kind === 'activity_type',
+  { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
+)
 
 export type CustomerDictionaryEntryCreateInput = z.infer<typeof customerDictionaryEntryCreateSchema>
 
