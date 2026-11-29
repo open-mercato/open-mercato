@@ -88,7 +88,7 @@ export async function resolveUserDestinationRoles(input: UserDestinationRolesInp
   const links = await findWithDecryption(
     input.em,
     UserRole,
-    { user: input.targetUserId as unknown as User } as FilterQuery<UserRole>,
+    { user: input.targetUserId as unknown as User, deletedAt: null } as FilterQuery<UserRole>,
     { populate: ['role'] },
     { tenantId: null, organizationId: null },
   )
@@ -96,7 +96,7 @@ export async function resolveUserDestinationRoles(input: UserDestinationRolesInp
   for (const link of links) {
     const linkedRole = (link as { role?: Role | string | null }).role
     if (linkedRole && typeof linkedRole === 'object') {
-      roles.push(linkedRole)
+      if (!linkedRole.deletedAt) roles.push(linkedRole)
       continue
     }
     if (typeof linkedRole === 'string') {

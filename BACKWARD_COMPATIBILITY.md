@@ -779,6 +779,6 @@ STABLE PATCH/DELETE. Backports need a named waiver.
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
 
-## Staff/ACL grant ceilings (2026-11-26)
+## Staff/ACL grant ceilings (2026-11-26, #10687)
 
-STABLE HTTP staff/ACL writes cap target grants. A bridge permits unauthorized writes. [Upgrade](UPGRADE_NOTES.md#staff-and-acl-changes-respect-current-target-privileges). Named waiver pending.
+STABLE staff/ACL HTTP writes cap target grants. A bridge permits unauthorized writes. [Upgrade](UPGRADE_NOTES.md#staff-and-acl-changes-respect-current-target-privileges). Named waiver pending.

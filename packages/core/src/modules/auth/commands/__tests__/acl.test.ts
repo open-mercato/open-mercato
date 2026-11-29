@@ -46,7 +46,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import '@open-mercato/core/modules/auth/commands/acl'
-import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
+import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type {
   CommandHandler,
@@ -113,6 +113,7 @@ describe('auth ACL audit commands', () => {
       failTagPurge?: boolean
       failTargetLookup?: boolean
       actorFeatures?: string[]
+      assignedRoleAcl?: AclRow
       role?: TargetRow | null
       user?: TargetRow | null
     } = {},
@@ -129,8 +130,10 @@ describe('auth ACL audit commands', () => {
 
     const em = {
       fork: () => em,
-      find: async () => [],
+      find: async (entity: unknown, _where: unknown, optionsForQuery?: { populate?: string[] }) =>
+        entity === UserRole && optionsForQuery?.populate && options.assignedRoleAcl ? [{ role: targetRole }] : [],
       findOne: async (entity: unknown, where: unknown, queryOptions?: { lockMode?: unknown }) => {
+        if (entity === RoleAcl && options.assignedRoleAcl) return options.assignedRoleAcl
         if (entity === Role || entity === User) {
           if (!queryOptions?.lockMode) {
             targetFilters.push(where)
@@ -498,6 +501,18 @@ describe('auth ACL audit commands', () => {
   })
 
   describe('auth.user-acl.update', () => {
+    it('requires authorization over assigned role grants before creating an override', async () => {
+      const harness = makeHarness(null, {
+        actorFeatures: ['auth.acl.manage', 'audit_logs.view_self'],
+        assignedRoleAcl: { id: 'role-acl', isSuperAdmin: false, featuresJson: ['sales.orders.view'], tenantId },
+      })
+
+      await expect(userHandler().execute(userInput, harness.ctx)).rejects.toMatchObject({ status: 403 })
+
+      expect(harness.rows).toHaveLength(0)
+      expect(harness.calls.rollback).toBe(1)
+    })
+
     it('creates the user ACL override when none exists', async () => {
       const harness = makeHarness(null)
       const result = await userHandler().execute(userInput, harness.ctx)

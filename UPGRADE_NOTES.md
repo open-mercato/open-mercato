@@ -3,7 +3,9 @@
 ## Staff and ACL changes respect current target privileges
 
 Staff user changes that affect credentials, activation or membership, user
-deletion, and ACL replacements now check the target's current privileges.
+deletion, and ACL writes now check the target's current privileges. User ACL
+checks cover creating, replacing, and clearing overrides. Omit unchanged
+email, confirmation, and role fields when submitting a routine staff edit.
 Undo of a sensitive staff update or user creation also checks that ceiling.
 Clients should handle HTTP 403 by directing the request to an authorized
 administrator. Operators should review the target's current role and direct

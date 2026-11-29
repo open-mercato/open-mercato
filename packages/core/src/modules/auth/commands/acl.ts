@@ -31,7 +31,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
-import { assertActorCanGrantAcl } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { assertActorCanGrantAcl, assertActorCanGrantRoles, resolveUserDestinationRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   lockRoleWriterAuthorizationState,
@@ -239,6 +239,7 @@ type AclCommandConfig<TInput extends AclCommandInput> = {
   labelFallback: string
   resourceId: (input: TInput) => string
   lockParent: (em: EntityManager, input: TInput) => Promise<void>
+  assertCurrentRoles?: (em: EntityManager, input: TInput, actor: Parameters<typeof assertActorCanGrantRoles>[0]) => Promise<void>
   loadAcl: (em: EntityManager, input: TInput) => Promise<AclRecord | null>
   /**
    * Returns the persisted row (or `null` when the write cleared it), so `execute`
@@ -321,18 +322,24 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
       await withAtomicFlush(em, [async () => {
         await config.lockParent(em, input)
         const existing = await config.loadAcl(em, input)
-        if (existing && ctx.auth && ctx.systemActor !== true) {
+        if ((existing || config.assertCurrentRoles) && ctx.auth && ctx.systemActor !== true) {
           const rbacService = ctx.container.resolve<RbacService>('rbacService')
-          await assertActorCanGrantAcl({
+          const actor = {
             em,
             rbacService,
             actorUserId: ctx.auth.sub,
             tenantId: input.tenantId,
             organizationId: resolveOrganizationId(ctx, input.tenantId),
-            features: existing.featuresJson,
-            isSuperAdmin: existing.isSuperAdmin,
-            organizations: existing.organizationsJson ?? null,
-          })
+          }
+          await config.assertCurrentRoles?.(em, input, actor)
+          if (existing) {
+            await assertActorCanGrantAcl({
+              ...actor,
+              features: existing.featuresJson,
+              isSuperAdmin: existing.isSuperAdmin,
+              organizations: existing.organizationsJson ?? null,
+            })
+          }
         }
         persistedBox.current = await config.persist({ em, input, existing })
       }], { transaction: true, label: `${config.id}.locked` })
@@ -466,6 +473,15 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   resourceId: (input) => input.userId,
   lockParent: async (em, input) => {
     await lockUserAclWriterAuthorizationState(em, [input.userId])
+  },
+  assertCurrentRoles: async (em, input, actor) => {
+    const roles = await resolveUserDestinationRoles({
+      em,
+      targetUserId: input.userId,
+      destinationTenantId: input.tenantId,
+      roleTokens: undefined,
+    })
+    await assertActorCanGrantRoles({ ...actor, roles })
   },
   loadAcl: (em, input) =>
     em.findOne(UserAcl, { user: input.userId as unknown as User, tenantId: input.tenantId, deletedAt: null }),
