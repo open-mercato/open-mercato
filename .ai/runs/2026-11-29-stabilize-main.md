@@ -63,7 +63,7 @@ PR: #11165
 
 ### Phase 2: Validate
 
-- [ ] 2.1 Verify targeted checks and full current-head CI
+- [x] 2.1 Verify targeted checks and full current-head CI — 7810caaf6970eff07cbc195c3204a435db233316
 
 ### Phase 3: Review and hand off
 
