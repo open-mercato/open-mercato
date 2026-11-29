@@ -41,18 +41,14 @@ function isCacheMetadata(value: CacheValue | null): value is CacheMetadata {
   return hasValidKey && hasValidExpiresAt
 }
 
-<<<<<<< HEAD
-=======
 type CacheValueRecord = CacheMetadata & { value: CacheValue }
 type CacheRecordLayout =
   | { kind: 'split' }
   | { kind: 'memory'; defaultTtl?: number; peek: (key: string) => Promise<CacheValue | null> }
-  | { kind: 'provider'; defaultTtl?: number }
 
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 type CacheStrategyName = NonNullable<CacheServiceOptions['strategy']>
 const KNOWN_STRATEGIES: CacheStrategyName[] = ['memory', 'redis', 'sqlite', 'jsonfile']
-const TENANT_META_KEY_PATTERN = 'tenant:*:key:meta:*'
+const MEMORY_ENTRY_PREFIX = 'entry:'
 const TENANT_META_KEY_MARKER = ':key:meta:'
 
 type TenantAwareCacheStrategy = CacheStrategy & {
@@ -89,17 +85,14 @@ function storageKey(originalKey: string, prefixes: TenantPrefixes): string {
   return `${prefixes.keyPrefix}k:${hashIdentifier(originalKey)}`
 }
 
-<<<<<<< HEAD
-=======
-function providerEntryKey(originalKey: string, keyPrefix: string): string {
-  return `${keyPrefix}${PROVIDER_ENTRY_PREFIX}${hashIdentifier(originalKey)}`
+function memoryEntryKey(originalKey: string, keyPrefix: string): string {
+  return `${keyPrefix}${MEMORY_ENTRY_PREFIX}${hashIdentifier(originalKey)}`
 }
 
 function isCacheValueRecord(value: CacheValue | null): value is CacheValueRecord {
   return isCacheMetadata(value) && Object.hasOwn(value, 'value')
 }
 
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 function metaKey(originalKey: string, prefixes: TenantPrefixes): string {
   return `${prefixes.keyPrefix}meta:${hashIdentifier(originalKey)}`
 }
@@ -119,23 +112,11 @@ function buildTagSet(tags: string[] | undefined, prefixes: TenantPrefixes, inclu
   return Array.from(scoped)
 }
 
-<<<<<<< HEAD
-function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: boolean): TenantAwareCacheStrategy {
-  function normalizeDeletionCount(raw: number): number {
-    if (!raw) return raw
-    if (!Number.isFinite(raw)) return raw
-    return Math.ceil(raw / 2)
-  }
-
-  const get = async (key: string, options?: CacheGetOptions) => {
-    const prefixes = resolveTenantPrefixes()
-    return base.get(storageKey(key, prefixes), options)
-=======
 function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout): TenantAwareCacheStrategy {
-  const recordPrefix = layout.kind === 'split' ? 'meta:' : PROVIDER_ENTRY_PREFIX
+  const recordPrefix = layout.kind === 'split' ? 'meta:' : MEMORY_ENTRY_PREFIX
 
   function valueKey(key: string, prefixes: TenantPrefixes) {
-    return layout.kind === 'split' ? storageKey(key, prefixes) : providerEntryKey(key, prefixes.keyPrefix)
+    return layout.kind === 'split' ? storageKey(key, prefixes) : memoryEntryKey(key, prefixes.keyPrefix)
   }
 
   function normalizeDeletionCount(raw: number): number {
@@ -161,52 +142,32 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
     const record = await base.get(valueKey(key, resolveTenantPrefixes()), options)
     if (layout.kind === 'split') return record
     return isCacheValueRecord(record) ? record.value : null
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
   }
 
   const set = async (key: string, value: CacheValue, options?: CacheSetOptions) => {
     const prefixes = resolveTenantPrefixes()
-<<<<<<< HEAD
-    const hashedTags = buildTagSet(options?.tags, prefixes, true)
-=======
     const tags = buildTagSet(options?.tags, prefixes, true)
     const nextOptions: CacheSetOptions = { ...options, tags }
     if (layout.kind !== 'split') {
       const ttl = options?.ttl ?? layout.defaultTtl
-      const expiresAt = ttl && (layout.kind === 'memory' || ttl > 0) ? Date.now() + ttl : null
+      const expiresAt = ttl ? Date.now() + ttl : null
       const entry: CacheValueRecord = { key, value, expiresAt }
       await base.set(valueKey(key, prefixes), entry, nextOptions)
       return
     }
 
     await base.set(valueKey(key, prefixes), value, nextOptions)
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
     const ttl = options?.ttl ?? undefined
-    const nextOptions: CacheSetOptions | undefined = options
-      ? { ...options, tags: hashedTags }
-      : { tags: hashedTags }
-    await base.set(storageKey(key, prefixes), value, nextOptions)
-    const metaPayload: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
-    await base.set(metaKey(key, prefixes), metaPayload, {
-      ttl,
-      tags: hashedTags,
-    })
+    const metadata: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
+    await base.set(metaKey(key, prefixes), metadata, { ttl, tags })
   }
 
-  const has = async (key: string) => {
-    const prefixes = resolveTenantPrefixes()
-    return base.has(storageKey(key, prefixes))
-  }
+  const has = async (key: string) => base.has(valueKey(key, resolveTenantPrefixes()))
 
   const del = async (key: string) => {
     const prefixes = resolveTenantPrefixes()
-<<<<<<< HEAD
-    const primary = await base.delete(storageKey(key, prefixes))
-    await base.delete(metaKey(key, prefixes))
-=======
     const primary = await base.delete(valueKey(key, prefixes))
     if (layout.kind === 'split') await base.delete(metaKey(key, prefixes))
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
     return primary
   }
 
@@ -225,25 +186,11 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
   }
 
   const keys = async (pattern?: string) => {
-    const prefixes = resolveTenantPrefixes()
-    const metaPattern = `${prefixes.keyPrefix}meta:*`
-    const metaKeys = await base.keys(metaPattern)
     const originals: string[] = []
-<<<<<<< HEAD
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
-      if (!original) continue
-      if (pattern && !matchCacheKeyPattern(original, pattern)) continue
-      originals.push(original)
-=======
     for await (const { key } of scanRecords(resolveTenantPrefixes().keyPrefix)) {
       if (layout.kind === 'split' && !key) continue
       if (pattern && !matchCacheKeyPattern(key, pattern)) continue
       originals.push(key)
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
     }
     return originals
   }
@@ -252,68 +199,34 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
     const normalizedPatterns = Array.from(new Set(patterns.map((pattern) => pattern.trim()).filter(Boolean)))
     if (normalizedPatterns.length === 0) return 0
 
-    const metaKeys = await base.keys(TENANT_META_KEY_PATTERN)
     let deleted = 0
-<<<<<<< HEAD
-    for (const metadataKey of metaKeys) {
-      const metadataValue = await base.get(metadataKey, { returnExpired: true })
-      if (!metadataValue) continue
-      const metadata = typeof metadataValue === 'string'
-        ? null
-        : (isCacheMetadata(metadataValue) ? metadataValue : null)
-      const originalKey = typeof metadataValue === 'string' ? metadataValue : metadata?.key
-      if (!originalKey || !normalizedPatterns.some((pattern) => matchCacheKeyPattern(originalKey, pattern))) {
-=======
     for await (const { physicalKey, key } of scanRecords('tenant:*:key:')) {
       if (layout.kind === 'split' && !key) continue
       if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
       if (layout.kind !== 'split') {
         if (await base.delete(physicalKey)) deleted += 1
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
         continue
       }
 
-      const markerIndex = metadataKey.lastIndexOf(TENANT_META_KEY_MARKER)
+      const markerIndex = physicalKey.lastIndexOf(TENANT_META_KEY_MARKER)
       if (markerIndex < 0) continue
-      const primaryKey = `${metadataKey.slice(0, markerIndex)}:key:k:${metadataKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
+      const primaryKey = `${physicalKey.slice(0, markerIndex)}:key:k:${physicalKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
       if (await base.delete(primaryKey)) deleted += 1
-      await base.delete(metadataKey)
+      await base.delete(physicalKey)
     }
     return deleted
   }
 
   const stats = async () => {
-    const prefixes = resolveTenantPrefixes()
-    const metaKeys = await base.keys(`${prefixes.keyPrefix}meta:*`)
     let size = 0
     let expired = 0
     const now = Date.now()
-<<<<<<< HEAD
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
-      if (!original) continue
-      size++
-      const expiresAt = metadata?.expiresAt ?? null
-      if (expiresAt !== null && expiresAt <= now) expired++
-    }
-    // size/expired stay tenant-scoped (derived from this tenant's meta keys).
-    // Only memory-backed strategies track the process-global bound counters, so
-    // skip the extra base.stats() round-trip for redis/sqlite/jsonfile and omit
-    // the optional fields (the stats() contract marks them optional). Keyed off
-    // the configured strategy: a backend degraded to the memory fallback
-    // intentionally does not surface these diagnostics.
-    if (!reportsBoundedCounters) {
-=======
     for await (const { key, expiresAt } of scanRecords(resolveTenantPrefixes().keyPrefix)) {
       if (layout.kind === 'split' && !key) continue
       size++
       if (expiresAt !== null && (layout.kind === 'memory' ? expiresAt < now : expiresAt <= now)) expired++
     }
     if (layout.kind !== 'memory') {
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
       return { size, expired }
     }
     const { evictions, sweeps, lastSweepReclaimed } = await base.stats()
@@ -347,85 +260,31 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
   }
 }
 
+function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
+  const base = createMemoryStrategy({ defaultTtl, maxEntries })
+  return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
+}
+
 function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
   const strategyType = resolveConfiguredStrategyType(options)
 
   const envTtl = process.env.CACHE_TTL
   const parsedEnvTtl = envTtl ? Number.parseInt(envTtl, 10) : undefined
-<<<<<<< HEAD
   const defaultTtl = options?.defaultTtl ?? (typeof parsedEnvTtl === 'number' && Number.isFinite(parsedEnvTtl) ? parsedEnvTtl : undefined)
-=======
-  return options?.defaultTtl ?? (typeof parsedEnvTtl === 'number' && Number.isFinite(parsedEnvTtl) ? parsedEnvTtl : undefined)
-}
-
-function resolveCodecOptions(options?: CacheServiceOptions): CacheCodecOptions {
-  return {
-    compression: options?.compression ?? parseCacheCompression(process.env.CACHE_COMPRESSION),
-    compressionMinBytes: options?.compressionMinBytes ?? parseCacheCompressionMinBytes(process.env.CACHE_COMPRESSION_MIN_BYTES),
-  }
-}
-
-function createProviderTenantAwareStrategy(provider: ResolvedCacheProvider, options?: CacheServiceOptions): TenantAwareCacheStrategy {
-  const context = createCacheProviderHostContext(provider, {
-    defaultTtl: resolveDefaultTtl(options),
-    codec: resolveCodecOptions(options),
-  })
-  const lazyStrategy = createLazyProviderStrategy(
-    provider,
-    context,
-    resolveProviderConnectTimeoutMs(),
-    resolveProviderRetryCooldownMs(),
-  )
-  return createTenantAwareWrapper(lazyStrategy, { kind: 'provider', defaultTtl: context.defaultTtl })
-}
-
-function createTenantAwareStrategyForSelection(
-  selection: EffectiveCacheSelection,
-  options?: CacheServiceOptions,
-): TenantAwareCacheStrategy {
-  if (selection.kind === 'provider') return createProviderTenantAwareStrategy(selection.provider, options)
-  return createStockTenantAwareStrategy(selection.strategy, options)
-}
-
-function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
-  return createTenantAwareStrategyForSelection(resolveEffectiveSelection(options), options)
-}
-
-function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
-  const base = stockProviderFactories.memory({ defaultTtl, maxEntries, codecOptions: {} })
-  return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
-}
-
-function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options?: CacheServiceOptions): TenantAwareCacheStrategy {
-  const defaultTtl = resolveDefaultTtl(options)
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 
   const envMaxEntries = process.env.CACHE_MEMORY_MAX_ENTRIES
   const parsedEnvMaxEntries = envMaxEntries ? Number.parseInt(envMaxEntries, 10) : undefined
   const maxEntries = options?.maxEntries ?? (typeof parsedEnvMaxEntries === 'number' && Number.isFinite(parsedEnvMaxEntries) ? parsedEnvMaxEntries : undefined)
 
-<<<<<<< HEAD
   const codecOptions: CacheCodecOptions = {
     compression: options?.compression ?? parseCacheCompression(process.env.CACHE_COMPRESSION),
     compressionMinBytes: options?.compressionMinBytes ?? parseCacheCompressionMinBytes(process.env.CACHE_COMPRESSION_MIN_BYTES),
   }
 
+  if (strategyType === 'memory') return createMemoryTenantAwareStrategy(defaultTtl, maxEntries)
   const baseStrategy = createStrategyForType(strategyType, options, defaultTtl, maxEntries, codecOptions)
-  const resilientStrategy = withDependencyFallback(baseStrategy, strategyType, defaultTtl, maxEntries)
-  const reportsBoundedCounters = strategyType === 'memory'
-
-  return createTenantAwareWrapper(resilientStrategy, reportsBoundedCounters)
-=======
-  const codecOptions = resolveCodecOptions(options)
-  if (!isCacheStrategyName(strategyType) || strategyType === 'memory') {
-    return createMemoryTenantAwareStrategy(defaultTtl, maxEntries)
-  }
-
-  const createStrategy = stockProviderFactories[strategyType]
-  const baseStrategy = createStrategy({ options, defaultTtl, maxEntries, codecOptions })
   const strategy = createTenantAwareWrapper(baseStrategy, { kind: 'split' })
   return withDependencyFallback(strategy, defaultTtl, maxEntries)
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 }
 
 /**
@@ -536,7 +395,6 @@ export class CacheService implements CacheStrategy {
   }
 }
 
-<<<<<<< HEAD
 function createStrategyForType(strategyType: CacheStrategyName, options?: CacheServiceOptions, defaultTtl?: number, maxEntries?: number, codecOptions?: CacheCodecOptions): CacheStrategy {
   switch (strategyType) {
     case 'redis':
@@ -550,22 +408,6 @@ function createStrategyForType(strategyType: CacheStrategyName, options?: CacheS
       return createMemoryStrategy({ defaultTtl, maxEntries })
   }
 }
-=======
-type StockFactoryOptions = {
-  defaultTtl?: number
-  maxEntries?: number
-  codecOptions: CacheCodecOptions
-  options?: CacheServiceOptions
-}
-
-/** Stock npm factories are available even to synchronous pre-bootstrap callers. */
-const stockProviderFactories = {
-  memory: ({ defaultTtl, maxEntries }) => createMemoryStrategy({ defaultTtl, maxEntries }),
-  redis: ({ defaultTtl, codecOptions, options }) => createRedisStrategy(options?.redisUrl, { defaultTtl, ...codecOptions }),
-  sqlite: ({ defaultTtl, codecOptions, options }) => createSqliteStrategy(options?.sqlitePath, { defaultTtl, ...codecOptions }),
-  jsonfile: ({ defaultTtl, options }) => createJsonFileStrategy(options?.jsonFilePath, { defaultTtl }),
-} satisfies Record<CacheStrategyName, (config: StockFactoryOptions) => CacheStrategy>
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 
 function describeDependencyFailure(error: CacheDependencyUnavailableError): string {
   const originalError = error.originalError
@@ -596,11 +438,7 @@ function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?:
 
   const ensureFallback = (error: CacheDependencyUnavailableError) => {
     if (!fallbackStrategy) {
-<<<<<<< HEAD
-      fallbackStrategy = createMemoryStrategy({ defaultTtl, maxEntries })
-=======
       fallbackStrategy = createMemoryTenantAwareStrategy(defaultTtl, maxEntries)
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
     }
     if (!warned) {
       const dependencyMessage = error.dependency

@@ -8,17 +8,10 @@ import path from 'node:path'
 import { DEFAULT_JSON_FILE_CACHE_PATH, DEFAULT_SQLITE_CACHE_PATH } from '../defaults'
 import type { CacheStrategy } from '../types'
 import { runWithCacheTenant } from '../tenantContext'
-<<<<<<< HEAD
 import * as memoryStrategyModule from '../strategies/memory'
 import * as sqliteStrategyModule from '../strategies/sqlite'
-=======
 import { CacheDependencyUnavailableError } from '../errors'
 import { purgeCrudCacheSegment } from '@open-mercato/shared/lib/crud/cache-stats'
-import * as memoryStrategyModule from '@open-mercato/cache-provider-memory'
-import * as sqliteStrategyModule from '@open-mercato/cache-provider-sqlite'
-import * as redisStrategyModule from '@open-mercato/cache-provider-redis-legacy'
-import * as jsonFileStrategyModule from '@open-mercato/cache-provider-jsonfile'
->>>>>>> ac7b7cb1db (fix(cache): keep retained memory entries discoverable (#11110) (#11162))
 
 describe('Cache Service', () => {
   afterEach(() => {

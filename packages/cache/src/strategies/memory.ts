@@ -42,7 +42,9 @@ function normalizeMaxEntries(raw?: number): number {
  * default stays leak-free (a per-instance setInterval would pin every request's
  * Maps for the process lifetime).
  */
-export function createMemoryStrategy(options?: { defaultTtl?: number; maxEntries?: number }): CacheStrategy {
+export function createMemoryStrategy(options?: { defaultTtl?: number; maxEntries?: number }): CacheStrategy & {
+  peek: (key: string) => Promise<CacheValue | null>
+} {
   const store = new Map<string, CacheEntry>()
   const tagIndex = new Map<string, Set<string>>() // tag -> Set of keys
   const defaultTtl = options?.defaultTtl
@@ -155,6 +157,8 @@ export function createMemoryStrategy(options?: { defaultTtl?: number; maxEntries
     return entry.value
   }
 
+  const peek = async (key: string): Promise<CacheValue | null> => store.get(key)?.value ?? null
+
   const set = async (key: string, value: CacheValue, options?: CacheSetOptions): Promise<void> => {
     // Remove old entry from tag index if it exists
     const oldEntry = store.get(key)
@@ -263,6 +267,7 @@ export function createMemoryStrategy(options?: { defaultTtl?: number; maxEntries
 
   return {
     get,
+    peek,
     set,
     has,
     delete: deleteKey,
