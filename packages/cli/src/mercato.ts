@@ -1240,7 +1240,7 @@ export async function run(argv = process.argv) {
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            "SELECT to_regclass(format('%I.users', current_schema())) AS regclass",
+            `SELECT to_regclass('public.users') AS regclass`,
           )
           const countResult = tableCheck.rows[0]?.regclass
             ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
