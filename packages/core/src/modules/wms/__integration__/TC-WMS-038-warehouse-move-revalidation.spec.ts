@@ -120,7 +120,7 @@ test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-che
       await searchInput.fill(locationCode)
       const row = page.getByRole('row').filter({ hasText: `TC-WMS-038 UI Source ${suffix}` }).first()
       await expect(row).toBeVisible({ timeout: 15_000 })
-      await row.getByRole('button').last().click()
+      await row.getByRole('button', { name: 'Open actions' }).click()
       await page.getByRole('menuitem', { name: /Edit/i }).first().click()
 
       const dialog = page.getByRole('dialog').filter({ hasText: /Edit location/i }).first()

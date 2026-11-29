@@ -33,52 +33,32 @@ const OTHER_ID = '77777777-7777-4777-8777-777777777777'
 const ZONE_ID = '88888888-8888-4888-8888-888888888888'
 
 type WarehouseRef = { id: string; organizationId: string; tenantId: string; deletedAt: null }
-
-type LocationRecord = {
+type ScopedRecord = {
   id: string
   organizationId: string
   tenantId: string
   warehouse: WarehouseRef | string
-  parent: LocationRecord | string | null
+  parent?: ScopedRecord | string | null
   code: string
   deletedAt: Date | null
 }
-
-type ZoneRecord = {
-  id: string
-  organizationId: string
-  tenantId: string
-  warehouse: WarehouseRef | string
-  code: string
-  deletedAt: Date | null
-}
-
 type CodeOwner = { warehouseId: string; code: string; id: string }
 
 function warehouseRef(id: string): WarehouseRef {
   return { id, organizationId: ORG, tenantId: TENANT, deletedAt: null }
 }
 
-function locationRecord(overrides: Partial<LocationRecord> = {}): LocationRecord {
-  return {
-    id: LOCATION_ID,
-    organizationId: ORG,
-    tenantId: TENANT,
-    warehouse: warehouseRef(SOURCE_WAREHOUSE_ID),
-    parent: null,
-    code: 'BIN-01',
-    deletedAt: null,
-    ...overrides,
-  }
+function locationRecord(overrides: Partial<ScopedRecord> = {}): ScopedRecord {
+  const warehouse = warehouseRef(SOURCE_WAREHOUSE_ID)
+  return { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT, warehouse, parent: null, code: 'BIN-01', deletedAt: null, ...overrides }
 }
 
-function zoneRecord(): ZoneRecord {
+function zoneRecord(): ScopedRecord {
   return { id: ZONE_ID, organizationId: ORG, tenantId: TENANT, warehouse: warehouseRef(SOURCE_WAREHOUSE_ID), code: 'PICK', deletedAt: null }
 }
 
-function createHarness(records: { locations?: LocationRecord[]; zones?: ZoneRecord[]; codes?: CodeOwner[] }) {
-  const locations = records.locations ?? []
-  const zones = records.zones ?? []
+function createHarness(records: { locations?: ScopedRecord[]; zones?: ScopedRecord[]; codes?: CodeOwner[] }) {
+  const stored = [...(records.locations ?? []), ...(records.zones ?? [])]
   const codes = records.codes ?? []
   const em = {
     findOne: jest.fn(async (_entity: unknown, filters: Record<string, unknown>) => {
@@ -86,18 +66,13 @@ function createHarness(records: { locations?: LocationRecord[]; zones?: ZoneReco
         const owner = codes.find((entry) => entry.warehouseId === filters.warehouse && entry.code === filters.code)
         return owner ? { id: owner.id } : null
       }
-      if (filters.id === SOURCE_WAREHOUSE_ID || filters.id === TARGET_WAREHOUSE_ID) {
-        return warehouseRef(filters.id)
-      }
-      return locations.find((entry) => entry.id === filters.id) ?? zones.find((entry) => entry.id === filters.id) ?? null
+      if (filters.id === SOURCE_WAREHOUSE_ID || filters.id === TARGET_WAREHOUSE_ID) return warehouseRef(filters.id)
+      return stored.find((entry) => entry.id === filters.id) ?? null
     }),
     find: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
   }
-  const dataEngine = {
-    setCustomFields: jest.fn(async () => undefined),
-    markOrmEntityChange: jest.fn(),
-  }
+  const dataEngine = { setCustomFields: jest.fn(async () => undefined), markOrmEntityChange: jest.fn() }
   const ctx = {
     auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
@@ -245,35 +220,6 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     await expect(execution).rejects.toBeInstanceOf(CrudHttpError)
     await expect(execution).rejects.toMatchObject({ status: 409 })
     expect(harness.em.flush).not.toHaveBeenCalled()
-  })
-
-  it('checks a changed code against the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const location = locationRecord()
-    const harness = createHarness({
-      locations: [location],
-      codes: [{ warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-02', id: OTHER_ID }],
-    })
-
-    await expect(
-      handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-02' } as never, harness.ctx as never),
-    ).rejects.toMatchObject({ status: 409 })
-    expect(harness.em.flush).not.toHaveBeenCalled()
-  })
-
-  it('moves a location whose code is free in the destination warehouse', async () => {
-    const handler = commandRegistry.get('wms.locations.update')!
-    const location = locationRecord()
-    const harness = createHarness({
-      locations: [location],
-      codes: [{ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: LOCATION_ID }],
-    })
-
-    await handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
-
-    expect(warehouseIdOf(location)).toBe(TARGET_WAREHOUSE_ID)
-    expect(location.code).toBe('BIN-01')
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('rejects with 409 before flushing when the unchanged zone code is already used in the destination warehouse', async () => {

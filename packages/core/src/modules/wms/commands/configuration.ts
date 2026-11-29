@@ -1234,17 +1234,16 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneUpdateSchema, rawInput ?? {})
     const em = resolveEm(ctx)
     const zone = await loadZone(em, ctx, parsed.id)
-    const previousWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      zone.warehouse = warehouse
-    }
-    const warehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
+    const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
     const code = parsed.code ?? zone.code
-    if (code !== zone.code || warehouseId !== previousWarehouseId) {
+    if (code !== zone.code || warehouseChanged) {
       await ensureZoneCodeUnique(em, warehouseId, zone.tenantId, zone.organizationId, code, zone.id)
-      zone.code = code
     }
+    if (warehouse) zone.warehouse = warehouse
+    zone.code = code
     if (parsed.name !== undefined) zone.name = parsed.name
     if (parsed.priority !== undefined) zone.priority = parsed.priority
     if (parsed.metadata !== undefined) zone.metadata = toJsonValue(parsed.metadata)
@@ -1440,27 +1439,27 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const parsed = warehouseLocationUpdateSchema.parse(rawInput ?? {})
     const em = resolveEm(ctx)
     const location = await loadLocation(em, ctx, parsed.id)
-    const previousWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      location.warehouse = warehouse
-    }
-    const warehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
-    const warehouseChanged = warehouseId !== previousWarehouseId
+    const currentWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
+    let parent = location.parent ?? null
     if (parsed.parentId !== undefined) {
-      location.parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
-    } else if (warehouseChanged && location.parent) {
+      parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
+    } else if (warehouseChanged && parent) {
       const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
-      const parentId = typeof location.parent === 'string' ? location.parent : location.parent.id
-      const parent = await findOneWithDecryption(em, WarehouseLocation, { id: parentId, ...scope, deletedAt: null }, undefined, scope)
-      const parentWarehouseId = parent ? (typeof parent.warehouse === 'string' ? parent.warehouse : parent.warehouse.id) : null
-      if (parentWarehouseId !== warehouseId) location.parent = null
+      const parentId = typeof parent === 'string' ? parent : parent.id
+      const current = await findOneWithDecryption(em, WarehouseLocation, { id: parentId, ...scope, deletedAt: null }, undefined, scope)
+      const parentWarehouseId = current ? (typeof current.warehouse === 'string' ? current.warehouse : current.warehouse.id) : null
+      if (parentWarehouseId !== warehouseId) parent = null
     }
     const code = parsed.code ?? location.code
     if (code !== location.code || warehouseChanged) {
       await ensureLocationCodeUnique(em, warehouseId, location.tenantId, location.organizationId, code, location.id)
-      location.code = code
     }
+    if (warehouse) location.warehouse = warehouse
+    location.parent = parent
+    location.code = code
     if (parsed.type !== undefined) location.type = parsed.type
     if (parsed.isActive !== undefined) location.isActive = parsed.isActive
     if (parsed.capacityUnits !== undefined) location.capacityUnits = toNumericString(parsed.capacityUnits)
