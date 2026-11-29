@@ -311,7 +311,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         await expect(step3Heading).toBeVisible({ timeout: 2_000 })
       }).toPass({ timeout: 20_000 })
       await expect(cycleDialog.getByText('-3', { exact: true })).toBeVisible()
-      await expect(cycleDialog.getByPlaceholder('Required for variances — auditor context')).toHaveValue('')
+      await expect(cycleDialog.getByPlaceholder('Optional — leave empty to record “Cycle count”')).toHaveValue('')
 
       await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
       await expect(page.getByText(/Cycle count posted/i).first()).toBeVisible({ timeout: 10_000 })

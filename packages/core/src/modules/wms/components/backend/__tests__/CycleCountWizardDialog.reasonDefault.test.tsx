@@ -12,7 +12,7 @@ const UUID_VARIANT = '33333333-3333-4333-8333-333333333333'
 const UUID_LOCATION = '55555555-5555-4555-8555-555555555555'
 const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
-const REASON_PLACEHOLDER = 'Required for variances — auditor context'
+const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
 const mockT = (_key: string, fallback: string) => fallback ?? _key
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -171,6 +171,14 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
 
   it('records the stable cycle_count reason when the Reason field is left empty', async () => {
     await advanceToReviewStep()
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayload().reason).toBe('cycle_count'))
+  })
+
+  it('records the stable cycle_count reason when the Reason field holds only whitespace', async () => {
+    const reasonField = await advanceToReviewStep()
+    fireEvent.change(reasonField, { target: { value: '   ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
 
     await waitFor(() => expect(postedPayload().reason).toBe('cycle_count'))

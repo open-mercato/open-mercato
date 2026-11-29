@@ -1883,7 +1883,7 @@ export function CycleCountWizardDialog({
                     onChange={(event) => patchForm({ reason: event.target.value })}
                     placeholder={t(
                       'wms.backend.inventory.cycleCount.form.reasonPlaceholder',
-                      'Required for variances — auditor context',
+                      'Optional — leave empty to record “Cycle count”',
                     )}
                     rows={3}
                     disabled={submitting}
