@@ -55,10 +55,21 @@ type CredentialsServiceLike = {
   ) => Promise<void>
 }
 
+export interface PushRegisterOptions {
+  /**
+   * Apply only the push-delivery keys of the registration patch and leave the
+   * sync cursor (Gmail `historyId`) untouched, even when it did not move while
+   * the provider call ran. Used by the inbound-sources change, whose watch
+   * re-register must not step over history the channel has not synced yet.
+   */
+  preserveSyncCursor?: boolean
+}
+
 export async function pushRegister(params: {
   container: AwilixContainer
   scope: PushRegisterScope
   input: { channelId: string }
+  options?: PushRegisterOptions
 }): Promise<PushRegisterResult> {
   const input = pushRegisterSchema.parse(params.input)
   const { container, scope } = params
@@ -161,6 +172,9 @@ export async function pushRegister(params: {
       scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
       notificationUrl,
       providerConfig,
+      ...(Array.isArray(channel.inboundSources) && channel.inboundSources.length > 0
+        ? { inboundSources: channel.inboundSources }
+        : {}),
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'registerPush threw'
@@ -174,7 +188,7 @@ export async function pushRegister(params: {
   // Persist results.
   const persistedState = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
     const patch = { ...registration.channelStatePatch }
-    if (!sameSyncState(startingCursor, current.channelState)) {
+    if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
       for (const key of Object.keys(patch)) {
         if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
       }

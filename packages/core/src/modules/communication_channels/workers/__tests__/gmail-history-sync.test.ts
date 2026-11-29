@@ -127,6 +127,28 @@ describe('gmail-history-sync worker behaviour', () => {
     expect(em.transactional).toHaveBeenCalledTimes(1)
   })
 
+  it('passes the configured labels to applyPushNotification and discards the page when they change', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    const current = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'), hasMore: true,
+    }))
+    const { ctx, em } = makeCtx(initial, { applyPushNotification })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(applyPushNotification).toHaveBeenCalledWith(expect.objectContaining({ inboundSources: ['Label_1'] }))
+    expect(current.channelState).toEqual({ historyId: '100' })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('omits inboundSources for a default channel', async () => {
+    const applyPushNotification = jest.fn(async () => ({ messages: [] }))
+    const { ctx } = makeCtx(baseChannel(), { applyPushNotification })
+    await handler(makeJob(), ctx)
+    expect('inboundSources' in (applyPushNotification.mock.calls[0] as unknown[])[0] as object).toBe(false)
+  })
+
   it('does not drain after a failed cursor commit', async () => {
     const { ctx, em } = makeCtx(baseChannel(), { applyPushNotification: async () => ({
       messages: [], nextCursor: Buffer.from('{}').toString('base64'), hasMore: true,

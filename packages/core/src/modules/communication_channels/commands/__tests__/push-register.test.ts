@@ -252,3 +252,32 @@ it('does not emit registration success when the row disappears during provider I
   await expect(pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })).rejects.toMatchObject({ status: 404 })
   expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
 })
+
+it('keeps the sync cursor and passes the configured sources when asked to preserve the cursor', async () => {
+  const channel = buildChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'] })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue(channel)
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: {
+    historyId: '200', pushStatus: 'active', watchExpirationMs: 9000,
+  } })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
+  expect(registerPush).toHaveBeenCalledWith(expect.objectContaining({ inboundSources: ['Label_1'] }))
+  expect(result.channelState).toEqual({ historyId: '100', pushStatus: 'active', watchExpirationMs: 9000 })
+})
+
+it('registers a default channel without an inboundSources field', async () => {
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel({ inboundSources: null }))
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { pushStatus: 'active' } })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  await pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })
+  expect('inboundSources' in registerPush.mock.calls[0][0]).toBe(false)
+})

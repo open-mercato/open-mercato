@@ -14,6 +14,7 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError } from '../lib/error-classification'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
+import { readStoredInboundSources } from '../lib/inbound-sources'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -125,6 +126,8 @@ export default async function handle(
   credentials = refreshed.credentials
 
   const startingCursor = structuredClone(syncState(channel.channelState))
+  const startingInboundSourcesUpdatedAt = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+  const inboundSources = readStoredInboundSources(channel.inboundSources)
   let page
   try {
     page = await adapter.applyPushNotification({
@@ -132,6 +135,7 @@ export default async function handle(
       scope: { tenantId: scope.tenantId, organizationId: channel.organizationId ?? null },
       channelState: (channel.channelState as Record<string, unknown> | null) ?? {},
       notification: job.payload.notification as unknown as Record<string, unknown>,
+      ...(inboundSources ? { inboundSources } : {}),
     })
   } catch (err) {
     const classification = classifyOutboundError(err)
@@ -189,6 +193,7 @@ export default async function handle(
       // push notification.
       const committed = await withLockedChannel(em, { ...channel, ...scope }, async (current, transaction) => {
         if (!current.isActive || current.status !== 'connected' || !sameSyncState(startingCursor, current.channelState)) return false
+        if ((current.inboundSourcesUpdatedAt?.getTime() ?? null) !== startingInboundSourcesUpdatedAt) return false
         current.channelState = preservePushState(current.channelState, decoded)
         current.lastPolledAt = new Date()
         await transaction.flush()

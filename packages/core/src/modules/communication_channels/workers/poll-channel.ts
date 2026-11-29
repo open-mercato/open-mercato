@@ -16,7 +16,8 @@ import { classifyOutboundError, computeBackoffMs, isReauthError } from '../lib/e
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import type { NormalizedInboundMessage } from '../lib/adapter'
+import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
+import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -142,7 +143,9 @@ export default async function handle(
     lastPolledAt: channel.lastPolledAt?.getTime() ?? null,
     status: channel.status,
     lastError: channel.lastError,
+    inboundSourcesUpdatedAt: channel.inboundSourcesUpdatedAt?.getTime() ?? null,
   }
+  const inboundSources = readStoredInboundSources(channel.inboundSources)
 
   // Credentials.
   let credentialsService: CredentialsServiceLike | null = null
@@ -192,6 +195,7 @@ export default async function handle(
   let normalized: NormalizedInboundMessage[] = []
   let nextCursor: string | undefined
   let hasMore = false
+  let sourceIssues: InboundSourceIssue[] = []
   const fetchHistory = adapter.fetchHistory.bind(adapter)
   const fetchPage = (withCredentials: Record<string, unknown>) =>
     fetchHistory({
@@ -208,6 +212,7 @@ export default async function handle(
       // tick after the first), adapters ignore this and just fetch new mail
       // since the persisted cursor.
       contactFilter: { addresses: [], sinceDays: 7 },
+      ...(inboundSources ? { inboundSources } : {}),
     })
   try {
     let result: Awaited<ReturnType<typeof fetchPage>>
@@ -235,6 +240,7 @@ export default async function handle(
     normalized = Array.isArray(result?.messages) ? result.messages : []
     nextCursor = result?.nextCursor
     hasMore = result?.hasMore === true
+    sourceIssues = Array.isArray(result?.sourceIssues) ? result.sourceIssues : []
   } catch (err) {
     await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
     return
@@ -313,9 +319,9 @@ export default async function handle(
   // state (next tick bootstraps from there).
   const decodedCursor =
     typeof nextCursor === 'string' && nextCursor.length > 0 ? decodeChannelStateCursor(nextCursor) : null
-  const committed = await commitPollProgress(em, channel, scope, startingProgress.cursor, decodedCursor)
+  const committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
   if (!committed) {
-    logger.debug('poll progress not committed (sync cursor moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
+    logger.debug('poll progress not committed (sync cursor or inbound sources moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
     return
   }
 
@@ -366,16 +372,19 @@ async function commitPollProgress(
   em: EntityManager,
   channel: CommunicationChannel,
   scope: PollChannelJobPayload['scope'],
-  startingCursor: Record<string, unknown>,
+  startingProgress: PollProgress,
   decodedCursor: Record<string, unknown> | null,
+  sourceIssues: InboundSourceIssue[],
 ): Promise<boolean> {
   const committed = await withLockedChannel(em, { ...channel, ...scope }, async (locked) => {
     if (!locked.isActive) return false
-    if (!sameSyncState(startingCursor, locked.channelState)) return false
+    if (!sameSyncState(startingProgress.cursor, locked.channelState)) return false
+    if (!sameInboundSourcesVersion(startingProgress, locked)) return false
     locked.lastPolledAt = new Date()
     if (locked.status === 'connected' || locked.status === 'error') {
       locked.status = 'connected'
       if (locked.lastError) locked.lastError = null
+      if (sourceIssues.length > 0) locked.lastError = formatInboundSourceIssuesError(sourceIssues)
     }
     if (decodedCursor) locked.channelState = preservePushState(locked.channelState, decodedCursor)
     return true
@@ -442,6 +451,11 @@ type PollProgress = {
   lastPolledAt: number | null
   status: CommunicationChannel['status']
   lastError: CommunicationChannel['lastError']
+  inboundSourcesUpdatedAt: number | null
+}
+
+function sameInboundSourcesVersion(startingProgress: PollProgress, current: CommunicationChannel): boolean {
+  return (current.inboundSourcesUpdatedAt?.getTime() ?? null) === startingProgress.inboundSourcesUpdatedAt
 }
 
 async function writePollFailure(
@@ -455,7 +469,8 @@ async function writePollFailure(
     if (!current.isActive || current.status !== startingProgress.status ||
       current.lastError !== startingProgress.lastError ||
       (current.lastPolledAt?.getTime() ?? null) !== startingProgress.lastPolledAt ||
-      !sameSyncState(startingProgress.cursor, current.channelState)) return false
+      !sameSyncState(startingProgress.cursor, current.channelState) ||
+      !sameInboundSourcesVersion(startingProgress, current)) return false
     update(current)
     await transaction.flush()
     return true

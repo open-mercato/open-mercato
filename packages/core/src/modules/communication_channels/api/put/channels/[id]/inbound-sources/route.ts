@@ -1,0 +1,126 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { setInboundSources } from '../../../../../commands/set-inbound-sources'
+import { inboundSourcesBodySchema } from '../../../../../lib/inbound-sources'
+import { loadInboundSourcesUserFeatures } from '../../../../../lib/inbound-sources-route'
+import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
+
+/**
+ * Choose the IMAP folders / Gmail labels a channel reads inbound mail from.
+ * `null` restores the provider default (INBOX). The optimistic-lock header
+ * carries the setting's own version, which polls never move.
+ * See .ai/specs/2026-11-29-channel-inbound-sources.md.
+ */
+export const metadata = {
+  path: '/communication_channels/channels/[id]/inbound-sources',
+  PUT: {
+    requireAuth: true,
+    requireFeatures: ['communication_channels.connect_user_channel'],
+  },
+}
+
+type RouteContext = {
+  params: Promise<{ id: string }> | { id: string }
+}
+
+function validationFieldErrors(error: z.ZodError): Record<string, string> {
+  const fieldErrors: Record<string, string> = {}
+  for (const issue of error.issues) {
+    const key = issue.path.length > 0 ? issue.path.join('.') : 'inboundSources'
+    if (!fieldErrors[key]) fieldErrors[key] = issue.message
+  }
+  return fieldErrors
+}
+
+export async function PUT(req: Request, context: RouteContext): Promise<Response> {
+  const { id } = await context.params
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'Invalid channel id' }, { status: 400 })
+  }
+  const auth = await getAuthFromRequest(req)
+  if (!auth?.sub || !auth?.tenantId) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  const parsed = inboundSourcesBodySchema.safeParse(await readJsonSafe(req, null))
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid inbound sources', code: 'invalid_inbound_sources', fieldErrors: validationFieldErrors(parsed.error) },
+      { status: 422 },
+    )
+  }
+
+  const container = await createRequestContainer()
+  const guard = await validateRouteMutationGuard({
+    container,
+    req,
+    auth,
+    input: {
+      resourceKind: 'communication_channels.channel',
+      resourceId: id,
+      operation: 'update',
+      mutationPayload: { inboundSources: parsed.data.inboundSources },
+    },
+  })
+  if ('response' in guard) return guard.response
+
+  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
+  const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, organizationId)
+  try {
+    const result = await setInboundSources({
+      container,
+      scope: { tenantId: auth.tenantId as string, organizationId, userId: auth.sub as string, userFeatures },
+      input: {
+        channelId: id,
+        inboundSources: parsed.data.inboundSources,
+        expectedVersion: readOptimisticLockExpected(req),
+      },
+    })
+    if (!result.unchanged) await guard.afterSuccess()
+    return NextResponse.json(result, { status: 200 })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+}
+
+const responseSchema = z.object({
+  channelId: z.string().uuid(),
+  inboundSources: z.array(z.string()).nullable(),
+  version: z.string().nullable(),
+  unchanged: z.boolean(),
+  pushStatus: z.enum(['active', 'failed']).optional(),
+  issues: z
+    .array(z.object({ source: z.string(), code: z.enum(['not_found', 'unavailable']), message: z.string().optional() }))
+    .optional(),
+})
+
+export const openApi = {
+  tags: ['CommunicationChannels'],
+  methods: {
+    PUT: {
+      summary: 'Choose the inbound sources (IMAP folders, Gmail labels) of a channel',
+      tags: ['CommunicationChannels'],
+      requestBody: {
+        required: true,
+        contentType: 'application/json',
+        schema: inboundSourcesBodySchema,
+      },
+      responses: [
+        { status: 200, description: 'Setting saved (or already at that value)', schema: responseSchema },
+        { status: 400, description: 'Invalid channel id, or the provider cannot read selected sources' },
+        { status: 401, description: 'Unauthorized' },
+        { status: 404, description: 'Channel not found or not manageable by the caller' },
+        { status: 409, description: 'Stale version (optimistic lock) or channel not connected' },
+        { status: 422, description: 'Invalid, unknown or non-inbound sources' },
+        { status: 502, description: 'The mail provider could not be reached' },
+      ],
+    },
+  },
+}
+
+export default PUT

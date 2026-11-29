@@ -174,6 +174,18 @@ describe('channel-import-history worker', () => {
     expect(importHistory.mock.calls[0][0].conversationId).toBe(CHANNEL)
   })
 
+  it('passes the configured inbound sources and omits them for a default channel', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const configured = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false })
+    await handler(buildJob(), buildCtx({ importHistory: configured }).ctx as never)
+    expect(configured.mock.calls[0][0].inboundSources).toEqual(['Offers'])
+
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    const defaults = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false })
+    await handler(buildJob(), buildCtx({ importHistory: defaults }).ctx as never)
+    expect('inboundSources' in defaults.mock.calls[0][0]).toBe(false)
+  })
+
   it('uses totalCandidates from the first page as ProgressJob.totalCount', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
     const importHistory = jest.fn().mockResolvedValueOnce({

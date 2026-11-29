@@ -23,6 +23,7 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readStoredInboundSources } from '../lib/inbound-sources'
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -158,6 +159,7 @@ export default async function handle(
       organizationIds: [scope.organizationId],
     }
 
+    const inboundSources = readStoredInboundSources(channel.inboundSources)
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -186,6 +188,7 @@ export default async function handle(
         contactEmails,
         maxMessages,
         cursor,
+        ...(inboundSources ? { inboundSources } : {}),
       })
 
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {

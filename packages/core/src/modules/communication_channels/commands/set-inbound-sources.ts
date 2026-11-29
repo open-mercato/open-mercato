@@ -1,0 +1,333 @@
+import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CommunicationChannel } from '../data/entities'
+import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
+import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
+import { assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
+import { withLockedChannel } from '../lib/channel-state-write'
+import { emitCommunicationChannelsEvent } from '../events'
+import type { ChannelAdapter, InboundSourceIssue, InboundSourceOption, InboundSourcesChangePlan } from '../lib/adapter'
+import {
+  INBOUND_SOURCES_MANAGE_FEATURE,
+  INBOUND_SOURCES_RESOURCE_KIND,
+  effectiveInboundSources,
+  inboundSourcesVersion,
+  isInboundSourceIssueError,
+  missingInboundSources,
+  readStoredInboundSources,
+  resolveInboundSourcesSelection,
+} from '../lib/inbound-sources'
+import { pushRegister } from './push-register'
+
+const logger = createLogger('communication_channels').child({ component: 'inbound-sources' })
+
+export interface InboundSourcesScope {
+  tenantId: string
+  organizationId: string | null
+  userId: string
+  userFeatures: string[]
+}
+
+export interface InboundSourcesView {
+  channelId: string
+  supported: boolean
+  inboundSources: string[] | null
+  effectiveSources: string[]
+  version: string | null
+  available: InboundSourceOption[]
+  missing: string[]
+  providerError: { code: string } | null
+}
+
+export interface SetInboundSourcesResult {
+  channelId: string
+  inboundSources: string[] | null
+  version: string | null
+  unchanged: boolean
+  pushStatus?: 'active' | 'failed'
+  issues?: InboundSourceIssue[]
+}
+
+type CredentialsServiceLike = {
+  resolve: (
+    integrationId: string,
+    scope: { organizationId: string; tenantId: string; userId?: string | null },
+  ) => Promise<Record<string, unknown> | null>
+  save?: (
+    integrationId: string,
+    credentials: Record<string, unknown>,
+    scope: { organizationId: string; tenantId: string; userId?: string | null },
+  ) => Promise<void>
+}
+
+function notFound(): CrudHttpError {
+  return new CrudHttpError(404, { error: 'Channel not found' })
+}
+
+async function loadManageableChannel(
+  container: AwilixContainer,
+  scope: InboundSourcesScope,
+  channelId: string,
+): Promise<{ em: EntityManager; channel: CommunicationChannel }> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: channelId,
+      tenantId: scope.tenantId,
+      ...channelOrgScopeWhere(scope.organizationId),
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+  if (!channel) throw notFound()
+  try {
+    assertCanManageChannel(channel, scope.userId, scope.userFeatures, INBOUND_SOURCES_MANAGE_FEATURE)
+  } catch {
+    throw notFound()
+  }
+  return { em, channel }
+}
+
+function supportsInboundSources(adapter: ChannelAdapter | undefined): adapter is ChannelAdapter & {
+  listInboundSources: NonNullable<ChannelAdapter['listInboundSources']>
+} {
+  return Boolean(adapter && adapter.capabilities?.inboundSources === true && typeof adapter.listInboundSources === 'function')
+}
+
+function isReadableChannel(channel: CommunicationChannel): boolean {
+  return channel.isActive !== false && (channel.status === 'connected' || channel.status === 'error')
+}
+
+async function resolveChannelCredentials(
+  container: AwilixContainer,
+  channel: CommunicationChannel,
+  adapter: ChannelAdapter,
+): Promise<Record<string, unknown>> {
+  let credentialsService: CredentialsServiceLike | null = null
+  try {
+    credentialsService = container.resolve('integrationCredentialsService') as CredentialsServiceLike
+  } catch {
+    credentialsService = null
+  }
+  const credentialsScope = {
+    tenantId: channel.tenantId,
+    organizationId: channel.organizationId ?? channel.tenantId,
+    userId: channel.userId ?? null,
+  }
+  let credentials: Record<string, unknown> = {}
+  if (channel.credentialsRef && credentialsService) {
+    try {
+      credentials = (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+    } catch {
+      credentials = {}
+    }
+  }
+  const refreshed = await refreshCredentialsIfNeeded(
+    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { credentialsService },
+  )
+  return refreshed.credentials
+}
+
+function channelScopeOf(channel: CommunicationChannel) {
+  return { tenantId: channel.tenantId, organizationId: channel.organizationId ?? null }
+}
+
+function reportProviderFailure(error: unknown, channel: CommunicationChannel, code: string): void {
+  logger.warn('provider call failed while handling inbound sources', { channelId: channel.id, code, err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'communication_channels',
+      code: `communication_channels.inbound_sources.${code}`,
+      attributes: { channelId: channel.id, providerKey: channel.providerKey },
+    })
+  } catch {
+    logger.warn('could not report an inbound sources provider failure', { channelId: channel.id })
+  }
+}
+
+export async function getInboundSources(params: {
+  container: AwilixContainer
+  scope: InboundSourcesScope
+  channelId: string
+}): Promise<InboundSourcesView> {
+  const { channel } = await loadManageableChannel(params.container, params.scope, params.channelId)
+  const adapter = getChannelAdapterRegistry().get(channel.providerKey)
+  const configured = readStoredInboundSources(channel.inboundSources)
+  const base: InboundSourcesView = {
+    channelId: channel.id,
+    supported: supportsInboundSources(adapter),
+    inboundSources: configured,
+    effectiveSources: effectiveInboundSources(configured),
+    version: inboundSourcesVersion(channel),
+    available: [],
+    missing: [],
+    providerError: null,
+  }
+  if (!supportsInboundSources(adapter)) return base
+  if (!isReadableChannel(channel)) return { ...base, providerError: { code: 'channel_not_connected' } }
+  try {
+    const credentials = await resolveChannelCredentials(params.container, channel, adapter)
+    const available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
+    return { ...base, available, missing: missingInboundSources(configured, available) }
+  } catch (error) {
+    reportProviderFailure(error, channel, 'list_failed')
+    return { ...base, providerError: { code: 'provider_unavailable' } }
+  }
+}
+
+function sameSources(left: string[] | null, right: string[] | null): boolean {
+  if (left === null || right === null) return left === right
+  return left.length === right.length && left.every((entry, index) => entry === right[index])
+}
+
+export async function setInboundSources(params: {
+  container: AwilixContainer
+  scope: InboundSourcesScope
+  input: { channelId: string; inboundSources: string[] | null; expectedVersion: string | null }
+}): Promise<SetInboundSourcesResult> {
+  const { container, scope, input } = params
+  const { em, channel } = await loadManageableChannel(container, scope, input.channelId)
+  const adapter = getChannelAdapterRegistry().get(channel.providerKey)
+  if (!supportsInboundSources(adapter)) {
+    throw new CrudHttpError(400, {
+      error: 'This channel provider cannot read selected inbound sources',
+      code: 'inbound_sources_unsupported',
+    })
+  }
+  if (!isReadableChannel(channel)) {
+    throw new CrudHttpError(409, { error: 'Channel must be connected', code: 'channel_not_connected' })
+  }
+  assertOptimisticLock({
+    resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
+    resourceId: channel.id,
+    expected: input.expectedVersion,
+    current: inboundSourcesVersion(channel),
+  })
+
+  const previousSources = readStoredInboundSources(channel.inboundSources)
+  let credentials: Record<string, unknown>
+  let nextSources: string[] | null
+  try {
+    credentials = await resolveChannelCredentials(container, channel, adapter)
+  } catch (error) {
+    reportProviderFailure(error, channel, 'credentials_failed')
+    throw new CrudHttpError(502, { error: 'Could not reach the mail provider', code: 'provider_unavailable' })
+  }
+  if (input.inboundSources === null) {
+    nextSources = null
+  } else {
+    let available: InboundSourceOption[]
+    try {
+      available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
+    } catch (error) {
+      reportProviderFailure(error, channel, 'list_failed')
+      throw new CrudHttpError(502, { error: 'Could not list the mailbox sources', code: 'provider_unavailable' })
+    }
+    const selection = resolveInboundSourcesSelection(input.inboundSources, available)
+    if (!selection.ok) {
+      throw new CrudHttpError(422, {
+        error: 'Some sources cannot be selected',
+        code: 'invalid_inbound_sources',
+        fieldErrors: selection.fieldErrors,
+        codes: selection.codes,
+      })
+    }
+    nextSources = selection.sources
+  }
+
+  if (sameSources(previousSources, nextSources)) {
+    return { channelId: channel.id, inboundSources: previousSources, version: inboundSourcesVersion(channel), unchanged: true }
+  }
+
+  let plan: InboundSourcesChangePlan = {}
+  if (typeof adapter.prepareInboundSourcesChange === 'function') {
+    try {
+      plan = await adapter.prepareInboundSourcesChange({
+        credentials,
+        scope: channelScopeOf(channel),
+        previousSources,
+        nextSources,
+      })
+    } catch (error) {
+      reportProviderFailure(error, channel, 'prepare_failed')
+      throw new CrudHttpError(502, { error: 'Could not read the selected sources', code: 'provider_unavailable' })
+    }
+  }
+
+  const committed = await withLockedChannel(em, channel, async (current, transaction) => {
+    assertOptimisticLock({
+      resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
+      resourceId: current.id,
+      expected: input.expectedVersion,
+      current: inboundSourcesVersion(current),
+    })
+    const lockedPrevious = readStoredInboundSources(current.inboundSources)
+    if (typeof adapter.applyInboundSourcesChange === 'function') {
+      current.channelState = adapter.applyInboundSourcesChange({
+        channelState: { ...(current.channelState ?? {}) },
+        previousSources: lockedPrevious,
+        nextSources,
+        plan,
+      })
+    }
+    current.inboundSources = nextSources
+    current.inboundSourcesUpdatedAt = new Date()
+    if (isInboundSourceIssueError(current.lastError)) current.lastError = null
+    await transaction.flush()
+    return {
+      version: inboundSourcesVersion(current),
+      pushActive: (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active',
+      previous: lockedPrevious,
+    }
+  })
+  if (!committed) throw notFound()
+
+  let pushStatus: SetInboundSourcesResult['pushStatus']
+  if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId) {
+    try {
+      const registration = await pushRegister({
+        container,
+        scope: { tenantId: channel.tenantId, organizationId: channel.organizationId, userId: scope.userId },
+        input: { channelId: channel.id },
+        options: { preserveSyncCursor: true },
+      })
+      pushStatus = registration.pushStatus
+    } catch (error) {
+      reportProviderFailure(error, channel, 'push_reregister_failed')
+      pushStatus = 'failed'
+    }
+  }
+
+  try {
+    await emitCommunicationChannelsEvent('communication_channels.channel.inbound_sources_changed', {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      actorUserId: scope.userId,
+      previousCount: committed.previous?.length ?? 0,
+      nextCount: nextSources?.length ?? 0,
+      usesDefault: nextSources === null,
+      tenantId: channel.tenantId,
+      organizationId: channel.organizationId ?? null,
+    })
+  } catch {
+    logger.warn('could not emit inbound sources change event', { channelId: channel.id })
+  }
+
+  return {
+    channelId: channel.id,
+    inboundSources: nextSources,
+    version: committed.version,
+    unchanged: false,
+    ...(pushStatus ? { pushStatus } : {}),
+    ...(plan.issues && plan.issues.length > 0 ? { issues: plan.issues } : {}),
+  }
+}

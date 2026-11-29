@@ -665,7 +665,7 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     return em
   }
 
-  function makeJobCtx(dbRow: Row, fetchHistory: () => Promise<unknown>, commitError?: Error) {
+  function makeJobCtx(dbRow: Row, fetchHistory: (input?: unknown) => Promise<unknown>, commitError?: Error) {
     const adapter = { providerKey: 'imap', fetchHistory }
     return {
       jobId: 'job',
@@ -739,6 +739,56 @@ describe('poll-channel concurrent jobs for the same channel', () => {
 
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8, pushStatus: 'active', watchExpirationMs: 2000 })
     expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes configured inbound sources to fetchHistory and omits the field for a default channel', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const configured = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(makeJob(), makeJobCtx(configured, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    const defaults = makeRow({ uidValidity: 7, uidNext: 5 })
+    await handler(makeJob(), makeJobCtx(defaults, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    expect(calls[0].inboundSources).toEqual(['Offers'])
+    expect('inboundSources' in calls[1]).toBe(false)
+  })
+
+  it('discards the page when the inbound sources changed while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.inboundSources = ['Invoices']
+        dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: true }
+      }),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers', 'Gone'] }
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    })))
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 6 })
+
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+    })))
+    expect(dbRow.lastError).toBeNull()
   })
 
   it('keeps a requires_reauth status and its error set while the page was fetched', async () => {
