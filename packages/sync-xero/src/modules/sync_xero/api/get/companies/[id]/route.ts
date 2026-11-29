@@ -19,7 +19,7 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.companies.view'] },
 }
 
-const paramsSchema = z.object({ id: z.string().uuid() })
+const paramsSchema = z.object({ id: z.guid() })
 
 type RouteContext = { params?: { id?: string } | Promise<{ id?: string }>; auth?: AuthContext }
 

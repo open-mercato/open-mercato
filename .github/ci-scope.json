@@ -31,7 +31,8 @@
       "gateway_tpay",
       "storage_s3",
       "sync_akeneo",
-      "sync_excel"
+      "sync_excel",
+      "sync_xero"
     ],
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
