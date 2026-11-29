@@ -157,6 +157,11 @@ export default function WmsPutawayQueuePage() {
     },
   })
 
+  /**
+   * Keeps requestedLabelIdsRef as the in-flight/resolved dedup set: a transient
+   * failure (ok:false, no label) is dropped so the next refetch retries it, while a
+   * 403 permission gap stays suppressed so it isn't retried and re-flashed every refetch.
+   */
   React.useEffect(() => {
     const resolvers = new Map<string, (id: string) => Promise<string | null>>()
     for (const row of tasksQuery.data?.items ?? []) {
@@ -175,13 +180,9 @@ export default function WmsPutawayQueuePage() {
         const [id] = missing[index]
         if (result.status === 'fulfilled') {
           entries.push(result.value)
-          // A transient failure (ok:false, no label) retries on the next refetch;
-          // only a resolved label stays permanently deduplicated.
           if (!result.value[1]) requestedLabelIdsRef.current.delete(id)
           return
         }
-        // A 403 is a permission gap, not a transient failure: keep it suppressed
-        // so it isn't retried (and re-flashed) on every refetch.
         if (!(result.reason instanceof ForbiddenError)) requestedLabelIdsRef.current.delete(id)
       })
       if (!entries.some(([, label]) => label)) return
