@@ -10,3 +10,16 @@ export function localizeIntegrationHealthMessage(
   }
   return message
 }
+
+type IntegrationHealthDiagnostic = {
+  message?: string | null
+  details?: Record<string, unknown> | null
+}
+
+export function resolveIntegrationHealthDiagnostic(
+  currentResult: IntegrationHealthDiagnostic | null,
+  storedResult: IntegrationHealthDiagnostic,
+): { message: string | null; details: Record<string, unknown> } {
+  const result = currentResult ?? storedResult
+  return { message: result.message ?? null, details: result.details ?? {} }
+}

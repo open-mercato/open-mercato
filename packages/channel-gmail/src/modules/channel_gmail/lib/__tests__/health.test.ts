@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { makeClientConfigHealthCheck } from '@open-mercato/core/modules/communication_channels/lib/provider-health'
 import { channelGmailHealthCheck } from '../health'
 
 const scope = { tenantId: 'tenant', organizationId: 'organization' }
@@ -49,6 +51,24 @@ describe('channelGmailHealthCheck', () => {
     await expect(channelGmailHealthCheck.check(null, scope)).resolves.toMatchObject({
       status: 'unhealthy',
       details: { reason: 'invalid_oauth_client' },
+    })
+  })
+})
+
+describe('shared OAuth client health factory compatibility', () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it('keeps credential-only health for a caller with independent OAuth state handling', async () => {
+    jest.replaceProperty(process, 'env', { NODE_ENV: 'production' })
+    const checker = makeClientConfigHealthCheck({
+      schema: z.object({ clientId: z.string(), clientSecret: z.string() }),
+      providerLabel: 'Independent provider',
+    })
+
+    await expect(checker.check(credentials, scope)).resolves.toEqual({
+      status: 'healthy',
+      message: 'Independent provider OAuth client configured',
+      details: { clientIdConfigured: true },
     })
   })
 })

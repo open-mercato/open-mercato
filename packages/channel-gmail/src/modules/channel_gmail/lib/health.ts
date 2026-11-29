@@ -11,4 +11,5 @@ import { gmailClientCredentialsSchema } from './credentials'
 export const channelGmailHealthCheck = makeClientConfigHealthCheck({
   schema: gmailClientCredentialsSchema,
   providerLabel: 'Gmail',
+  requireOAuthStateSecret: true,
 })
