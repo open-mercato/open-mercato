@@ -634,7 +634,6 @@ export function AddressTiles<C = unknown>({
                       </p>
                     ) : null}
                     <AddressView address={address} format={format} className="text-sm text-foreground" />
-                    {address.customValues && customFields?.renderValues(address.customValues)}
                   </div>
                   <div className="flex items-center gap-1 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100 focus-within:opacity-100">
                     <Button
@@ -664,6 +663,7 @@ export function AddressTiles<C = unknown>({
                     </Button>
                   </div>
                 </div>
+                {address.customValues && customFields?.renderValues(address.customValues)}
               </div>
             )
           })}

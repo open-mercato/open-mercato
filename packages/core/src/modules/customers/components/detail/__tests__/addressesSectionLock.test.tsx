@@ -13,6 +13,7 @@
  */
 import * as React from 'react'
 import { render } from '@testing-library/react'
+import * as injectionSpot from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { AddressDataAdapter, AddressTypesAdapter } from '@open-mercato/ui/backend/detail'
@@ -155,6 +156,24 @@ describe('customers AddressesSection adapter — optimistic-lock header', () => 
       expect.objectContaining({ body: expect.stringContaining(JSON.stringify(customValues)) }),
       expect.any(Object),
     )
+  })
+
+  test('loading mutation widgets preserves the address adapters and uses the new guard', async () => {
+    const triggerEvent = jest.fn().mockResolvedValue({ ok: true })
+    const hook = jest.spyOn(injectionSpot, 'useInjectionSpotEvents').mockReturnValue({ widgets: [], triggerEvent })
+    try {
+      const { rerender } = render(sectionElement())
+      const adapter = capturedAdapter
+      if (!adapter) throw new Error('[internal] address adapter not captured')
+      const hydratedGuard = jest.fn().mockResolvedValue({ ok: false, message: 'Address write blocked' })
+      hook.mockReturnValue({ widgets: [], triggerEvent: hydratedGuard })
+      rerender(sectionElement())
+      expect(capturedAdapter).toBe(adapter)
+      await expect(adapter.create({ entityId: 'entity-1', payload })).rejects.toThrow('Address write blocked')
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    } finally {
+      hook.mockRestore()
+    }
   })
 
   test('adapters keep their identity and use the latest mutation guard', async () => {

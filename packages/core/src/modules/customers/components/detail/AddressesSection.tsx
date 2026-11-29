@@ -45,10 +45,10 @@ export function AddressesSection({
     contextId: 'customers.address',
     blockedMessage: t('ui.forms.flash.saveBlocked'),
   })
-  const mutationRunnerRef = React.useRef(runGuardedMutation)
+  const mutationRunnerRef = React.useRef({ runGuardedMutation, runMutation, retryLastMutation })
   React.useEffect(() => {
-    mutationRunnerRef.current = runGuardedMutation
-  }, [runGuardedMutation])
+    mutationRunnerRef.current = { runGuardedMutation, runMutation, retryLastMutation }
+  }, [runGuardedMutation, runMutation, retryLastMutation])
 
   const runWriteMutation = React.useCallback(<Result,>(
     operation: () => Promise<Result>,
@@ -59,19 +59,19 @@ export function AddressesSection({
     const customFieldMetadata = customValues && typeof customValues === 'object'
       ? { customValueKeys: Object.keys(customValues) }
       : {}
-    const runner = mutationRunnerRef.current
-    if (runner) {
-      return runner(operation, { ...metadata, ...customFieldMetadata }).catch((error: unknown) => {
+    const runners = mutationRunnerRef.current
+    if (runners.runGuardedMutation) {
+      return runners.runGuardedMutation(operation, { ...metadata, ...customFieldMetadata }).catch((error: unknown) => {
         if (recordId) surfaceRecordConflict(error, t)
         throw error
       })
     }
-    return runMutation({
+    return runners.runMutation({
       operation,
       mutationPayload: { ...payload, ...metadata, ...customFieldMetadata },
-      context: { formId: 'customers.address', resourceKind: 'customers.address', recordId, retryLastMutation },
+      context: { formId: 'customers.address', resourceKind: 'customers.address', recordId, retryLastMutation: runners.retryLastMutation },
     })
-  }, [retryLastMutation, runMutation, t])
+  }, [t])
 
   const dataAdapter = React.useMemo<AddressDataAdapter>(() => ({
     list: async ({ entityId: listEntityId }) => {

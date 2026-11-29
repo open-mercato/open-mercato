@@ -190,9 +190,23 @@ test('customer address custom values follow address ACL and organization scope',
     expect(denied.status()).toBe(403)
     const embedded = await apiRequest(request, 'GET', `${COMPANIES}/${companyId}?include=addresses`, { token: companyViewer })
     expect(embedded.status()).toBe(200)
-    const embeddedBody = await embedded.text()
-    expect(embeddedBody).toContain(addressId)
-    expect(embeddedBody).not.toContain(secretValue)
+    expect(await readJsonSafe<{ addresses: unknown[] }>(embedded)).toMatchObject({ addresses: [] })
+
+    const addressReaderEmail = `address-reader-${stamp}@example.test`
+    await setRoleAclFeatures(request, root, {
+      roleId, features: ['customers.companies.view', 'customers.activities.view'], organizations: [scope.organizationId],
+    })
+    userIds.push(await createUserFixture(request, root, {
+      email: addressReaderEmail, password, organizationId: scope.organizationId, roles: [roleId],
+    }))
+    const addressReader = await getAuthToken(request, addressReaderEmail, password)
+    const postalDetail = await apiRequest(request, 'GET', `${COMPANIES}/${companyId}?include=addresses`, { token: addressReader })
+    expect(postalDetail.status()).toBe(200)
+    const postalBody = await readJsonSafe<{ addresses: Array<Record<string, unknown>> }>(postalDetail)
+    expect(postalBody?.addresses).toEqual([expect.objectContaining({ id: addressId, addressLine1: 'Scope Street' })])
+    expect(postalBody?.addresses[0]).not.toHaveProperty('customValues')
+    expect(JSON.stringify(postalBody)).not.toContain(secretValue)
+    expect((await readAddress(request, addressReader, addressId))?.customValues).toEqual({ [key]: secretValue })
 
     otherOrganization = await createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId })
     const otherViewerEmail = `address-other-org-${stamp}@example.test`

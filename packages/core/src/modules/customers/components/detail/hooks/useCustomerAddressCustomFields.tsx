@@ -24,7 +24,13 @@ export function useCustomerAddressCustomFields(
       const visibleValues = Object.fromEntries(structure.definitions
         .filter((definition) => Object.hasOwn(values, definition.key))
         .map((definition) => [definition.key, values[definition.key]]))
-      return <CustomFieldValuesList values={visibleValues} definitions={structure.definitions} />
+      return (
+        <CustomFieldValuesList
+          values={visibleValues}
+          definitions={structure.definitions}
+          className="min-w-0 grid-cols-1 break-words sm:grid-cols-1"
+        />
+      )
     },
   }), [structure, t])
 }

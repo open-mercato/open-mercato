@@ -74,6 +74,49 @@ test.describe('CRM address custom fields', () => {
     })
   }
 
+  test('keeps address custom-field labels and values inside their cards on desktop and mobile', async ({ page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const suffix = randomUUID().slice(0, 8)
+    const gateKey = `gate_${suffix}`
+    const slotKey = `slot_${suffix}`
+    const gateLabel = `Gate instructions ${suffix}`
+    const slotLabel = `Delivery slot ${suffix}`
+    const gateValue = `NorthGate${suffix.repeat(12)}`
+    let companyId: string | null = null
+    let addressId: string | null = null
+    try {
+      await createDefinition(request, token, gateKey, gateLabel)
+      await createDefinition(request, token, slotKey, slotLabel)
+      companyId = await createCompanyFixture(request, token, `Address layout ${suffix}`)
+      const created = await apiRequest(request, 'POST', addressesPath, {
+        token, data: { entityId: companyId, addressLine1: 'Layout Street', customValues: { [gateKey]: gateValue, [slotKey]: 'Morning' } },
+      })
+      expect(created.status()).toBe(201)
+      addressId = expectId((await readJsonSafe<{ id: string }>(created))?.id, 'address id')
+      await login(page, 'admin')
+      await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`)
+      const firstLabel = page.getByText(gateLabel, { exact: true })
+      const secondLabel = page.getByText(slotLabel, { exact: true })
+      const firstValue = page.getByText(gateValue, { exact: true })
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 850 })
+        await expect(firstValue).toBeVisible()
+        await expect(secondLabel).toBeVisible()
+        for (const label of [firstLabel, secondLabel]) {
+          expect(await label.evaluate((element) => {
+            const card = element.parentElement
+            return card !== null && card.scrollWidth <= card.clientWidth + 1
+          })).toBe(true)
+        }
+      }
+    } finally {
+      await deleteEntityIfExists(request, token, addressesPath, addressId)
+      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+      await removeDefinition(request, token, slotKey)
+      await removeDefinition(request, token, gateKey)
+    }
+  })
+
   test('retries only unfinished addresses after creating a company', async ({ page, request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
