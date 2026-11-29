@@ -288,14 +288,22 @@ async function loadCurrentOnHand(
   return balance ? toNumber(balance.quantityOnHand) : null
 }
 
-async function loadTrackingProfile(em: EntityManager, scope: ImportScope, catalogVariantId: string) {
-  return findOneWithDecryption(
+async function loadTrackingProfile(
+  em: EntityManager,
+  scope: ImportScope,
+  catalogVariantId: string,
+  cache: Map<string, ProductInventoryProfile | null>,
+) {
+  if (cache.has(catalogVariantId)) return cache.get(catalogVariantId) ?? null
+  const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
     { catalogVariantId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
     undefined,
     scope,
   )
+  cache.set(catalogVariantId, profile)
+  return profile
 }
 
 async function verifyApplyRowDeltas(
@@ -360,6 +368,7 @@ export async function validateInventoryImport(
   const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
   const importBatchId = input.importBatchId ?? randomUUID()
   const seenBuckets = new Map<string, number>()
+  const trackingProfileCache = new Map<string, ProductInventoryProfile | null>()
   const rows: InventoryImportRowResult[] = []
 
   for (let index = 0; index < input.rows.length; index += 1) {
@@ -486,11 +495,15 @@ export async function validateInventoryImport(
       }
     }
 
-    if (existingOnHand === null && Math.abs(delta) >= 0.000001) {
-      const trackingError = resolveInventoryTrackingError(await loadTrackingProfile(em, scope, variant.id), {
-        lotId: lot?.id,
-        serialNumber,
-      })
+    const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
+    if (wouldIncreaseUntrackedBucket) {
+      const trackingError = resolveInventoryTrackingError(
+        await loadTrackingProfile(em, scope, variant.id, trackingProfileCache),
+        {
+          lotId: lot?.id,
+          serialNumber,
+        },
+      )
       if (trackingError) {
         errors.push(trackingError)
         rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })

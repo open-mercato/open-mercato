@@ -169,13 +169,26 @@ describe('wms inventory adjust / cycle-count lot and serial tracking', () => {
     expect(createdBalances(em)).toHaveLength(0)
   })
 
-  it('adjust skips the check when the bucket is created concurrently before the lock is taken', async () => {
+  it('adjust skips the create-time check when the bucket is created concurrently before the lock is taken, but still refuses the increase', async () => {
     const em = createEm()
     const concurrent = untrackedBucket('5')
     mockLookups(lotTracked, null, concurrent)
 
-    await run(adjust, {}, em)
-    expect(concurrent.quantityOnHand).toBe('25')
+    await expect(run(adjust, {}, em)).rejects.toMatchObject({ status: 422, body: { error: 'lot_required' } })
+    expect(concurrent.quantityOnHand).toBe('5')
+    expect(createdBalances(em)).toHaveLength(0)
+  })
+
+  it.each([
+    ['adjust', adjust, { delta: 3 }],
+    ['cycle count', cycleCount, { countedQuantity: 8 }],
+  ])('%s refuses to increase an untracked bucket that already exists for a lot-tracked variant', async (_label, target, overrides) => {
+    const em = createEm()
+    const existing = untrackedBucket('5')
+    mockLookups(lotTracked, existing)
+
+    await expect(run(target, overrides, em)).rejects.toMatchObject({ status: 422, body: { error: 'lot_required' } })
+    expect(existing.quantityOnHand).toBe('5')
     expect(createdBalances(em)).toHaveLength(0)
   })
 })

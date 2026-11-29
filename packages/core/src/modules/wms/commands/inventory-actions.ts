@@ -1446,6 +1446,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (delta > 0 && !balanceWasNew) {
+        await enforceTrackingForNewBucket(trx, scope, bucket)
+      }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -2039,6 +2042,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           balanceAction: ('updated' as const),
           idempotentReplay: true,
         }
+      }
+      if (delta > 0 && !balanceWasNew) {
+        await enforceTrackingForNewBucket(trx, scope, bucket)
       }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {

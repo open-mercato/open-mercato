@@ -337,7 +337,7 @@ describe('validateInventoryImport', () => {
     expect(result.ok).toBe(false)
   })
 
-  it('accepts a tracked variant row when its untracked bucket already exists', async () => {
+  it('flags lot_required when increasing an untracked bucket that already exists for a tracked variant', async () => {
     mockWarehouseLocationVariant(4)
     mockTrackingProfile({ trackLot: true, trackSerial: false })
     const result = await validateInventoryImport(createCtx(), {
@@ -346,8 +346,41 @@ describe('validateInventoryImport', () => {
       rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3' }],
     })
 
-    expect(result.rows[0]?.status).toBe('valid')
-    expect(result.rows[0]?.resolved?.delta).toBe(3)
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
+  })
+
+  it('still accepts a reconcile-mode row that corrects an untracked bucket down for a tracked variant', async () => {
+    mockWarehouseLocationVariant(4)
+    mockTrackingProfile({ trackLot: true, trackSerial: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '1' }],
+    })
+
+    expect(result.rows[0]?.status).toBe('warning')
+    expect(result.rows[0]?.errors).toHaveLength(0)
+    expect(result.rows[0]?.resolved?.delta).toBe(-3)
+  })
+
+  it('reads the tracking profile once per distinct variant instead of once per row', async () => {
+    mockWarehouseLocationVariant(0)
+    mockTrackingProfile({ trackLot: true, trackSerial: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        { warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3', serialNumber: 'A' },
+        { warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3', serialNumber: 'B' },
+      ],
+    })
+
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
+    expect(result.rows[1]?.errors).toEqual(['lot_required'])
+    const profileLookups = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === ProductInventoryProfile)
+    expect(profileLookups).toHaveLength(1)
   })
 })
 
