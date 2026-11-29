@@ -106,6 +106,7 @@ async function dropTranslatedListCache(
 
 const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before: TranslationSnapshot | null; snapshot: TranslationSnapshot | null }> = {
   id: 'translations.translation.save',
+  requiredFeatures: ['translations.manage'],
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
@@ -242,6 +243,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 
 const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; before: TranslationSnapshot | null }> = {
   id: 'translations.translation.delete',
+  requiredFeatures: ['translations.manage'],
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
@@ -340,3 +342,4 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
 
 registerCommand(saveTranslationCommand)
 registerCommand(deleteTranslationCommand)
+

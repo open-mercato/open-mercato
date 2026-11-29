@@ -706,3 +706,4 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
 registerCommand(createCategoryCommand)
 registerCommand(updateCategoryCommand)
 registerCommand(deleteCategoryCommand)
+
