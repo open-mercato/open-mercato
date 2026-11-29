@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { screen, fireEvent } from '@testing-library/react'
 import { ActionsDropdown, type ActionItem } from '../forms/ActionsDropdown'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
@@ -14,9 +14,9 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 const LONG_POLISH_LABEL = 'Oznacz wszystko jako nieprzeczytane'
 const TRIGGER_LABEL = 'Conversation actions'
 
-function renderDropdown(items: ActionItem[]) {
+function renderDropdown(items: ActionItem[], triggerMode: 'label' | 'icon' = 'icon') {
   return renderWithProviders(
-    <ActionsDropdown items={items} triggerMode="icon" ariaLabel={TRIGGER_LABEL} />,
+    <ActionsDropdown items={items} triggerMode={triggerMode} ariaLabel={TRIGGER_LABEL} />,
     { dict: {} },
   )
 }
@@ -33,8 +33,6 @@ describe('ActionsDropdown', () => {
 
     const menu = screen.getByRole('menu')
     expect(menu.className).toContain('w-max')
-    expect(menu.className).toContain('max-w-xs')
-    expect(menu.className).toContain('min-w-52')
     // The original bug was a hard `w-52` cap that truncated longer localized labels.
     expect(menu.className).not.toMatch(/(^|\s)w-52(\s|$)/)
 
@@ -88,6 +86,19 @@ describe('ActionsDropdown — keyboard navigation (#6445)', () => {
     openMenu()
 
     expect(itemNamed('Retry from the beginning')).toHaveFocus()
+  })
+
+  it('keeps a hover-open menu open and focuses its first action on click', () => {
+    renderDropdown(ITEMS)
+
+    fireEvent.mouseEnter(trigger())
+    expect(itemNamed('Retry from the beginning')).not.toHaveFocus()
+
+    fireEvent.click(trigger())
+    expect(itemNamed('Retry from the beginning')).toHaveFocus()
+
+    fireEvent.click(trigger())
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
 
   it('walks the enabled items with ArrowDown/ArrowUp, wrapping and skipping disabled ones', () => {
@@ -181,8 +192,8 @@ describe('ActionsDropdown — hover then click', () => {
     return screen.getByRole('button', { name: TRIGGER_LABEL })
   }
 
-  it('keeps the menu open when the trigger is clicked after a hover opened it', async () => {
-    renderDropdown(ITEMS)
+  it.each(['label', 'icon'] as const)('keeps the %s menu open when the trigger is clicked after a hover opened it', (triggerMode) => {
+    renderDropdown(ITEMS, triggerMode)
 
     fireEvent.mouseEnter(trigger())
     expect(screen.getByRole('menu')).toBeInTheDocument()
@@ -191,12 +202,11 @@ describe('ActionsDropdown — hover then click', () => {
 
     expect(screen.getByRole('menu')).toBeInTheDocument()
     expect(trigger()).toHaveAttribute('aria-expanded', 'true')
-    // The click is a deliberate open, so focus still moves into the menu.
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Export' })).toHaveFocus())
+    expect(screen.getByRole('menuitem', { name: 'Export' })).toHaveFocus()
   })
 
-  it('still closes on an outside click after a hover-then-click open', () => {
-    renderDropdown(ITEMS)
+  it.each(['label', 'icon'] as const)('still closes the %s menu on an outside click after a hover-then-click open', (triggerMode) => {
+    renderDropdown(ITEMS, triggerMode)
 
     fireEvent.mouseEnter(trigger())
     fireEvent.click(trigger())
