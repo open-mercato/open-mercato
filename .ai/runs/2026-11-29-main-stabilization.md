@@ -44,6 +44,8 @@ Two independent read-only tasks at most: first, investigate main CI failure evid
 - Hosted full run [46203762783](https://github.com/open-mercato/open-mercato/actions/runs/46203762783) passed all 15 integration shards and the remaining CI jobs on that same source head. Latest main run [46232058837](https://github.com/open-mercato/open-mercato/actions/runs/46232058837) is also green at `7de1b4483ae33b1a96fde1a8d234155eac07fe9e`.
 - Local reruns: workflow regressions 28 passed; Support Inbox regression 2 passed; script suite 2,090 passed with 8 opt-in skips. Browser screenshot from the passing hosted Support Inbox regression is attached in [PR evidence](https://github.com/open-mercato/open-mercato/pull/11083#issuecomment-7252337307).
 
+- Final independent review [6101989237](https://github.com/open-mercato/open-mercato/pull/11083#pullrequestreview-6101989237) found one intermittent script-suite failure: the stale-session test read a child result file between creation and completion of its JSON write. Commit `0e93919503` now writes a sibling temporary file and atomically renames it in both child outcome paths, preserving the conflict and ownership assertions. The isolated file passes 15/15; the full script suite passes 2,090 with 8 opt-in skips; 20 independent repeated race-test runs pass. No runtime source changed after the ordered local gate. Independent verification of this correction is pending.
+
 ## Risks
 
 - Main has an active full run; older failures may already be fixed. Do not change code for historical failures without confirming relevance.
