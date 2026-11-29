@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import DateLocaleSettingsPage from '../page'
@@ -44,6 +44,19 @@ describe('Date locale settings page permissions and errors', () => {
     grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
     renderWithProviders(<DateLocaleSettingsPage />)
     expect((await screen.findAllByRole('button', { name: /Save settings/ })).length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['it-IT', '31 dicembre 2026'],
+    ['fr-FR', '31 décembre 2026'],
+  ])('previews a custom pattern in %s', async (locale, expected) => {
+    jest.mocked(readApiResultOrThrow).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, locale, dateFormat: 'd MMMM yyyy', timeZone: 'UTC' },
+    })
+    renderWithProviders(<DateLocaleSettingsPage />)
+    const preview = await screen.findByTestId('date-locale-preview')
+    expect(within(preview).getByText(expected)).toBeVisible()
   })
 
   it('translates transport failures instead of showing browser error text', async () => {

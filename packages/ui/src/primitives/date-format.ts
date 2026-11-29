@@ -339,6 +339,38 @@ function hourCycleOfPattern(pattern: string | null | undefined): Intl.DateTimeFo
   return undefined
 }
 
+const patternMonthFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function resolvePatternLocale(locale: string | undefined): Locale | undefined {
+  const bundled = resolveDateFnsLocale(locale)
+  if (bundled || !locale) return bundled
+
+  return {
+    ...enUS,
+    localize: {
+      ...enUS.localize,
+      month(month, options) {
+        const width = options?.width === 'narrow' ? 'narrow' : options?.width === 'abbreviated' ? 'short' : 'long'
+        const day = options?.context === 'formatting' ? 'numeric' : undefined
+        const key = `${locale}|${width}|${day ?? ''}`
+        try {
+          let formatter = patternMonthFormatters.get(key)
+          if (!formatter) {
+            if (!Intl.DateTimeFormat.supportedLocalesOf(locale).length) return enUS.localize.month(month, options)
+            formatter = new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', month: width, day })
+            if (patternMonthFormatters.size >= 128) patternMonthFormatters.clear()
+            patternMonthFormatters.set(key, formatter)
+          }
+          const parts = formatter.formatToParts(Date.UTC(2000, month, 1))
+          return parts.find((part) => part.type === 'month')?.value ?? enUS.localize.month(month, options)
+        } catch {
+          return enUS.localize.month(month, options)
+        }
+      },
+    },
+  }
+}
+
 function formatDisplay(
   value: string | Date | null | undefined,
   locale: LocaleLike,
@@ -351,7 +383,7 @@ function formatDisplay(
   const timeZone = isFloatingValue(value) ? null : settings.timeZone
   const formatLocale = settings.locale ?? intlLocale(locale)
   if (pattern) {
-    const dateFnsLocale = resolveDateFnsLocale(formatLocale)
+    const dateFnsLocale = resolvePatternLocale(formatLocale)
     const zonedPattern = timeZone
       ? inlineZoneTokens(expandLongFormatTokens(pattern, dateFnsLocale), parsed, timeZone, formatLocale)
       : pattern
