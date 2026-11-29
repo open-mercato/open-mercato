@@ -331,10 +331,12 @@ function makeFakeEm(state: FakeState) {
 function makeCtx(em: unknown, overrides: Partial<CommandRuntimeContext> = {}) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   const markOrmEntityChange = jest.fn()
+  const userHasAllFeatures = jest.fn(async () => true)
   container.register({
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange }),
     salesDocumentNumberGenerator: asValue({ generate: async () => ({ number: 'INV-GEN' }) }),
+    rbacService: asValue({ userHasAllFeatures }),
   })
   const ctx: CommandRuntimeContext = {
     container,
@@ -344,7 +346,7 @@ function makeCtx(em: unknown, overrides: Partial<CommandRuntimeContext> = {}) {
     organizationIds: [ORG_ID],
     ...overrides,
   }
-  return { ctx, markOrmEntityChange }
+  return { ctx, markOrmEntityChange, userHasAllFeatures }
 }
 
 function handler<TInput = Row, TResult = { invoiceId: string }>(id: string): CommandHandler<TInput, TResult> {
@@ -564,6 +566,43 @@ describe('sales invoice write path (#7336)', () => {
       expect(log?.snapshotBefore).toMatchObject({ invoice: { invoiceNumber: 'INV-1' } })
       expect(log?.snapshotAfter).toMatchObject({ invoice: { invoiceNumber: 'INV-2' } })
       expect(log?.changes).toStrictEqual({ invoiceNumber: { from: 'INV-1', to: 'INV-2' } })
+    })
+
+    it('answers 403 and rolls back when the caller changes the number without sales.documents.number.edit', async () => {
+      const state = baseState()
+      const em = makeFakeEm(state)
+      const { ctx, userHasAllFeatures } = makeCtx(em)
+      userHasAllFeatures.mockResolvedValue(false)
+
+      await expect(
+        handler('sales.invoices.update').execute(
+          { ...updateScope, invoiceNumber: 'INV-2', customFields: { company: 'c-2' } } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+
+      expect(lockMock).toHaveBeenCalledTimes(1)
+      expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.documents.number.edit'], {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      expect(em.calls.rollbacks).toBe(1)
+      expect(state.invoice?.invoiceNumber).toBe('INV-1')
+      expect(setRecordCustomFieldsMock).not.toHaveBeenCalled()
+    })
+
+    it('compares the sent number with the row read under the lock, so resending it needs no extra feature', async () => {
+      const state = baseState()
+      const { ctx, userHasAllFeatures } = makeCtx(makeFakeEm(state))
+      userHasAllFeatures.mockResolvedValue(false)
+
+      await handler('sales.invoices.update').execute(
+        { ...updateScope, invoiceNumber: 'INV-1', currencyCode: 'PLN' } as never,
+        ctx,
+      )
+
+      expect(userHasAllFeatures).not.toHaveBeenCalled()
+      expect(state.invoice?.currencyCode).toBe('PLN')
     })
 
     it('answers 404 for a missing invoice and when the lock finds no live row', async () => {

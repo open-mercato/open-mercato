@@ -85,6 +85,7 @@ function buildHarness() {
     nativeDelete: async () => 0,
     remove: jest.fn(),
     flush: async () => undefined,
+    clear: () => undefined,
     isInTransaction: () => inTransaction,
     begin: async () => {
       inTransaction = true
