@@ -29,23 +29,34 @@ async function readRecord(
   return (body?.items ?? []).find((item) => item.id === id) ?? null
 }
 
+async function setupFixtures(request: APIRequestContext) {
+  const adminToken = await getAuthToken(request, 'admin')
+  const superadminToken = await getAuthToken(request, 'superadmin')
+  const scope = getTokenScope(adminToken)
+  const suffix = randomUUID().slice(0, 8)
+  const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', WMS_CONFIG_FEATURES)
+  const created: Array<{ path: string; id: string }> = []
+  const create = async (path: string, data: Record<string, unknown>) => {
+    const id = await createCrudFixture(request, adminToken, path, {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      ...data,
+    })
+    created.push({ path, id })
+    return id
+  }
+  const cleanup = async () => {
+    for (const entry of [...created].reverse()) {
+      await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id)
+    }
+    await restoreAdminAcl()
+  }
+  return { adminToken, suffix, create, cleanup }
+}
+
 test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-checks parent and code', () => {
   test('a move without parentId or a changed code detaches the stale parent and returns 409 on a code clash', async ({ request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
-    const scope = getTokenScope(adminToken)
-    const suffix = randomUUID().slice(0, 8)
-    const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', WMS_CONFIG_FEATURES)
-    const created: Array<{ path: string; id: string }> = []
-    const create = async (path: string, data: Record<string, unknown>) => {
-      const id = await createCrudFixture(request, adminToken, path, {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        ...data,
-      })
-      created.push({ path, id })
-      return id
-    }
+    const { adminToken, suffix, create, cleanup } = await setupFixtures(request)
 
     try {
       const sourceId = await create('/api/wms/warehouses', { name: `TC-WMS-038 Source ${suffix}`, code: `TCW38S${suffix}` })
@@ -86,30 +97,13 @@ test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-che
       })
       expect((await readRecord(request, adminToken, '/api/wms/zones', zoneId))?.warehouse_id).toBe(sourceId)
     } finally {
-      for (const entry of [...created].reverse()) {
-        await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id)
-      }
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 
   test('the location edit dialog shows the code clash instead of a generic failure', async ({ page, request }) => {
     test.slow()
-    const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
-    const scope = getTokenScope(adminToken)
-    const suffix = randomUUID().slice(0, 8)
-    const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', WMS_CONFIG_FEATURES)
-    const created: Array<{ path: string; id: string }> = []
-    const create = async (path: string, data: Record<string, unknown>) => {
-      const id = await createCrudFixture(request, adminToken, path, {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        ...data,
-      })
-      created.push({ path, id })
-      return id
-    }
+    const { adminToken, suffix, create, cleanup } = await setupFixtures(request)
     const targetName = `TC-WMS-038 UI Target ${suffix}`
     const locationCode = `TCW38UI-${suffix}`
 
@@ -141,10 +135,7 @@ test.describe('TC-WMS-038: Moving a location or zone to another warehouse re-che
       await expect(page.getByText('Location code already exists in this warehouse.').first()).toBeVisible({ timeout: 15_000 })
       expect((await readRecord(request, adminToken, '/api/wms/locations', locationId))?.warehouse_id).toBe(sourceId)
     } finally {
-      for (const entry of [...created].reverse()) {
-        await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id)
-      }
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 })

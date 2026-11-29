@@ -72,6 +72,10 @@ function locationRecord(overrides: Partial<LocationRecord> = {}): LocationRecord
   }
 }
 
+function zoneRecord(): ZoneRecord {
+  return { id: ZONE_ID, organizationId: ORG, tenantId: TENANT, warehouse: warehouseRef(SOURCE_WAREHOUSE_ID), code: 'PICK', deletedAt: null }
+}
+
 function createHarness(records: { locations?: LocationRecord[]; zones?: ZoneRecord[]; codes?: CodeOwner[] }) {
   const locations = records.locations ?? []
   const zones = records.zones ?? []
@@ -236,10 +240,7 @@ describe('WMS location and zone update — moving to another warehouse', () => {
       codes: [{ warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID }],
     })
 
-    const execution = handler.execute(
-      { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01' } as never,
-      harness.ctx as never,
-    )
+    const execution = handler.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'BIN-01' } as never, harness.ctx as never)
 
     await expect(execution).rejects.toBeInstanceOf(CrudHttpError)
     await expect(execution).rejects.toMatchObject({ status: 409 })
@@ -277,23 +278,13 @@ describe('WMS location and zone update — moving to another warehouse', () => {
 
   it('rejects with 409 before flushing when the unchanged zone code is already used in the destination warehouse', async () => {
     const handler = commandRegistry.get('wms.zones.update')!
-    const zone: ZoneRecord = {
-      id: ZONE_ID,
-      organizationId: ORG,
-      tenantId: TENANT,
-      warehouse: warehouseRef(SOURCE_WAREHOUSE_ID),
-      code: 'PICK',
-      deletedAt: null,
-    }
+    const zone = zoneRecord()
     const harness = createHarness({
       zones: [zone],
       codes: [{ warehouseId: TARGET_WAREHOUSE_ID, code: 'PICK', id: OTHER_ID }],
     })
 
-    const execution = handler.execute(
-      { id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'PICK' } as never,
-      harness.ctx as never,
-    )
+    const execution = handler.execute({ id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID, code: 'PICK' } as never, harness.ctx as never)
 
     await expect(execution).rejects.toBeInstanceOf(CrudHttpError)
     await expect(execution).rejects.toMatchObject({ status: 409 })
@@ -302,14 +293,7 @@ describe('WMS location and zone update — moving to another warehouse', () => {
 
   it('moves a zone whose code is free in the destination warehouse', async () => {
     const handler = commandRegistry.get('wms.zones.update')!
-    const zone: ZoneRecord = {
-      id: ZONE_ID,
-      organizationId: ORG,
-      tenantId: TENANT,
-      warehouse: warehouseRef(SOURCE_WAREHOUSE_ID),
-      code: 'PICK',
-      deletedAt: null,
-    }
+    const zone = zoneRecord()
     const harness = createHarness({ zones: [zone] })
 
     await handler.execute({ id: ZONE_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
