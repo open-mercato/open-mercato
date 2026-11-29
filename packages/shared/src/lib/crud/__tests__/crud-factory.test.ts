@@ -823,6 +823,58 @@ describe('CRUD Factory', () => {
     })
   })
 
+  describe('list schema with type-changing transforms', () => {
+    const makeTransformRoute = () => {
+      const seen: Array<Record<string, unknown>> = []
+      const transformRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({
+            onlyOpen: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+          }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { transformRoute, seen }
+    }
+
+    it('parses the query once when no interceptor rewrites it', async () => {
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos?onlyOpen=true'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ onlyOpen: true, page: 1, pageSize: 50 }))
+    })
+
+    it('still validates a query an interceptor rewrote', async () => {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.force-page-size',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before() {
+            return { ok: true, query: { pageSize: '5' } }
+          },
+        }],
+      }])
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ pageSize: 5 }))
+    })
+  })
+
   describe('repeated query parameters (#5548)', () => {
     const makeFilterRoute = () => {
       const seen: { status?: string | string[]; search?: string | string[] }[] = []

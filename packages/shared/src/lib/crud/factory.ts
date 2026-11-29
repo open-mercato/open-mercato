@@ -1818,7 +1818,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
         && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      if (interceptorRequest.query) {
+      // `interceptorRequest.query` carries the already-parsed query even when no
+      // interceptor ran. Parsing that output again fails for schemas whose
+      // transforms change the value type (e.g. 'true' -> true), so re-validate
+      // only a query an interceptor actually rewrote.
+      if (interceptorRewroteQuery && interceptorRequest.query) {
         validated = opts.list.schema.parse(interceptorRequest.query)
       }
       const queryParams = {
