@@ -18,6 +18,7 @@ import {
 } from '../data/entities'
 import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
+import { classifyOutboundError } from '../lib/error-classification'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -596,8 +597,9 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // stored its mapping between our mapping lookup and this flush. Retry
       // once against the winner's mapping. Compose is idempotent on the
       // inbound key, so `message` is the row to link. Known limit: it was
-      // composed with no parent (no mapping existed then), so it stays the
-      // root of its own platform thread; `messages` has no re-thread command.
+      // composed before the mapping existed, so it stays in the platform
+      // thread it was composed into (its own, unless the thread matcher found
+      // one); `messages` has no re-thread command.
       // Read by the violated index's own key, so a mapping that clashes but
       // sits in another organization is seen and not retried forever.
       const winningMapping = await findOneWithDecryption(
@@ -621,7 +623,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       try {
         await recoveryEm.flush()
       } catch (retryErr) {
-        throw transientIngestError('retry after the thread mapping race failed', retryErr)
+        if (isUniqueViolation(retryErr) || classifyOutboundError(retryErr).transient) {
+          throw transientIngestError('retry after the thread mapping race failed', retryErr)
+        }
+        throw retryErr
       }
       logger.info('linked an inbound message after losing the thread mapping race', {
         channelId: input.channelId,
@@ -725,17 +730,17 @@ function persistHubRecords(
   em: EntityManager,
   { input, conversationId, messageId, threadMatch }: HubRecordInput,
 ): { externalMessage: ExternalMessage; channelLink: MessageChannelLink } {
-  const m = input.message
+  const inbound = input.message
   const externalMessageRowId = randomUUID()
   const externalMessage = em.create(ExternalMessage, {
     id: externalMessageRowId,
     channelId: input.channelId,
     conversationId,
-    externalMessageId: m.externalMessageId,
+    externalMessageId: inbound.externalMessageId,
     direction: 'inbound',
-    senderIdentifier: m.senderIdentifier,
-    senderDisplayName: m.senderDisplayName ?? null,
-    providerTimestamp: m.providerTimestamp ?? null,
+    senderIdentifier: inbound.senderIdentifier,
+    senderDisplayName: inbound.senderDisplayName ?? null,
+    providerTimestamp: inbound.providerTimestamp ?? null,
     tenantId: input.scope.tenantId,
     organizationId: input.scope.organizationId ?? null,
   })
@@ -746,7 +751,7 @@ function persistHubRecords(
   // opened a fresh thread). Surfaced to observability + future UI ("this
   // thread match is low-confidence — confirm or move").
   const matcherAnnotatedMetadata: Record<string, unknown> = {
-    ...((m.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+    ...((inbound.channelMetadata as Record<string, unknown> | undefined) ?? {}),
     threadMatchStrategy: threadMatch?.matchedBy ?? 'new-thread',
     threadMatchConfidence: threadMatch?.confidence ?? 'low',
   }
@@ -760,8 +765,8 @@ function persistHubRecords(
     channelType: input.channelType,
     direction: 'inbound',
     deliveryStatus: 'received',
-    channelPayload: m.channelPayload,
-    channelContentType: m.channelContentType,
+    channelPayload: inbound.channelPayload,
+    channelContentType: inbound.channelContentType,
     channelMetadata: matcherAnnotatedMetadata,
     tenantId: input.scope.tenantId,
     organizationId: input.scope.organizationId ?? null,
@@ -790,7 +795,7 @@ async function describeStoredDuplicate(
       tenantId: input.scope.tenantId,
       organizationId,
     },
-    undefined,
+    { fields: ['id', 'messageId'] },
     { tenantId: input.scope.tenantId, organizationId },
   )
   return {

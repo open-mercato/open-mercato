@@ -437,6 +437,7 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
   })
 
   it('throws a transient error when the single retry fails', async () => {
+    const retryFailure = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
     const store = createStore()
     seedChannel(store)
     const conversation = seedConversation(store)
@@ -455,7 +456,7 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     rootEm.fork = () => {
       const em = originalFork()
       forkCount += 1
-      if (forkCount === 2) em.flush = jest.fn().mockRejectedValue(new Error('connection reset by peer'))
+      if (forkCount === 2) em.flush = jest.fn().mockRejectedValue(retryFailure)
       return em
     }
 
@@ -465,8 +466,86 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
 
     expect(failure).toBeInstanceOf(Error)
     expect(classifyOutboundError(failure).transient).toBe(true)
+    expect((failure as Error & { cause?: unknown }).cause).toBe(retryFailure)
     expect(forks).toHaveLength(2)
+    expect(store.table(ExternalMessage)).toHaveLength(0)
     expect(receivedEvents()).toHaveLength(0)
+  })
+
+  it('rethrows a permanent retry failure unchanged so it is not retried forever', async () => {
+    const permanent = new Error('value too long for type character varying(255)')
+    const store = createStore()
+    seedChannel(store)
+    const conversation = seedConversation(store)
+    const { ctx } = createRuntime(store, async () => {
+      store.table(ChannelThreadMapping).push({
+        id: randomUUID(),
+        externalConversationId: conversation.id,
+        messageThreadId: randomUUID(),
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+    })
+    const rootEm = ctx.container.resolve('em')
+    const originalFork = rootEm.fork
+    let forkCount = 0
+    rootEm.fork = () => {
+      const em = originalFork()
+      forkCount += 1
+      if (forkCount === 2) em.flush = jest.fn().mockRejectedValue(permanent)
+      return em
+    }
+
+    const failure = await ingestInboundMessageCommand
+      .execute(emailInput() as never, ctx)
+      .then(() => null, (err: unknown) => err)
+
+    expect(failure).toBe(permanent)
+    expect(classifyOutboundError(failure).transient).toBe(false)
+    expect(receivedEvents()).toHaveLength(0)
+  })
+
+  it('reports a duplicate when the clashing mapping is gone by the time it is read back', async () => {
+    const store = createStore()
+    seedChannel(store)
+    seedConversation(store)
+    const { ctx, forks } = createRuntime(store)
+    const rootEm = ctx.container.resolve('em')
+    const originalFork = rootEm.fork
+    let forkCount = 0
+    rootEm.fork = () => {
+      const em = originalFork()
+      forkCount += 1
+      if (forkCount === 1) {
+        let flushCount = 0
+        em.flush = jest.fn(async () => {
+          flushCount += 1
+          if (flushCount === 2) throw uniqueViolation('channel_thread_mappings_ext_conv_uq')
+        })
+      }
+      return em
+    }
+
+    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+
+    expect(result.status).toBe('duplicate')
+    expect(result).not.toHaveProperty('messageId')
+    expect(forks[1].persist).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+  })
+
+  it('final flush: reports a stored outbound row as outbound', async () => {
+    const store = createStore()
+    seedChannel(store)
+    const conversation = seedConversation(store)
+    const { ctx } = createRuntime(store, async () => {
+      seedStoredMessage(store, conversation, { direction: 'outbound' })
+    })
+
+    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+
+    expect(result.status).toBe('duplicate')
+    expect(result.existingDirection).toBe('outbound')
   })
 
   it('reports a mapping clash with another organization as a duplicate instead of retrying forever', async () => {
