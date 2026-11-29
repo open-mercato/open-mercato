@@ -66,7 +66,7 @@ function createHarness(stored: ScopedRecord[], codes: CodeOwner[] = []) {
         return owner ? { id: owner.id } : null
       }
       if (filters.id === SOURCE_WAREHOUSE_ID || filters.id === TARGET_WAREHOUSE_ID) return warehouseRef(filters.id)
-      return stored.find((entry) => entry.id === filters.id) ?? null
+      return stored.find((entry) => entry.id === filters.id && !(filters.deletedAt === null && entry.deletedAt)) ?? null
     }),
     find: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
@@ -116,9 +116,9 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     expect(location.parent).toBeNull()
   })
 
-  it('detaches a parent that has been archived when the location moves', async () => {
+  it('detaches an archived parent even when it sits in the destination warehouse', async () => {
     const location = record({ parent: idReference(PARENT_ID) })
-    const harness = createHarness([location])
+    const harness = createHarness([location, record({ id: PARENT_ID, warehouse: warehouseRef(TARGET_WAREHOUSE_ID), deletedAt: new Date() })])
 
     await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
 
@@ -178,6 +178,19 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     })
 
     expect(location.warehouse?.id).toBe(SOURCE_WAREHOUSE_ID)
+    expect(location.parent).toBeNull()
+  })
+
+  it('does not re-attach a parent from another warehouse when a location delete is undone', async () => {
+    const parent = record({ id: PARENT_ID, code: 'RACK-01' })
+    const location = record({ parent })
+    const harness = createHarness([location, parent])
+
+    await moveAndUndo('wms.locations.delete', { id: LOCATION_ID }, harness, () => {
+      parent.warehouse = warehouseRef(TARGET_WAREHOUSE_ID)
+    })
+
+    expect(location.deletedAt).toBeNull()
     expect(location.parent).toBeNull()
   })
 

@@ -1329,11 +1329,11 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
   let parentRef: WarehouseLocation | null = null
   if (before.parentId) {
     parentRef = await findOneWithDecryption(em, WarehouseLocation, { id: before.parentId }, undefined, scope)
-    const parentWarehouseId = parentRef ? (typeof parentRef.warehouse === 'string' ? parentRef.warehouse : parentRef.warehouse.id) : null
-    if (parentWarehouseId !== before.warehouseId) parentRef = null
     // Parent may have been deleted independently — fall back to root level
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
+    const parentWarehouseId = parentRef ? (typeof parentRef.warehouse === 'string' ? parentRef.warehouse : parentRef.warehouse.id) : null
+    if (parentWarehouseId !== before.warehouseId) parentRef = null
   }
   let record = await findOneWithDecryption(em, WarehouseLocation, { id: before.id }, undefined, scope)
   if (!record) {
