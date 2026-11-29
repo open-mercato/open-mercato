@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { defaultEncryptionMaps } from '../../encryption'
 import { reconcileLookupHashMaps } from '../reconcileLookupHashMaps'
 
 const tenantId = randomUUID()
@@ -67,6 +68,7 @@ it('adds hash rules to the persisted policies while preserving custom fields and
   expect(execute.mock.calls.filter(([sql]) => sql.startsWith('update encryption_maps'))).toHaveLength(2)
 
   const service = new TenantDataEncryptionService(em, {
+    defaultEncryptionMaps,
     kms: {
       isHealthy: () => true,
       getTenantDek: async () => ({ tenantId, key, fetchedAt: Date.now() }),
@@ -166,6 +168,7 @@ it('seals new CRM values without persisting unkeyed lookups on a keyless Vault c
     }]),
   } as unknown as EntityManager
   const service = new TenantDataEncryptionService(em, {
+    defaultEncryptionMaps,
     kms: {
       isHealthy: () => true,
       getTenantDek: async () => ({ tenantId, key, fetchedAt: Date.now() }),

@@ -21,7 +21,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'display_name' },
       // Use findPeopleByAddresses for exact lookup. Existing scopes must reconcile this rule.
-      { field: 'primary_email', hashField: 'primary_email_hash' },
+      { field: 'primary_email', hashField: 'primary_email_hash', requireKeyedHash: true },
       { field: 'primary_phone' },
       { field: 'next_interaction_name' },
       { field: 'description' },
@@ -76,7 +76,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'legal_name' },
       { field: 'brand_name' },
       // Use findCompaniesByDomains for exact lookup. Existing scopes must reconcile this rule.
-      { field: 'domain', hashField: 'domain_hash' },
+      { field: 'domain', hashField: 'domain_hash', requireKeyedHash: true },
       { field: 'website_url' },
       { field: 'industry' },
       { field: 'tax_id' },
