@@ -56,47 +56,35 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   return { ctx }
 }
 
-async function assertDateSpecificAccess(
+async function assertNoProtectedDates(
   ctx: CommandRuntimeContext,
   input: z.infer<typeof plannerAvailabilityDateSpecificReplaceSchema>,
   translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
 ) {
-  const isUnavailability = input.kind === 'unavailability' || input.isAvailable === false
-  const access = await assertAvailabilityWriteAccess(
-    ctx,
-    { subjectType: input.subjectType, subjectId: input.subjectId, requiresUnavailability: isUnavailability },
-    translate,
+  const dateSet = resolveDateSet(input)
+  if (!dateSet.size) return
+  const em = ctx.container.resolve('em') as EntityManager
+  const rules = await findWithDecryption(
+    em,
+    PlannerAvailabilityRule,
+    {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      subjectType: input.subjectType,
+      subjectId: input.subjectId,
+      kind: 'unavailability',
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: input.tenantId, organizationId: input.organizationId },
   )
-  if (!access.canManageAll && !access.canManageUnavailability) {
-    const dateSet = resolveDateSet(input)
-    if (dateSet.size) {
-      const em = ctx.container.resolve('em') as EntityManager
-      const rules = await findWithDecryption(
-        em,
-        PlannerAvailabilityRule,
-        {
-          tenantId: input.tenantId,
-          organizationId: input.organizationId,
-          subjectType: input.subjectType,
-          subjectId: input.subjectId,
-          kind: 'unavailability',
-          deletedAt: null,
-        },
-        undefined,
-        { tenantId: input.tenantId, organizationId: input.organizationId },
-      )
-      const blocked = rules.some((rule) => {
-        const window = parseAvailabilityRuleWindow(rule)
-        if (window.repeat !== 'once') return false
-        // Resolved in the rule's own zone so this gate agrees with
-        // `planner.availability.date-specific.replace` and does not depend
-        // on the host clock.
-        return dateSet.has(zonedDateKey(window.startAt, rule.timezone))
-      })
-      if (blocked) {
-        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-      }
-    }
+  const blocked = rules.some((rule) => {
+    const window = parseAvailabilityRuleWindow(rule)
+    if (window.repeat !== 'once') return false
+    return dateSet.has(zonedDateKey(window.startAt, rule.timezone))
+  })
+  if (blocked) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
   }
 }
 
@@ -107,7 +95,15 @@ export async function POST(req: Request) {
     const payload = await req.json().catch(() => ({}))
     const normalized = normalizeDateSpecificPayload(payload)
     let input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
-    await assertDateSpecificAccess(ctx, input, translate)
+    const assertDateSpecificAccess = async (candidate: typeof input) => {
+      const { subjectType, subjectId, kind, isAvailable } = candidate
+      const requiresUnavailability = kind === 'unavailability' || isAvailable === false
+      const access = await assertAvailabilityWriteAccess(ctx, { subjectType, subjectId, requiresUnavailability }, translate)
+      if (!access.canManageAll && !access.canManageUnavailability) {
+        await assertNoProtectedDates(ctx, candidate, translate)
+      }
+    }
+    await assertDateSpecificAccess(input)
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
@@ -133,7 +129,7 @@ export async function POST(req: Request) {
         organizationId: input.organizationId,
         tenantId: input.tenantId,
       }, ctx, translate)
-      await assertDateSpecificAccess(ctx, input, translate)
+      await assertDateSpecificAccess(input)
     }
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute('planner.availability.date-specific.replace', { input, ctx })
