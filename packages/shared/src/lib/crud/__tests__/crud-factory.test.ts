@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -69,6 +70,7 @@ let idSeq = 1
 let commandBus: { execute: jest.Mock }
 let crudMutationGuardService: { validateMutation: jest.Mock; afterMutationSuccess: jest.Mock } | null
 let mockOrganizationScopeOverride: MockOrganizationScope | null
+let mockActorOrganizationId: string | null
 
 const em = {
   getMetadata: jest.fn<{
@@ -230,7 +232,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => {
   }
   return {
     getAuthFromCookies: async () => auth,
-    getAuthFromRequest: async () => auth,
+    getAuthFromRequest: async () => ({ ...auth, orgId: mockActorOrganizationId }),
   }
 })
 
@@ -262,6 +264,7 @@ describe('CRUD Factory', () => {
     mockDataEngine.__defaultIndexer = null
     mockDataEngine.__indexedDefaultEntityClass = false
     mockOrganizationScopeOverride = null
+    mockActorOrganizationId = defaultOrganizationId
     commandBus = {
       execute: jest.fn(async () => ({ result: {}, logEntry: { id: 'log-1' } })),
     }
@@ -306,6 +309,103 @@ describe('CRUD Factory', () => {
       customFields: { enabled: true, entityId: 'example.todo', pickPrefixed: true },
     },
     del: { idFrom: 'query', softDelete: true },
+  })
+
+  const scopeTestUrl = 'http://x/api/example/todos?id=123e4567-e89b-12d3-a456-426614174002'
+  const scopeWriteMethods = ['POST', 'PUT', 'DELETE'] as const
+
+  function createScopeRequest(method: 'GET' | typeof scopeWriteMethods[number]) {
+    const body = method === 'POST' || method === 'PUT'
+      ? JSON.stringify({ id: '123e4567-e89b-12d3-a456-426614174002', title: 'Scope fixture' })
+      : undefined
+    return new Request(scopeTestUrl, { method, body })
+  }
+
+  it.each(['GET', ...scopeWriteMethods] as const)('stops %s when request scope resolution fails', async (method) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(new Error('Mock scope lookup failure'))
+    const request = createScopeRequest(method)
+
+    const response = await route[method](request)
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Internal server error',
+      code: 'INTERNAL_ERROR',
+    })
+    expect(resolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('stops a list when scope resolution fails for an actor without a home organization', async () => {
+    mockActorOrganizationId = null
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(new Error('Mock scope lookup failure'))
+
+    const response = await route.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(500)
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('uses the resolver fallback when the scope dependencies are absent', async () => {
+    const actualResolver = jest.requireActual<{
+      resolveOrganizationScopeForRequest: typeof resolveOrganizationScopeForRequest
+    }>('@open-mercato/core/modules/directory/utils/organizationScope')
+    jest.mocked(resolveOrganizationScopeForRequest).mockImplementationOnce(actualResolver.resolveOrganizationScopeForRequest)
+
+    const response = await route.POST(createScopeRequest('POST'))
+
+    expect(response.status).toBe(201)
+    expect(mockDataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ organizationId: defaultOrganizationId, tenantId: defaultTenantId }),
+    }))
+  })
+
+  it('uses the resolved tenant on a tenant-only route with no organization selected', async () => {
+    const tenantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    mockOrganizationScopeOverride = { tenantId, selectedId: null, filterIds: null, allowedIds: null }
+    const tenantRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, orgField: null, tenantField: 'tenantId' },
+      list: { schema: querySchema, entityId: 'example.todo', fields: ['id'] },
+    })
+
+    const response = await tenantRoute.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({ tenantId }))
+    expect(queryEngine.query.mock.calls[0]?.[1].organizationIds).toBeUndefined()
+  })
+
+  it('uses the organization IDs supplied by a request-bound scope even without a selected organization', async () => {
+    const permittedOrgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    mockOrganizationScopeOverride = {
+      tenantId: defaultTenantId,
+      selectedId: null,
+      filterIds: [permittedOrgId],
+      allowedIds: [permittedOrgId],
+    }
+
+    const response = await route.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+      tenantId: defaultTenantId,
+      organizationIds: [permittedOrgId],
+    }))
+  })
+
+  it.each(scopeWriteMethods)('returns the scope-required code for %s with no concrete organization', async (method) => {
+    mockOrganizationScopeOverride = {
+      selectedId: null, filterIds: null, allowedIds: null, tenantId: defaultTenantId,
+    }
+
+    const response = await route[method](createScopeRequest(method))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
   })
 
   it('GET returns JSON list via QueryEngine', async () => {
@@ -1836,11 +1936,13 @@ describe('CRUD Factory', () => {
     }))
 
     expect(updateResponse.status).toBe(403)
+    await expect(updateResponse.json()).resolves.toMatchObject({ code: 'organization_scope_empty' })
     expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
 
     const deleteResponse = await route.DELETE(new Request(`http://x/api/example/todos?id=${created.id}`, { method: 'DELETE' }))
 
     expect(deleteResponse.status).toBe(403)
+    await expect(deleteResponse.json()).resolves.toMatchObject({ code: 'organization_scope_empty' })
     expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
   })
 
@@ -1863,12 +1965,15 @@ describe('CRUD Factory', () => {
     })
     expect(queryEngine.query).not.toHaveBeenCalled()
 
+    mockTranslate.mockImplementationOnce(() => 'Zabroniony')
     const createResponse = await route.POST(new Request('http://x/api/example/todos', {
       method: 'POST',
       body: JSON.stringify({ title: 'Blocked' }),
       headers: { 'content-type': 'application/json' },
     }))
     expect(createResponse.status).toBe(403)
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.forbidden', 'Forbidden')
+    await expect(createResponse.json()).resolves.toEqual({ error: 'Zabroniony', code: 'organization_scope_empty' })
     expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
   })
 
