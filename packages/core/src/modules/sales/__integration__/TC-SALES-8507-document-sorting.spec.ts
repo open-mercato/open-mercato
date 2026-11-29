@@ -56,9 +56,14 @@ for (const { resource, numberField, label } of [
       }
     })
 
-    test('sorts persisted numbers both ways and resets pagination for each sortable field', async ({ page }) => {
+    test('sorts persisted numbers both ways and resets pagination for each sortable field', async ({ page, request }) => {
       await login(page, 'admin')
       await page.goto(`/backend/sales/${resource}`)
+      await expect.poll(async () => {
+        const response = await apiRequest(request, 'GET', `/api/sales/${resource}?search=${encodeURIComponent(prefix)}`, { token })
+        if (!response.ok()) return 0
+        return (await readJsonSafe<{ total?: number }>(response))?.total ?? 0
+      }).toBe(numbers.length)
       const search = page.getByPlaceholder(`Search ${resource}…`, { exact: true })
       const filtered = page.waitForResponse((response) => {
         const url = new URL(response.url())
