@@ -31,15 +31,15 @@ The issue left these open. Each is decided here with the recommended option.
 | D3 | Meaning of `null`, `['INBOX']` and `[]` | `null` = today's behaviour and calls. An entry matching `INBOX` case-insensitively is canonicalized to the provider's `INBOX` entry (IMAP RFC 3501 §5.1; the Gmail system label id); other entries are case-sensitive. Saving exactly `['INBOX']` stores `null`. An empty list is a validation error. | Keeps one representation of the default, so the byte-for-byte path is the only path for default channels. An empty list would silently stop all ingest; disconnecting is the explicit way to do that. |
 | D4 | Maximum entries | 20 entries, each 1..512 characters, no control characters, duplicates removed. | Bounds per-tick provider calls (one STATUS per IMAP folder) and the size of the cursor map. |
 | D5 | Stale-write version | `inbound_sources_updated_at`, or `created_at` while the setting has never been changed, sent with the standard optimistic-lock header and checked inside the row lock. Resource kind `communication_channels.channel_inbound_sources`. | `updated_at` moves on every poll, so using it would return false 409s. Falling back to `created_at` gives two concurrent first writes a real conflict instead of last-write-wins. An absent header skips the check (shared helper contract). |
-| D6 | Who may change it | Route gated by `communication_channels.connect_user_channel`, authorized by `assertCanManageChannel`: owner-only for a personal channel; a shared (`user_id IS NULL`) channel needs the new feature `communication_channels.channel.inbound_sources.manage`. | Same pattern as `import-history`. Separate from `manage` so admins can delegate it alone. |
-| D7 | How does a poll that started from the old set get discarded? | The poll and Gmail push-sync commits also require `inbound_sources_updated_at` to be unchanged under the row lock, next to the existing `sameSyncState` check. | Cleaner than a marker key in `channel_state`: adapters need not carry it forward and the cursor shape stays unchanged for default channels. |
+| D6 | Who may change it | Access matrix, checked per channel (the routes declare `requireAuth` only, because the two cases need different features): a **personal** channel is read and changed only by its owner holding `communication_channels.connect_user_channel`; a **shared** (`user_id IS NULL`) channel by a holder of the new feature `communication_channels.channel.inbound_sources.manage`, which needs no other feature. Everyone else gets a masked 404, including admins on another user's personal channel. | Independent delegation: an admin can hand a shared mailbox's sources to someone who connects no mailbox of their own. Separate from `manage`, so it can be granted alone. |
+| D7 | How is mail from a removed source kept out once the change is saved? | An **ingest fence**: poll, Gmail push sync and history import read `inbound_sources_updated_at` immediately before ingesting each message, with `FOR SHARE` on the channel row, and compare it with the version they started from. The save writes it under `FOR UPDATE`, so the two are ordered: after the save commits, no worker that started from the previous setting ingests another message. On a mismatch, poll and push drop the rest of the page and write no cursor and no error (the next run refetches with the new set); an import stops as a failed job saying the sources changed. Poll and push cursor commits and poll error writes also require the version to be unchanged. | A check at cursor commit alone runs after the messages are persisted. Holding the row lock across the whole ingest would close the remaining gap but pins a second pooled connection per in-flight message, which risks pool starvation under poll concurrency; the gap left is a single message per worker whose check completed just before the save committed. |
 | D8 | Gmail OR over several labels in `messages.list` | Walk the configured label ids one by one (`labelIds: [id]`), with the label index in the drain and import cursors. No `q` built from label names. | `labelIds` is AND-ed, so one call cannot express OR. Label ids survive renames and need no search-syntax escaping of names, unlike `label:"…"`. A message in two configured labels is listed twice and deduplicated within the page and by the ingest unique key. |
 | D9 | Which IMAP folders are rejected | Special-use `\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\All`; a folder literally named `Sent` (case-insensitive) when no mailbox declares `\Sent`; `\Noselect` / `\NonExistent` mailboxes. | Ingest records every message as inbound (#6330); these folders hold outbound or discarded mail. The literal `Sent` rule matches `pickSentMailbox`, which appends sent mail there on servers without SPECIAL-USE. |
 | D10 | Which Gmail labels are selectable | `INBOX` and user labels. `SENT`, `DRAFT`, `SPAM`, `TRASH`, `CHAT` are rejected as not inbound; other system labels (`UNREAD`, `STARRED`, `IMPORTANT`, `CATEGORY_*`) are rejected as unsupported. | System state labels are not sources a user files mail into, and they would mix in mail the user did not choose. |
 | D11 | Gmail user's own replies in a labelled thread | When the setting is present, a message whose `labelIds` contain `SENT` or `DRAFT` is skipped unless it also carries `INBOX` and `INBOX` is configured. The rule runs on the `messages.get` labels before anything is persisted. | Labelling a conversation in Gmail labels its sent replies and drafts too; ingest would record them as inbound. |
 | D12 | Where an added IMAP folder starts | The save reads `STATUS (UIDVALIDITY UIDNEXT)` for each added folder outside the lock and writes that start into the cursor under the lock. A folder without a captured start bootstraps "from now" on the next poll. | Mail filed into the folder between save and next poll is not skipped. Mail already in the folder comes in only through history import, as at connect time. |
 | D13 | Folder or label that disappears | The adapter reports it in an additive `HistoryPage.sourceIssues`; the other sources keep syncing. The hub keeps `status` as is and writes `last_error = 'inbound_source_unavailable:<json ids>'`, cleared on the next clean poll. The sources route marks the entry `missing`. | Flipping `status` to `error` would gate outbound delivery and other `connected`-only paths for a problem that affects one source. The stable prefix lets the UI show a translated, actionable message. |
-| D14 | Gmail push when the setting changes | After the save commits, a channel with `pushStatus = 'active'` re-registers the watch with the new labels. That re-register keeps the sync cursor (`historyId`) untouched. A failure shows as the existing `pushStatus: 'failed'`. | Without it Gmail would keep notifying for the old labels until renewal. Moving `historyId` to the watch value could step over history not yet synced. |
+| D14 | Gmail push when the setting changes | After the save commits, a channel with `pushStatus = 'active'` re-registers the watch with the new labels, keeping the sync cursor (`historyId`) untouched. Every registration (this one and renewal) **converges on the newest setting**: after the provider call it compares the channel's `inbound_sources_updated_at` under the row lock with the version it registered, and when a newer save committed meanwhile it registers again with the current labels instead of persisting the stale watch (at most 3 attempts; the last is persisted). A failure shows as the existing `pushStatus: 'failed'`. | Gmail keeps one watch per mailbox, so the call that finishes last wins; two overlapping saves, or a save and a renewal, could otherwise leave the older label set active. Moving `historyId` to the watch value could step over history not yet synced. |
 | D15 | IMAP import with several folders | Search each configured folder (SINCE + FROM chunks), newest first within a folder, folders in configured order, truncated to `maxMessages`. The cursor carries the folder list with each folder's UIDVALIDITY. | Keeps one SEARCH pass like today. UIDs are not comparable across folders, so a global newest-first order is not available without fetching. |
 | D16 | IMAP per-tick cap across folders | The `HARD_CAP` applies to the whole tick. STATUS runs for all configured folders on one connection; idle folders are skipped; the starting folder rotates between ticks (`folderRotation`). | One busy folder cannot starve the others; idle ticks cost one connection. |
 
@@ -104,12 +104,14 @@ interface ChannelAdapter {
 
 `PUT /api/communication_channels/channels/{id}/inbound-sources`:
 
-1. Auth, body validation, channel lookup in tenant + organization scope, `assertCanManageChannel` (non-owner → 404), capability check, mutation guard.
+1. Auth, rate limit, body validation, mutation guard, channel lookup in tenant + organization scope, access matrix (D6; anything else → 404), capability check.
 2. `listInboundSources` from the provider; canonicalize (IMAP `inbox` → `INBOX`), deduplicate, reject unknown (`unknown_source`) and unselectable (`not_inbound`, `not_selectable`, `unsupported`) entries as field errors (422). `['INBOX']` → `null`.
 3. `prepareInboundSourcesChange` outside the lock.
-4. `withLockedChannel`: optimistic-lock check (D5), `applyInboundSourcesChange` on the current state, write `inbound_sources`, `inbound_sources_updated_at = now()`. A poll that started earlier now fails its commit check (D7).
-5. Gmail with `pushStatus = 'active'`: re-register the watch, keeping the sync cursor (D14).
-6. Emit `communication_channels.channel.inbound_sources_changed` (audit, no payload content beyond ids and counts).
+4. `withLockedChannel`: optimistic-lock check (D5), `applyInboundSourcesChange` on the current state, write `inbound_sources`, `inbound_sources_updated_at = now()`. From this commit on, the ingest fence (D7) stops workers that started from the previous setting.
+5. Gmail with `pushStatus = 'active'`: re-register the watch, keeping the sync cursor and converging on the newest setting (D14).
+6. Emit `communication_channels.channel.inbound_sources_changed` (no payload content beyond ids and counts).
+
+The route runs the change as the registered command `communication_channels.channel.set_inbound_sources` (not undoable), so command interceptors apply and the action log records the selection before and after. Both inbound-sources routes are rate limited per tenant, user and channel (default 30 requests per 60 s, `RATE_LIMIT_COMMUNICATION_CHANNELS_INBOUND_SOURCES_*`), because each request logs in to the mail provider. History import is covered by the ingest fence (D7).
 
 `fetchHistory` of Gmail on the next tick drops pending page tokens from the old set when applying (done by `applyInboundSourcesChange`): `pendingHistoryPageToken`, `pendingMessagesPageToken`, `pendingMessagesLabelIndex` are removed; `historyId` and `pendingMessagesHistoryIdSnapshot` are kept, so the fetch restarts the same window with the new set.
 
@@ -145,7 +147,7 @@ Cursor additions (JSON inside `channel_state`, only for channels with the settin
 
 ### `GET /api/communication_channels/channels/{id}/inbound-sources`
 
-Guard: `requireAuth`, `requireFeatures: ['communication_channels.connect_user_channel']`, then `assertCanManageChannel(…, 'communication_channels.channel.inbound_sources.manage')`.
+Guard: `requireAuth`, rate limit, then the D6 access matrix per channel: personal → owner with `communication_channels.connect_user_channel`; shared → `communication_channels.channel.inbound_sources.manage`; otherwise 404.
 
 200:
 
@@ -176,7 +178,7 @@ Same guards. Header `x-om-ext-optimistic-lock-expected-updated-at: <version>` (o
 { "inboundSources": ["Offers", "INBOX"] }
 ```
 
-`null` restores the default. 200 `{ channelId, inboundSources, version, pushStatus? }`. Errors: 400 unsupported provider (`code: 'inbound_sources_unsupported'`), channel not connected (409 `channel_not_connected`), 401, 404, 409 optimistic-lock conflict (standard body), 422 validation (`fieldErrors` keyed `inboundSources` or `inboundSources.<index>`, with `codes` per entry), 502 provider listing failed.
+`null` restores the default. 200 `{ channelId, inboundSources, version, pushStatus? }`. Errors: 400 unsupported provider (`code: 'inbound_sources_unsupported'`), channel not connected (409 `channel_not_connected`), 401, 404, 409 optimistic-lock conflict (standard body), 422 validation (`fieldErrors` keyed `inboundSources` or `inboundSources.<index>`, with `codes` per entry), 429 rate limited (both routes), 502 provider listing failed.
 
 ### `GET /api/communication_channels/me/channels`
 
@@ -210,14 +212,27 @@ No new environment variables. `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` bounds the who
 - §8 database: two nullable columns, additive migration.
 - §10 ACL: one new feature id.
 - A channel with `inbound_sources IS NULL` makes the same provider calls with the same parameters and writes the same cursor shape as before. Unit tests pin the default request parameters and cursor keys for both adapters.
-- Downgrade: old code ignores the columns and the `folders` map (passthrough), and reads INBOX again. Re-upgrading resumes; folders without a usable entry bootstrap from now.
+- Downgrade: old code ignores the columns and the `folders` map (passthrough) and reads **INBOX again**. For a channel configured to read only, say, `Offers`, that would silently resume collecting personal mail, so a rollback follows the procedure below.
+
+### Rollback procedure
+
+Run before deploying a version without this feature; it pauses every channel with selected sources across poll, push and history import, which all skip inactive channels.
+
+1. **Identify** (per database): `SELECT id, tenant_id, organization_id, user_id, provider_key FROM communication_channels WHERE inbound_sources IS NOT NULL AND deleted_at IS NULL AND is_active = true;` Keep the list.
+2. **Pause** them and mark why: `UPDATE communication_channels SET is_active = false, last_error = 'inbound_sources_paused_for_rollback' WHERE inbound_sources IS NOT NULL AND deleted_at IS NULL AND is_active = true;` Cancel running `channel-import-history` jobs for those channels from the progress bar (an import already running on the old version keeps its old scope).
+3. **Deploy** the older version. The paused channels stay paused; Gmail watches still deliver notifications, which the push worker skips for inactive channels.
+4. **Resume** only after re-upgrading to a version with this feature: `UPDATE communication_channels SET is_active = true, last_error = NULL WHERE last_error = 'inbound_sources_paused_for_rollback' AND deleted_at IS NULL;` Polling resumes from the stored cursors; selected folders without a usable cursor bootstrap from now. If the rollback is permanent, tell the owners: their channels stay paused until they remove the setting on a version that has it, or reconnect.
 - Out of scope: per-folder host cursors (#4632 / #10370), removing already-ingested mail when the setting narrows, sender admission (#5468 / #10292), shared-mailbox receive-only mode (#4866), channel-ms365 (#5898 can implement the same seams later).
 
 ## Risks & Impact Review
 
 | Failure scenario | Severity | Area | Mitigation | Residual risk |
 |---|---|---|---|---|
-| A poll in flight when the setting narrows ingests messages from the old set | Medium | Privacy | Its commit is discarded (D7); only messages it already passed to ingest during that one fetch are kept. | A window of one fetch (seconds). Documented; narrowing does not remove stored mail (out of scope). |
+| A poll, push sync or import that started before the setting narrowed ingests messages from a removed source | High | Privacy | Ingest fence before every message (D7), ordered against the save by row locks; no cursor or error write from the stale run. | One message per worker whose check completed just before the save committed. Narrowing does not remove stored mail (out of scope). |
+| Rollback to a version without this feature resumes reading INBOX for narrowed channels | High | Privacy | Documented rollback procedure that pauses those channels first and resumes them only after re-upgrading. | Depends on operators following the procedure; there is no automatic guard in older versions. |
+| Overlapping saves or a renewal leave Gmail watching an older label set | Medium | Coverage / privacy | Registration re-checks the setting's version after the provider call and re-registers with the newest labels (D14). | After three consecutive interleavings the last call is persisted; the next save or renewal converges. |
+| Repeated requests to the sources routes cause provider logins and lockouts | Low | Availability | Rate limit per tenant, user and channel. | Per-process memory fallback when no shared store is configured. |
+| A change to a shared mailbox's sources leaves no trace | Low | Accountability | Registered command with an action-log entry (before / after). | — |
 | Mail filed into an added IMAP folder between save and next poll is skipped | High | Coverage | Start captured at save from STATUS (D12). | If STATUS fails at save, the folder bootstraps from now at the next poll; the response reports it. |
 | Gmail watch re-register moves `historyId` past unsynced history | High | Coverage | Re-register keeps the sync cursor (D14). | The same issue exists for ordinary register/renew today (see "Related bug"). |
 | User's own replies in a labelled Gmail thread ingested as inbound | Medium | Data quality | D11 SENT/DRAFT rule before persistence. | A self-addressed message that only carries SENT and the label is skipped; acceptable. |
@@ -225,7 +240,7 @@ No new environment variables. `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` bounds the who
 | IMAP message without Message-ID moved between two configured folders | Low | Duplicates | Folder-qualified fallback key avoids collisions between different messages. | The same message may be ingested twice. |
 | Busy folder starves others | Low | Latency | Tick-wide cap with rotating start (D16). | — |
 | More Gmail quota use with the setting | Low | Cost | `labels.list` once per poll (1 unit); history without `labelId` returns more records. | — |
-| Cross-tenant or cross-user change | High | Security | Tenant + organization scoped lookup, owner-only for personal channels, elevated feature for shared ones, 404 masking. | — |
+| Cross-tenant or cross-user change | High | Security | Tenant + organization scoped lookup, D6 access matrix (owner with `connect_user_channel` for personal channels, the elevated feature alone for shared ones), 404 masking. | — |
 
 ### Related bug (outside this spec)
 
@@ -265,9 +280,23 @@ No new environment variables. `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` bounds the who
 | `GET /channels/{id}/inbound-sources` | 401 without token; 400 invalid id; 404 for a missing channel and for another user's channel; 200 for an own test-seed channel with `supported`, `available`, `version`. |
 | `PUT /channels/{id}/inbound-sources` | 401; 422 for an empty list, more than 20 entries, an unknown entry and a non-inbound entry; 200 for a valid set, then `GET` returns it; `['INBOX']` stores `null`; 409 with a stale version; 200 after an unrelated channel write that moves `updated_at` (poll-style write does not conflict); 404 for another user's channel. |
 | `GET /me/channels` | Rows include `inboundSources: null`, `inboundSourcesVersion`, `supportsInboundSources`. |
+| Shared-channel access matrix (GET and PUT) | Shared test-seed channel: admin (holds the elevated feature) 200; employee 404; a user holding only the elevated feature 200 (independent delegation) and 404 on a personal channel; a user holding only `connect_user_channel` 404. Personal-channel ownership stays covered above. |
 | Profile UI | The action is visible for a supporting channel; the dialog saves a selection and shows it after reload. |
 
-Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconciliation, push pass-through, default-path parity) needs a live mailbox for end-to-end checks; it is covered by adapter and worker unit tests and by the manual scenario.
+Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconciliation, push pass-through, default-path parity) needs a live mailbox for end-to-end checks; it is covered by adapter and worker unit tests and by the manual scenario. The ingest fence is covered by worker unit tests that change the setting after the fetch and before ingest (poll, push and import: no message, cursor or error is written), and watch convergence by push-register unit tests (overlapping save, bounded retries, cursor preserved).
+
+## Acceptance criteria
+
+- A channel without the setting behaves exactly as today: same API calls, same cursor shape.
+- With `Offers` selected, a message only in INBOX is never persisted; a message delivered to, moved into or labelled `Offers` is ingested once.
+- The user's own reply in an `Offers`-labelled Gmail conversation is not ingested as inbound.
+- A `Message-ID` present in two selected sources is ingested once; two IMAP messages without `Message-ID` in different folders are both ingested.
+- Changing the setting re-ingests nothing and skips no mail that arrived in a still-selected source; after the save commits, no poll, push sync or import that started from the previous setting persists another message, cursor or error from a removed source.
+- Gmail push sync honours the setting; watch registration and renewal converge on the newest saved setting and keep the sync cursor.
+- Unknown and non-inbound sources are rejected; a source that disappears shows in channel health with an actionable message.
+- Access follows the D6 matrix within tenant and organization scope; an adapter without the capability rejects the setting; a stale write returns 409 and a background poll does not cause one.
+- Threading and outbound-echo dedup keep working for replies in a selected source.
+- The rollback procedure pauses every channel with selected sources before a downgrade and resumes exactly those channels after re-upgrading.
 
 ## Final Compliance Report
 
@@ -279,3 +308,4 @@ Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconcil
 ## Changelog
 
 - 2026-11-29 — Proposed per-channel inbound sources for IMAP folders and Gmail labels (#11160), with resolved decisions D1–D16.
+- 2026-11-29 — Revised after the specification review on #11176: ingest fence before every message for poll, push and history import (D7), rollback procedure, watch registration converges on the newest setting (D14), explicit shared-channel access matrix with independent delegation (D6), acceptance criteria. Also folded in the security review of the implementation branch: rate limit on both routes, the change runs as a registered, action-logged command, INBOX canonicalized case-insensitively for both providers (D3).
