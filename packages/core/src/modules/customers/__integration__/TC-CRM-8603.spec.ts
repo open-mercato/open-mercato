@@ -7,6 +7,7 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createInteractionFixture, listInteractionsInWindow, type InteractionFixtureInput } from './helpers/calendarFixtures'
 import { authenticateCrm, cleanupCrmFixtures } from './helpers/umesFixtures'
+import { openActivityTab } from './helpers/openActivityTab'
 
 const scheduledAt = '2026-11-03T23:30:00.000Z'
 type CalendarAccount = { request: APIRequestContext; token: string }
@@ -42,27 +43,6 @@ type CustomerKind = 'companies' | 'people'
 type CalendarContext = { card: Locator; dates: Locator; entityId: string; interactionId: string | null; token: string }
 
 test.use({ locale: 'en-US', timezoneId: 'Europe/Warsaw', hasTouch: true })
-
-async function openActivityTab(page: Page, kind: CustomerKind): Promise<void> {
-  if (kind === 'people') {
-    const activityZone = page.getByRole('tablist', { name: 'Zone selector' })
-      .getByRole('tab', { name: 'Activity', exact: true })
-    if (await activityZone.isVisible()) await activityZone.click()
-  }
-  const heading = page.getByRole('heading', { name: 'Log activity', level: 3, exact: true })
-  const name = kind === 'companies' ? /^Activity log/ : /^Activities\b/
-  const tab = page.getByRole('tab', { name })
-  const more = page.getByTestId('detail-tabs-more')
-  await expect(heading.or(tab).or(more).first()).toBeVisible()
-  if (await heading.isVisible()) return
-  if (await tab.isVisible()) {
-    await tab.click()
-  } else {
-    await more.click()
-    await page.getByRole('menuitem', { name }).click()
-  }
-  await expect(heading).toBeVisible()
-}
 
 async function withCalendar(
   page: Page,

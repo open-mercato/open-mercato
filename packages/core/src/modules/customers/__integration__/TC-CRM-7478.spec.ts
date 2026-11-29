@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { openActivityTab } from './helpers/openActivityTab'
 import {
   createCompanyFixture,
   createDealFixture,
@@ -28,10 +29,6 @@ async function selectedDays(page: Page) {
       }
     })
   })
-}
-
-function activitiesTab(page: Page, surface: Surface) {
-  return page.getByRole('tab', { name: surface === 'company' ? /^Activity log/ : /^Activities\b/ })
 }
 
 async function openMeeting(page: Page) {
@@ -71,13 +68,15 @@ test.describe('TC-CRM-7478: schedule activities on the selected local day', () =
         await login(page, 'admin')
         await page.goto(detailPath)
         await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
-        await activitiesTab(page, surface).click()
+        const section = ({ company: 'companies', person: 'people', deal: 'deals' } as const)[surface]
+        await openActivityTab(page, section)
 
         const [firstDay, secondDay] = await selectedDays(page)
         await expect(page.getByRole('heading', { name: 'Log activity', exact: true })).toBeVisible()
         const composer = page.getByRole('heading', { name: 'Log activity', exact: true }).locator('../..')
         for (const width of [390, 1440]) {
           await page.setViewportSize({ width, height: 900 })
+          await openActivityTab(page, section)
           await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
           for (const button of await composer.getByRole('button').all()) {
             if (!await button.isVisible()) continue
@@ -153,7 +152,7 @@ test.describe('TC-CRM-7478: schedule activities on the selected local day', () =
         expect(stored!.scheduledAt!.slice(0, 10)).not.toBe(secondDay.dateOnly)
 
         await page.reload()
-        await activitiesTab(page, surface).click()
+        await openActivityTab(page, section)
         await page.getByRole('button', { name: new RegExp(title) }).first().click()
         const reopened = page.getByRole('dialog', { name: 'Edit activity', exact: true })
         await expect(reopened.getByRole('button', { name: secondDay.dateLabel, exact: true })).toBeVisible()
