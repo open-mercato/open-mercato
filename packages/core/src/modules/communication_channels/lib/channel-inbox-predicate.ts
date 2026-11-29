@@ -58,7 +58,8 @@ export type ChannelInboxActor = {
  *   - **Unassigned only** — the thread mapping has `assigned_user_id IS NULL`. A
  *     conversation routed to a colleague stays on that colleague's recipient row.
  *   - **Channel-owner rule** — the channel is live in the caller's scope and is
- *     either shared (`user_id IS NULL`) or owned by the actor. This mirrors
+ *     either shared (`user_id IS NULL`) or owned by the actor. Every mailbox
+ *     mapped to the thread must satisfy this rule (#10852). This mirrors
  *     {@link assertCanAccessChannel} and {@link channelOwnerScopeWhere}; a personal
  *     mailbox of someone else never matches.
  *   - Tenant and organization scoped exactly like `resolveChannelThreadAccess`
@@ -79,6 +80,24 @@ export function buildChannelInboxPredicate(
   const eb = expressionBuilder<ChannelInboxDatabase, 'm'>()
   const organizationId = scope.organizationId ?? null
 
+  const inaccessibleMapping = eb
+    .selectFrom('channel_thread_mappings as mapped')
+    .leftJoin('communication_channels as cc', (join) => join
+      .onRef('cc.id', '=', 'mapped.channel_id')
+      .onRef('cc.tenant_id', '=', 'mapped.tenant_id')
+      .on('cc.deleted_at', 'is', null)
+      .on((cond) => organizationId
+        ? cond.or([cond('cc.organization_id', '=', organizationId), cond('cc.organization_id', 'is', null)])
+        : cond('cc.organization_id', 'is', null))
+      .on((cond) => actor.userId
+        ? cond.or([cond('cc.user_id', 'is', null), cond('cc.user_id', '=', actor.userId)])
+        : cond('cc.user_id', 'is', null)))
+    .select('mapped.channel_id')
+    .whereRef('mapped.message_thread_id', '=', 'm.thread_id')
+    .where('mapped.tenant_id', '=', scope.tenantId)
+    .where('mapped.organization_id', organizationId ? '=' : 'is', organizationId)
+    .where('cc.id', 'is', null)
+
   return eb.exists(
     eb
       .selectFrom('message_channel_links as mcl')
@@ -89,7 +108,6 @@ export function buildChannelInboxPredicate(
         .onRef('ec.id', '=', 'mcl.external_conversation_id')
         .onRef('ec.channel_id', '=', 'ctm.channel_id')
         .onRef('ec.tenant_id', '=', 'ctm.tenant_id'))
-      .innerJoin('communication_channels as cc', 'cc.id', 'ctm.channel_id')
       .select(sql<number>`1`.as('one'))
       .whereRef('mcl.message_id', '=', 'm.id')
       .whereRef('ctm.message_thread_id', '=', 'm.thread_id')
@@ -113,18 +131,7 @@ export function buildChannelInboxPredicate(
           : cond('ec.organization_id', 'is', null),
       )
       .where('ctm.assigned_user_id', 'is', null)
-      .where('cc.tenant_id', '=', scope.tenantId)
-      .where('cc.deleted_at', 'is', null)
-      .where((cond) =>
-        organizationId
-          ? cond.or([cond('cc.organization_id', '=', organizationId), cond('cc.organization_id', 'is', null)])
-          : cond('cc.organization_id', 'is', null),
-      )
-      .where((cond) =>
-        actor.userId
-          ? cond.or([cond('cc.user_id', 'is', null), cond('cc.user_id', '=', actor.userId)])
-          : cond('cc.user_id', 'is', null),
-      ),
+      .where(eb.not(eb.exists(inaccessibleMapping))),
   )
 }
 

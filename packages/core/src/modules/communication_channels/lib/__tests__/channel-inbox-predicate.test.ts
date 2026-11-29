@@ -65,7 +65,10 @@ describe('buildChannelInboxPredicate (#6106)', () => {
   it('applies the channel-owner rule: shared channels or the actor own channel, live only', () => {
     const { sql, parameters } = compile({ tenantId: TENANT, organizationId: ORG }, { userId: OPERATOR })
 
-    expect(sql).toContain('inner join "communication_channels" as "cc" on "cc"."id" = "ctm"."channel_id"')
+    expect(sql).toContain('not exists (select "mapped"."channel_id"')
+    expect(sql).toContain('left join "communication_channels" as "cc" on "cc"."id" = "mapped"."channel_id"')
+    expect(sql).toContain('"mapped"."message_thread_id" = "m"."thread_id"')
+    expect(sql).toContain('"cc"."id" is null')
     expect(sql).toContain('"cc"."deleted_at" is null')
     expect(sql).toMatch(/\("cc"\."user_id" is null or "cc"\."user_id" = \$\d+\)/)
     expect(parameters).toContain(OPERATOR)
@@ -85,14 +88,15 @@ describe('buildChannelInboxPredicate (#6106)', () => {
     expect(sql).toContain('"mcl"."tenant_id" = $')
     expect(sql).toContain('"ctm"."tenant_id" = $')
     expect(sql).toContain('"ec"."tenant_id" = $')
-    expect(sql).toContain('"cc"."tenant_id" = $')
+    expect(sql).toContain('"mapped"."tenant_id" = $')
+    expect(sql).toContain('"cc"."tenant_id" = "mapped"."tenant_id"')
     // mapping: the caller organization exactly; channel: the organization or tenant-wide
     expect(sql).toContain('"ctm"."organization_id" = $')
     expect(sql).toMatch(/\("cc"\."organization_id" = \$\d+ or "cc"\."organization_id" is null\)/)
     expect(sql).toContain('"mcl"."organization_id" = $')
     expect(sql).toContain('"ec"."organization_id" = $')
     expect(parameters.filter((value) => value === TENANT)).toHaveLength(4)
-    expect(parameters.filter((value) => value === ORG)).toHaveLength(4)
+    expect(parameters.filter((value) => value === ORG)).toHaveLength(5)
   })
 
   it('without an organization only organization-less rows qualify', () => {
@@ -110,7 +114,7 @@ type AccessCase = {
   allowed: boolean
   owner?: string | null
   assigned?: string | null
-  sibling?: boolean
+  sibling?: 'visible' | 'hidden'
   direction?: 'inbound' | 'outbound'
   wrongTenant?: 'link' | 'conversation' | 'mapping' | 'channel'
   wrongOrganization?: 'link' | 'conversation' | 'mapping' | 'channel'
@@ -126,8 +130,10 @@ type AccessCase = {
 const accessCases: AccessCase[] = [
   { name: 'shared unassigned conversation', allowed: true },
   { name: 'own personal unassigned conversation', owner: OPERATOR, allowed: true },
-  { name: 'private conversation cannot borrow a shared sibling mapping', owner: OTHER_USER, sibling: true, allowed: false },
-  { name: 'assigned conversation cannot borrow an unassigned sibling mapping', assigned: OTHER_USER, sibling: true, allowed: false },
+  { name: 'private conversation cannot borrow a shared sibling mapping', owner: OTHER_USER, sibling: 'hidden', allowed: false },
+  { name: 'assigned conversation cannot borrow an unassigned sibling mapping', assigned: OTHER_USER, sibling: 'visible', allowed: false },
+  { name: 'all mapped mailboxes accessible', owner: OPERATOR, sibling: 'visible', allowed: true },
+  { name: 'deleted mapped channel blocks thread access', deleted: true, sibling: 'hidden', allowed: false },
   { name: 'outbound message', direction: 'outbound', allowed: false },
   { name: 'different linked conversation', wrongConversation: true, allowed: false },
   { name: 'conversation channel differs from mapping channel', wrongChannel: true, allowed: false },
@@ -197,7 +203,7 @@ describeWithPostgres('buildChannelInboxPredicate PostgreSQL authorization', () =
       await client.query('insert into external_conversations values ($1,$2,$3,$4)', [siblingConversationId, siblingChannelId, TENANT, organizationId])
       await client.query('insert into channel_thread_mappings values ($1,$2,$3,$4,$5,$6,null)', [randomUUID(), siblingConversationId, threadId, siblingChannelId, TENANT, organizationId])
       await client.query('insert into message_channel_links values ($1,$2,$3,\'inbound\',$4,$5)', [randomUUID(), siblingMessageId, siblingConversationId, TENANT, organizationId])
-      expected.push(siblingMessageId)
+      if (scenario.sibling === 'visible') expected.push(siblingMessageId)
     }
     const query = compile({ tenantId: TENANT, organizationId }, { userId: scenario.noActor ? null : OPERATOR })
     const result = await client.query<{ id: string }>(query.sql, [...query.parameters])

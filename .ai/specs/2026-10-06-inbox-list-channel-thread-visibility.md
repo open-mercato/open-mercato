@@ -1,8 +1,8 @@
 # Inbox List — Channel-Thread Visibility for Unassigned Conversations
 
-> **Status:** Implemented on branch `fix/issue-6106-inbox-list-channel-unassigned` — review findings addressed
+> **Status:** Changes requested. The Messages and Communication Channels owners must decide how saved channel-inbox state is distinguished from explicit recipients and what access survives reassignment or revocation.
 > **Issue:** [open-mercato#6106](https://github.com/open-mercato/open-mercato/issues/6106) (follow-up to #5645 / #5535)
-> **PR:** [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
+> **PR:** [open-mercato#9634](https://github.com/open-mercato/open-mercato/pull/9634), carried forward from [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
 > **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`) and `communication_channels` (`lib/channel-inbox-predicate.ts`, `data/enrichers.ts`, `di.ts`)
 
 ## TLDR
@@ -39,24 +39,11 @@
 
 `communication_channels/lib/channel-inbox-predicate.ts` — `buildChannelInboxPredicate(eb, scope, actor)` returns a SQL expression over the outer `messages as m` row:
 
-```
-EXISTS (SELECT 1 FROM message_channel_links mcl
-        WHERE mcl.message_id = m.id AND mcl.direction = 'inbound' AND mcl.tenant_id = :tenant)
-AND EXISTS (SELECT 1 FROM channel_thread_mappings ctm
-            JOIN communication_channels cc ON cc.id = ctm.channel_id
-            WHERE ctm.message_thread_id = m.thread_id
-              AND ctm.tenant_id = :tenant AND ctm.organization_id = :org      -- or IS NULL
-              AND ctm.assigned_user_id IS NULL
-              AND cc.tenant_id = :tenant AND cc.deleted_at IS NULL
-              AND (cc.organization_id = :org OR cc.organization_id IS NULL)
-              AND (cc.user_id IS NULL OR cc.user_id = :actor))                -- channel-owner rule
-```
+The inbound link must match the message, the unassigned mapping must match both the message thread and the linked external conversation, and the conversation must belong to the mapped channel. The link, mapping, and conversation must share the caller's tenant and organization.
 
-- **Inbound only** — an operator's own reply, a `send-as-user` message and an internal note have no inbound link and never match.
-- **Unassigned only** — a conversation routed to a colleague stays on that colleague's recipient row.
-- **Channel-owner rule** — the SQL twin of `assertCanAccessChannel` / `channelOwnerScopeWhere`: shared channels, or the actor's own. A personal mailbox of someone else never matches (and its conversations are assigned to the owner anyway).
-- Tenant/organization scoping mirrors `resolveChannelThreadAccess`. Registered in DI as `communicationChannelsBuildChannelInboxPredicate` (optional module; absent → no widening).
-- No thread-id collection, no cap, no per-request scan: the work is a pair of index-backed semi-joins (`message_channel_links_message_idx`, `channel_thread_mappings_thread_idx`) inside the existing list query.
+Thread-wide access follows the published mailbox access rule from #10852. Every mapping in the caller's tenant and organization must resolve to a live mailbox in that organization or a tenant-wide mailbox. Each mailbox must be shared or owned by the caller. A missing, deleted, out-of-scope, or inaccessible mailbox excludes the thread from the channel-derived inbox. Direct sender and genuine recipient grants continue to use the participant rule.
+
+The optional DI service `communicationChannelsBuildChannelInboxPredicate` applies both checks inside the list query, without collecting thread IDs or truncating the result.
 
 ### B. Caller gate and resolver
 
@@ -186,6 +173,8 @@ Not a contract-shape change: no route, field, event, DB column or DI name is rem
 - Integration test for the affected API path — ✓ (`TC-CHANNEL-INBOX-001`)
 
 ## Changelog
+
+- 2026-11-29 — Aligned channel-derived inbox eligibility with the thread-wide mailbox access rule in #10852. PostgreSQL predicate tests and `TC-CHANNEL-REPLY-003` cover shared and mixed-mailbox threads. The separate review decision on recipient provenance and historical access remains open.
 
 - 2026-10-06 — Initial spec and implementation for #6106: hub list facade, RBAC-gated resolver, shared predicate for the inbox list and the enricher, list-cache bypass when widening applies.
 - 2026-11-16 — Carry-forward review: the per-user list cache is kept while the widening applies (the existing integration test pins cache hits and mark-read invalidation), the reassignment route flushes the messages collection tag so assignment changes show immediately, and the lazy recipient insert only swallows the concurrent-first-open unique violation.
