@@ -394,6 +394,9 @@ const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { polic
     const { record, stale } = await em.transactional(async (tx) => {
       const locked = await lockUnchangedPolicy(tx, after)
       if (!locked.record || locked.stale) return locked
+      if (before.productId !== after.productId || before.variantId !== after.variantId) {
+        await assertPolicyCatalogTarget(tx, ctx, before)
+      }
       applyUndoSnapshot(locked.record, before)
       await flushUndo(tx)
       return locked

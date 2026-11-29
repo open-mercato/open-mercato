@@ -62,8 +62,9 @@ function makeCtx(options: ContainerOptions = {}) {
     return null
   })
   const flush = jest.fn<Promise<void>, []>(async () => {})
-  const em: Record<string, unknown> = { findOne, flush, fork: () => em }
-  em.transactional = async (work: (tx: unknown) => Promise<unknown>) => work(em)
+  const tx = { findOne, flush }
+  const em: Record<string, unknown> = { ...tx, fork: () => em }
+  em.transactional = async (work: (tx: unknown) => Promise<unknown>) => work(tx)
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const container = {
     resolve: (name: string) => {
@@ -80,7 +81,7 @@ function makeCtx(options: ContainerOptions = {}) {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   } as unknown as CommandRuntimeContext
-  return { ctx, findOne, flush }
+  return { ctx, findOne, flush, tx }
 }
 
 function createdRecord(): AvailabilityPolicy {
@@ -209,6 +210,38 @@ describe('availability.policies — catalog target (#6805)', () => {
 
     expect(findCatalogTargetIssueMock).not.toHaveBeenCalled()
   })
+
+  it('validates a different catalog target in the undo transaction before restoring it', async () => {
+    const record = makePolicyRecord()
+    const { ctx, flush, tx } = makeCtx({ policyRecord: record })
+    const after = makeSnapshot()
+    const before = { ...after, variantId: VARIANT_ID }
+
+    await updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before, after }) } as never)
+
+    expect(findCatalogTargetIssueMock).toHaveBeenCalledWith(tx, ctx.container, before, { checkProduct: false })
+    expect(record.variantId).toBe(VARIANT_ID)
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(emitCrudUndoSideEffects).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the policy untouched when the prior catalog target fails validation', async () => {
+    findCatalogTargetIssueMock.mockResolvedValueOnce('variantNotFound')
+    const record = makePolicyRecord()
+    const { ctx, flush } = makeCtx({ policyRecord: record })
+    const after = makeSnapshot()
+    const before = { ...after, variantId: VARIANT_ID }
+    record.variantId = after.variantId
+
+    await expect(
+      updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before, after }) } as never),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'No such variant' } })
+
+    expect(record.variantId).toBeNull()
+    expect(record.updatedAt.toISOString()).toBe(LOGGED_UPDATED_AT)
+    expect(flush).not.toHaveBeenCalled()
+    expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
+  })
 })
 
 describe('availability.policies — malformed id (#6808)', () => {
@@ -295,6 +328,7 @@ describe('availability.policies undo — emits availability.policy.* side effect
     const record = makePolicyRecord()
     const { ctx } = makeCtx({ policyRecord: record })
     await updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before: { ...makeSnapshot(), isStockManaged: null }, after: makeSnapshot() }) } as never)
+    expect(findCatalogTargetIssueMock).not.toHaveBeenCalled()
     expect(record.isStockManaged).toBeNull()
     expectUndoEmit('updated')
   })
