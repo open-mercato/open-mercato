@@ -51,6 +51,27 @@ describe('condition-model', () => {
     })
   })
 
+  it.each([
+    ['12.5', 12.5],
+    ['12,5', 12.5],
+    ['0', 0],
+  ])('compiles %s to a numeric operand', (value, expected) => {
+    const model = parsePredicate({ '>=': [{ var: 'age' }, value] })
+
+    expect(compilePredicate(model)).toEqual({ '>=': [{ var: 'age' }, expected] })
+  })
+
+  it.each(['', 'invalid', '12,', '1e999', null])('holds the whole predicate for an invalid operand %p', (value) => {
+    const model = parsePredicate({
+      and: [
+        { '==': [{ var: 'smoker' }, 'yes'] },
+        { '>=': [{ var: 'age' }, value] },
+      ],
+    })
+
+    expect(compilePredicate(model)).toBeUndefined()
+  })
+
   it('round-trips through the evaluator', () => {
     const predicate = compilePredicate({
       rows: [{ id: '1', source: 'smoker', operator: 'is_true', value: null }],

@@ -27,11 +27,13 @@ async function withStudioFixture(
   page: Page,
   request: APIRequestContext,
   run: (fixture: StudioFixture) => Promise<void>,
+  locale: 'en' | 'pl' = 'en',
 ): Promise<void> {
   const token = await getAuthToken(request, 'admin')
   const form = await createFormFixture(request, token, {
     key: uniqueFormKey('qa_visibility_8564'),
     name: 'QA 8564 visibility roundtrips',
+    supportedLocales: locale === 'pl' ? ['en', 'pl'] : ['en'],
   })
   ownedFormId = form.id
   const formId = form.id
@@ -87,8 +89,11 @@ async function withStudioFixture(
   expect(updateResponse.status(), await updateResponse.text()).toBe(200)
 
   await login(page, 'admin')
+  if (locale === 'pl') {
+    await page.context().addCookies([{ name: 'locale', value: locale, url: new URL(page.url()).origin }])
+  }
   await page.goto(`/backend/forms/${formId}`, { waitUntil: 'domcontentloaded' })
-  await openDetailsLogic(page)
+  await openDetailsLogic(page, locale)
   await run({ token, versionPath })
 }
 
@@ -116,10 +121,10 @@ async function cleanupOwnedForm(request: APIRequestContext, testInfo: TestInfo):
   })
 }
 
-async function openDetailsLogic(page: Page): Promise<void> {
+async function openDetailsLogic(page: Page, locale: 'en' | 'pl' = 'en'): Promise<void> {
   await page.locator('[data-testid="backend-chrome-ready"][data-ready="true"]').waitFor({ state: 'attached' })
   await page.locator('[data-field-key="details"]').getByRole('button', { name: /^Conditional details/ }).click()
-  const logicTab = page.getByRole('tab', { name: 'Logic', exact: true })
+  const logicTab = page.getByRole('tab', { name: locale === 'pl' ? 'Logika' : 'Logic', exact: true })
   await logicTab.click()
   await expect(logicTab).toHaveAttribute('aria-selected', 'true')
 }
@@ -151,6 +156,7 @@ async function saveAndReload(
   request: APIRequestContext,
   fixture: StudioFixture,
   predicate: Record<string, unknown>,
+  locale: 'en' | 'pl' = 'en',
 ): Promise<void> {
   await expect.poll(async () => {
     const response = await apiRequest(request, 'GET', fixture.versionPath, { token: fixture.token })
@@ -158,9 +164,10 @@ async function saveAndReload(
     const version = await readJsonSafe<VersionDetail>(response)
     return version?.schema.properties.details['x-om-visibility-if']
   }, { message: 'Studio autosave persists the exact predicate and operand types' }).toEqual(predicate)
-  await expect(page.getByText('All changes saved', { exact: true })).toBeVisible()
+  const savedLabel = locale === 'pl' ? 'Wszystkie zmiany zapisane' : 'All changes saved'
+  await expect(page.getByText(savedLabel, { exact: true })).toBeVisible()
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await openDetailsLogic(page)
+  await openDetailsLogic(page, locale)
 }
 
 test.describe('TC-FORM-8564: visibility rule browser roundtrips', () => {
@@ -210,6 +217,36 @@ test.describe('TC-FORM-8564: visibility rule browser roundtrips', () => {
       expect(version?.schema.properties.number_source.type).toBe('number')
       expect(version?.schema.properties.integer_source.type).toBe('integer')
     })
+  })
+
+  test('saves decimal operands in Polish and keeps the saved predicate after an invalid edit', async ({ page, request }) => {
+    await withStudioFixture(page, request, async (fixture) => {
+      await page.getByRole('button', { name: 'Dodaj regułę', exact: true }).click()
+      await chooseSource(page, 'Number source')
+      await chooseOperator(page, 'jest co najmniej')
+      const operand = page.getByTestId('condition-row').getByRole('textbox')
+      const predicate = (value: number) => ({ '>=': [{ var: 'number_source' }, value] })
+
+      await operand.fill('12.5')
+      await saveAndReload(page, request, fixture, predicate(12.5), 'pl')
+      await expect(operand).toHaveValue('12.5')
+
+      await operand.fill('13,5')
+      await saveAndReload(page, request, fixture, predicate(13.5), 'pl')
+      await expect(operand).toHaveValue('13.5')
+
+      for (const invalid of ['', 'not-a-number']) {
+        await operand.fill(invalid)
+        await expect(operand).toHaveAttribute('aria-invalid', 'true')
+        await expect(operand).toHaveAccessibleDescription('Wpisz prawidłową liczbę, aby zapisać tę regułę.')
+        await saveAndReload(page, request, fixture, predicate(13.5), 'pl')
+        await expect(operand).toHaveValue('13.5')
+      }
+
+      await operand.fill('0')
+      await saveAndReload(page, request, fixture, predicate(0), 'pl')
+      await expect(operand).toHaveValue('0')
+    }, 'pl')
   })
 
   test('creates and edits contains rules and evaluates matching, nonmatching and deselected Preview answers', async ({ page, request }, testInfo) => {
