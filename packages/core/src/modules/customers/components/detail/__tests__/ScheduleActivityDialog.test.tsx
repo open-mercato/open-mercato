@@ -254,6 +254,54 @@ describe('ScheduleActivityDialog', () => {
     expect(payload).toMatchObject({ allDay: true, reminderMinutes: 60, visibility: 'public' })
   })
 
+  it.each([
+    { description: 'Original&#x20;', expectedBody: undefined, expectedFormat: undefined },
+    { description: 'Edited \\&#x20; then a space&#x20;', expectedBody: 'Edited \\&#x20; then a space&#x20;', expectedFormat: 'markdown' },
+    { description: '', expectedBody: null, expectedFormat: null },
+  ])('preserves note metadata when reselecting its type and editing the description to $description', async ({ description, expectedBody, expectedFormat }) => {
+    mockScheduleState = createScheduleState({ activityType: 'note', title: 'Existing note', description })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={jest.fn()}
+        entityId="11111111-1111-4111-8111-111111111111"
+        editData={{ id: 'note-id', interactionType: 'note', body: 'Original&#x20;', scheduledAt: null, visibility: null }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Note$/ }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const init = apiCallOrThrowMock.mock.calls[0][1] as { method: string; body: string }
+    const payload = JSON.parse(init.body) as Record<string, unknown>
+    expect(payload.body).toBe(expectedBody)
+    expect(payload.bodyFormat).toBe(expectedFormat)
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('visibility')
+    expect(payload).not.toHaveProperty('dealId')
+    expect(payload).not.toHaveProperty('linkedEntities')
+  })
+
+  it('applies explicitly selected visibility when the previous note visibility was null', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={jest.fn()}
+        entityId="owned-customer"
+        entityType="person"
+        editData={{ id: 'note-id', interactionType: 'note', title: 'Existing note', visibility: null }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Team only'), { target: { value: 'public' } })
+    fireEvent.change(screen.getByDisplayValue('Public'), { target: { value: 'team' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.visibility).toBe('team')
+  })
+
   describe('custom activity edits (#8026)', () => {
     function renderCustomActivity(baseKind: 'note' | 'task' | 'meeting', endTime = false, durationMinutes: number | null = null) {
       const baseline = calendarEventTypes.find((definition) => definition.key === baseKind)!
