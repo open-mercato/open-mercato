@@ -385,6 +385,21 @@ describe('Memory cache service invalidation', () => {
     await expect(cache.stats()).resolves.toMatchObject({ size: 0, expired: 0, evictions: 1 })
   })
 
+  it.each(['keys', 'stats'] as const)('preserves shared eviction order after a tenant %s scan', async (scan) => {
+    const cache = createCacheService({ strategy: 'memory', maxEntries: 2, defaultTtl: 0 })
+    await runWithCacheTenant('tenant-a', () => cache.set('cold', 'evict'))
+    await runWithCacheTenant('tenant-b', () => cache.set('hot', 'retain'))
+    await runWithCacheTenant('tenant-b', () => expect(cache.get('hot')).resolves.toBe('retain'))
+
+    await runWithCacheTenant('tenant-a', async () => {
+      await cache[scan]()
+    })
+    await cache.set('new', 'retain')
+
+    await runWithCacheTenant('tenant-a', () => expect(cache.get('cold')).resolves.toBeNull())
+    await runWithCacheTenant('tenant-b', () => expect(cache.get('hot')).resolves.toBe('retain'))
+  })
+
   it('counts and removes logical expirations with the default TTL and per-entry overrides', async () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(1_000)
     const cache = createCacheService({ strategy: 'memory', maxEntries: 3, defaultTtl: 50 })
@@ -464,7 +479,7 @@ describe('Cache Service stats() counter gating', () => {
     }))
     jest
       .spyOn(memoryStrategyModule, 'createMemoryStrategy')
-      .mockReturnValue(createFakeStrategy(baseStats))
+      .mockReturnValue({ ...createFakeStrategy(baseStats), peek: jest.fn(async () => null) })
 
     const cache = createCacheService({ strategy: 'memory' })
     const stats = await cache.stats()

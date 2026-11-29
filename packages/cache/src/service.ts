@@ -52,7 +52,8 @@ function isCacheMetadata(value: CacheValue | null): value is CacheMetadata {
 type CacheValueRecord = CacheMetadata & { value: CacheValue }
 type CacheRecordLayout =
   | { kind: 'split' }
-  | { kind: 'memory' | 'provider'; defaultTtl?: number }
+  | { kind: 'memory'; defaultTtl?: number; peek: (key: string) => Promise<CacheValue | null> }
+  | { kind: 'provider'; defaultTtl?: number }
 
 type CacheStrategyName = NonNullable<CacheServiceOptions['strategy']>
 const PROVIDER_ENTRY_PREFIX = 'entry:v1:'
@@ -142,7 +143,9 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
 
   async function* scanRecords(keyPrefix: string) {
     for (const physicalKey of await base.keys(`${keyPrefix}${recordPrefix}*`)) {
-      const record = await base.get(physicalKey, { returnExpired: true })
+      const record = await (layout.kind === 'memory'
+        ? layout.peek(physicalKey)
+        : base.get(physicalKey, { returnExpired: true }))
       if (layout.kind === 'split' && typeof record === 'string') {
         yield { physicalKey, key: record, expiresAt: null }
         continue
@@ -567,7 +570,7 @@ function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): Ten
 
 function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
   const base = stockProviderFactories.memory({ defaultTtl, maxEntries, codecOptions: {} })
-  return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl })
+  return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
 }
 
 function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options?: CacheServiceOptions): TenantAwareCacheStrategy {
@@ -705,12 +708,12 @@ type StockFactoryOptions = {
 }
 
 /** Stock npm factories are available even to synchronous pre-bootstrap callers. */
-const stockProviderFactories: Record<CacheStrategyName, (config: StockFactoryOptions) => CacheStrategy> = {
+const stockProviderFactories = {
   memory: ({ defaultTtl, maxEntries }) => createMemoryStrategy({ defaultTtl, maxEntries }),
   redis: ({ defaultTtl, codecOptions, options }) => createRedisStrategy(options?.redisUrl, { defaultTtl, ...codecOptions }),
   sqlite: ({ defaultTtl, codecOptions, options }) => createSqliteStrategy(options?.sqlitePath, { defaultTtl, ...codecOptions }),
   jsonfile: ({ defaultTtl, options }) => createJsonFileStrategy(options?.jsonFilePath, { defaultTtl }),
-}
+} satisfies Record<CacheStrategyName, (config: StockFactoryOptions) => CacheStrategy>
 
 function describeDependencyFailure(error: CacheDependencyUnavailableError): string {
   const originalError = error.originalError
