@@ -3,7 +3,7 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -209,7 +209,7 @@ export async function setInboundSources(params: {
   if (!isReadableChannel(channel)) {
     throw new CrudHttpError(409, { error: 'Channel must be connected', code: 'channel_not_connected' })
   }
-  enforceCommandOptimisticLock({
+  await enforceCommandOptimisticLockWithGuards(container, {
     resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
     resourceId: channel.id,
     expected: input.expectedVersion,
@@ -273,7 +273,7 @@ export async function setInboundSources(params: {
   }
 
   const committed = await withLockedChannel(em, channel, async (current, transaction) => {
-    enforceCommandOptimisticLock({
+    await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
       resourceId: current.id,
       expected: input.expectedVersion,
