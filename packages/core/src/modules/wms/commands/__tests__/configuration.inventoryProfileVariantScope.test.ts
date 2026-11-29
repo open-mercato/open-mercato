@@ -57,6 +57,7 @@ type ProfileRecord = {
 
 function buildCtx(existing: ProfileRecord | null = null) {
   const execute = jest.fn(async (_sql: string, params: unknown[]) => {
+    if (params[1] !== ORG || params[2] !== TENANT) return []
     const productId = variantProducts[String(params[0]).toLowerCase()]
     return productId ? [{ product_id: productId }] : []
   })
@@ -131,7 +132,7 @@ describe('WMS inventory profile variant/product pairing', () => {
     expect(em.create).not.toHaveBeenCalled()
   })
 
-  it('rejects creating a profile for a variant that does not exist in this organization', async () => {
+  it('rejects creating a profile for an unknown variant', async () => {
     const { ctx, em } = buildCtx()
     const handler = commandRegistry.get('wms.inventoryProfiles.create')!
 

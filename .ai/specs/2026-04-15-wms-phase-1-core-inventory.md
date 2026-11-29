@@ -405,6 +405,7 @@ All validators live in `data/validators.ts`:
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
 - `wms.lots.update`: when any date is patched, checks the stored dates merged with the patched ones in the same order as create (`inventoryLotDateOrderingSchema`)
+- `wms.inventoryProfiles.create` / `.update`: `catalogVariantId`, when set, must be a live variant of `catalogProductId` in the same tenant and organization (`422`, `catalogVariantId` field error); update re-checks only when the product or variant changes
 - `movementCreateSchema`: enforce valid `type` and `reference_type` combinations
 - `cycleCountCreateSchema`: `countedQuantity` and `reason` required; used by `POST /api/wms/inventory/cycle-count` / `cycleCountReconcile`
 
