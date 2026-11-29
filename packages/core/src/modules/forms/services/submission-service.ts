@@ -193,6 +193,11 @@ export type GetCurrentArgs = Scope & {
    */
   surface?: 'admin' | 'runtime'
   /**
+   * Id recorded in the access-audit row when it differs from `viewerUserId`
+   * (an API-key caller). Authorization keeps using `viewerUserId`.
+   */
+  auditActorId?: string | null
+  /**
    * TRUSTED INTERNAL CALLERS ONLY: return the full decoded payload with no role
    * slice.
    *
@@ -235,6 +240,7 @@ export type AuditAccessHook = (args: {
   tenantId: string
   viewerUserId: string | null
   viewerRole: string | null
+  auditActorId?: string | null
   surface: 'admin' | 'runtime'
   scope: 'submission' | 'revision'
 }) => Promise<void> | void
@@ -1001,6 +1007,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: args.surface ?? 'runtime',
       scope: 'submission',
     })
@@ -1014,7 +1021,7 @@ export class SubmissionService {
     }
   }
 
-  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null }): Promise<{
+  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null; auditActorId?: string | null }): Promise<{
     submission: FormSubmission
     revisions: FormSubmissionRevision[]
   }> {
@@ -1041,6 +1048,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: 'admin',
       scope: 'revision',
     })

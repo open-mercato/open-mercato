@@ -19,6 +19,16 @@ export type IndexCustomFieldValue = {
 
 export const AGGREGATE_SEARCH_FIELD = 'search_text'
 
+export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
+  if (
+    entityType === 'customers:customer_entity'
+    || entityType === 'customers:customer_person_profile'
+    || entityType === 'customers:customer_company_profile'
+  ) {
+    delete doc.primary_phone_digits_hash
+  }
+}
+
 export function omitCustomerLookupHashes(
   doc: Record<string, unknown>,
   entityType: string | null | undefined,
@@ -30,6 +40,7 @@ export function omitCustomerLookupHashes(
   ) return doc
 
   const filtered = { ...doc }
+  omitCustomerPhoneLookupField(filtered, entityType)
   delete filtered.primary_email_hash
   delete filtered.domain_hash
   return filtered
