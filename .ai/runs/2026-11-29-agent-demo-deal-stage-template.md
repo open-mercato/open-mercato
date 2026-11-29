@@ -41,5 +41,5 @@ The suspected "encrypted payload reaches the context as a JSON string" cause was
 
 ### Phase 1: Fix the template and guard it
 
-- [ ] 1.1 Point the effector at the envelope path and fix DEMO.md
-- [ ] 1.2 Add a regression test resolving the template against a normalized envelope
+- [x] 1.1 Point the effector at the envelope path and fix DEMO.md — 46719f3577
+- [x] 1.2 Add a regression test resolving the template against a normalized envelope — fa51c3884a
