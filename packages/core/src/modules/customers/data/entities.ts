@@ -3,6 +3,7 @@ import { BeforeCreate, BeforeUpdate, Entity, Index, ManyToOne, OneToMany, OneToO
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
+import type { InteractionBodyFormat } from './validators'
 import { hashPersonPhoneDigits } from '../lib/personPhoneLookup'
 
 export type CustomerEntityKind = 'person' | 'company'
@@ -57,6 +58,9 @@ export class CustomerEntity {
 
   @Property({ name: 'owner_user_id', type: 'uuid', nullable: true })
   ownerUserId?: string | null
+
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
 
   @Property({ name: 'primary_email', type: 'text', nullable: true })
   primaryEmail?: string | null
@@ -381,6 +385,9 @@ export class CustomerDeal {
   @Property({ name: 'owner_user_id', type: 'uuid', nullable: true })
   ownerUserId?: string | null
 
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
+
   @Property({ name: 'source', type: 'text', nullable: true })
   source?: string | null
 
@@ -622,6 +629,9 @@ export class CustomerInteraction {
 
   @Property({ name: 'body', type: 'text', nullable: true })
   body?: string | null
+
+  @Property({ name: 'body_format', type: 'text', nullable: true })
+  bodyFormat?: InteractionBodyFormat | null
 
   /**
    * UUID pointing at `communication_channels.message_channel_link.id`.
