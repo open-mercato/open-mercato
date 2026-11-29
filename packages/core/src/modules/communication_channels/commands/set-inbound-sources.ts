@@ -25,7 +25,8 @@ import {
   readStoredInboundSources,
   resolveInboundSourcesSelection,
 } from '../lib/inbound-sources'
-import { pushRegister } from './push-register'
+import { pushRegister, scheduleWatchReconciliation } from './push-register'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-sources' })
 
@@ -77,8 +78,32 @@ type CredentialsServiceLike = {
   ) => Promise<void>
 }
 
-function notFound(): CrudHttpError {
-  return new CrudHttpError(404, { error: 'Channel not found' })
+type Translate = (key: string, fallback: string) => string
+
+async function loadTranslate(): Promise<Translate> {
+  try {
+    const { translate } = await resolveTranslations()
+    return (key, fallback) => translate(key, fallback)
+  } catch {
+    return (_key, fallback) => fallback
+  }
+}
+
+const ERROR_KEYS = {
+  notFound: ['communication_channels.inboundSources.errors.notFound', 'Channel not found'],
+  unsupported: ['communication_channels.inboundSources.errors.unsupported', 'This channel provider cannot read selected inbound sources'],
+  notConnected: ['communication_channels.inboundSources.errors.notConnected', 'The channel must be connected to change its inbound sources'],
+  providerUnavailable: ['communication_channels.inboundSources.errors.providerUnavailable', 'The mail provider could not be reached'],
+  invalid: ['communication_channels.inboundSources.errors.invalid', 'Some sources cannot be selected'],
+} as const
+
+function message(translate: Translate, key: keyof typeof ERROR_KEYS): string {
+  const [i18nKey, fallback] = ERROR_KEYS[key]
+  return translate(i18nKey, fallback)
+}
+
+async function notFound(): Promise<CrudHttpError> {
+  return new CrudHttpError(404, { error: message(await loadTranslate(), 'notFound') })
 }
 
 async function loadManageableChannel(
@@ -99,14 +124,14 @@ async function loadManageableChannel(
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
-  if (!channel) throw notFound()
+  if (!channel) throw await notFound()
   try {
     assertCanManageChannel(channel, scope.userId, scope.userFeatures, INBOUND_SOURCES_MANAGE_FEATURE)
   } catch {
-    throw notFound()
+    throw await notFound()
   }
   if (channel.userId != null && !authorizeFeatures([CONNECT_USER_CHANNEL_FEATURE], { grantedFeatures: scope.userFeatures })) {
-    throw notFound()
+    throw await notFound()
   }
   return { em, channel }
 }
@@ -156,8 +181,8 @@ function channelScopeOf(channel: CommunicationChannel) {
   return { tenantId: channel.tenantId, organizationId: channel.organizationId ?? null }
 }
 
-function reportProviderFailure(error: unknown, channel: CommunicationChannel, code: string): void {
-  logger.warn('provider call failed while handling inbound sources', { channelId: channel.id, code, err: error })
+function reportInboundSourcesFailure(error: unknown, channel: CommunicationChannel, code: string): void {
+  logger.warn('inbound sources operation failed', { channelId: channel.id, code, err: error })
   try {
     getTelemetryRuntime()?.reportError(error, {
       module: 'communication_channels',
@@ -194,8 +219,24 @@ export async function getInboundSources(params: {
     const available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     return { ...base, available, missing: missingInboundSources(configured, available) }
   } catch (error) {
-    reportProviderFailure(error, channel, 'list_failed')
+    reportInboundSourcesFailure(error, channel, 'list_failed')
     return { ...base, providerError: { code: 'provider_unavailable' } }
+  }
+}
+
+/**
+ * The save committed but the watch could not be re-registered (the call threw
+ * before Gmail answered): mark the channel so the renewal worker reconciles the
+ * watch with the saved labels instead of leaving the previous ones active.
+ */
+async function markWatchReconcilePending(em: EntityManager, channel: CommunicationChannel): Promise<void> {
+  try {
+    await withLockedChannel(em, channel, async (current, transaction) => {
+      current.channelState = { ...(current.channelState ?? {}), pushReconcilePending: true }
+      await transaction.flush()
+    })
+  } catch (error) {
+    reportInboundSourcesFailure(error, channel, 'watch_reconcile_mark_failed')
   }
 }
 
@@ -212,14 +253,15 @@ export async function setInboundSources(params: {
   const { container, scope, input } = params
   const { em, channel } = await loadManageableChannel(container, scope, input.channelId)
   const adapter = getChannelAdapterRegistry().get(channel.providerKey)
+  const translate = await loadTranslate()
   if (!supportsInboundSources(adapter)) {
     throw new CrudHttpError(400, {
-      error: 'This channel provider cannot read selected inbound sources',
+      error: message(translate, 'unsupported'),
       code: 'inbound_sources_unsupported',
     })
   }
   if (!isReadableChannel(channel)) {
-    throw new CrudHttpError(409, { error: 'Channel must be connected', code: 'channel_not_connected' })
+    throw new CrudHttpError(409, { error: message(translate, 'notConnected'), code: 'channel_not_connected' })
   }
   await enforceCommandOptimisticLockWithGuards(container, {
     resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
@@ -234,8 +276,8 @@ export async function setInboundSources(params: {
   try {
     credentials = await resolveChannelCredentials(container, channel, adapter)
   } catch (error) {
-    reportProviderFailure(error, channel, 'credentials_failed')
-    throw new CrudHttpError(502, { error: 'Could not reach the mail provider', code: 'provider_unavailable' })
+    reportInboundSourcesFailure(error, channel, 'credentials_failed')
+    throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
   }
   if (input.inboundSources === null) {
     nextSources = null
@@ -244,13 +286,13 @@ export async function setInboundSources(params: {
     try {
       available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     } catch (error) {
-      reportProviderFailure(error, channel, 'list_failed')
-      throw new CrudHttpError(502, { error: 'Could not list the mailbox sources', code: 'provider_unavailable' })
+      reportInboundSourcesFailure(error, channel, 'list_failed')
+      throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
     }
     const selection = resolveInboundSourcesSelection(input.inboundSources, available)
     if (!selection.ok) {
       throw new CrudHttpError(422, {
-        error: 'Some sources cannot be selected',
+        error: message(translate, 'invalid'),
         code: 'invalid_inbound_sources',
         fieldErrors: selection.fieldErrors,
         codes: selection.codes,
@@ -279,8 +321,8 @@ export async function setInboundSources(params: {
         nextSources,
       })
     } catch (error) {
-      reportProviderFailure(error, channel, 'prepare_failed')
-      throw new CrudHttpError(502, { error: 'Could not read the selected sources', code: 'provider_unavailable' })
+      reportInboundSourcesFailure(error, channel, 'prepare_failed')
+      throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
     }
   }
 
@@ -310,7 +352,7 @@ export async function setInboundSources(params: {
       previous: lockedPrevious,
     }
   })
-  if (!committed) throw notFound()
+  if (!committed) throw await notFound()
 
   let pushStatus: SetInboundSourcesResult['pushStatus']
   if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId) {
@@ -323,8 +365,10 @@ export async function setInboundSources(params: {
       })
       pushStatus = registration.pushStatus
     } catch (error) {
-      reportProviderFailure(error, channel, 'push_reregister_failed')
+      reportInboundSourcesFailure(error, channel, 'push_reregister_failed')
       pushStatus = 'failed'
+      await markWatchReconcilePending(em, channel)
+      await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
     }
   }
 
@@ -339,8 +383,8 @@ export async function setInboundSources(params: {
       tenantId: channel.tenantId,
       organizationId: channel.organizationId ?? null,
     })
-  } catch {
-    logger.warn('could not emit inbound sources change event', { channelId: channel.id })
+  } catch (error) {
+    reportInboundSourcesFailure(error, channel, 'event_emit_failed')
   }
 
   return {

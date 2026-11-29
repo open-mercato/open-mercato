@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommunicationChannel } from '../data/entities'
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-sources-fence' })
@@ -9,32 +10,47 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  * Ingest fence for the inbound-sources setting
  * (.ai/specs/2026-11-29-channel-inbound-sources.md, D7).
  *
- * Workers ingest a bounded batch of messages inside `withInboundSourcesFence`.
- * The fence opens a transaction that reads `inbound_sources_updated_at` with
- * `FOR SHARE` and keeps that lock until the batch has been written; the
- * setting change takes `FOR UPDATE` on the same row. A save therefore waits for
- * every batch already under the fence, and every batch that starts after the
- * save committed sees the new version and writes nothing. The fence transaction
- * is a Kysely transaction, so the ingest's own MikroORM work never joins it.
+ * Workers ingest messages in batches inside `withInboundSourcesFence`. The
+ * fence opens a transaction that reads `inbound_sources_updated_at` with
+ * `FOR SHARE` and keeps that lock until the batch has been written; the setting
+ * change takes `FOR UPDATE` on the same row. A save therefore waits for every
+ * batch already under the fence, and a batch that starts after the save
+ * committed sees the new version and writes nothing. The fence transaction is
+ * a Kysely transaction, so the ingest's own MikroORM work keeps its own
+ * transactions and connections, and that work MUST NOT update or row-lock the
+ * `communication_channels` row (it would wait on the fence it runs under).
  *
- * Each holder pins one pooled connection for the batch, so holders are capped
- * per process (`OM_CHANNEL_INBOUND_FENCE_MAX_HOLDERS`); waiting for a slot holds
- * no connection.
+ * The fence connection stays idle inside its transaction while the batch runs,
+ * so the transaction sets its own explicit `idle_in_transaction_session_timeout`
+ * (the pool default would otherwise end it, and release the lock, mid-batch),
+ * and a batch stops starting new messages after `batchSize` messages or its
+ * time budget, whichever comes first; the caller reopens the fence for the rest.
+ * Each holder pins one pooled connection, so holders are capped per process;
+ * waiting for a slot holds no connection.
  */
 
 const DEFAULT_MAX_HOLDERS = 4
 const DEFAULT_BATCH_SIZE = 10
+const DEFAULT_BATCH_BUDGET_MS = 30_000
+const DEFAULT_IDLE_TIMEOUT_MS = 600_000
 const GLOBAL_SLOTS_KEY = '__openMercatoInboundSourcesFenceSlots__'
 
 type FenceSlots = { active: number; waiters: Array<() => void> }
 
+export interface InboundSourcesFenceControl {
+  /**
+   * `true` when the batch may ingest one more message (always for the first
+   * one, so every batch makes progress); `false` once the batch is full or its
+   * time budget is spent.
+   */
+  canStartMessage(): boolean
+}
+
+export type InboundSourcesFenceResult<T> = { current: true; value: T } | { current: false }
+
 function positiveIntFromEnv(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] ?? '', 10)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
-
-export function inboundSourcesFenceBatchSize(): number {
-  return positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE', DEFAULT_BATCH_SIZE)
 }
 
 function fenceSlots(): FenceSlots {
@@ -48,31 +64,59 @@ async function acquireSlot(): Promise<() => void> {
   const limit = positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_MAX_HOLDERS', DEFAULT_MAX_HOLDERS)
   if (slots.active >= limit) {
     await new Promise<void>((resolve) => slots.waiters.push(resolve))
+  } else {
+    slots.active += 1
   }
-  slots.active += 1
   let released = false
   return () => {
     if (released) return
     released = true
-    slots.active -= 1
     const next = slots.waiters.shift()
     if (next) next()
+    else slots.active -= 1
   }
 }
 
-export type InboundSourcesFenceResult<T> = { current: true; value: T } | { current: false }
+function createControl(): InboundSourcesFenceControl {
+  const batchSize = positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE', DEFAULT_BATCH_SIZE)
+  const budgetMs = positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS', DEFAULT_BATCH_BUDGET_MS)
+  const startedAt = Date.now()
+  let started = 0
+  return {
+    canStartMessage() {
+      if (started > 0 && (started >= batchSize || Date.now() - startedAt >= budgetMs)) return false
+      started += 1
+      return true
+    },
+  }
+}
+
+function reportFenceCommitFailure(error: unknown, channelId: string): void {
+  logger.warn('inbound sources fence transaction ended with an error after its batch was written', { channelId, err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.inbound_sources_fence_commit_failed',
+      attributes: { channelId },
+    })
+  } catch {
+    logger.warn('could not report an inbound sources fence failure', { channelId })
+  }
+}
 
 export async function withInboundSourcesFence<T>(
   em: EntityManager,
   channel: Pick<CommunicationChannel, 'id' | 'tenantId'>,
   startingVersion: number | null,
-  work: () => Promise<T>,
+  work: (control: InboundSourcesFenceControl) => Promise<T>,
 ): Promise<InboundSourcesFenceResult<T>> {
   const release = await acquireSlot()
   const state: { outcome: InboundSourcesFenceResult<T> | null } = { outcome: null }
+  const idleTimeoutMs = positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS)
   try {
     const db = em.getKysely() as unknown as Kysely<Record<string, never>>
     await db.transaction().execute(async (transaction) => {
+      await sql.raw(`set local idle_in_transaction_session_timeout = ${idleTimeoutMs}`).execute(transaction)
       const result = await sql<{ inbound_sources_updated_at: Date | string | null }>`
         select inbound_sources_updated_at
           from communication_channels
@@ -91,14 +135,11 @@ export async function withInboundSourcesFence<T>(
         state.outcome = { current: false }
         return
       }
-      state.outcome = { current: true, value: await work() }
+      state.outcome = { current: true, value: await work(createControl()) }
     })
   } catch (error) {
     if (state.outcome === null) throw error
-    logger.warn('inbound sources fence transaction ended with an error after its batch was written', {
-      channelId: channel.id,
-      err: error,
-    })
+    reportFenceCommitFailure(error, channel.id)
   } finally {
     release()
   }

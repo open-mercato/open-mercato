@@ -14,8 +14,8 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError } from '../lib/error-classification'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import { readStoredInboundSources } from '../lib/inbound-sources'
-import { inboundSourcesFenceBatchSize, withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { formatInboundSourceIssuesError, isInboundSourceIssueError, readStoredInboundSources } from '../lib/inbound-sources'
+import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -156,11 +156,12 @@ export default async function handle(
       selectedOrganizationId: scope.organizationId ?? null,
       organizationIds: scope.organizationId ? [scope.organizationId] : null,
     }
-    const fenceBatchSize = inboundSourcesFenceBatchSize()
-    for (let offset = 0; offset < messages.length; offset += fenceBatchSize) {
-      const batch = messages.slice(offset, offset + fenceBatchSize)
-      const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async () => {
-        for (const message of batch) {
+    let nextIndex = 0
+    while (nextIndex < messages.length) {
+      const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async (control) => {
+        while (nextIndex < messages.length && control.canStartMessage()) {
+          const message = messages[nextIndex]
+          nextIndex += 1
           try {
             const input: IngestInboundMessageInput = {
               channelId: channel.id,
@@ -207,6 +208,9 @@ export default async function handle(
         if ((current.inboundSourcesUpdatedAt?.getTime() ?? null) !== startingInboundSourcesUpdatedAt) return false
         current.channelState = preservePushState(current.channelState, decoded)
         current.lastPolledAt = new Date()
+        const sourceIssues = Array.isArray(page.sourceIssues) ? page.sourceIssues : []
+        if (sourceIssues.length > 0) current.lastError = formatInboundSourceIssuesError(sourceIssues)
+        else if (isInboundSourceIssueError(current.lastError)) current.lastError = null
         await transaction.flush()
         return true
       })

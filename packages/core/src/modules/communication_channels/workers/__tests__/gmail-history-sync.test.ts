@@ -4,12 +4,11 @@ import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entiti
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
 
 jest.mock('../../lib/inbound-sources-fence', () => ({
-  inboundSourcesFenceBatchSize: () => 10,
-  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => {
     const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
     const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
     if (current && currentVersion !== version) return { current: false }
-    return { current: true, value: await work() }
+    return { current: true, value: await work({ canStartMessage: () => true }) }
   }),
 }))
 
@@ -163,6 +162,21 @@ describe('gmail-history-sync worker behaviour', () => {
     await handler(makeJob(), ctx)
     expect(execute).not.toHaveBeenCalled()
     expect(current.channelState).toEqual({ historyId: '100' })
+  })
+
+  it('records unreadable labels from push sync in lastError and clears them on a clean sync', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1', 'Gone'], lastError: null })
+    const { ctx } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    }) })
+    await handler(makeJob(), ctx)
+    expect(channel.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    const { ctx: cleanCtx } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '300' })).toString('base64'),
+    }) })
+    await handler(makeJob(), cleanCtx)
+    expect(channel.lastError).toBeNull()
   })
 
   it('omits inboundSources for a default channel', async () => {

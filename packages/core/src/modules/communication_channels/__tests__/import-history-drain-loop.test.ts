@@ -9,8 +9,7 @@ const channelStub = {
 }
 
 jest.mock('../lib/inbound-sources-fence', () => ({
-  inboundSourcesFenceBatchSize: () => 10,
-  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => ({ current: true, value: await work() })),
+  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => ({ current: true, value: await work({ canStartMessage: () => true }) })),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async () => channelStub,

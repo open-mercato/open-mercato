@@ -13,6 +13,8 @@ import { PUSH_STATE_KEYS } from '../lib/push-state'
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { PushRegistration } from '../lib/adapter'
 
 const logger = createLogger('communication_channels').child({ component: 'push-register' })
 
@@ -24,9 +26,9 @@ const WATCH_RECONCILE_DELAY_MS = 60_000
  * `pushReconcilePending` and the renewal worker re-registers it against the
  * newest saved labels shortly after, keeping the sync cursor.
  */
-async function scheduleWatchReconciliation(
+export async function scheduleWatchReconciliation(
   channel: Pick<CommunicationChannel, 'id'>,
-  scope: PushRegisterScope,
+  scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
   try {
     await getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch).enqueue(
@@ -35,9 +37,17 @@ async function scheduleWatchReconciliation(
     )
   } catch (error) {
     logger.warn('could not schedule watch reconciliation; the next renewal run picks it up', { channelId: channel.id, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.watch_reconcile_schedule_failed',
+        attributes: { channelId: channel.id },
+      })
+    } catch {
+      logger.warn('could not report a watch reconciliation scheduling failure', { channelId: channel.id })
+    }
   }
 }
-import type { PushRegistration } from '../lib/adapter'
 
 /**
  * Spec C § Phase C5 — Register provider push delivery for a channel.

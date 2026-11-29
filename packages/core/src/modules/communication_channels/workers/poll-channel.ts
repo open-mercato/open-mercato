@@ -18,7 +18,7 @@ import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
-import { inboundSourcesFenceBatchSize, withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -267,11 +267,12 @@ export default async function handle(
   //     constraint means already-ingested messages no-op on the retry.
   let transientIngestAbort = false
   let staleInboundSources = false
-  const fenceBatchSize = inboundSourcesFenceBatchSize()
-  for (let offset = 0; offset < normalized.length && !transientIngestAbort; offset += fenceBatchSize) {
-    const batch = normalized.slice(offset, offset + fenceBatchSize)
-    const fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async () => {
-      for (const message of batch) {
+  let nextIndex = 0
+  while (nextIndex < normalized.length && !transientIngestAbort) {
+    const fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async (control) => {
+      while (nextIndex < normalized.length && control.canStartMessage()) {
+        const message = normalized[nextIndex]
+        nextIndex += 1
         try {
           const input: IngestInboundMessageInput = {
             channelId: channel.id,

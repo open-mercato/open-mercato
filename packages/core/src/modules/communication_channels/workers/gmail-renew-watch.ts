@@ -80,7 +80,7 @@ export default async function handle(
     const state =
       (channel.channelState as { watchExpirationMs?: number; pushStatus?: string; pushReconcilePending?: boolean } | null) ?? null
     if (!state || state.pushStatus !== 'active') continue
-    const reconcile = state.pushReconcilePending === true
+    const reconcile = state.pushReconcilePending === true || job?.payload?.channelId === channel.id
     if (!reconcile) {
       if (typeof state.watchExpirationMs !== 'number') continue
       if (state.watchExpirationMs > cutoffMs) continue

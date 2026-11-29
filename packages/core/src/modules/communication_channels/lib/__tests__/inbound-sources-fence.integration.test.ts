@@ -176,4 +176,39 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
       await em.fork({ clear: true }).nativeDelete(CommunicationChannel, { tenantId: second.tenantId })
     }
   }, 30_000)
+
+  it('stops starting messages at the batch size or the time budget, but always starts one', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const previous = { size: process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE, budget: process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS }
+    const em = orm.em.fork() as EntityManager
+    const channel = await createChannel(em, null)
+    try {
+      process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE = '3'
+      process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS = '60000'
+      const bySize = await withInboundSourcesFence(em, channel, null, async (control) => {
+        let started = 0
+        while (control.canStartMessage()) started += 1
+        return started
+      })
+      expect(bySize).toEqual({ current: true, value: 3 })
+
+      process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE = '100'
+      process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS = '50'
+      const byBudget = await withInboundSourcesFence(em, channel, null, async (control) => {
+        let started = 0
+        while (control.canStartMessage()) {
+          started += 1
+          await sleep(30)
+        }
+        return started
+      })
+      expect(byBudget).toEqual({ current: true, value: 2 })
+    } finally {
+      if (previous.size === undefined) delete process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE
+      else process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE = previous.size
+      if (previous.budget === undefined) delete process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS
+      else process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS = previous.budget
+      await em.fork({ clear: true }).nativeDelete(CommunicationChannel, { tenantId: channel.tenantId })
+    }
+  }, 30_000)
 })

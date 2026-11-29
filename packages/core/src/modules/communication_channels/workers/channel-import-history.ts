@@ -24,7 +24,7 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readStoredInboundSources } from '../lib/inbound-sources'
-import { inboundSourcesFenceBatchSize, withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
@@ -221,12 +221,12 @@ export default async function handle(
         firstPage = false
       }
 
-      const fenceBatchSize = inboundSourcesFenceBatchSize()
-      for (let offset = 0; offset < page.messages.length && processedCount < maxMessages; offset += fenceBatchSize) {
-        const batch = page.messages.slice(offset, offset + fenceBatchSize)
-        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
-          for (const message of batch) {
-            if (processedCount >= maxMessages) return
+      let nextIndex = 0
+      while (nextIndex < page.messages.length && processedCount < maxMessages) {
+        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async (control) => {
+          while (nextIndex < page.messages.length && processedCount < maxMessages && control.canStartMessage()) {
+            const message = page.messages[nextIndex]
+            nextIndex += 1
             try {
               const input: IngestInboundMessageInput = {
                 channelId: channel.id,

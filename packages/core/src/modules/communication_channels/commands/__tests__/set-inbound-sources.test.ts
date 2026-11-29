@@ -15,6 +15,7 @@ jest.mock('../../events', () => ({
 }))
 jest.mock('../push-register', () => ({
   pushRegister: jest.fn(),
+  scheduleWatchReconciliation: jest.fn(async () => undefined),
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: jest.fn() }),
@@ -23,7 +24,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getChannelAdapterRegistry } from '../../lib/adapter-registry-singleton'
 import { emitCommunicationChannelsEvent } from '../../events'
-import { pushRegister } from '../push-register'
+import { pushRegister, scheduleWatchReconciliation } from '../push-register'
 import {
   COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
   getInboundSources,
@@ -317,6 +318,8 @@ describe('setInboundSources', () => {
     })
     expect(result.pushStatus).toBe('failed')
     expect(row.inboundSources).toEqual(['Offers'])
+    expect(row.channelState).toMatchObject({ historyId: '100', pushStatus: 'active', pushReconcilePending: true })
+    expect(scheduleWatchReconciliation).toHaveBeenCalledWith(expect.objectContaining({ id: CHANNEL }), { tenantId: TENANT, organizationId: ORG })
   })
 })
 
