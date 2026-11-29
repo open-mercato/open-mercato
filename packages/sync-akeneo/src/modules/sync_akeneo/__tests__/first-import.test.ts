@@ -51,7 +51,12 @@ function buildHarness() {
       status: 'pending',
       progressJobId: input.progressJobId,
     })),
-    getRun: jest.fn(async (runId: string) => ({ id: runId, status: 'completed', progressJobId: 'run-job-1' })),
+    getRun: jest.fn(async (runId: string) => ({
+      id: runId,
+      status: 'completed',
+      progressJobId: 'run-job-1',
+      lastError: null as string | null,
+    })),
   }
   const integrationStateService = { isEnabled: jest.fn(async () => true) }
   const services: Record<string, unknown> = {
@@ -118,6 +123,33 @@ describe('Akeneo first import sequence', () => {
     expect(syncRunService.createRun).toHaveBeenCalledTimes(expectedRuns)
     expect(mockEnqueue).toHaveBeenCalledTimes(expectedRuns)
     expect(progressService.failJob).toHaveBeenCalledWith(progressJobId, { errorMessage: disabledMessage }, scope)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+  })
+
+  it('fails the parent with the refused queued child and schedules no further steps', async () => {
+    const { container, progressService, syncRunService } = buildHarness()
+    const progressJobId = 'sequence-job-1'
+    const refusal = 'data_sync.errors.integrationDisabled'
+    jest.mocked(createRequestContainer).mockResolvedValue(
+      container as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+    syncRunService.getRun.mockResolvedValueOnce({
+      id: 'run-categories',
+      status: 'failed',
+      progressJobId: 'run-job-1',
+      lastError: refusal,
+    })
+
+    await expect(handleFirstImport(
+      { id: 'queue-job-1', createdAt: new Date(0).toISOString(), payload: { progressJobId, scope } },
+      { jobId: 'queue-job-1', attemptNumber: 1, queueName: AKENEO_FIRST_IMPORT_QUEUE, resolve: container.resolve },
+    )).rejects.toThrow(refusal)
+
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    expect(progressService.updateProgress).toHaveBeenLastCalledWith(progressJobId, expect.objectContaining({
+      meta: expect.objectContaining({ currentStep: 'categories', currentRunStatus: 'failed' }),
+    }), scope)
+    expect(progressService.failJob).toHaveBeenCalledWith(progressJobId, { errorMessage: refusal }, scope)
     expect(progressService.completeJob).not.toHaveBeenCalled()
   })
 })
