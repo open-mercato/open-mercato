@@ -7,6 +7,8 @@ import { AddressesSection as SharedAddressesSection } from '@open-mercato/ui/bac
 import type { AddressDataAdapter, AddressTypesAdapter, AddressFormatStrategy, SectionAction } from '@open-mercato/ui/backend/detail'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -40,6 +42,8 @@ export function AddressesSection({
   const fallbackTranslator = React.useMemo(() => createTranslatorWithFallback(tHook), [tHook])
   const t = translator ?? fallbackTranslator
   const scopeVersion = useOrganizationScopeVersion()
+  const { payload: chrome, isReady } = useBackendChrome()
+  const canManage = isReady && hasFeature(chrome?.grantedFeatures, 'customers.activities.manage')
   const customFields = useCustomerAddressCustomFields(t, Boolean(entityId))
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: 'customers.address',
@@ -293,6 +297,7 @@ export function AddressesSection({
       addressTypesAdapter={addressTypesAdapter}
       loadFormat={loadFormat}
       customFields={customFields}
+      readOnly={!canManage}
       showCoordinateFields
     />
   )

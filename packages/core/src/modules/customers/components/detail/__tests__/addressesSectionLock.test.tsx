@@ -46,11 +46,18 @@ jest.mock('../hooks/useCustomerAddressCustomFields', () => ({
   useCustomerAddressCustomFields: () => ({ structure: { status: 'ready', definitions: [], fields: [] } }),
 }))
 
+const mockChrome = { isReady: true, payload: { grantedFeatures: ['customers.activities.manage'] as string[] } }
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockChrome,
+}))
+let capturedReadOnly: boolean | undefined
+
 // Capture the data adapter the customers section hands to the shared section.
 let capturedAdapter: AddressDataAdapter | null = null
 let capturedTypesAdapter: AddressTypesAdapter | null = null
 jest.mock('@open-mercato/ui/backend/detail', () => ({
-  AddressesSection: (props: { dataAdapter: AddressDataAdapter; addressTypesAdapter: AddressTypesAdapter }) => {
+  AddressesSection: (props: { dataAdapter: AddressDataAdapter; addressTypesAdapter: AddressTypesAdapter; readOnly: boolean }) => {
+    capturedReadOnly = props.readOnly
     capturedAdapter = props.dataAdapter
     capturedTypesAdapter = props.addressTypesAdapter
     return null
@@ -78,6 +85,9 @@ function renderSection() {
 }
 
 beforeEach(() => {
+  mockChrome.isReady = true
+  mockChrome.payload.grantedFeatures = ['customers.activities.manage']
+  capturedReadOnly = undefined
   capturedAdapter = null
   capturedTypesAdapter = null
   apiCallOrThrowMock.mockReset()
@@ -101,6 +111,19 @@ describe('customers AddressesSection adapter — optimistic-lock header', () => 
     country: null,
     isPrimary: false,
   }
+
+  test.each([
+    { ready: true, grants: ['customers.companies.view'], readOnly: true },
+    { ready: true, grants: ['customers.activities.view', 'customers.people.view'], readOnly: true },
+    { ready: true, grants: ['customers.activities.manage'], readOnly: false },
+    { ready: true, grants: ['customers.activities.*'], readOnly: false },
+    { ready: false, grants: ['customers.activities.manage'], readOnly: true },
+  ])('sets address actions for grants $grants when chrome is ready=$ready', ({ ready, grants, readOnly }) => {
+    mockChrome.isReady = ready
+    mockChrome.payload.grantedFeatures = grants
+    render(sectionElement())
+    expect(capturedReadOnly).toBe(readOnly)
+  })
 
   test('update attaches the version header from the address updatedAt', async () => {
     const adapter = renderSection()

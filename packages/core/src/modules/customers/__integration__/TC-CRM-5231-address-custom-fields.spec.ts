@@ -157,7 +157,8 @@ test('customer addresses patch, clear and restore custom values with optimistic 
   }
 })
 
-test('customer address custom values follow address ACL and organization scope', async ({ request }) => {
+test('customer address custom values follow address ACL and organization scope', async ({ request, page, baseURL }) => {
+  test.slow()
   const [token, root] = await Promise.all([getAuthToken(request, 'admin'), getAuthToken(request, 'superadmin')])
   const scope = getTokenContext(token)
   const stamp = randomUUID().replaceAll('-', '')
@@ -207,6 +208,17 @@ test('customer address custom values follow address ACL and organization scope',
     expect(postalBody?.addresses[0]).not.toHaveProperty('customValues')
     expect(JSON.stringify(postalBody)).not.toContain(secretValue)
     expect((await readAddress(request, addressReader, addressId))?.customValues).toEqual({ [key]: secretValue })
+
+    if (!baseURL) throw new Error('[internal] Missing Playwright base URL')
+    await page.context().addCookies([
+      { name: 'auth_token', value: addressReader, url: baseURL },
+      { name: 'om_selected_tenant', value: scope.tenantId, url: baseURL },
+      { name: 'om_selected_org', value: scope.organizationId, url: baseURL },
+    ])
+    await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`)
+    await expect(page.getByText('Scope Street', { exact: false }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: /^(add address|edit address)$/i })).toHaveCount(0)
+
 
     otherOrganization = await createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId })
     const otherViewerEmail = `address-other-org-${stamp}@example.test`
