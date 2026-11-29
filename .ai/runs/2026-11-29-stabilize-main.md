@@ -1,0 +1,55 @@
+# Stabilize main — 2026-11-29
+
+## Goal
+
+Verify current main with the complete CI suite on an isolated stabilization PR, repair confirmed root causes, and add `automerge` only after green checks and independent review.
+
+## Scope
+
+Branch: `stabilize/main-2026-11-29`, based on `origin/main` at `714940bb5c3b9b693f95ae1b807fca198f01a268`.
+Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
+Engine: om-auto-create-pr (steps: 4, --loop: no)
+Claim run: 1445efa9-8c05-4595-90ad-bd1fc6a76f6e
+
+Existing main already supports `ci-full`, all 15 integration shards on same-repository stabilization heads, draft stabilization CI, and independent PR concurrency. Preserve these controls. Recent completed main CI runs are green; the latest run is still executing. PR #10850 is a separately owned older stabilization run and is outside this run's scope.
+
+Non-goals: merging into main, changing QA or review policy, weakening tests, changing public contracts, taking over other runs, production changes, or unrelated cleanup.
+
+## Implementation Plan
+
+### Phase 1: Diagnose and repair
+
+1.1 Audit recent main runs independently and verify full-suite draft execution; reproduce and fix any confirmed current failures with regression tests. Keep all repairs on this branch.
+
+### Phase 2: Validate
+
+2.1 Run targeted checks for repairs and the configured ordered local gate when code changes require it. Verify every current-head CI workflow and all 15 integration shards; repair failures until green.
+
+### Phase 3: Review and hand off
+
+3.1 Dispatch exactly one final independent review through cezar after implementation; inspect its evidence and address findings without merging unreviewed work.
+3.2 Publish validation and review evidence, complete the checklist, mark ready, release this run's claim, and add `automerge` only with green current-head CI.
+
+## Risks
+
+- Main may advance while this fixed snapshot is tested; report the exact tested commit.
+- No failure is assumed from historical red runs that newer main already fixed. A passing snapshot needs no invented source edits.
+- Local dependencies are not installed initially. CI remains the full integration environment; local validation limitations must be explicit.
+- Review/QA requirements and host approval still apply to any eventual merge; adding `automerge` grants no waiver.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Diagnose and repair
+
+- [ ] 1.1 Audit recent main runs independently and verify full-suite draft execution
+
+### Phase 2: Validate
+
+- [ ] 2.1 Verify targeted checks and full current-head CI
+
+### Phase 3: Review and hand off
+
+- [ ] 3.1 Complete final independent review
+- [ ] 3.2 Publish evidence and prepare the green PR for automerge
