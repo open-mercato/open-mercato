@@ -506,6 +506,7 @@ const deleteTagCommand: CommandHandler<{ body?: Record<string, unknown>; query?:
 
 const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: string }> = {
   id: 'customers.tags.assign',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = tagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -652,6 +653,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
 
 const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: string | null }> = {
   id: 'customers.tags.unassign',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = tagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

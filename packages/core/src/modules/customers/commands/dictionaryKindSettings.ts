@@ -114,6 +114,7 @@ async function loadSnapshotById(
 
 const upsertKindSettingCommand: CommandHandler<CustomerKindSettingsUpsertInput, KindSettingUpsertResult> = {
   id: 'customers.dictionaryKindSettings.upsert',
+  requiredFeatures: ['customers.settings.manage'],
   async prepare(rawInput, ctx) {
     const parsed = customerKindSettingsUpsertSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager

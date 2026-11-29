@@ -337,6 +337,7 @@ function documentLogPayload(
 
 const createDocumentCommand: CommandHandler<DocumentCreateCommandInput, DocumentCommandResult> = {
   id: 'documents.document.create',
+  requiredFeatures: ['documents.create'],
   async execute(rawInput, ctx) {
     const input = documentCreateCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)
@@ -451,6 +452,7 @@ const createDocumentCommand: CommandHandler<DocumentCreateCommandInput, Document
 
 const updateDocumentCommand: CommandHandler<DocumentUpdateCommandInput, DocumentCommandResult> = {
   id: 'documents.document.update',
+  requiredFeatures: ['documents.edit'],
   async execute(rawInput, ctx) {
     const input = documentUpdateCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)

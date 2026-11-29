@@ -175,6 +175,7 @@ type CreateResult = {
 
 const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreateInput, CreateResult> = {
   id: 'customers.dictionaryEntries.create',
+  requiredFeatures: ['customers.settings.manage'],
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -448,6 +449,7 @@ type UpdateResult = {
 
 const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdateInput, UpdateResult> = {
   id: 'customers.dictionaryEntries.update',
+  requiredFeatures: ['customers.settings.manage'],
   async prepare(rawInput, ctx) {
     const parsed = customerDictionaryEntryUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -651,6 +653,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
 const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDeleteInput, { entryId: string }> = {
   id: 'customers.dictionaryEntries.delete',
+  requiredFeatures: ['customers.settings.manage'],
   async prepare(rawInput, ctx) {
     const parsed = customerDictionaryEntryDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

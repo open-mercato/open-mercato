@@ -21,3 +21,7 @@ No migration or change to the existing hook signature is required. Existing hand
 Added cases for authorized historical undo/redo through hooks and declarations, subsequent denial before claims/mutations, a pre-snapshot `customers.tags.update` log, exact-request policy capture, direct-request denial of route-policy inference, method precedence, and explicitly empty method policies. Existing unknown-policy denial and feature revocation cases remain.
 
 Tests and build execution are intentionally skipped at the user's request. Coverage described here is added source, not a passing execution result.
+
+## 2026-11-29 review follow-up
+
+Added explicit replay requirements for catalog, sales, customer CRUD, documents, checkout, scheduler, MFA removal, and example commands. Sales notes and addresses resolve feature requirements from their stored document kind. Historical commands outside this declared coverage remain fail-closed and require further policy inventory before claiming complete compatibility. Tests were not run at the author's request.

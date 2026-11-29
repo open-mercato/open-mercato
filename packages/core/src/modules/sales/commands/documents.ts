@@ -5312,6 +5312,7 @@ async function restoreOrderGraph(
 
 const createQuoteCommand = {
   id: "sales.quotes.create",
+  requiredFeatures: ['sales.quotes.manage'],
   async execute(
     rawInput: QuoteCreateInput,
     ctx: CommandRuntimeContext,
@@ -5718,6 +5719,7 @@ const deleteQuoteCommand: CommandHandler<
   { quoteId: string }
 > = {
   id: "sales.quotes.delete",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, "Quote id is required");
     const em = ctx.container.resolve("em") as EntityManager;
@@ -6097,6 +6099,7 @@ async function captureLockedQuoteGraphAfter(
 
 const updateQuoteCommand = {
   id: "sales.quotes.update",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input, ctx) {
     const parsed = documentUpdateSchema.parse(input ?? {});
     const em = ctx.container.resolve("em") as EntityManager;
@@ -6383,6 +6386,7 @@ const orderIdOutputSchema = z.object({ orderId: z.string().uuid() });
 
 const updateOrderCommand = {
   id: "sales.orders.update",
+  requiredFeatures: ['sales.orders.manage'],
   outputSchema: orderUpdateOutputSchema,
   async prepare(input, ctx) {
     const parsed = documentUpdateSchema.parse(input ?? {});
@@ -6691,6 +6695,7 @@ type CreateOrderResult = { orderId: string; warnings?: OrderPaymentLedgerWarning
 
 const createOrderCommand = {
   id: "sales.orders.create",
+  requiredFeatures: ['sales.orders.manage'],
   outputSchema: orderIdOutputSchema,
   async execute(
     rawInput: OrderCreateInput,
@@ -7186,6 +7191,7 @@ const deleteOrderCommand: CommandHandler<
   { orderId: string }
 > = {
   id: "sales.orders.delete",
+  requiredFeatures: ['sales.orders.manage'],
   outputSchema: orderIdOutputSchema,
   async prepare(input, ctx) {
     const id = requireId(input, "Order id is required");
@@ -7365,6 +7371,7 @@ const convertQuoteToOrderCommand: CommandHandler<
   { orderId: string }
 > = {
   id: "sales.quotes.convert_to_order",
+  requiredFeatures: ['sales.quotes.manage', 'sales.orders.manage'],
   async prepare(input, ctx) {
     const parsed = quoteConvertToOrderSchema.safeParse(input ?? {});
     const quoteId = parsed.success
@@ -8553,6 +8560,7 @@ const orderLineUpsertCommand: CommandHandler<
   { orderId: string; lineId: string }
 > = {
   id: "sales.orders.lines.upsert",
+  requiredFeatures: ['sales.orders.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -8712,6 +8720,7 @@ const orderLineDeleteCommand: CommandHandler<
   { orderId: string; lineId: string }
 > = {
   id: "sales.orders.lines.delete",
+  requiredFeatures: ['sales.orders.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -8901,6 +8910,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
   { orderId: string; lineIds: string[] }
 > = {
   id: "sales.orders.lines.upsert_many",
+  requiredFeatures: ['sales.orders.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9119,6 +9129,7 @@ const quoteLineUpsertCommand: CommandHandler<
   { quoteId: string; lineId: string }
 > = {
   id: "sales.quotes.lines.upsert",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9460,6 +9471,7 @@ const quoteLineDeleteCommand: CommandHandler<
   { quoteId: string; lineId: string }
 > = {
   id: "sales.quotes.lines.delete",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9566,6 +9578,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
   { orderId: string; adjustmentId: string }
 > = {
   id: "sales.orders.adjustments.upsert",
+  requiredFeatures: ['sales.orders.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9842,6 +9855,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
   { orderId: string; adjustmentId: string }
 > = {
   id: "sales.orders.adjustments.delete",
+  requiredFeatures: ['sales.orders.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9959,6 +9973,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
   { quoteId: string; adjustmentId: string }
 > = {
   id: "sales.quotes.adjustments.upsert",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10232,6 +10247,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
   { quoteId: string; adjustmentId: string }
 > = {
   id: "sales.quotes.adjustments.delete",
+  requiredFeatures: ['sales.quotes.manage'],
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10362,6 +10378,7 @@ const createInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.create",
+  requiredFeatures: ['sales.invoices.manage'],
   async execute(rawInput, ctx) {
     const initial = invoiceCreateSchema.parse(rawInput ?? {});
     const invoiceNumber = await resolveDocumentCreateNumber(ctx, initial, "invoice", initial.invoiceNumber);
@@ -10643,6 +10660,7 @@ const updateInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.update",
+  requiredFeatures: ['sales.invoices.manage'],
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;
@@ -10775,6 +10793,7 @@ const deleteInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.delete",
+  requiredFeatures: ['sales.invoices.manage'],
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;
@@ -10946,6 +10965,7 @@ const createCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.create",
+  requiredFeatures: ['sales.credit_memos.manage'],
   async execute(rawInput, ctx) {
     const initial = creditMemoCreateSchema.parse(rawInput ?? {});
     const creditMemoNumber = await resolveDocumentCreateNumber(ctx, initial, "credit_memo", initial.creditMemoNumber);
@@ -11199,6 +11219,7 @@ const updateCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.update",
+  requiredFeatures: ['sales.credit_memos.manage'],
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;
@@ -11333,6 +11354,7 @@ const deleteCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.delete",
+  requiredFeatures: ['sales.credit_memos.manage'],
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;
