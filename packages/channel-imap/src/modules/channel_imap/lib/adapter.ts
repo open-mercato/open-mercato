@@ -436,11 +436,6 @@ class ImapChannelAdapter implements ChannelAdapter {
           ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
         })
       } catch (error) {
-        if (error instanceof ImapUidValidityChangedError) {
-          logger.info('UIDVALIDITY changed while fetching a selected mailbox; the next poll restarts it', { mailbox: path })
-          nextCursors.set(path, { uidValidity, uidNext: fromUid })
-          continue
-        }
         logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
         issues.push({ source: path, code: 'unavailable', message: error instanceof Error ? error.message.slice(0, 200) : undefined })
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
@@ -677,9 +672,14 @@ class ImapChannelAdapter implements ChannelAdapter {
       // removed) since then would map them to different messages, so skip it.
       // The fetch re-checks the epoch on the mailbox it selects, which closes
       // the window between this STATUS and the fetch.
-      if (!currentValidity.has(folder.path) || currentValidity.get(folder.path) !== folder.uidValidity) {
+      if (!currentValidity.has(folder.path)) {
+        logger.warn('skipping an unreadable mailbox during history import', { mailbox: folder.path })
+        continue
+      }
+      const current = currentValidity.get(folder.path)
+      if (current !== undefined && current !== folder.uidValidity) {
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
-        if (currentValidity.has(folder.path)) rebuiltFolders.add(batch.folder)
+        rebuiltFolders.add(batch.folder)
         continue
       }
       let fetched: ImapFetchedMessage[]

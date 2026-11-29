@@ -33,6 +33,7 @@ The route surface reachable without a live Google grant (auth, body validation, 
 | 6 | Send no new mail and trigger no poll while the import runs; compare `channelState.historyId` in the channel's `channel_state` column before step 2 and after step 3. | Unchanged — the backlog sweep never moves the incremental-sync cursor (incremental sync legitimately advances it when new mail arrives, so keep the mailbox quiet during this check). |
 | 7 | Re-run steps 2–3 with the same parameters. | The job completes; no duplicate timeline entries appear (idempotent ingest on `(channel_id, external_message_id)`). |
 | 8 | Open the row menu → `Inbound labels`, select only `Offers`, save, then repeat steps 2–3. | The archived `Offers` message is imported; mail that is only in INBOX is not listed, and your own reply in the `Offers` conversation is not ingested as inbound. |
+| 8a | With `Offers` selected, start an import, then change `Inbound labels` while it runs. | The job ends as failed with a message, in your interface language, saying the inbound sources changed and how many messages were imported before the stop. |
 | 9 | Restore `INBOX` only in `Inbound labels` and save. | The channel is back to the default scope; a new import behaves as in steps 2–5. |
 
 ## Pass Criteria

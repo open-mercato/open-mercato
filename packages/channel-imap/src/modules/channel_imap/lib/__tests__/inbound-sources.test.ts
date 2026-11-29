@@ -259,7 +259,7 @@ describe('IMAP selected mailboxes', () => {
     expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
   })
 
-  it('keeps the cursor without reporting an issue when the folder is rebuilt between STATUS and the fetch', async () => {
+  it('keeps the cursor and reports the folder when it is rebuilt between STATUS and the fetch', async () => {
     const { fetchCalls } = fakeClient({
       statuses: [{ path: 'Offers', state: { uidValidity: 3, uidNext: 9 } }],
       selectedValidity: { Offers: 77 },
@@ -271,7 +271,7 @@ describe('IMAP selected mailboxes', () => {
     })
     expect(fetchCalls[0]?.opts?.expectedUidValidity).toBe(3)
     expect(page.messages).toEqual([])
-    expect(page.sourceIssues).toBeUndefined()
+    expect(page.sourceIssues).toEqual([expect.objectContaining({ source: 'Offers', code: 'unavailable' })])
     expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
   })
 
@@ -484,10 +484,10 @@ describe('IMAP history import over selected mailboxes', () => {
           { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } },
           { path: 'Invoices', state: { uidValidity: 4, uidNext: 10 } },
         ],
-        search: { Offers: [1, 5], Invoices: [2] },
+        search: { Offers: [1, 3, 5], Invoices: [2] },
         selectedValidity,
         messages: {
-          Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 5, messageId: 'o5@x' }],
+          Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 3, messageId: 'o3@x' }, { uid: 5, messageId: 'o5@x' }],
           Invoices: [{ uid: 2, messageId: 'i2@x' }],
         },
       })

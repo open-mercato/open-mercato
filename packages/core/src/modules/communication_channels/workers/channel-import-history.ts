@@ -50,7 +50,7 @@ const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: stri
 
 async function fenceStopMessage(reason: FenceStopReason, processedCount: number, locale: string | undefined): Promise<string> {
   const { key, fallback } = FENCE_STOP_MESSAGES[reason]
-  const normalized = locale ? normalizeLocaleCode(locale) : ''
+  const normalized = typeof locale === 'string' && locale.length > 0 ? normalizeLocaleCode(locale) : ''
   const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
   try {
     return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { count: processedCount })
