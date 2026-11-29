@@ -1,17 +1,8 @@
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
-<<<<<<< HEAD
 import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig } from '../lib/security-config'
-=======
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig, requestMfaEmergencyBypassNotification } from '../lib/security-config'
 import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
-
-const logger = createLogger('security').child({ component: 'auth-login-mfa-interceptor' })
->>>>>>> 9b70edf065 (fix(security): enforce MFA enrollment before business APIs (#9152) (#9753))
 
 type JwtClaims = {
   sub: string

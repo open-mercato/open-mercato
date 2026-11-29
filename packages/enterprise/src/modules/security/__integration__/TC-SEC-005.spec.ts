@@ -18,6 +18,9 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
   let adminToken: string
   let tenantId = ''
   let organizationId = ''
+  let orgPolicyId = ''
+  let enrolledUser: Awaited<ReturnType<typeof createUserFixture>>
+  let overdueUser: Awaited<ReturnType<typeof createUserFixture>>
   const policyIds: string[] = []
   const userIds: string[] = []
 
@@ -25,31 +28,11 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
     adminToken = await createSuperadminApiToken(request)
     const context = getTokenContext(adminToken)
     tenantId = context.tenantId
-<<<<<<< HEAD
-    organizationId = context.organizationId
-  })
-=======
     organizationId = await createOrganizationFixture(request, adminToken, {
       name: `qa-mfa-enforcement-${randomUUID()}`,
       tenantId,
     })
->>>>>>> 9b70edf065 (fix(security): enforce MFA enrollment before business APIs (#9152) (#9753))
 
-  test.afterAll(async ({ request }) => {
-    for (const policyId of policyIds.reverse()) {
-      await fetchJson<{ ok?: boolean }>(
-        request,
-        'DELETE',
-        `/api/security/enforcement/${policyId}`,
-        { token: adminToken },
-      ).catch(() => undefined)
-    }
-    for (const userId of userIds) {
-      await deleteUserFixture(request, adminToken ?? null, userId)
-    }
-  })
-
-  test('resolves org policy precedence, filters allowed methods, redirects unenrolled users, and marks overdue users in compliance', async ({ request, page }) => {
     const platformPolicy = await fetchJson<{ id: string }>(
       request,
       'POST',
@@ -103,9 +86,8 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
     )
     expect(orgPolicy.status).toBe(201)
     policyIds.push(orgPolicy.body.id)
+    orgPolicyId = orgPolicy.body.id
 
-<<<<<<< HEAD
-=======
     const overdueUpdate = await fetchJson<{ ok?: boolean }>(
       request,
       'PUT',
@@ -171,7 +153,6 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
   })
 
   test('resolves org policy precedence, filters allowed methods, redirects unenrolled users, and marks overdue users in compliance', async ({ request, page }) => {
->>>>>>> 9b70edf065 (fix(security): enforce MFA enrollment before business APIs (#9152) (#9753))
     const tenantsResponse = await fetchJson<{ items: Array<{ id: string; name: string }> }>(
       request,
       'GET',
@@ -207,15 +188,11 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
       { token: adminToken },
     )
     expect(enforcementListResponse.status).toBe(200)
-    const listedOrgPolicy = enforcementListResponse.body.items.find((item) => item.id === orgPolicy.body.id)
+    const listedOrgPolicy = enforcementListResponse.body.items.find((item) => item.id === orgPolicyId)
     expect(listedOrgPolicy?.tenantId).toBe(tenantId)
     expect(listedOrgPolicy?.tenantName).toBe(tenantName)
     expect(listedOrgPolicy?.organizationId).toBe(organizationId)
     expect(listedOrgPolicy?.organizationName).toBe(organizationName)
-
-    const enrolledUser = await createUserFixture(request, adminToken)
-    const overdueUser = await createUserFixture(request, adminToken)
-    userIds.push(enrolledUser.id, overdueUser.id)
 
     const enrolledLogin = await loginViaApi(request, enrolledUser.email, enrolledUser.password)
     expect(getTokenContext(enrolledLogin.token).organizationId).toBe(organizationId)
@@ -236,24 +213,6 @@ test.describe('TC-SEC-005: Enforcement cascade, redirect, and compliance', () =>
     await enrollOtpEmail(request, enrolledLogin.token)
     await page.goto('/backend')
     await expect(page).toHaveURL(/\/backend$/)
-
-    const overdueUpdate = await fetchJson<{ ok?: boolean }>(
-      request,
-      'PUT',
-      `/api/security/enforcement/${orgPolicy.body.id}`,
-      {
-        token: adminToken,
-        data: {
-          enforcementDeadline: new Date(Date.now() - 60_000).toISOString(),
-          allowedMethods: ['otp_email'],
-          isEnforced: true,
-          tenantId,
-          organizationId,
-          scope: 'organisation',
-        },
-      },
-    )
-    expect(overdueUpdate.status).toBe(200)
 
     const overdueLogin = await loginViaApi(request, overdueUser.email, overdueUser.password)
     expect(getTokenContext(overdueLogin.token).organizationId).toBe(organizationId)

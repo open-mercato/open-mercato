@@ -1,11 +1,14 @@
-const mockEmitSecurityEvent = jest.fn().mockResolvedValue(undefined)
-jest.mock('../../events', () => ({ emitSecurityEvent: mockEmitSecurityEvent }))
+jest.mock('../../lib/security-config', () => ({
+  ...jest.requireActual('../../lib/security-config'),
+  emitMfaEmergencyBypassActiveWarning: jest.fn(),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (key: string) => key }),
 }))
 
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { emitMfaEmergencyBypassActiveWarning } from '../../lib/security-config'
 import { interceptors } from '../interceptors'
 
 const interceptor = interceptors.find((entry) => entry.id === 'security.mfa.enrollment.api')!
@@ -90,10 +93,13 @@ describe('MFA enrollment API admission policy', () => {
     expect(await admit()).toMatchObject({ ok: false, statusCode: 403 })
   })
 
-  test('preserves emergency bypass and its existing warning notification', async () => {
+  test('preserves emergency bypass and its existing audit warning', async () => {
     process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS = 'true'
     expect(await admit()).toEqual({ ok: true })
-    expect(mockEmitSecurityEvent).toHaveBeenCalled()
+    expect(emitMfaEmergencyBypassActiveWarning).toHaveBeenCalledWith(
+      'mfa-enrollment-redirect bypassed',
+      expect.objectContaining({ userId: 'staff-1', enforced: true, overdue: true }),
+    )
     delete process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS
   })
 })

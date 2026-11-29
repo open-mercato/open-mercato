@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { trackRequestScopeDisposal } from '@open-mercato/shared/lib/di/request-scope'
 import { findApiRouteManifestMatch } from '@open-mercato/shared/modules/registry'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
@@ -16,6 +17,7 @@ let mockAuth: AuthContext
 const mockCompliance = jest.fn()
 const mockHandler = jest.fn()
 const mockResolve = jest.fn()
+const mockDispose = jest.fn(async () => {})
 let mockGrants: string[]
 
 jest.mock('@/bootstrap-api', () => ({ bootstrap: jest.fn() }))
@@ -54,7 +56,7 @@ async function dispatch(
   method: ApiInterceptorMethod = 'GET',
   path = 'sales/dashboard/widgets/new-orders',
   kind: 'route-file' | 'legacy' = 'route-file',
-  options: { features?: string[]; headers?: Record<string, string>; query?: string; routePattern?: string } = {},
+  options: { httpMethod?: 'HEAD'; features?: string[]; headers?: Record<string, string>; query?: string; routePattern?: string } = {},
 ) {
   const { findApiRouteManifestMatch: matchRoute } = jest.requireActual<typeof import('@open-mercato/shared/modules/registry')>(
     '@open-mercato/shared/modules/registry',
@@ -64,7 +66,7 @@ async function dispatch(
     load: async () => ({ [method]: mockHandler, metadata: { [method]: { requireAuth: true, requireFeatures: options.features ?? ['sales.orders.view'] } } }),
   }], matchedMethod, pathname, request))
   const request = new NextRequest(`http://localhost/api/${path}${options.query ?? ''}`, {
-    method,
+    method: options.httpMethod ?? method,
     headers: { cookie: 'auth_token=canonical-session', ...(method !== 'GET' ? { 'content-type': 'application/json' } : {}), ...options.headers },
     ...(method !== 'GET' ? { body: '{}' } : {}),
   })
@@ -90,7 +92,11 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
       }
       throw new Error(`[internal] Unexpected dependency ${name}`)
     })
-    jest.mocked(createRequestContainer).mockResolvedValue({ resolve: mockResolve } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+    jest.mocked(createRequestContainer).mockImplementation(async () => {
+      const scope = { resolve: mockResolve, dispose: mockDispose }
+      trackRequestScopeDisposal(scope)
+      return scope as unknown as Awaited<ReturnType<typeof createRequestContainer>>
+    })
     registerApiInterceptors([{ moduleId: 'security', interceptors }])
   })
   afterEach(() => {
@@ -119,6 +125,34 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
     expect(mockResolve).toHaveBeenCalledWith('rbacService')
     expect(mockResolve).toHaveBeenCalledWith('mfaEnforcementService')
+  })
+
+  test('disposes the shared authorization and admission container after the denial body is consumed', async () => {
+    const response = await dispatch()
+    expect(response.status).toBe(403)
+    expect(mockDispose).not.toHaveBeenCalled()
+    await response.json()
+    expect(mockDispose).toHaveBeenCalledTimes(1)
+  })
+
+  test('disposes the request container when an admitted handler fails', async () => {
+    mockCompliance.mockResolvedValueOnce({ enforced: true, compliant: true })
+    const failure = new Error('[internal] handler failed')
+    mockHandler.mockRejectedValueOnce(failure)
+    await expect(dispatch()).rejects.toBe(failure)
+    expect(mockDispose).toHaveBeenCalledTimes(1)
+  })
+
+  test('cancels a suppressed HEAD body and disposes the request container', async () => {
+    mockCompliance.mockResolvedValueOnce({ enforced: true, compliant: true })
+    const cancel = jest.fn()
+    mockHandler.mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
+    const response = await dispatch('GET', 'sales/orders', 'route-file', { httpMethod: 'HEAD' })
+    expect(response.status).toBe(200)
+    expect(response.body).toBeNull()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(mockDispose).toHaveBeenCalledTimes(1)
   })
 
   test('preserves canonical superadmin wildcard policy for feature-gated request hooks', async () => {
