@@ -3,7 +3,12 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesInvoice } from '../../data/entities'
-import { invoiceCreateSchema, invoiceUpdateInputSchema, invoiceUpdateSchema } from '../../data/validators'
+import {
+  invoiceCreateInputSchema,
+  invoiceCreateSchema,
+  invoiceUpdateInputSchema,
+  invoiceUpdateSchema,
+} from '../../data/validators'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { withScopedPayload } from '../utils'
 import { withExactInvoiceInput } from '../../lib/exactAmountFields'
@@ -110,7 +115,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const folded = withFoldedCustomFields(scoped)
-        return withExactInvoiceInput(invoiceCreateSchema.parse(folded), folded)
+        return withExactInvoiceInput(invoiceCreateInputSchema.parse(folded), folded)
       },
     },
     update: {

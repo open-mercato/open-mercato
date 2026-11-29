@@ -5,6 +5,7 @@ import {
   INVOICE_NEGATIVE_NET_POSITIVE_GROSS_MESSAGE_KEY,
   INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY,
   INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY,
+  invoiceCreateInputSchema,
   invoiceCreateSchema,
   invoiceUpdateInputSchema,
   invoiceUpdateSchema,
@@ -57,6 +58,30 @@ describe('invoice validators (#7336)', () => {
         message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
         path: ['lines', 0, missing],
       })
+    })
+
+    it.each([null, '', '  ', false])(
+      'reads a %p total on a negative line as not sent, on create and on update',
+      (unsent) => {
+        const lines = [line({ unitPriceNet: '-5', totalNetAmount: unsent, totalGrossAmount: -6 })]
+        const expected = {
+          message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
+          path: ['lines', 0, 'totalNetAmount'],
+        }
+        const created = invoiceCreateInputSchema.safeParse({ ...scope, lines })
+        expect(created.error?.issues).toEqual([expect.objectContaining(expected)])
+        const updated = invoiceUpdateInputSchema.safeParse({ id: INVOICE_ID, lines })
+        expect(updated.error?.issues).toEqual([expect.objectContaining(expected)])
+      },
+    )
+
+    it('keeps reading a null total on a non-negative line as 0', () => {
+      const result = invoiceCreateInputSchema.safeParse({
+        ...scope,
+        lines: [line({ unitPriceNet: 5, totalNetAmount: null, totalGrossAmount: '' })],
+      })
+      expect(messages(result)).toEqual([])
+      expect(result.data?.lines?.[0]).toMatchObject({ totalNetAmount: 0, totalGrossAmount: 0 })
     })
 
     it('rejects a negative line with a net <= 0 and a positive gross', () => {
@@ -117,6 +142,41 @@ describe('invoice validators (#7336)', () => {
       expect(result.error?.issues).toEqual([
         expect.objectContaining({ message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY, path: [missing] }),
       ])
+    })
+
+    it.each(Object.keys(totals).flatMap((key) => [null, '', '  ', false].map((unsent) => [key, unsent] as const)))(
+      'rejects replaceLines with %s sent as %p instead of storing a zero',
+      (key, unsent) => {
+        const result = invoiceUpdateInputSchema.safeParse({
+          id: INVOICE_ID,
+          replaceLines: true,
+          lines: [line()],
+          ...totals,
+          [key]: unsent,
+        })
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({ message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY, path: [key] }),
+        ])
+      },
+    )
+
+    it('accepts replaceLines totals sent as numeric strings, zero included', () => {
+      const result = invoiceUpdateInputSchema.safeParse({
+        id: INVOICE_ID,
+        replaceLines: true,
+        lines: [line()],
+        ...totals,
+        subtotalNetAmount: '90',
+        taxTotalAmount: '0',
+      })
+      expect(messages(result)).toEqual([])
+      expect(result.data).toMatchObject({ subtotalNetAmount: 90, taxTotalAmount: 0 })
+    })
+
+    it('keeps reading a null total as 0 without replaceLines', () => {
+      const result = invoiceUpdateInputSchema.safeParse({ id: INVOICE_ID, subtotalNetAmount: null })
+      expect(messages(result)).toEqual([])
+      expect(result.data?.subtotalNetAmount).toBe(0)
     })
 
     it('keeps accepting replaceLines: false, which used to be stripped, without requiring lines or totals', () => {

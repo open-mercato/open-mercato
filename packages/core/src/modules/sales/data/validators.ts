@@ -1119,30 +1119,78 @@ export const INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS = [
   'grandTotalGrossAmount',
 ] as const
 
+const INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS = ['totalNetAmount', 'totalGrossAmount'] as const
+
+const isSentAmount = (value: unknown): boolean =>
+  typeof value === 'number' || (typeof value === 'string' && value.trim().length > 0)
+
+const isInputRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * `z.coerce.number()` reads `null`, a blank string and other non-numbers as 0,
+ * so a total the caller must send would pass as a zero nobody sent. Dropping
+ * such a key before parsing lets the required-total rules see it as missing.
+ */
+function withoutUnsentAmounts(input: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const next = { ...input }
+  for (const key of keys) {
+    if (key in next && !isSentAmount(next[key])) delete next[key]
+  }
+  return next
+}
+
+function withoutUnsentNegativeLineTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || !Array.isArray(input.lines)) return input
+  const lines = input.lines.map((line: unknown) => {
+    if (!isInputRecord(line)) return line
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some(
+      (key) => isSentAmount(line[key]) && Number(line[key]) < 0,
+    )
+    return hasNegativeAmount ? withoutUnsentAmounts(line, INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS) : line
+  })
+  return { ...input, lines }
+}
+
+function withoutUnsentReplaceLinesTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || input.replaceLines !== true) return input
+  return withoutUnsentAmounts(input, INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS)
+}
+
+/**
+ * Invoice create input used by the route and the command. It is kept separate
+ * from `invoiceCreateSchema` so the exported schema keeps its object shape for
+ * consumers that derive from it.
+ */
+export const invoiceCreateInputSchema = z.preprocess(withoutUnsentNegativeLineTotals, invoiceCreateSchema)
+
 /**
  * Refined invoice update input used by the route and the command. It is kept
  * separate from `invoiceUpdateSchema` so the exported schema stays unrefined and
  * its `.partial()` / `.extend()` keep working for consumers.
  */
-export const invoiceUpdateInputSchema = invoiceUpdateSchema.superRefine((input, ctx) => {
-  if (input.replaceLines !== true) return
-  if (!input.lines || input.lines.length === 0) {
-    ctx.addIssue({
-      code: 'custom',
-      message: INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY,
-      path: ['lines'],
-    })
-  }
-  for (const key of INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS) {
-    if (input[key] === undefined) {
+export const invoiceUpdateInputSchema = z.preprocess(
+  (input: unknown) => withoutUnsentReplaceLinesTotals(withoutUnsentNegativeLineTotals(input)),
+  invoiceUpdateSchema.superRefine((input, ctx) => {
+    if (input.replaceLines !== true) return
+    if (!input.lines || input.lines.length === 0) {
       ctx.addIssue({
         code: 'custom',
-        message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY,
-        path: [key],
+        message: INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY,
+        path: ['lines'],
       })
     }
-  }
-})
+    for (const key of INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS) {
+      if (input[key] === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY,
+          path: [key],
+        })
+      }
+    }
+  }),
+)
 
 export const creditMemoCreateSchema = scoped.extend({
   orderId: uuid().optional(),

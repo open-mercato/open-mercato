@@ -94,6 +94,7 @@ import {
   orderHeaderTotalsSchema,
   orderAdjustmentCreateSchema,
   invoiceCreateSchema,
+  invoiceCreateInputSchema,
   invoiceUpdateSchema,
   invoiceUpdateInputSchema,
   creditMemoCreateSchema,
@@ -10751,7 +10752,7 @@ const createInvoiceCommand: CommandHandler<
 > = {
   id: "sales.invoices.create",
   async execute(rawInput, ctx) {
-    const initial = invoiceCreateSchema.parse(rawInput ?? {});
+    const initial = invoiceCreateInputSchema.parse(rawInput ?? {});
     const invoiceNumber = await resolveDocumentCreateNumber(ctx, initial, "invoice", initial.invoiceNumber);
     const parsed = withExactAmounts(
       invoiceCreateSchema.parse({ ...initial, invoiceNumber }),
