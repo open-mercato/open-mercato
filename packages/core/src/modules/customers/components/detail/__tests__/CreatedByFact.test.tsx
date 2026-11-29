@@ -4,9 +4,14 @@
 import * as React from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CreatedByFact } from '../CreatedByFact'
 
 const resolveAuthorUserNamesMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('../authorUserLookup', () => ({
   resolveAuthorUserNames: (...args: unknown[]) => resolveAuthorUserNamesMock(...args),
@@ -29,10 +34,12 @@ type LookupResult = {
 
 function deferred<TValue>() {
   let resolvePromise!: (value: TValue) => void
-  const promise = new Promise<TValue>((resolve) => {
+  let rejectPromise!: (reason: Error) => void
+  const promise = new Promise<TValue>((resolve, reject) => {
     resolvePromise = resolve
+    rejectPromise = reject
   })
-  return { promise, resolve: resolvePromise }
+  return { promise, resolve: resolvePromise, reject: rejectPromise }
 }
 
 function renderFact(props: Partial<React.ComponentProps<typeof CreatedByFact>> = {}) {
@@ -41,6 +48,7 @@ function renderFact(props: Partial<React.ComponentProps<typeof CreatedByFact>> =
 
 describe('CreatedByFact', () => {
   beforeEach(() => {
+    jest.mocked(reportTelemetryError).mockClear()
     resolveAuthorUserNamesMock.mockReset()
     resolveAuthorUserNamesMock.mockResolvedValue({ names: new Map(), resolvedIds: [] })
   })
@@ -77,13 +85,33 @@ describe('CreatedByFact', () => {
     expect(screen.queryByText(CREATOR_A)).not.toBeInTheDocument()
   })
 
-  it('renders unknown and never the UUID when the lookup rejects', async () => {
-    resolveAuthorUserNamesMock.mockRejectedValueOnce(new Error('forbidden'))
+  it('reports an unexpected lookup rejection and renders the fallback without the UUID', async () => {
+    const error = new Error('Unexpected lookup failure')
+    resolveAuthorUserNamesMock.mockRejectedValueOnce(error)
 
     renderFact()
 
     expect(await screen.findByText('Unknown creator')).toBeInTheDocument()
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).toHaveBeenCalledWith(error, { module: 'customers', code: 'customers.creator_lookup_failed' })
     expect(screen.queryByText(CREATOR_A)).not.toBeInTheDocument()
+  })
+
+  it('ignores a lookup rejection from an obsolete organization', async () => {
+    const previousRequest = deferred<LookupResult>()
+    resolveAuthorUserNamesMock
+      .mockReturnValueOnce(previousRequest.promise)
+      .mockResolvedValueOnce({ names: new Map([[CREATOR_A, 'Current creator']]), resolvedIds: [CREATOR_A] })
+    renderFact()
+
+    act(() => {
+      emitOrganizationScopeChanged({ organizationId: 'current-organization', tenantId: 'test-tenant' })
+    })
+    expect(await screen.findByText('Current creator')).toBeInTheDocument()
+    await act(async () => previousRequest.reject(new Error('Obsolete request')))
+
+    expect(screen.getByText('Current creator')).toBeInTheDocument()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('renders a neutral placeholder while the lookup is pending', async () => {

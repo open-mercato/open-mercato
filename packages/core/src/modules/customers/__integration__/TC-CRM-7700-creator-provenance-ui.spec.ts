@@ -229,6 +229,16 @@ test.describe('TC-CRM-7700: CRM record creation provenance UI', () => {
       keyDealId = await createDealWithApiKey(apiKey.secret, `API Key Deal ${marker}`)
 
       await login(page, 'admin')
+      const hydrationErrors: string[] = []
+      const recordHydrationError = (message: string) => {
+        if (/hydrat(?:ion|ing)|(?:Minified React error #|react\.dev\/errors\/)(?:418|419|421|422|423|425)\b/i.test(message)) {
+          hydrationErrors.push(message)
+        }
+      }
+      page.on('pageerror', (error) => recordHydrationError(error.message))
+      page.on('console', (message) => {
+        if (message.type() === 'error') recordHydrationError(message.text())
+      })
       const creatorRoutes = [
         { path: `/backend/customers/people-v2/${personId}`, expectCrudForm: true },
         { path: `/backend/customers/companies-v2/${companyId}`, expectCrudForm: true },
@@ -245,6 +255,7 @@ test.describe('TC-CRM-7700: CRM record creation provenance UI', () => {
           route.expectCrudForm,
         )
       }
+      expect(hydrationErrors, 'Five CRM detail routes hydrated successfully').toEqual([])
       await expectCreatorFact(
         page,
         `/backend/customers/deals/${keyDealId}`,

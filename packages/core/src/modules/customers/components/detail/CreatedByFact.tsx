@@ -4,6 +4,7 @@ import * as React from 'react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveAuthorUserNames } from './authorUserLookup'
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -52,8 +53,9 @@ export function CreatedByFact({
         if (!isCurrentScope()) return
         setLookup({ creatorId, scopeVersion, pending: false, name: normalizeName(names.get(creatorId)) })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!isCurrentScope()) return
+        reportTelemetryError(error, { module: 'customers', code: 'customers.creator_lookup_failed' })
         setLookup({ creatorId, scopeVersion, pending: false, name: null })
       })
 
