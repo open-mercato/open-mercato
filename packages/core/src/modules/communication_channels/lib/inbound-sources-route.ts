@@ -1,4 +1,12 @@
 import type { AwilixContainer } from 'awilix'
+import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_ERROR_KEY,
+  checkRateLimit,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -25,4 +33,31 @@ export async function loadInboundSourcesUserFeatures(
   } catch {
     return []
   }
+}
+
+const inboundSourcesRateLimitConfig = readEndpointRateLimitConfig('COMMUNICATION_CHANNELS_INBOUND_SOURCES', {
+  points: 30,
+  duration: 60,
+  keyPrefix: 'communication_channels_inbound_sources',
+})
+
+/**
+ * Both inbound-sources routes log in to the mail provider (IMAP LIST/STATUS,
+ * Gmail labels.list), so they are rate limited per tenant, user and channel to
+ * keep a client from hammering the mailbox and tripping provider lockouts.
+ */
+export async function checkInboundSourcesRateLimit(input: {
+  tenantId: string
+  userId: string
+  channelId: string
+}): Promise<Response | null> {
+  const rateLimiterService = getCachedRateLimiterService()
+  if (!rateLimiterService) return null
+  const { translate } = await resolveTranslations()
+  return checkRateLimit(
+    rateLimiterService,
+    inboundSourcesRateLimitConfig,
+    `${input.tenantId}:${input.userId}:${input.channelId}`,
+    translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+  )
 }

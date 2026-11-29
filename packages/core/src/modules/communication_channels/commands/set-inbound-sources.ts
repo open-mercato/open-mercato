@@ -1,7 +1,9 @@
 import type { AwilixContainer } from 'awilix'
+import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -46,6 +48,7 @@ export interface InboundSourcesView {
 
 export interface SetInboundSourcesResult {
   channelId: string
+  previousSources: string[] | null
   inboundSources: string[] | null
   version: string | null
   unchanged: boolean
@@ -206,7 +209,7 @@ export async function setInboundSources(params: {
   if (!isReadableChannel(channel)) {
     throw new CrudHttpError(409, { error: 'Channel must be connected', code: 'channel_not_connected' })
   }
-  assertOptimisticLock({
+  enforceCommandOptimisticLock({
     resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
     resourceId: channel.id,
     expected: input.expectedVersion,
@@ -245,7 +248,13 @@ export async function setInboundSources(params: {
   }
 
   if (sameSources(previousSources, nextSources)) {
-    return { channelId: channel.id, inboundSources: previousSources, version: inboundSourcesVersion(channel), unchanged: true }
+    return {
+      channelId: channel.id,
+      previousSources,
+      inboundSources: previousSources,
+      version: inboundSourcesVersion(channel),
+      unchanged: true,
+    }
   }
 
   let plan: InboundSourcesChangePlan = {}
@@ -264,7 +273,7 @@ export async function setInboundSources(params: {
   }
 
   const committed = await withLockedChannel(em, channel, async (current, transaction) => {
-    assertOptimisticLock({
+    enforceCommandOptimisticLock({
       resourceKind: INBOUND_SOURCES_RESOURCE_KIND,
       resourceId: current.id,
       expected: input.expectedVersion,
@@ -324,6 +333,7 @@ export async function setInboundSources(params: {
 
   return {
     channelId: channel.id,
+    previousSources: committed.previous,
     inboundSources: nextSources,
     version: committed.version,
     unchanged: false,
@@ -331,3 +341,46 @@ export async function setInboundSources(params: {
     ...(plan.issues && plan.issues.length > 0 ? { issues: plan.issues } : {}),
   }
 }
+
+export const COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID = 'communication_channels.channel.set_inbound_sources'
+
+export interface SetInboundSourcesCommandInput {
+  scope: InboundSourcesScope
+  channelId: string
+  inboundSources: string[] | null
+  expectedVersion: string | null
+}
+
+/**
+ * Command-bus entry for the inbound-sources change, so command interceptors run
+ * and the action log records who changed which sources a mailbox ingests. Not
+ * undoable: an undo would have to re-capture provider start positions, which a
+ * new save does correctly.
+ */
+const setInboundSourcesCommand: CommandHandler<SetInboundSourcesCommandInput, SetInboundSourcesResult> = {
+  id: COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
+  isUndoable: false,
+  async execute(input, ctx) {
+    return setInboundSources({
+      container: ctx.container as AwilixContainer,
+      scope: input.scope,
+      input: { channelId: input.channelId, inboundSources: input.inboundSources, expectedVersion: input.expectedVersion },
+    })
+  },
+  async buildLog({ input, result }) {
+    if (result.unchanged) return null
+    return {
+      resourceKind: 'communication_channels.channel',
+      resourceId: result.channelId,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId,
+      snapshotBefore: { inboundSources: result.previousSources },
+      snapshotAfter: { inboundSources: result.inboundSources },
+      payload: { previousSources: result.previousSources, inboundSources: result.inboundSources },
+    }
+  },
+}
+
+registerCommand(setInboundSourcesCommand)
+
+export { setInboundSourcesCommand }

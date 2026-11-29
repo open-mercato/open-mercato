@@ -4,7 +4,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getInboundSources } from '../../../../../commands/set-inbound-sources'
-import { loadInboundSourcesUserFeatures } from '../../../../../lib/inbound-sources-route'
+import { checkInboundSourcesRateLimit, loadInboundSourcesUserFeatures } from '../../../../../lib/inbound-sources-route'
+import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 /**
  * Inbound sources of a channel: the stored setting, its version and the
@@ -33,6 +34,8 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const limited = await checkInboundSourcesRateLimit({ tenantId: auth.tenantId as string, userId: auth.sub as string, channelId: id })
+  if (limited) return limited
   const container = await createRequestContainer()
   const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, organizationId)
@@ -78,6 +81,7 @@ export const openApi = {
         { status: 400, description: 'Invalid channel id' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
+        { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
       ],
     },
   },

@@ -5,9 +5,16 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { setInboundSources } from '../../../../../commands/set-inbound-sources'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
+  type SetInboundSourcesCommandInput,
+  type SetInboundSourcesResult,
+} from '../../../../../commands/set-inbound-sources'
 import { inboundSourcesBodySchema } from '../../../../../lib/inbound-sources'
-import { loadInboundSourcesUserFeatures } from '../../../../../lib/inbound-sources-route'
+import { checkInboundSourcesRateLimit, loadInboundSourcesUserFeatures } from '../../../../../lib/inbound-sources-route'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 /**
@@ -54,6 +61,9 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     )
   }
 
+  const limited = await checkInboundSourcesRateLimit({ tenantId: auth.tenantId as string, userId: auth.sub as string, channelId: id })
+  if (limited) return limited
+
   const container = await createRequestContainer()
   const guard = await validateRouteMutationGuard({
     container,
@@ -70,20 +80,33 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
 
   const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, organizationId)
+  const commandBus = container.resolve('commandBus') as CommandBus
   try {
-    const result = await setInboundSources({
-      container,
-      scope: { tenantId: auth.tenantId as string, organizationId, userId: auth.sub as string, userFeatures },
-      input: {
-        channelId: id,
-        inboundSources: parsed.data.inboundSources,
-        expectedVersion: readOptimisticLockExpected(req),
+    const { result } = await commandBus.execute<SetInboundSourcesCommandInput, SetInboundSourcesResult>(
+      COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
+      {
+        input: {
+          scope: { tenantId: auth.tenantId as string, organizationId, userId: auth.sub as string, userFeatures },
+          channelId: id,
+          inboundSources: parsed.data.inboundSources,
+          expectedVersion: readOptimisticLockExpected(req),
+        },
+        ctx: {
+          container,
+          auth: auth as never,
+          organizationScope: null,
+          selectedOrganizationId: organizationId,
+          organizationIds: organizationId ? [organizationId] : null,
+        },
       },
-    })
+    )
     if (!result.unchanged) await guard.afterSuccess()
-    return NextResponse.json(result, { status: 200 })
+    const { previousSources: _previousSources, ...body } = result
+    return NextResponse.json(body, { status: 200 })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw err
   }
 }
@@ -117,6 +140,7 @@ export const openApi = {
         { status: 404, description: 'Channel not found or not manageable by the caller' },
         { status: 409, description: 'Stale version (optimistic lock) or channel not connected' },
         { status: 422, description: 'Invalid, unknown or non-inbound sources' },
+        { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
         { status: 502, description: 'The mail provider could not be reached' },
       ],
     },

@@ -186,6 +186,22 @@ describe('channel-import-history worker', () => {
     expect('inboundSources' in defaults.mock.calls[0][0]).toBe(false)
   })
 
+  it('stops without ingesting the page when the inbound sources change mid-import', async () => {
+    const started = { ...buildChannel(), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') }
+    const changed = { ...started, inboundSources: ['Invoices'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') }
+    ;(findOneWithDecryption as jest.Mock).mockReset()
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(changed)
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], nextCursor: 'p2', hasMore: true })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),
+      expect.any(Object),
+    )
+  })
+
   it('uses totalCandidates from the first page as ProgressJob.totalCount', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
     const importHistory = jest.fn().mockResolvedValueOnce({

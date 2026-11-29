@@ -24,7 +24,12 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getChannelAdapterRegistry } from '../../lib/adapter-registry-singleton'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { pushRegister } from '../push-register'
-import { getInboundSources, setInboundSources } from '../set-inbound-sources'
+import {
+  COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
+  getInboundSources,
+  setInboundSources,
+  setInboundSourcesCommand,
+} from '../set-inbound-sources'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -333,5 +338,41 @@ describe('getInboundSources', () => {
     const view = await getInboundSources({ container, scope: ownerScope, channelId: CHANNEL })
     expect(view.supported).toBe(false)
     expect(view.available).toEqual([])
+  })
+})
+
+describe('set inbound sources command', () => {
+  it('is registered under a stable id and logs the before and after selection', async () => {
+    expect(setInboundSourcesCommand.id).toBe(COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID)
+    expect(setInboundSourcesCommand.isUndoable).toBe(false)
+    const input = { scope: ownerScope, channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null }
+    const log = await setInboundSourcesCommand.buildLog!({
+      input,
+      result: { channelId: CHANNEL, previousSources: null, inboundSources: ['Offers'], version: 'v', unchanged: false },
+      ctx: {} as never,
+    } as never)
+    expect(log).toMatchObject({
+      resourceKind: 'communication_channels.channel',
+      resourceId: CHANNEL,
+      tenantId: TENANT,
+      organizationId: ORG,
+      snapshotBefore: { inboundSources: null },
+      snapshotAfter: { inboundSources: ['Offers'] },
+    })
+    const unchanged = await setInboundSourcesCommand.buildLog!({
+      input,
+      result: { channelId: CHANNEL, previousSources: ['Offers'], inboundSources: ['Offers'], version: 'v', unchanged: true },
+      ctx: {} as never,
+    } as never)
+    expect(unchanged).toBeNull()
+  })
+
+  it('executes through the shared change flow', async () => {
+    const { container } = setup(buildRow(), buildAdapter())
+    const result = await setInboundSourcesCommand.execute(
+      { scope: ownerScope, channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null },
+      { container } as never,
+    )
+    expect(result).toMatchObject({ previousSources: null, inboundSources: ['Offers'], unchanged: false })
   })
 })

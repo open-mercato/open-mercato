@@ -155,12 +155,12 @@ export function rebaseImapStateForSources(input: ApplyInboundSourcesChangeInput)
     if (inbox?.uidNext !== undefined) state.uidNext = inbox.uidNext
     state.lastFolder = IMAP_INBOX
   }
-  const folders: Record<string, ImapFolderCursor> = {}
+  const folderEntries: Array<[string, ImapFolderCursor]> = []
   for (const path of next) {
     if (path === IMAP_INBOX) continue
     const cursor = pick(path)
-    if (cursor?.uidNext !== undefined) folders[path] = cursor
+    if (cursor?.uidNext !== undefined) folderEntries.push([path, cursor])
   }
-  if (Object.keys(folders).length > 0) state.folders = folders
+  if (folderEntries.length > 0) state.folders = Object.fromEntries(folderEntries)
   return state
 }

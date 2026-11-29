@@ -377,6 +377,16 @@ describe('IMAP source listing and changes', () => {
     expect(next).toEqual({ uidValidity: 7, uidNext: 99, lastFolder: 'INBOX', folders: { Offers: { uidValidity: 3, uidNext: 12 } } })
   })
 
+  it('keeps a mailbox literally named __proto__ as an ordinary cursor entry', () => {
+    const next = rebaseImapStateForSources({
+      channelState: {},
+      previousSources: null,
+      nextSources: ['__proto__'],
+      plan: { data: { starts: JSON.parse('{"__proto__":{"uidValidity":1,"uidNext":5}}') } },
+    })
+    expect(JSON.stringify(next)).toBe('{"folders":{"__proto__":{"uidValidity":1,"uidNext":5}}}')
+  })
+
   it('classifies a missing mailbox apart from other failures', () => {
     expect(classifyMailboxError(Object.assign(new Error('Command failed'), { serverResponseCode: 'NONEXISTENT' })).code).toBe('not_found')
     expect(classifyMailboxError(new Error("Mailbox doesn't exist: Offers")).code).toBe('not_found')

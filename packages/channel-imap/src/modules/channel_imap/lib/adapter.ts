@@ -464,13 +464,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (inboxCursor?.uidNext !== undefined) nextChannelState.uidNext = inboxCursor.uidNext
       nextChannelState.lastFolder = IMAP_INBOX
     }
-    const folders: Record<string, ImapFolderCursor> = {}
+    const folderEntries: Array<[string, ImapFolderCursor]> = []
     for (const path of sources) {
       if (path === IMAP_INBOX) continue
       const cursor = nextCursors.get(path)
-      if (cursor?.uidNext !== undefined) folders[path] = cursor
+      if (cursor?.uidNext !== undefined) folderEntries.push([path, cursor])
     }
-    if (Object.keys(folders).length > 0) nextChannelState.folders = folders
+    if (folderEntries.length > 0) nextChannelState.folders = Object.fromEntries(folderEntries)
     if (sources.length > 1) nextChannelState.folderRotation = (rotation + 1) % sources.length
 
     return {
