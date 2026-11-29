@@ -38,6 +38,7 @@ import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('workflows')
@@ -269,7 +270,20 @@ export async function runTaskSlaJob(
     changes
   )
 
-  if (claimed === 0) return 'noop'
+  if (claimed === 0) {
+    const currentTask = await findOneWithDecryption(
+      em as import('@mikro-orm/postgresql').EntityManager,
+      UserTask,
+      { id: task.id, tenantId, organizationId },
+      { disableIdentityMap: true },
+      { tenantId, organizationId },
+    )
+    if (currentTask && !currentTask.escalatedAt
+      && OPEN_TASK_STATUSES.includes(currentTask.status as (typeof OPEN_TASK_STATUSES)[number])) {
+      throw new Error('[internal] Task SLA breach claim changed; retry required')
+    }
+    return 'noop'
+  }
 
   Object.assign(task, changes)
   if (handling.attention) {
