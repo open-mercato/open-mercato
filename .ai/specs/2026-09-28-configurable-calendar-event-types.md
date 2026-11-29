@@ -151,7 +151,7 @@ The existing activity-type dictionary POST/PATCH accepts optional `behavior`; ot
 
 Appearance and behavior update in one command/transaction and one undo record. Creating a local override uses the existing POST path. Reset deletes only the local row, revealing the lower-precedence definition. Cache invalidation and side effects run after commit.
 
-With optimistic locking enabled for `customers.dictionary_entry`, a POST that finds an activity-type entry for the same normalized value in the current organization requires its version in the standard header. A missing, invalid, or stale version returns the standard `optimistic_lock_conflict` response. If two requests try to create the same local entry, the losing insert returns that conflict with the winning row's version. When no usable version was supplied, the response echoes `currentUpdatedAt` in `expectedUpdatedAt`. An inherited entry can still be overridden with a versionless POST when the local entry does not exist.
+Activity-type POST retains its existing upsert semantics. A caller can send `createOnly: true` if it intends to create a new entry or a local override. The activity-type editor uses this option for both operations. If the normalized value already exists in the current organization, including after a concurrent insert, the response is `409 optimistic_lock_conflict` with the winning row's version in both `currentUpdatedAt` and `expectedUpdatedAt`. Create-only still allows a local override of an inherited entry when no local entry exists. When an upsert supplies a version, the standard optimistic-lock guard checks that version.
 
 ### Interaction mutations
 
@@ -307,7 +307,7 @@ Approved for review. The original combined brief was split by capability with th
 
 ### 2026-11-21 — Protect activity-type overrides from concurrent creation
 
-- Reject versionless duplicate activity-type POSTs and report concurrent insert collisions through the existing optimistic-lock response (#7269).
+- Add create-only activity-type POSTs for the editor, preserve versionless upserts for existing clients, and report create-only collisions through the existing optimistic-lock response (#7269).
 
 ### 2026-09-28 — Initial proposal
 

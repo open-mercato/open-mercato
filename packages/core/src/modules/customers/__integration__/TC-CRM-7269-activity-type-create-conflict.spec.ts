@@ -7,7 +7,7 @@ const activityTypesPath = '/api/customers/dictionaries/activity-types'
 
 type DictionaryEntry = { id: string; value: string; label: string; updatedAt: string }
 
-test('concurrent versionless activity-type POSTs save a single winner', async ({ request }) => {
+test('concurrent create-only activity-type POSTs save a single winner', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const value = `qa_${randomUUID()}`
   const createdIds: string[] = []
@@ -16,7 +16,7 @@ test('concurrent versionless activity-type POSTs save a single winner', async ({
     const writes = await Promise.all(['First draft', 'Second draft'].map(async (label) => {
       const response = await apiRequest(request, 'POST', activityTypesPath, {
         token,
-        data: { value, label },
+        data: { value, label, createOnly: true },
       })
       const status = response.status()
       const body = await readJsonSafe<Partial<DictionaryEntry>>(response)
@@ -38,7 +38,7 @@ test('concurrent versionless activity-type POSTs save a single winner', async ({
 
     const retry = await apiRequest(request, 'POST', activityTypesPath, {
       token,
-      data: { value, label: loser.label },
+      data: { value, label: loser.label, createOnly: true },
     })
     expect(retry.status()).toBe(409)
     expect(await readJsonSafe(retry)).toEqual(conflict)
@@ -49,6 +49,13 @@ test('concurrent versionless activity-type POSTs save a single winner', async ({
     expect(dictionary?.items.filter((entry) => entry.value === value)).toEqual([
       expect.objectContaining({ id: winner.body?.id, label: winner.label, updatedAt: winner.body?.updatedAt }),
     ])
+
+    const legacyUpdate = await apiRequest(request, 'POST', activityTypesPath, {
+      token,
+      data: { value, label: 'Legacy update' },
+    })
+    expect(legacyUpdate.status()).toBe(200)
+    expect(await readJsonSafe<DictionaryEntry>(legacyUpdate)).toMatchObject({ id: winner.body?.id, label: 'Legacy update' })
   } finally {
     for (const id of createdIds) {
       const deleted = await apiRequest(request, 'DELETE', `${activityTypesPath}/${id}`, { token })

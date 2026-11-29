@@ -27,13 +27,7 @@ import {
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { normalizeIsoToken, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
-import {
-  buildOptimisticLockConflictBody,
-  enforceCommandOptimisticLockWithGuards,
-  readOptimisticLockExpected,
-} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { OPTIMISTIC_LOCK_ENV_VAR } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { buildOptimisticLockConflictBody, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
 
 const logger = createLogger('customers')
@@ -180,9 +174,9 @@ type CreateResult = {
   before?: CustomerDictionaryEntrySnapshot | null
 }
 
-function activityTypeCreateConflict(entry: CustomerDictionaryEntry, expectedVersion: string | null): CrudHttpError {
+function activityTypeCreateConflict(entry: CustomerDictionaryEntry): CrudHttpError {
   const currentVersion = entry.updatedAt.toISOString()
-  return new CrudHttpError(409, buildOptimisticLockConflictBody(currentVersion, expectedVersion ?? currentVersion))
+  return new CrudHttpError(409, buildOptimisticLockConflictBody(currentVersion, currentVersion))
 }
 
 const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreateInput, CreateResult> = {
@@ -200,16 +194,10 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     const behavior = parsed.behavior
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
     const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
-    const lockConfig = parseOptimisticLockEnv(process.env[OPTIMISTIC_LOCK_ENV_VAR])
-    const requireVersion = parsed.kind === 'activity_type' && ctx.request?.method === 'POST' && (
-      lockConfig.mode === 'all' || (lockConfig.mode === 'allowlist' && lockConfig.entities.has(dictionaryEntryResourceKind))
-    )
-    const expectedHeader = requireVersion ? readOptimisticLockExpected(ctx.request) : null
-    const expectedVersion = expectedHeader === null ? null : normalizeIsoToken(expectedHeader)
     const existing = await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, {}, scope)
 
     if (existing) {
-      if (requireVersion && expectedVersion === null) throw activityTypeCreateConflict(existing, null)
+      if (parsed.createOnly) throw activityTypeCreateConflict(existing)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: dictionaryEntryResourceKind,
         resourceId: existing.id,
@@ -273,9 +261,9 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     try {
       await em.flush()
     } catch (error) {
-      if (requireVersion && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+      if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
         const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
-        if (winner) throw activityTypeCreateConflict(winner, expectedVersion)
+        if (winner) throw activityTypeCreateConflict(winner)
       }
       throw error
     }

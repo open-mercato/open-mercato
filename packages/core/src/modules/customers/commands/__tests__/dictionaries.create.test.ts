@@ -23,6 +23,7 @@ const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
 const savedVersion = '2026-11-20T10:00:00.000Z'
 const input = { tenantId, organizationId, kind: 'activity_type', value: ' QA Meeting ', label: 'Second edit' } as const
+const createOnlyInput = { ...input, createOnly: true } as const
 const lookup = { tenantId, organizationId, kind: 'activity_type', normalizedValue: 'qa meeting' }
 const scope = { tenantId, organizationId }
 const scopedUniqueViolation = { code: '23505', constraint: 'customer_dictionary_entries_unique' }
@@ -70,11 +71,11 @@ describe('create activity type dictionary entry', () => {
 
   afterEach(() => jest.restoreAllMocks())
 
-  it.each([undefined, 'invalid'])('rejects a duplicate POST with version %s before writing', async (version) => {
+  it.each([undefined, savedVersion])('rejects a duplicate create-only POST with version %s before writing', async (version) => {
     const { ctx, em, row } = setup(version)
     find.mockResolvedValueOnce(row)
 
-    await expect(command.execute(input, ctx)).rejects.toMatchObject({
+    await expect(command.execute(createOnlyInput, ctx)).rejects.toMatchObject({
       status: 409,
       body: { error: 'record_modified', code: 'optimistic_lock_conflict', currentUpdatedAt: savedVersion, expectedUpdatedAt: savedVersion },
     })
@@ -86,7 +87,7 @@ describe('create activity type dictionary entry', () => {
     const { ctx, em } = setup()
     find.mockResolvedValueOnce(null)
 
-    await expect(command.execute(input, ctx)).resolves.toMatchObject({ mode: 'created' })
+    await expect(command.execute(createOnlyInput, ctx)).resolves.toMatchObject({ mode: 'created' })
     expect(find).toHaveBeenCalledWith(em, CustomerDictionaryEntry, lookup, {}, scope)
     expect(em.create).toHaveBeenCalledWith(CustomerDictionaryEntry, expect.objectContaining({ ...lookup, label: 'Second edit' }))
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -97,7 +98,7 @@ describe('create activity type dictionary entry', () => {
     find.mockResolvedValueOnce(null).mockResolvedValueOnce(row)
     em.flush.mockRejectedValueOnce(scopedUniqueViolation)
 
-    await expect(command.execute(input, ctx)).rejects.toMatchObject({
+    await expect(command.execute(createOnlyInput, ctx)).rejects.toMatchObject({
       status: 409,
       body: { error: 'record_modified', code: 'optimistic_lock_conflict', currentUpdatedAt: savedVersion, expectedUpdatedAt: savedVersion },
     })
@@ -110,7 +111,7 @@ describe('create activity type dictionary entry', () => {
     find.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
     em.flush.mockRejectedValueOnce(scopedUniqueViolation)
 
-    await expect(command.execute(input, ctx)).rejects.toBe(scopedUniqueViolation)
+    await expect(command.execute(createOnlyInput, ctx)).rejects.toBe(scopedUniqueViolation)
   })
 
   it('does not retry the lookup on an unrelated unique violation', async () => {
@@ -119,7 +120,7 @@ describe('create activity type dictionary entry', () => {
     find.mockResolvedValueOnce(null)
     em.flush.mockRejectedValueOnce(violation)
 
-    await expect(command.execute(input, ctx)).rejects.toBe(violation)
+    await expect(command.execute(createOnlyInput, ctx)).rejects.toBe(violation)
     expect(find).toHaveBeenCalledTimes(1)
   })
 
@@ -156,11 +157,21 @@ describe('create activity type dictionary entry', () => {
     await expect(command.execute(input, { ...ctx, request: undefined })).resolves.toMatchObject({ mode: 'updated' })
   })
 
-  it('honors the optimistic-lock opt-out', async () => {
-    process.env[OPTIMISTIC_LOCK_ENV_VAR] = 'off'
+  it('preserves versionless POST upserts when callers omit create-only', async () => {
     const { ctx, row } = setup()
     find.mockResolvedValue(row)
 
     await expect(command.execute(input, ctx)).resolves.toMatchObject({ mode: 'updated' })
+    expect(row.label).toBe('Second edit')
+  })
+
+  it('honors create-only even when optimistic version checks are disabled', async () => {
+    process.env[OPTIMISTIC_LOCK_ENV_VAR] = 'off'
+    const { ctx, em, row } = setup()
+    find.mockResolvedValue(row)
+
+    await expect(command.execute(createOnlyInput, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(row.label).toBe('First edit')
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

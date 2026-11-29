@@ -40,6 +40,7 @@ const postSchema = z.object({
   color: colorSchema.or(z.null()).optional(),
   icon: iconSchema.or(z.null()).optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
+  createOnly: z.boolean().optional(),
 })
 
 const querySchema = z.object({
@@ -244,6 +245,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
           color: body.color,
           icon: body.icon,
           behavior: body.behavior,
+          ...(body.createOnly ? { createOnly: true } : {}),
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
@@ -358,7 +360,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Create or override dictionary entry',
-      description: 'Creates a dictionary entry or updates the existing entry for the same value within the current organization. When optimistic locking is enabled for customer dictionary entries, an update by POST for an activity type requires the `x-om-ext-optimistic-lock-expected-updated-at` header.',
+      description: 'Creates a dictionary entry or updates the existing entry for the same value within the current organization. For activity types, `createOnly: true` prevents a POST from updating an existing entry.',
       requestBody: {
         contentType: 'application/json',
         schema: postSchema,
@@ -372,7 +374,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },
         {
           status: 409,
-          description: 'Duplicate value or optimistic-lock conflict. When no usable version was supplied, expectedUpdatedAt echoes currentUpdatedAt.',
+          description: 'Duplicate value or optimistic-lock conflict. For create-only conflicts, expectedUpdatedAt echoes currentUpdatedAt.',
           schema: dictionaryErrorSchema.extend({
             currentUpdatedAt: z.iso.datetime().optional(),
             expectedUpdatedAt: z.iso.datetime().optional(),
