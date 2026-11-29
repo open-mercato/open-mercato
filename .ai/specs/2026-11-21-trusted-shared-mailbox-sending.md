@@ -20,7 +20,7 @@ A team can work an address such as `orders@` while the employee who connected it
 
 - Accept an optional `SendAsUserOptions.authorizeNonOwner` callback as a fourth argument to `sendAsUser`. The existing DI registration exposes the same function. Call the policy only for a non-owner and pass the actor plus the resolved channel ID, owner ID, provider and channel type. Require an explicit `true` before continuing.
 - Resolve the active tenant and organization from the actor, and resolve the channel in that scope before consulting the caller. Refuse an ownerless channel before any policy or write. Preserve the existing status and mutation checks.
-- Read `channelMetadata.fromName` in the Gmail converter when an explicit name is absent. Collapse line breaks and tabs, escape quotes and backslashes using the existing helper, and carry the normalized name through both Gmail conversion passes. Use the address from the mailbox credentials at delivery. When older credentials lack an address, use the authenticated Gmail profile’s validated address. Fail the send if no valid mailbox address can be established.
+- Preserve `channelMetadata.fromName` when preparing Gmail metadata. When composing the MIME From header at delivery, prefer an explicit display name, collapse line breaks and tabs, and escape quotes and backslashes. Keep the existing address resolution. Gmail uses the address from the owner's credentials, looks up the authenticated profile if the address is absent, and fails delivery if it cannot establish a valid mailbox address.
 
 ## Architecture
 
@@ -32,7 +32,9 @@ Existing `CommunicationChannel.userId`, `Message.senderUserId` and `MessageChann
 
 ## API Contracts
 
-`POST /api/communication_channels/send-as-user` and `POST /api/messages` call the facade without the options argument and continue to reject a different owner's channel. The direct endpoint already accepts arbitrary channel metadata. Gmail treats `fromName` as display text and derives the address independently. Request and response schemas and the DI key are unchanged.
+The direct send endpoint (`POST /api/communication_channels/send-as-user`), the Messages composer (`POST /api/messages` with a selected channel), and CRM person email (`POST /api/customers/people/{id}/emails`) call the facade without the options argument. All three continue to reject a different owner's channel with HTTP 403. The direct endpoint already accepts arbitrary channel metadata. Gmail treats `fromName` as display text and derives the address independently. Request and response schemas and the DI key are unchanged.
+
+## Migration & Backward Compatibility
 
 The fourth argument is optional and the existing `SendAsUserInput` and result types stay intact. Existing programmatic callers without a callback follow the existing owner-only path.
 
@@ -47,14 +49,16 @@ The fourth argument is optional and the existing `SendAsUserInput` and result ty
 
 ## Implementation Plan
 
-1. Add regression coverage for the owner-only default, policy opt-in, ownerless and out-of-scope channels, sender attribution, and the two HTTP entry points.
+1. Add regression coverage for the owner-only default, policy opt-in, ownerless and out-of-scope channels, sender attribution, and all three existing HTTP entry points.
 2. Add the programmatic policy and verify the delivery worker retains mailbox-owner credential scope and checks attachments as the actor.
 3. Normalize Gmail display names and verify the actual outgoing MIME header, default behavior, and metadata round trip.
 4. Record the shipped behavior in the capability spec and validate the affected packages and existing HTTP integration flows.
 
 ## Integration coverage
 
-`TC-CHANNEL-EMAIL-HUB-004.spec.ts` exercises `/api/messages` and `/api/communication_channels/send-as-user` against a self-created channel, including a non-owner sending request with authorization-like JSON fields. `send-as-user-scope.integration.test.ts` uses PostgreSQL to prove cross-tenant and cross-organization rejection before the policy, compose command and writes. The Gmail converter and adapter suites exercise the provider's MIME payload and profile lookup without contacting a live mailbox. There is no new UI flow.
+`TC-CHANNEL-EMAIL-HUB-004.spec.ts` verifies that Messages and the direct send endpoint reject a non-owner, including when the JSON claims authorization. `TC-CRM-EMAIL-001.spec.ts` gives two employees in the same organization permission to compose email for a person. It checks that the non-owner gets HTTP 403 and that only the owner's message and outbound delivery record exist for the fixture mailbox.
+
+The facade tests verify that a denied send never invokes the compose command or enqueues delivery. The service and delivery suites cover actor attribution, owner-scoped credentials and attachment revalidation on retry. `send-as-user-scope.integration.test.ts` uses PostgreSQL to verify that a foreign tenant or organization is rejected before the policy or writes. The Gmail converter and adapter suites exercise the outgoing MIME header with stored credentials and with an authenticated profile lookup using a mocked client.
 
 ## 📝 Delta
 
@@ -80,10 +84,12 @@ Gmail SHALL use the per-message display name in the From header when supplied, k
 
 ## Final Compliance Report
 
-The authorization option is additive and defaults closed. Existing scoped lookups, mutation guards, credential resolution and persisted message attribution remain the authority for their respective operations. Automated coverage includes HTTP authorization and the delivery path.
+The authorization option is additive and defaults closed. Existing scoped lookups, mutation guards, credential resolution and persisted message attribution remain the authority for their respective operations. The regression suites cover HTTP authorization and the delivery path.
 
 ## Changelog
 
+- 2026-11-29 — Added CRM non-owner regression coverage alongside the successful owner delivery.
+- 2026-11-29 — Included CRM person email in the ownership contract and clarified the Gmail address lookup and planned coverage.
 - 2026-11-21 — Proposed a per-call authorization policy and Gmail From display names for #7100.
 - 2026-11-21 — Added mailbox-profile resolution for legacy Gmail credentials and PostgreSQL scope coverage after implementation review.
 - 2026-11-24 — Reconciled prepared display-name metadata with Gmail’s authenticated address lookup for legacy channels.
