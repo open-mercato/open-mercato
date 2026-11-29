@@ -642,30 +642,53 @@ function buildImportRowLockKey(scope: ImportScope, importBatchId: string, rowNum
 // (see the matching check in inventory-actions.ts) and defer publishing its side effects
 // until the commit below has actually happened — a SAVEPOINT release inside the adjust
 // command's own nested transaction is not that commit.
+//
+// Deliberately uses raw `begin()`/`commit()`/`rollback()` instead of `em.transactional()`:
+// MikroORM's `transactional()` resolves the outer promise through its own internal
+// callback-completion machinery, which does not reliably carry the AsyncLocalStorage
+// context `beginTransactionLifetime` sets from inside that callback across to the code
+// awaiting `transactional()` itself — the lookup in `completeTransactionLifetime` below
+// would intermittently throw "Transaction lifetime mismatch" once the real commit
+// round-trip to Postgres was in the mix. Calling `commit()`/`rollback()` directly, in the
+// same continuation that opened the lifetime, keeps the whole sequence on one
+// unbroken async chain (mirrors `withAtomicFlush`'s non-transactional-callback pattern).
 async function runInTransaction<TResult>(
   em: EntityManager,
   operation: (trx: EntityManager) => Promise<TResult>,
 ): Promise<TResult> {
   const transactionalEm = em as EntityManager & {
-    transactional?: (callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
+    begin?: () => Promise<void>
+    commit?: () => Promise<void>
+    rollback?: () => Promise<void>
+    isInTransaction?: () => boolean
   }
-  if (typeof transactionalEm.transactional !== 'function') {
+  if (
+    typeof transactionalEm.begin !== 'function' ||
+    typeof transactionalEm.commit !== 'function' ||
+    typeof transactionalEm.rollback !== 'function'
+  ) {
     return operation(em)
   }
-  let trx: EntityManager | undefined
-  let lifetime: ReturnType<typeof beginTransactionLifetime> | undefined
+  // Already inside an ambient transaction (e.g. composed inside another transactional
+  // unit): join it rather than opening a nested one — the outer owner controls
+  // commit/rollback and completes its own transaction lifetime.
+  if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
+    return operation(em)
+  }
+  await transactionalEm.begin()
+  const lifetime = beginTransactionLifetime(em)
   try {
-    const result = await transactionalEm.transactional((inner) => {
-      trx = inner
-      lifetime = beginTransactionLifetime(inner)
-      return operation(inner)
-    })
-    if (trx && lifetime) await completeTransactionLifetime(trx, lifetime, 'committed')
+    const result = await operation(em)
+    await transactionalEm.commit()
+    await completeTransactionLifetime(em, lifetime, 'committed')
     return result
   } catch (error) {
-    if (trx && lifetime) {
-      await completeTransactionLifetime(trx, lifetime, 'rolled_back').catch(() => undefined)
+    try {
+      await transactionalEm.rollback()
+    } catch {
+      // rollback failure should not mask the original error
     }
+    await completeTransactionLifetime(em, lifetime, 'rolled_back').catch(() => undefined)
     throw error
   }
 }

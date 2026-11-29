@@ -5,8 +5,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { SqlEntityManager } from '@mikro-orm/sql'
 import type { StartedTestContainer } from 'testcontainers'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
   InventoryBalance,
   InventoryLot,
@@ -21,6 +20,18 @@ import '../../commands/inventory-actions'
 jest.mock('../../events', () => ({
   emitWmsEvent: jest.fn(async () => undefined),
 }))
+
+// Audit-log persistence, cache invalidation and crud-side-effect flushing are all
+// resolved from the container as best-effort (every call site swallows a resolve
+// failure), so leaving `actionLogService`/`dataEngine`/`cache` unregistered below
+// exercises the real CommandBus pipeline without needing their full DI graph.
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
+
+import { emitWmsEvent } from '../../events'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -67,14 +78,13 @@ describeWithPostgres('applyInventoryImport row lock under a pool sized to the co
   let orm: TestOrm | null = null
   let monitorClient: { query: (sql: string) => Promise<{ rows: Array<{ c: number }> }>; end: () => Promise<void> } | null = null
 
-  const commandBusStub = {
-    execute: async (commandId: string, options: { input: unknown; ctx: CommandRuntimeContext }) => {
-      const handler = commandRegistry.get(commandId)
-      if (!handler) throw new Error(`[internal] no handler registered for ${commandId}`)
-      const result = await handler.execute(options.input, options.ctx)
-      return { result }
-    },
-  }
+  // Production dispatches `wms.inventory.adjust` through the real `CommandBus` (see
+  // `apply/route.ts` → `applyInventoryImport` → `ctx.container.resolve('commandBus')`),
+  // not a direct handler call — exercising the actual class here is what proves the
+  // row lock's deferred-publish contract (commit-once / rollback-none) holds under the
+  // full command pipeline (audit-log write, cache invalidation, interceptors), not just
+  // under a hand-rolled bypass of it.
+  const commandBus = new CommandBus()
 
   function rootEm(): EntityManager {
     if (!orm) throw new Error('[internal] ORM is not running')
@@ -91,7 +101,7 @@ describeWithPostgres('applyInventoryImport row lock under a pool sized to the co
       container: {
         resolve: (name: string) => {
           if (name === 'em') return em
-          if (name === 'commandBus') return commandBusStub
+          if (name === 'commandBus') return commandBus
           if (name === 'rbacService') return { userHasAllFeatures: async () => true }
           throw new Error(`Unexpected resolve: ${name}`)
         },
@@ -227,6 +237,10 @@ describeWithPostgres('applyInventoryImport row lock under a pool sized to the co
     monitorClient = client
   }, 120_000)
 
+  beforeEach(() => {
+    ;(emitWmsEvent as jest.Mock).mockClear()
+  })
+
   afterEach(() => {
     jest.restoreAllMocks()
   })
@@ -267,5 +281,106 @@ describeWithPostgres('applyInventoryImport row lock under a pool sized to the co
       [ORG, WAREHOUSE_ID, LOCATION_ID, VARIANT_ID],
     )
     expect(Number(balanceRows[0].quantity_on_hand)).toBe(DELTA)
+
+    // Exactly one of the three racing contenders ever reaches commandBus.execute (the
+    // other two find the winner's movement first and return early), so the production
+    // bus's deferred publish — gated on the *outer* row-lock transaction's real commit,
+    // not the adjust command's own nested savepoint — must fire exactly once here.
+    expect(emitWmsEvent).toHaveBeenCalledTimes(1)
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.inventory.adjusted',
+      expect.objectContaining({ movementId: [...movementIds][0] }),
+    )
+  }, CASE_TIMEOUT_MS)
+
+  it('rolls back the row lock transaction and publishes no effects when the production command bus fails after adjust succeeds, without a second pooled connection', async () => {
+    const importBatchId = randomUUID()
+    const variantId = randomUUID()
+    const originalExecute = CommandBus.prototype.execute
+    let forced = false
+    jest.spyOn(CommandBus.prototype, 'execute').mockImplementation(async function (
+      this: CommandBus,
+      commandId: string,
+      options: unknown,
+    ) {
+      const result = await (originalExecute as (...args: unknown[]) => Promise<unknown>).call(this, commandId, options)
+      // Simulates a failure in the command bus's own post-execute work (audit log,
+      // cache invalidation) — real production work the handler-only stub this test
+      // used to inject could never exercise. The adjust handler has already run and
+      // registered its deferred publish by this point; only the *outer* row-lock
+      // transaction rolling back should be able to cancel it.
+      if (commandId === 'wms.inventory.adjust' && !forced) {
+        forced = true
+        throw new Error('[internal] forced rollback for rollback-coverage test')
+      }
+      return result
+    } as never)
+
+    const ctx = buildCtx(createRequestEm())
+    await expect(
+      applyInventoryImport(ctx, {
+        organizationId: ORG,
+        tenantId: TENANT,
+        importBatchId,
+        reason: 'Contended row pool rollback test',
+        mode: 'additive',
+        continueOnError: false,
+        performedBy: USER_ID,
+        rows: [
+          {
+            rowNumber: 1,
+            warehouseId: WAREHOUSE_ID,
+            locationId: LOCATION_ID,
+            catalogVariantId: variantId,
+            quantity: DELTA,
+            delta: DELTA,
+          },
+        ],
+      } as never),
+    ).rejects.toThrow()
+
+    const movementCountRows = await rootEm().execute<Array<{ count: number }>>(
+      "select count(*)::int as count from wms_inventory_movements where organization_id = ? and deleted_at is null and metadata->>'importBatchId' = ?",
+      [ORG, importBatchId],
+    )
+    expect(movementCountRows[0].count).toBe(0)
+
+    const balanceRows = await rootEm().execute<Array<{ quantity_on_hand: string }>>(
+      'select quantity_on_hand from wms_inventory_balances where organization_id = ? and warehouse_id = ? and location_id = ? and catalog_variant_id = ?',
+      [ORG, WAREHOUSE_ID, LOCATION_ID, variantId],
+    )
+    expect(balanceRows).toHaveLength(0)
+    expect(emitWmsEvent).not.toHaveBeenCalled()
+
+    jest.restoreAllMocks()
+
+    // The forced failure's rollback must release its row lock and pooled connection
+    // cleanly: a plain retry of the same row (no stubbing this time) succeeds and
+    // publishes its effects exactly once, through the same constrained pool.
+    const retryResult = await applyInventoryImport(buildCtx(createRequestEm()), {
+      organizationId: ORG,
+      tenantId: TENANT,
+      importBatchId,
+      reason: 'Contended row pool rollback test',
+      mode: 'additive',
+      continueOnError: false,
+      performedBy: USER_ID,
+      rows: [
+        {
+          rowNumber: 1,
+          warehouseId: WAREHOUSE_ID,
+          locationId: LOCATION_ID,
+          catalogVariantId: variantId,
+          quantity: DELTA,
+          delta: DELTA,
+        },
+      ],
+    } as never)
+    expect(retryResult.summary).toEqual({ applied: 1, skipped: 0, failed: 0 })
+    expect(emitWmsEvent).toHaveBeenCalledTimes(1)
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.inventory.adjusted',
+      expect.objectContaining({ movementId: retryResult.rows[0].movementId }),
+    )
   }, CASE_TIMEOUT_MS)
 })
