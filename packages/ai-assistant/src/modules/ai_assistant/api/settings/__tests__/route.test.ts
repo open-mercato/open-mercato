@@ -1,5 +1,6 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AwilixContainer } from 'awilix'
+import type { AiAgentRuntimeOverrideContext, AiAgentRuntimeOverrideInput } from '../../../data/repositories/AiAgentRuntimeOverrideRepository'
 
 /**
  * Tests for Phase 4a additions to /api/ai_assistant/settings:
@@ -402,6 +403,8 @@ describe('PUT /api/ai_assistant/settings', () => {
   describe('provider-scoped baseURL writes', () => {
     const originalAllowlist = process.env.AI_RUNTIME_BASEURL_ALLOWLIST
     const baseURL = 'https://settings-proxy.example.invalid/v1'
+    const persistSelection = jest.fn()
+    let lockedProvider: string
     const providers = ['fixture-primary', 'fixture-secondary'].map((id) => ({
       id,
       isConfigured: () => true,
@@ -424,7 +427,18 @@ describe('PUT /api/ai_assistant/settings', () => {
       jest.mocked(llmProviderRegistry.resolveFirstConfigured).mockImplementation(({ order } = {}) =>
         providers.find((provider) => provider.id === order?.[0]) ?? providers[0],
       )
-      getExactMock.mockResolvedValue({ providerId: 'fixture-primary', modelId: 'fixture-model' })
+      lockedProvider = 'fixture-primary'
+      upsertDefaultMock.mockImplementation(async (
+        input: AiAgentRuntimeOverrideInput,
+        context: AiAgentRuntimeOverrideContext,
+      ) => {
+        context.validateModelSelection?.({
+          providerId: input.providerId === undefined ? lockedProvider : input.providerId,
+          modelId: input.modelId === undefined ? 'fixture-model' : input.modelId,
+        })
+        persistSelection()
+        return { id: 'row-1', baseUrl: input.baseURL }
+      })
     })
 
     afterEach(() => {
@@ -432,22 +446,24 @@ describe('PUT /api/ai_assistant/settings', () => {
       else process.env.AI_RUNTIME_BASEURL_ALLOWLIST = originalAllowlist
     })
 
-    it('validates a partial update using the existing provider', async () => {
+    it('validates a partial update against the locked provider', async () => {
       const response = await PUT(buildRequest('PUT', { baseURL }) as Parameters<typeof PUT>[0])
 
       expect(response.status).toBe(200)
       expect(upsertDefaultMock).toHaveBeenCalledWith({ agentId: null, baseURL }, expect.anything())
+      expect(getExactMock).not.toHaveBeenCalled()
+      expect(persistSelection).toHaveBeenCalledTimes(1)
       expect(providers[0].createModel).not.toHaveBeenCalled()
     })
 
-    it('rejects a partial update when the saved provider differs', async () => {
-      getExactMock.mockResolvedValue({ providerId: 'fixture-secondary' })
+    it('rejects a partial update when the provider locked at write time differs', async () => {
+      lockedProvider = 'fixture-secondary'
 
       const response = await PUT(buildRequest('PUT', { baseURL }) as Parameters<typeof PUT>[0])
 
       expect(response.status).toBe(400)
       expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
-      expect(upsertDefaultMock).not.toHaveBeenCalled()
+      expect(persistSelection).not.toHaveBeenCalled()
       expect(providers[1].createModel).not.toHaveBeenCalled()
     })
 
@@ -460,7 +476,7 @@ describe('PUT /api/ai_assistant/settings', () => {
 
       expect(response.status).toBe(400)
       expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
-      expect(upsertDefaultMock).not.toHaveBeenCalled()
+      expect(persistSelection).not.toHaveBeenCalled()
     })
   })
 

@@ -6,6 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -49,6 +50,14 @@ import {
 } from '../../lib/model-allowlist'
 
 const logger = createLogger('ai_assistant')
+
+async function baseurlNotAllowlistedResponse(code = 'baseurl_not_allowlisted') {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('ai_assistant.errors.runtimeBaseurlNotAllowlisted'),
+    code,
+  }, { status: 400 })
+}
 
 function modelCatalogWithAllowlistFallback(
   models: ReadonlyArray<{ id: string; name: string; contextWindow?: number | null; tags?: readonly string[] }>,
@@ -548,8 +557,7 @@ export async function PUT(req: NextRequest) {
   const baseurlAllowlist = baseURL ? readBaseurlAllowlist() : []
   const requiresScopedCheck = Boolean(baseURL && !isBaseurlAllowlisted(baseURL, baseurlAllowlist))
   if (baseURL && requiresScopedCheck && !matchesScopedBaseurlOrigin(baseURL, baseurlAllowlist)) {
-    const { message, code } = new RuntimeBaseurlNotAllowlistedError()
-    return NextResponse.json({ error: message, code }, { status: 400 })
+    return baseurlNotAllowlistedResponse()
   }
 
   const allowedOverrideProviders = bodyResult.data.allowedOverrideProviders === undefined
@@ -719,25 +727,22 @@ export async function PUT(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
     const scope = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null }
+    let validateModelSelection: ((selection: { providerId: string | null; modelId: string | null }) => void) | undefined
     if (baseURL && requiresScopedCheck) {
-      const [current, tenantAllowlist] = await Promise.all([
-        repo.getExact({ ...scope, agentId }),
-        new AiTenantModelAllowlistRepository(em).getSnapshot(scope),
-      ])
+      const tenantAllowlist = await new AiTenantModelAllowlistRepository(em).getSnapshot(scope)
       if (agentId) await loadAgentRegistry()
       const agent = agentId ? getAgent(agentId) : undefined
-      assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, {
-        moduleId: agent?.moduleId,
-        agentDefaultModel: agent?.defaultModel,
-        agentDefaultProvider: agent?.defaultProvider,
-        tenantOverride: {
-          providerId: providerId === undefined ? current?.providerId : providerId,
-          modelId: modelId === undefined ? current?.modelId : modelId,
-        },
-        tenantAllowlist,
-      })
+      validateModelSelection = (tenantOverride) => {
+        assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, {
+          moduleId: agent?.moduleId,
+          agentDefaultModel: agent?.defaultModel,
+          agentDefaultProvider: agent?.defaultProvider,
+          tenantOverride,
+          tenantAllowlist,
+        })
+      }
     }
     const upsertInput = {
       agentId: agentId ?? null,
@@ -763,7 +768,12 @@ export async function PUT(req: NextRequest) {
     const expectedUpdatedAt = readOptimisticLockExpected(req)
     const row = await repo.upsertDefault(
       upsertInput,
-      { ...scope, userId: auth.sub, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+      {
+        ...scope,
+        userId: auth.sub,
+        ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+        ...(validateModelSelection ? { validateModelSelection } : {}),
+      },
     )
     return NextResponse.json({
       id: row.id,
@@ -780,7 +790,7 @@ export async function PUT(req: NextRequest) {
     })
   } catch (error) {
     if (error instanceof RuntimeBaseurlNotAllowlistedError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: 400 })
+      return baseurlNotAllowlistedResponse(error.code)
     }
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return NextResponse.json({ error: error.message, code: 'provider_unknown' }, { status: 400 })
@@ -833,7 +843,7 @@ export async function DELETE(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
     const expectedUpdatedAt = readOptimisticLockExpected(req)
     const cleared = await repo.clearDefault({
       tenantId: auth.tenantId ?? '',

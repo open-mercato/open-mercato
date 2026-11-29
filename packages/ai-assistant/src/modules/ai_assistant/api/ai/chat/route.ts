@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../lib/llm-registry'
@@ -743,7 +744,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     })
   } catch (error) {
     if (error instanceof RuntimeBaseurlNotAllowlistedError) {
-      return jsonError(400, error.message, error.code)
+      const { translate } = await resolveTranslations()
+      return jsonError(400, translate('ai_assistant.errors.runtimeBaseurlNotAllowlisted'), error.code)
     }
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)

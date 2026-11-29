@@ -1,4 +1,10 @@
-import { enforceCommandOptimisticLock, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  createCommandOptimisticLockGuardService,
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+  type EnforceCommandOptimisticLockInput,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { llmProviderRegistry } from '../../lib/llm-registry'
@@ -6,11 +12,15 @@ import { canonicalProviderId } from '../../lib/model-allowlist'
 import { AiAgentRuntimeOverride } from '../entities'
 import type { AiAgentLoopStopCondition } from '../../lib/ai-agent-definition'
 
+const runtimeOverrideResource = 'ai_assistant.agent_runtime_override'
+const defaultOptimisticLock = createCommandOptimisticLockGuardService()
+
 export interface AiAgentRuntimeOverrideContext {
   tenantId: string
   organizationId?: string | null
   userId?: string | null
   expectedUpdatedAt?: string | null
+  validateModelSelection?: (selection: { providerId: string | null; modelId: string | null }) => void
 }
 
 export interface AiAgentRuntimeOverrideLoopInput {
@@ -64,7 +74,24 @@ export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopI
  * reads are impossible because every query filters `WHERE tenant_id = ?`.
  */
 export class AiAgentRuntimeOverrideRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(
+    private readonly em: EntityManager,
+    private readonly container?: AppContainer,
+    private readonly request?: Request,
+  ) {}
+
+  private enforceVersion(row: AiAgentRuntimeOverride, expected?: string | null): Promise<void> {
+    const input: EnforceCommandOptimisticLockInput = {
+      resourceKind: runtimeOverrideResource,
+      resourceId: row.id,
+      current: row.updatedAt,
+      expected,
+      request: this.request,
+    }
+    return this.container
+      ? enforceCommandOptimisticLockWithGuards(this.container, input)
+      : defaultOptimisticLock.enforce(input)
+  }
 
   /**
    * Returns the most-specific active runtime override for the given context.
@@ -214,9 +241,7 @@ export class AiAgentRuntimeOverrideRepository {
    * - `loopActiveToolsJson` items must be a subset of `agentAllowedTools`
    *   when that is provided.
    *
-   * The R6 base-URL allowlist check is intentionally NOT performed here —
-   * that enforcement lives at the HTTP layer (PUT settings route). The
-   * repository trusts that callers have already validated the value.
+   * Settings callers can validate the effective provider and model while the current row is locked.
    */
   async upsertDefault(
     input: AiAgentRuntimeOverrideInput,
@@ -257,12 +282,21 @@ export class AiAgentRuntimeOverrideRepository {
       } satisfies FilterQuery<AiAgentRuntimeOverride>, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId: ctx.tenantId, organizationId: orgFilter })
 
       if (existing) {
-        enforceCommandOptimisticLock({
-          resourceKind: 'ai_assistant.agent_runtime_override',
-          resourceId: existing.id,
-          current: existing.updatedAt,
+        await this.enforceVersion(existing, ctx.expectedUpdatedAt)
+      } else {
+        enforceRecordGoneIsConflict({
+          resourceKind: runtimeOverrideResource,
+          resourceId: agentIdFilter ?? 'tenant-default',
           expected: ctx.expectedUpdatedAt,
+          request: this.request,
         })
+      }
+      ctx.validateModelSelection?.({
+        providerId: hasProviderId ? normalizedProviderId : existing?.providerId ?? null,
+        modelId: hasModelId ? input.modelId ?? null : existing?.modelId ?? null,
+      })
+
+      if (existing) {
         if (hasProviderId) existing.providerId = normalizedProviderId
         if (hasModelId) existing.modelId = input.modelId ?? null
         if (hasBaseURL) existing.baseUrl = input.baseURL ?? null
@@ -286,11 +320,6 @@ export class AiAgentRuntimeOverrideRepository {
         return existing
       }
 
-      enforceRecordGoneIsConflict({
-        resourceKind: 'ai_assistant.agent_runtime_override',
-        resourceId: agentIdFilter ?? 'tenant-default',
-        expected: ctx.expectedUpdatedAt,
-      })
       const row = tx.create(AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -344,18 +373,14 @@ export class AiAgentRuntimeOverrideRepository {
       } satisfies FilterQuery<AiAgentRuntimeOverride>, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId: ctx.tenantId, organizationId: orgFilter })
       if (!existing) {
         enforceRecordGoneIsConflict({
-          resourceKind: 'ai_assistant.agent_runtime_override',
+          resourceKind: runtimeOverrideResource,
           resourceId: agentIdFilter ?? 'tenant-default',
           expected: ctx.expectedUpdatedAt,
+          request: this.request,
         })
         return false
       }
-      enforceCommandOptimisticLock({
-        resourceKind: 'ai_assistant.agent_runtime_override',
-        resourceId: existing.id,
-        current: existing.updatedAt,
-        expected: ctx.expectedUpdatedAt,
-      })
+      await this.enforceVersion(existing, ctx.expectedUpdatedAt)
       if (
         existing.allowedOverrideProviders != null ||
         Object.keys(existing.allowedOverrideModelsByProvider ?? {}).length > 0
