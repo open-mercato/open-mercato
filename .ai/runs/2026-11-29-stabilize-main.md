@@ -32,7 +32,7 @@ Non-goals: merging into main, changing QA or review policy, weakening tests, cha
 ### Phase 3: Review and hand off
 
 3.1 Dispatch exactly one final independent review through cezar after implementation; inspect its evidence and address findings without merging unreviewed work.
-3.2 Publish validation and review evidence, complete the checklist, mark ready, release this run's claim, and add `automerge` only with green current-head CI.
+3.2 Publish validation and review evidence, complete the checklist, and prepare the PR for handoff. The driver then verifies the final bookkeeping head, adds `automerge` only with green current-head CI, and releases its claim.
 
 ## Risks
 
@@ -68,4 +68,4 @@ PR: #11165
 ### Phase 3: Review and hand off
 
 - [x] 3.1 Complete final independent review — 7810caaf6970eff07cbc195c3204a435db233316
-- [ ] 3.2 Publish evidence and prepare the green PR for automerge
+- [x] 3.2 Publish evidence and prepare the green PR for automerge — fb12a1ddb6
