@@ -99,6 +99,7 @@ import {
 } from './utils/crudFormSectionMutation'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from './utils/optimisticLock'
 import { surfaceRecordConflict } from './conflicts'
+import { useRevealError } from './utils/useRevealError'
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
@@ -937,6 +938,9 @@ function CrudFormImpl<
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
   const [formError, setFormError] = React.useState<string | null>(null)
+  const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
+  const rejectionRef = React.useRef<HTMLDivElement>(null)
+  const [activeRejection, setActiveRejection] = React.useState(false)
   const [dynamicOptions, setDynamicOptions] = React.useState<Record<string, CrudFieldOption[]>>({})
   const [loadedCfDefinitions, setCfDefinitions] = React.useState<CustomFieldDefDto[]>([])
   const [sectionDefinitionsSettled, setSectionDefinitionsSettled] = React.useState<{ key: string; failed: boolean } | null>(null)
@@ -964,6 +968,8 @@ function CrudFormImpl<
     () => (resolvedEntityIdsKey ? resolvedEntityIdsKey.split('\0') : []),
     [resolvedEntityIdsKey],
   )
+  useRevealError(rejectionRef, activeRejection ? rejectedSubmit : null, isLoadingCustomFields,
+    JSON.stringify([resolvedEntityIdsKey, customEntity, customFieldDefsVersion]))
   const primaryEntityId = resolvedEntityIds.length ? resolvedEntityIds[0] : null
   const sectionCustomFields = React.useMemo(() => acceptedSectionPolicy && projectCrudFormSectionCustomFields({
     surface: acceptedSectionPolicy.surface, descriptors: acceptedSectionPolicy.descriptors,
@@ -2625,7 +2631,6 @@ function CrudFormImpl<
   }, [formId, formReadOnly, canSubmit])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
-  const lastErrorFieldRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
@@ -2678,80 +2683,6 @@ function CrudFormImpl<
       }
     }
   }, [disableInitialFocus, firstFieldId, formId, formReadOnly, isLoading, isLoadingCustomFields])
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return
-    const entries = Object.entries(errors)
-    if (!entries.length) {
-      lastErrorFieldRef.current = null
-      return
-    }
-    const [fieldId] = entries[0]
-    if (!fieldId || lastErrorFieldRef.current === fieldId) return
-
-    const form = document.getElementById(formId)
-    if (!form) return
-
-    // Don't steal focus if the user is already typing inside the form. The auto-focus
-    // is meant for "submit failed, jump to first invalid field" — not for "user is
-    // editing one error field and our focus jumps to a different remaining error
-    // each keystroke as the errors object shrinks". Keystrokes would otherwise land
-    // in the wrong input.
-    const active = document.activeElement
-    if (active instanceof HTMLElement && form.contains(active)) {
-      lastErrorFieldRef.current = fieldId
-      return
-    }
-
-    // Take the first invalid field that can actually receive focus. The first
-    // error is not always one: a field may render no control of its own (a
-    // preview, a custom block), or its control may be disabled or hidden. Trying
-    // only the first entry left focus on <body>, where the submit's blur put it.
-    for (const [candidateId] of entries) {
-      const container = form.querySelector<HTMLElement>(`[data-crud-field-id="${candidateId}"]`)
-      const target =
-        container?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
-        form.querySelector<HTMLElement>(`[name="${candidateId}"]`) ??
-        null
-      if (!target || typeof target.focus !== 'function') continue
-      target.focus()
-      if (document.activeElement !== target) continue
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        try {
-          target.select()
-        } catch {}
-      }
-      break
-    }
-    lastErrorFieldRef.current = fieldId
-  }, [errors, formId])
-
-  // When an injection widget blocks save (e.g. the SEO helper), the blocking
-  // reason is easy to miss if the relevant field or the widget panel is off-screen.
-  // Deliberately scroll to the first field-mapped error, falling back to the
-  // injection widget region when the widget only returns a message.
-  const scrollToInjectionBlockedTarget = React.useCallback(
-    (fieldErrors?: Record<string, string>) => {
-      if (typeof document === 'undefined') return
-      const form = document.getElementById(formId)
-      if (!form) return
-      let target: HTMLElement | null = null
-      for (const fieldId of fieldErrors ? Object.keys(fieldErrors) : []) {
-        const fieldContainer = form.querySelector<HTMLElement>(`[data-crud-field-id="${fieldId}"]`)
-        if (fieldContainer) {
-          target = fieldContainer
-          break
-        }
-      }
-      if (!target) {
-        target = form.querySelector<HTMLElement>('[data-crud-injection-region]')
-      }
-      if (target && typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
-    },
-    [formId],
-  )
 
   const updateEditedFieldMarker = React.useCallback((
     id: string,
@@ -3173,6 +3104,8 @@ function CrudFormImpl<
     if (formReadOnly || !canSubmit) return
     if (submittingRef.current) return
     submittingRef.current = true
+    setActiveRejection(false)
+    let saved = false
     let redirectNavigationStarted = false
     try {
     setFormError(null)
@@ -3242,6 +3175,7 @@ function CrudFormImpl<
       }
       const transformedErrors = await transformValidationErrors(requiredErrors)
       setErrors(transformedErrors)
+      if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
       flash(highlightedMessage, 'error')
       return
     }
@@ -3285,6 +3219,7 @@ function CrudFormImpl<
             for (const [ek, ev] of Object.entries(result.fieldErrors)) mapped[ek.replace(/^cf_/, '')] = String(ev)
             const transformedErrors = await transformValidationErrors(mapped)
             setErrors((prev) => ({ ...prev, ...translateValidationErrors(transformedErrors) }))
+            if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
           } else {
             const transformedErrors = await transformValidationErrors(
               Object.fromEntries(
@@ -3292,6 +3227,7 @@ function CrudFormImpl<
               ),
             )
             setErrors((prev) => ({ ...prev, ...translateValidationErrors(transformedErrors) }))
+            if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
           }
           flash(highlightedMessage, 'error')
           return
@@ -3328,6 +3264,9 @@ function CrudFormImpl<
         }
         const transformedErrors = await transformValidationErrors(fieldErrors)
         setErrors(translateValidationErrors(transformedErrors, collectSchemaFieldIssues(res.error.issues)))
+        if (!Object.keys(transformedErrors).length) {
+          setFormError(translateValidationMessage(res.error.issues[0]?.message ?? highlightedMessage))
+        }
         flash(highlightedMessage, 'error')
         return
       }
@@ -3408,20 +3347,29 @@ function CrudFormImpl<
           } catch {
             // ignore event dispatch failures
           }
+          let firstFieldError: string | undefined
           if (result.fieldErrors && Object.keys(result.fieldErrors).length) {
             const transformedErrors = await transformValidationErrors(result.fieldErrors)
-            setErrors(translateValidationErrors(transformedErrors))
+            const translatedErrors = translateValidationErrors(transformedErrors)
+            setErrors(translatedErrors)
+            firstFieldError = Object.values(translatedErrors).find((message) => message.length > 0)
           }
-          const message = result.message || t('ui.forms.flash.saveBlocked', 'Save blocked by validation')
+          const message = translateValidationMessage(result.message)
+            || firstFieldError
+            || t('ui.forms.flash.saveBlocked', 'Save blocked by validation')
           flash(message, 'error')
-          scrollToInjectionBlockedTarget(result.fieldErrors)
+          setFormError(message)
           setPending(false)
           return
         }
         injectionRequestHeaders = result.requestHeaders
       } catch (err) {
         logger.error('Error in onBeforeSave', { err })
-        flash(t('ui.forms.flash.saveBlocked', 'Save blocked by validation'), 'error')
+        const message = err instanceof Error && err.message
+          ? translateValidationMessage(err.message)
+          : t('ui.forms.flash.saveBlocked', 'Save blocked by validation')
+        setFormError(message)
+        flash(message, 'error')
         setPending(false)
         return
       }
@@ -3456,7 +3404,11 @@ function CrudFormImpl<
         await triggerInjectionEvent('onSave', submitValues, injectionContext)
       } catch (err) {
         logger.error('Error in onSave', { err })
-        flash(t('ui.forms.flash.saveBlocked', 'Save blocked by validation'), 'error')
+        const message = err instanceof Error && err.message
+          ? translateValidationMessage(err.message)
+          : t('ui.forms.flash.saveBlocked', 'Save blocked by validation')
+        setFormError(message)
+        flash(message, 'error')
         setPending(false)
         return
       }
@@ -3491,6 +3443,7 @@ function CrudFormImpl<
         }
       }
 
+      saved = true
       markFormAsClean(valuesRef.current as Record<string, unknown>)
       keepSubmitNavigationBypassAlive()
       try {
@@ -3590,6 +3543,10 @@ function CrudFormImpl<
     }
     } finally {
       if (!redirectNavigationStarted) submittingRef.current = false
+      if (!saved) {
+        setRejectedSubmit((attempt) => attempt + 1)
+        setActiveRejection(true)
+      }
     }
   }
 
@@ -3913,6 +3870,12 @@ function CrudFormImpl<
     t,
   ])
 
+  const rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+  const rejectionBanner = rejectionMessage ? (
+    <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24" data-crud-form-error>
+      <ErrorMessage label={rejectionMessage} />
+    </div>
+  ) : null
   const fieldsetManagerDialog = (
     <Dialog open={fieldsetEditorTarget !== null} onOpenChange={(open) => { if (!open) setFieldsetEditorTarget(null) }}>
       <DialogContent
@@ -4237,7 +4200,7 @@ function CrudFormImpl<
               )}
               {hasSecondaryColumn ? <div className={`min-w-0 ${densityStackMd}`} data-crud-injection-region>{col2Content}</div> : null}
             </div>
-            {formError ? <div className="text-sm text-status-error-text">{formError}</div> : null}
+            {rejectionBanner}
             {renderFooterActions ? (
               <FormFooter
                 embedded={embedded}
@@ -4336,7 +4299,7 @@ function CrudFormImpl<
                 )
               })}
             </div>
-            {formError ? <div className="text-sm text-status-error-text">{formError}</div> : null}
+            {rejectionBanner}
             {renderFooterActions ? (
               <FormFooter
                 embedded={embedded}
