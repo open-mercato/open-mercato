@@ -387,6 +387,7 @@ export async function reserveInventoryForConfirmedOrder(
             sourceType: 'order',
             sourceId: orderId,
             priorReservationCount,
+            requiredQuantity,
             metadata: {
               automation: 'sales.order.confirmed',
               orderId,

@@ -345,6 +345,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
           catalogVariantId: 'variant-1',
           quantity: 2,
           priorReservationCount: expectedCount,
+          requiredQuantity: 4,
         }),
       }),
     )
