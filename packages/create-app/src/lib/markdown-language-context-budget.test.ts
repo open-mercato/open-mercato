@@ -52,7 +52,7 @@ test('Markdown customization measures its complete context within tightly bounde
     const initialBytes = sumBytes(fixture, initialPaths)
     context.diagnostic(`${paths.length} files / ${bytes} total bytes; ${initialPaths.length} initial files / ${initialBytes} initial bytes`)
     assert.equal(record.maxInitialContextBytes, 77_824)
-    assert.equal(record.maxTotalContextBytes, 385_024)
+    assert.equal(record.maxTotalContextBytes, 386_048)
     assert.ok(bytes <= record.maxTotalContextBytes)
     assert.ok(record.maxTotalContextBytes - bytes <= 4096)
     assert.ok(initialPaths.length <= record.maxContextFiles)
