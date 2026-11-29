@@ -411,8 +411,11 @@ describe('POST /api/messages — channel conversation deliverability (#5535)', (
   it('denies a public parented compose when the hub lookup fails', async () => {
     resolveChannelTypeMock.mockResolvedValue('discord')
     resolveChannelThreadAccessMock.mockImplementation(resolveChannelThreadAccessSafely)
-    em.findOne.mockImplementation(async (entity: unknown) => {
+    em.find.mockImplementation(async (entity: unknown) => {
       if (entity === ChannelThreadMapping) throw new Error('connection terminated')
+      return []
+    })
+    em.findOne.mockImplementation(async (entity: unknown) => {
       if (entity === Message) return { id: messageId, threadId: CHANNEL_THREAD_ID, senderUserId: userId }
       return null
     })
