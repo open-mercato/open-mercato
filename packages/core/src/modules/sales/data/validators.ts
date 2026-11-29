@@ -907,17 +907,25 @@ const documentAddressFields = {
 function splitChildCustomFieldPayload(raw: Record<string, unknown>): {
   base: Record<string, unknown>
   custom: Record<string, unknown>
+  // True once a `customFields` entries-array was recognized, even if every entry
+  // was invalid or the array was empty — distinguishes "normalize this key to an
+  // empty record" from "this key was never in the entries-array shape at all",
+  // which must stay untouched so a malformed scalar payload still fails validation.
+  sawCustomFieldsEntriesArray: boolean
 } {
   const base: Record<string, unknown> = {}
   const custom: Record<string, unknown> = {}
+  let sawCustomFieldsEntriesArray = false
   for (const [key, value] of Object.entries(raw)) {
     if (key === 'customFields') {
       if (Array.isArray(value)) {
+        sawCustomFieldsEntriesArray = true
         value.forEach((entry) => {
           if (!entry || typeof entry !== 'object') return
-          const entryKey = typeof (entry as any).key === 'string' ? (entry as any).key.trim() : ''
+          const record = entry as Record<string, unknown>
+          const entryKey = typeof record.key === 'string' ? record.key.trim() : ''
           if (!entryKey) return
-          custom[entryKey] = (entry as any).value
+          custom[entryKey] = record.value
         })
         continue
       }
@@ -946,13 +954,18 @@ function splitChildCustomFieldPayload(raw: Record<string, unknown>): {
     }
     base[key] = value
   }
-  return { base, custom }
+  return { base, custom, sawCustomFieldsEntriesArray }
 }
 
 function normalizeChildCustomFieldsInput(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
-  const { base, custom } = splitChildCustomFieldPayload(raw as Record<string, unknown>)
-  return Object.keys(custom).length ? { ...base, customFields: custom } : raw
+  const { base, custom, sawCustomFieldsEntriesArray } = splitChildCustomFieldPayload(raw as Record<string, unknown>)
+  // A recognized entries-array normalizes to its (possibly empty) record even when
+  // it contributed no keys, so `customFields: []` reaches z.record as `{}` instead
+  // of surviving as an array — the same representation that already worked when
+  // nonempty. A scalar `customFields` value (never recognized here) is left as-is
+  // so the schema still rejects it.
+  return (Object.keys(custom).length || sawCustomFieldsEntriesArray) ? { ...base, customFields: custom } : raw
 }
 
 export const documentAddressCreateSchema = scoped.extend(documentAddressFields)

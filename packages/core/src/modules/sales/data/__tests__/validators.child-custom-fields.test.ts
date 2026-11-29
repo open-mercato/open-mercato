@@ -58,6 +58,45 @@ describe('shipment item customFields payload normalization (issue #8068 review)'
     expect(result.success).toBe(true)
     if (result.success) expect(result.data.items?.[0]?.customFields).toEqual({ priority: 'high' })
   })
+
+  it('normalizes an empty customFields entries array to {}', () => {
+    const result = shipmentCreateSchema.safeParse({
+      ...SCOPE,
+      orderId: ORDER_ID,
+      items: [{ orderLineId: LINE_ID, quantity: 1, customFields: [] }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.items?.[0]?.customFields).toEqual({})
+  })
+
+  it('accepts an empty customFields object', () => {
+    const result = shipmentCreateSchema.safeParse({
+      ...SCOPE,
+      orderId: ORDER_ID,
+      items: [{ orderLineId: LINE_ID, quantity: 1, customFields: {} }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.items?.[0]?.customFields).toEqual({})
+  })
+
+  it('leaves an omitted customFields key absent', () => {
+    const result = shipmentCreateSchema.safeParse({
+      ...SCOPE,
+      orderId: ORDER_ID,
+      items: [{ orderLineId: LINE_ID, quantity: 1 }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.items?.[0]?.customFields).toBeUndefined()
+  })
+
+  it('rejects a malformed scalar customFields payload', () => {
+    const result = shipmentCreateSchema.safeParse({
+      ...SCOPE,
+      orderId: ORDER_ID,
+      items: [{ orderLineId: LINE_ID, quantity: 1, customFields: 'not-an-object' }],
+    })
+    expect(result.success).toBe(false)
+  })
 })
 
 describe('payment allocation customFields payload normalization (issue #8068 review)', () => {
@@ -116,5 +155,48 @@ describe('payment allocation customFields payload normalization (issue #8068 rev
     })
     expect(result.success).toBe(true)
     if (result.success) expect(result.data.allocations?.[0]?.customFields).toEqual({ ref: 'abc' })
+  })
+
+  it('normalizes an empty customFields entries array to {}', () => {
+    const result = paymentCreateSchema.safeParse({
+      ...SCOPE,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId: ORDER_ID, amount: 10, currencyCode: 'USD', customFields: [] }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.allocations?.[0]?.customFields).toEqual({})
+  })
+
+  it('accepts an empty customFields object', () => {
+    const result = paymentCreateSchema.safeParse({
+      ...SCOPE,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId: ORDER_ID, amount: 10, currencyCode: 'USD', customFields: {} }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.allocations?.[0]?.customFields).toEqual({})
+  })
+
+  it('leaves an omitted customFields key absent', () => {
+    const result = paymentCreateSchema.safeParse({
+      ...SCOPE,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId: ORDER_ID, amount: 10, currencyCode: 'USD' }],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.allocations?.[0]?.customFields).toBeUndefined()
+  })
+
+  it('rejects a malformed scalar customFields payload', () => {
+    const result = paymentCreateSchema.safeParse({
+      ...SCOPE,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId: ORDER_ID, amount: 10, currencyCode: 'USD', customFields: 'not-an-object' }],
+    })
+    expect(result.success).toBe(false)
   })
 })

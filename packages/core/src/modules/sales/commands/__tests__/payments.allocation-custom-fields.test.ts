@@ -2,7 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { E } from '#generated/entities.ids.generated'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -33,6 +33,7 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
 
 jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
   setRecordCustomFields: jest.fn().mockResolvedValue(undefined),
+  setRecordCustomFieldsBatch: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock('../../../notifications/lib/notificationService', () => ({
@@ -122,6 +123,7 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue(mockOrder)
     ;(findWithDecryption as jest.Mock).mockReset().mockResolvedValue([])
     ;(setRecordCustomFields as jest.Mock).mockClear()
+    ;(setRecordCustomFieldsBatch as jest.Mock).mockClear()
   })
 
   it('create writes customFields for a payment allocation keyed by its own record id', async () => {
@@ -144,12 +146,14 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       ctx as any,
     )
 
-    const allocationCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const allocationCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_payment_allocation,
     )
     expect(allocationCall).toBeDefined()
-    expect((allocationCall?.[1] as Record<string, unknown>)?.values).toEqual({ ref: 'abc' })
-    expect(typeof (allocationCall?.[1] as Record<string, unknown>)?.recordId).toBe('string')
+    const items = (allocationCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(1)
+    expect(items[0]?.values).toEqual({ ref: 'abc' })
+    expect(typeof items[0]?.recordId).toBe('string')
   })
 
   it('create does not write customFields for an allocation that omits them', async () => {
@@ -168,7 +172,7 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       ctx as any,
     )
 
-    const allocationCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const allocationCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_payment_allocation,
     )
     expect(allocationCall).toBeUndefined()
@@ -236,11 +240,13 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
         $or: [{ tenantId: TEST_TENANT_ID }, { tenantId: null }],
       }),
     )
-    const allocationCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const allocationCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_payment_allocation,
     )
     expect(allocationCall).toBeDefined()
-    expect((allocationCall?.[1] as Record<string, unknown>)?.values).toEqual({ ref: 'xyz' })
+    const items = (allocationCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(1)
+    expect(items[0]?.values).toEqual({ ref: 'xyz' })
   })
 
   it('create-undo purges allocation custom field rows before removing allocations (issue #10904 review)', async () => {

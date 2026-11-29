@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -26,6 +26,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 
 jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
   setRecordCustomFields: jest.fn().mockResolvedValue(undefined),
+  setRecordCustomFieldsBatch: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock('../../../notifications/lib/notificationService', () => ({
@@ -135,9 +136,12 @@ describe('restorePaymentSnapshot custom fields (issue #6449)', () => {
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.amount !== undefined,
     )
     expect(allocationCreateCall?.[1]).toMatchObject({ id: ALLOCATION_ID })
-    const allocationCustomFieldsCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
-      (args: unknown[]) => (args[1] as Record<string, unknown>)?.recordId === ALLOCATION_ID,
+    const batchCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
+      (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId !== undefined,
     )
-    expect(allocationCustomFieldsCall?.[1]).toMatchObject({ values: { priority: 'high' } })
+    expect(batchCall).toBeDefined()
+    const items = (batchCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    const allocationCustomFieldsEntry = items.find((entry) => entry.recordId === ALLOCATION_ID)
+    expect(allocationCustomFieldsEntry).toMatchObject({ values: { priority: 'high' } })
   })
 })

@@ -2,7 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { E } from '#generated/entities.ids.generated'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -29,6 +29,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 
 jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
   setRecordCustomFields: jest.fn().mockResolvedValue(undefined),
+  setRecordCustomFieldsBatch: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock('../../lib/dictionaries', () => ({
@@ -105,6 +106,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue(null)
     ;(findWithDecryption as jest.Mock).mockReset().mockResolvedValue([])
     ;(setRecordCustomFields as jest.Mock).mockClear()
+    ;(setRecordCustomFieldsBatch as jest.Mock).mockClear()
   })
 
   it('create writes customFields for a shipment item keyed by the item\'s own record id', async () => {
@@ -146,12 +148,14 @@ describe('shipment items expose custom fields (issue #8068)', () => {
       ctx as any,
     )
 
-    const itemCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const itemCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_shipment_item,
     )
     expect(itemCall).toBeDefined()
-    expect((itemCall?.[1] as Record<string, unknown>)?.values).toEqual({ priority: 'high' })
-    expect(typeof (itemCall?.[1] as Record<string, unknown>)?.recordId).toBe('string')
+    const items = (itemCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(1)
+    expect(items[0]?.values).toEqual({ priority: 'high' })
+    expect(typeof items[0]?.recordId).toBe('string')
   })
 
   it('create does not write customFields for an item that omits them', async () => {
@@ -185,7 +189,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
       ctx as any,
     )
 
-    const itemCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const itemCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_shipment_item,
     )
     expect(itemCall).toBeUndefined()
@@ -247,11 +251,13 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         $or: [{ tenantId: TEST_TENANT_ID }, { tenantId: null }],
       }),
     )
-    const itemCall = (setRecordCustomFields as jest.Mock).mock.calls.find(
+    const itemCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
       (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId === E.sales.sales_shipment_item,
     )
     expect(itemCall).toBeDefined()
-    expect((itemCall?.[1] as Record<string, unknown>)?.values).toEqual({ priority: 'low' })
+    const items = (itemCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(1)
+    expect(items[0]?.values).toEqual({ priority: 'low' })
   })
 
   it('delete purges item custom field rows before removing the shipment (issue #10904 review)', async () => {

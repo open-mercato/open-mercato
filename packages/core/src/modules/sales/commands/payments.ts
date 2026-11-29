@@ -11,7 +11,7 @@ import {
   normalizeCustomFieldResponse,
   normalizeCustomFieldValues,
 } from '@open-mercato/shared/lib/custom-fields/normalize'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -309,6 +309,7 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
     snapshot.tenantId,
   )
   existingAllocations.forEach((allocation) => em.remove(allocation))
+  const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
   for (const allocation of snapshot.allocations) {
     const order =
       allocation.orderId && typeof allocation.orderId === 'string'
@@ -332,14 +333,21 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
     em.persist(newAllocation)
     const allocationCustomFields = allocation.customFields
     if (allocationCustomFields && typeof allocationCustomFields === 'object' && Object.keys(allocationCustomFields).length) {
-      await setRecordCustomFields(em, {
-        entityId: E.sales.sales_payment_allocation,
+      allocationCustomFieldEntries.push({
         recordId: newAllocation.id,
-        organizationId: snapshot.organizationId,
-        tenantId: snapshot.tenantId,
         values: normalizeCustomFieldValues(allocationCustomFields),
       })
     }
+  }
+  // ONE definition lookup and ONE flush for every restored allocation's custom
+  // fields, instead of N (#10904 review / #10912).
+  if (allocationCustomFieldEntries.length) {
+    await setRecordCustomFieldsBatch(em, {
+      entityId: E.sales.sales_payment_allocation,
+      organizationId: snapshot.organizationId,
+      tenantId: snapshot.tenantId,
+      items: allocationCustomFieldEntries,
+    })
   }
   em.persist(entity)
 }
@@ -688,6 +696,7 @@ const createPaymentCommand: CommandHandler<
           ]
       const orderCache = new Map<string, SalesOrder>([[order.id, order]])
       const invoiceCache = new Map<string, SalesInvoice>()
+      const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
       for (const allocation of allocations) {
         let allocationOrder: SalesOrder | null = null
         if (allocation.orderId) {
@@ -739,14 +748,21 @@ const createPaymentCommand: CommandHandler<
         tx.persist(entity)
         const rawAllocationCustomFields = allocation.customFields
         if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
-          await setRecordCustomFields(tx, {
-            entityId: E.sales.sales_payment_allocation,
+          allocationCustomFieldEntries.push({
             recordId: entity.id,
-            organizationId: input.organizationId,
-            tenantId: input.tenantId,
             values: normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields)),
           })
         }
+      }
+      // ONE definition lookup and ONE flush for every allocation's custom fields,
+      // instead of N (#10904 review / #10912).
+      if (allocationCustomFieldEntries.length) {
+        await setRecordCustomFieldsBatch(tx, {
+          entityId: E.sales.sales_payment_allocation,
+          organizationId: input.organizationId,
+          tenantId: input.tenantId,
+          items: allocationCustomFieldEntries,
+        })
       }
       tx.persist(payment)
       if (input.customFields !== undefined) {
@@ -1124,6 +1140,7 @@ const updatePaymentCommand: CommandHandler<
         const orderCache = new Map<string, SalesOrder>()
         if (currentOrder) orderCache.set(currentOrder.id, currentOrder)
         const invoiceCache = new Map<string, SalesInvoice>()
+        const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
         for (const allocation of allocationInputs) {
           const orderId = allocation.orderId ?? paymentOrderId
           let order: SalesOrder | null = null
@@ -1176,14 +1193,21 @@ const updatePaymentCommand: CommandHandler<
           tx.persist(entity)
           const rawAllocationCustomFields = allocation.customFields
           if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
-            await setRecordCustomFields(tx, {
-              entityId: E.sales.sales_payment_allocation,
+            allocationCustomFieldEntries.push({
               recordId: entity.id,
-              organizationId: payment.organizationId,
-              tenantId: payment.tenantId,
               values: normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields)),
             })
           }
+        }
+        // ONE definition lookup and ONE flush for every allocation's custom
+        // fields, instead of N (#10904 review / #10912).
+        if (allocationCustomFieldEntries.length) {
+          await setRecordCustomFieldsBatch(tx, {
+            entityId: E.sales.sales_payment_allocation,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            items: allocationCustomFieldEntries,
+          })
         }
       } else if (input.amount !== undefined || input.currencyCode !== undefined) {
         // The caller changed the payment amount/currency without managing

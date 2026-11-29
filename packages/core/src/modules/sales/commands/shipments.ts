@@ -11,7 +11,7 @@ import {
   normalizeCustomFieldResponse,
   normalizeCustomFieldValues,
 } from '@open-mercato/shared/lib/custom-fields/normalize'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem, SalesShippingMethod } from '../data/entities'
@@ -360,6 +360,7 @@ export async function restoreShipmentSnapshot(em: EntityManager, snapshot: Shipm
     : []
   const lineMap = new Map(lines.map((line) => [line.id, line]))
   const restoredItems: ShipmentItemSnapshot[] = []
+  const itemCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
   for (const item of items) {
     const line = lineMap.get(item.orderLineId)
     if (!line) continue
@@ -377,14 +378,21 @@ export async function restoreShipmentSnapshot(em: EntityManager, snapshot: Shipm
     em.persist(shipmentItem)
     const itemCustomFields = snapshot.itemCustomFields?.[item.id]
     if (itemCustomFields && Object.keys(itemCustomFields).length) {
-      await setRecordCustomFields(em, {
-        entityId: E.sales.sales_shipment_item,
+      itemCustomFieldEntries.push({
         recordId: shipmentItem.id,
-        organizationId: snapshot.organizationId,
-        tenantId: snapshot.tenantId,
         values: normalizeCustomFieldValues(itemCustomFields),
       })
     }
+  }
+  // ONE definition lookup and ONE flush for every restored item's custom fields,
+  // instead of N (#10904 review / #10912).
+  if (itemCustomFieldEntries.length) {
+    await setRecordCustomFieldsBatch(em, {
+      entityId: E.sales.sales_shipment_item,
+      organizationId: snapshot.organizationId,
+      tenantId: snapshot.tenantId,
+      items: itemCustomFieldEntries,
+    })
   }
   const snapshotItems = (snapshot.itemsSnapshot ?? restoredItems).filter((entry) =>
     entry?.orderLineId ? lineMap.has(entry.orderLineId) : false
@@ -635,6 +643,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         updatedAt: new Date(),
       })
       const createdItems: SalesShipmentItem[] = []
+      const itemCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
       for (const item of normalizedItems) {
         const lineRef = tx.getReference(SalesOrderLine, item.orderLineId)
         const shipmentItem = tx.create(SalesShipmentItem, {
@@ -649,14 +658,22 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         createdItems.push(shipmentItem)
         tx.persist(shipmentItem)
         if (item.customFields !== undefined) {
-          await setRecordCustomFields(tx, {
-            entityId: E.sales.sales_shipment_item,
+          itemCustomFieldEntries.push({
             recordId: shipmentItem.id,
-            organizationId: input.organizationId,
-            tenantId: input.tenantId,
             values: normalizeCustomFieldValues(normalizeCustomFieldsInput(item.customFields)),
           })
         }
+      }
+      // ONE definition lookup and ONE flush for every item's custom fields, instead
+      // of N (#10904 review / #10912): setRecordCustomFieldsBatch batches the EAV
+      // write across the whole shipment's items.
+      if (itemCustomFieldEntries.length) {
+        await setRecordCustomFieldsBatch(tx, {
+          entityId: E.sales.sales_shipment_item,
+          organizationId: input.organizationId,
+          tenantId: input.tenantId,
+          items: itemCustomFieldEntries,
+        })
       }
       tx.persist(entity)
       if (input.customFields !== undefined) {
@@ -948,6 +965,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           shipmentEntity.tenantId,
         )
         existingItems.forEach((item) => tx.remove(item))
+        const itemCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
         for (const item of normalizedItems) {
           const lineRef = tx.getReference(SalesOrderLine, item.orderLineId)
           const shipmentItem = tx.create(SalesShipmentItem, {
@@ -962,14 +980,21 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           newItems.push(shipmentItem)
           tx.persist(shipmentItem)
           if (item.customFields !== undefined) {
-            await setRecordCustomFields(tx, {
-              entityId: E.sales.sales_shipment_item,
+            itemCustomFieldEntries.push({
               recordId: shipmentItem.id,
-              organizationId: shipmentEntity.organizationId,
-              tenantId: shipmentEntity.tenantId,
               values: normalizeCustomFieldValues(normalizeCustomFieldsInput(item.customFields)),
             })
           }
+        }
+        // ONE definition lookup and ONE flush for every item's custom fields,
+        // instead of N (#10904 review / #10912).
+        if (itemCustomFieldEntries.length) {
+          await setRecordCustomFieldsBatch(tx, {
+            entityId: E.sales.sales_shipment_item,
+            organizationId: shipmentEntity.organizationId,
+            tenantId: shipmentEntity.tenantId,
+            items: itemCustomFieldEntries,
+          })
         }
       }
 
