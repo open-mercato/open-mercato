@@ -183,13 +183,13 @@ export const openApi = createSalesCrudOpenApi({
   create: {
     schema: invoiceCreateRequestSchema,
     description:
-      'Create a new invoice. Amounts are stored as sent. Line unit prices, tax and totals, and the header taxTotalAmount, subtotalNetAmount and grandTotalNetAmount may be negative; a line with a negative amount must send totalNetAmount and totalGrossAmount.',
+      `Create a new invoice. Amounts are stored as sent. Line unit prices, tax and totals, and the header taxTotalAmount, subtotalNetAmount and grandTotalNetAmount may be negative; a line with a negative amount must send totalNetAmount and totalGrossAmount as numbers (null or blank answers 400). ${customFieldsDescription}`,
   },
   update: {
     schema: invoiceUpdateRequestSchema,
     responseSchema: z.object({ invoiceId: z.string().uuid() }),
     description:
-      'Update an invoice. `lines` is ignored unless `replaceLines` is true. Answers 404 when the invoice is missing or outside the request organization, and 403 when its tenant or organization is outside the caller scope.',
+      `Update an invoice. \`lines\` is ignored unless \`replaceLines\` is true. \`replaceLines: true\` replaces every invoice line and requires a non-empty \`lines\` and subtotalNetAmount, subtotalGrossAmount, taxTotalAmount, grandTotalNetAmount and grandTotalGrossAmount as numbers (missing, null or blank answers 400). Answers 404 when the invoice is missing or outside the request organization, and 403 when its tenant or organization is outside the caller scope. ${customFieldsDescription}`,
   },
   del: { schema: defaultDeleteRequestSchema, responseSchema: z.object({ invoiceId: z.string().uuid() }), description: 'Delete an invoice' },
 })

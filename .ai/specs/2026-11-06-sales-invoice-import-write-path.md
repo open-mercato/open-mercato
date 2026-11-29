@@ -637,6 +637,10 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 
 ## Changelog
 
+### 2026-11-29
+- A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
+- A sent `invoiceNumber` needs `sales.documents.number.edit` (#10206)
+
 ### 2026-11-17
 - Invoice lines store their order line
 

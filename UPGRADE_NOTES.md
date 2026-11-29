@@ -2,7 +2,7 @@
 
 ## Sales invoice write path for imported invoices (#7336)
 
-`sales.invoices.create` and `sales.invoices.update` (and `POST`/`PUT /api/sales/invoices`) now store custom fields (sent as `customFields`, `customValues`, `cf_<key>` or `cf:<key>`) inside the invoice transaction, accept negative line amounts and negative `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount`, and replace every invoice line when the caller sends `replaceLines: true` with a non-empty `lines` and the five summing header totals. `lines` without `replaceLines` is still ignored, so callers that send `lines` without the flag are unaffected.
+`sales.invoices.create` and `sales.invoices.update` (and `POST`/`PUT /api/sales/invoices`) now store custom fields inside the invoice transaction (the commands take a `customFields` object; the routes also fold `customValues`, `cf_<key>` and `cf:<key>` into it), accept negative line amounts and negative `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount`, and replace every invoice line when the caller sends `replaceLines: true` with a non-empty `lines` and the five summing header totals. `lines` without `replaceLines` is still ignored, so callers that send `lines` without the flag are unaffected.
 
 Behavior changes to check:
 
