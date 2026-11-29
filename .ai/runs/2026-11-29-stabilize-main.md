@@ -6,12 +6,14 @@ Verify current main with the complete CI suite on an isolated stabilization PR, 
 
 ## Scope
 
-Branch: `stabilize/main-2026-11-29`, based on `origin/main` at `714940bb5c3b9b693f95ae1b807fca198f01a268`.
+Branch: `stabilize/main-2026-11-29-1600`, based on `origin/main` at `714940bb5c3b9b693f95ae1b807fca198f01a268`.
 Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 Claim run: 1445efa9-8c05-4595-90ad-bd1fc6a76f6e
 
 Existing main already supports `ci-full`, all 15 integration shards on same-repository stabilization heads, draft stabilization CI, and independent PR concurrency. Preserve these controls. Recent completed main CI runs are green; the latest run is still executing. PR #10850 is a separately owned older stabilization run and is outside this run's scope.
+
+The date-only branch already belongs to merged PR #11083. This scheduled occurrence uses the 1600 suffix to preserve that branch and its reviewed history. An initial push restored the old remote branch at its unchanged tip; no source history was changed.
 
 Non-goals: merging into main, changing QA or review policy, weakening tests, changing public contracts, taking over other runs, production changes, or unrelated cleanup.
 
