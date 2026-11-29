@@ -11,8 +11,15 @@ import {
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 
-for (const inheritedVisibility of [false, true]) {
-  test(`TC-MSG-DRAFT-EMAIL-001: public draft send succeeds with messages.email (inherited: ${inheritedVisibility})`, async ({ request }) => {
+const scenarios = [
+  { inheritedVisibility: false, hasEmailFeature: true },
+  { inheritedVisibility: true, hasEmailFeature: true },
+  { inheritedVisibility: false, hasEmailFeature: false },
+  { inheritedVisibility: true, hasEmailFeature: false },
+]
+
+for (const { inheritedVisibility, hasEmailFeature } of scenarios) {
+  test(`TC-MSG-DRAFT-EMAIL-001: public draft send (messages.email: ${hasEmailFeature}, inherited: ${inheritedVisibility})`, async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { organizationId } = getTokenContext(adminToken)
     const stamp = randomUUID()
@@ -26,9 +33,9 @@ for (const inheritedVisibility of [false, true]) {
 
     try {
       roleId = await createRoleFixture(request, adminToken, { name: roleName })
-      await setRoleAclFeatures(request, adminToken, {
-        roleId, features: ['messages.compose', 'messages.view', 'messages.email'], organizations: [organizationId],
-      })
+      const features = ['messages.compose', 'messages.view']
+      if (hasEmailFeature) features.push('messages.email')
+      await setRoleAclFeatures(request, adminToken, { roleId, features, organizations: [organizationId] })
       userId = await createUserFixture(request, adminToken, {
         email, password, organizationId, roles: [roleName],
       })
@@ -46,12 +53,13 @@ for (const inheritedVisibility of [false, true]) {
       }
 
       const sendInput = { isDraft: false, ...(inheritedVisibility ? {} : publicFields) }
-      const allowed = await apiRequest(request, 'PATCH', path, { token: actorToken, data: sendInput })
-      expect(allowed.status()).toBe(200)
-      const sent = await apiRequest(request, 'GET', `${path}?skipMarkRead=1`, { token: actorToken })
-      expect(sent.status()).toBe(200)
-      expect(await readJsonSafe<{ isDraft: boolean; visibility: string }>(sent)).toMatchObject({
-        isDraft: false, visibility: 'public',
+      const response = await apiRequest(request, 'PATCH', path, { token: actorToken, data: sendInput })
+      expect(response.status()).toBe(hasEmailFeature ? 200 : 403)
+      const saved = await apiRequest(request, 'GET', `${path}?skipMarkRead=1`, { token: actorToken })
+      expect(saved.status()).toBe(200)
+      expect(await readJsonSafe<{ isDraft: boolean; visibility: string }>(saved)).toMatchObject({
+        isDraft: !hasEmailFeature,
+        visibility: hasEmailFeature || inheritedVisibility ? 'public' : 'internal',
       })
     } finally {
       if (actorToken) await deleteMessageIfExists(request, actorToken, draftId)

@@ -3307,7 +3307,7 @@ The optional channel-thread lookup accepts a trailing `{ throwOnError?: boolean 
 
 No schema, route URL, response shape, event ID, or ACL ID changes. Operators should grant `messages.email` to roles permitted to send public drafts, as already required for public compose. Ordinary callers need no migration; custom resolver overrides can adopt the optional strict argument without changing existing calls.
 
-Coverage: route tests exercise scoped RBAC, explicit/inherited visibility and real hub lookup failures; command-to-bridge tests prove a source-less public forward and replies remain internal after failure. `TC-MSG-DRAFT-EMAIL-001` covers authorized public draft sends with temporary users and roles.
+Coverage: route tests exercise scoped RBAC, explicit/inherited visibility and real hub lookup failures; command-to-bridge tests prove a source-less public forward and replies remain internal after failure. `TC-MSG-DRAFT-EMAIL-001` uses temporary users and roles to verify allowed and refused public sends with explicit and inherited visibility. A refusal leaves the draft in its prior state.
 
 ## Changelog
 
