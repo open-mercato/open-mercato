@@ -32,8 +32,7 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import type { ActivityContext } from './activity-executor'
-import { SUB_WORKFLOW_SIGNAL_NAME } from './activity-executor'
+import { CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -219,6 +218,7 @@ export function createActivityWorkerHandler(
         workflowContext: payload.workflowContext,
         stepContext: payload.stepContext,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         userId: payload.userId,
       }
 
@@ -256,6 +256,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_COMPLETED',
         eventData: {
           activityId: payload.activityId,
@@ -274,7 +275,7 @@ export function createActivityWorkerHandler(
       logger.debug('Activity completed', { activityId: payload.activityId, executionTimeMs })
 
       // Trigger workflow resume check (via event or direct call)
-      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
     } catch (error: any) {
       const executionTimeMs = Date.now() - startTime
 
@@ -284,6 +285,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_FAILED',
         eventData: {
           activityId: payload.activityId,
@@ -299,10 +301,15 @@ export function createActivityWorkerHandler(
         organizationId: payload.organizationId,
       })
 
+      if (error instanceof CallApiRefusalError) {
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+        return
+      }
+
       // Check if this was final attempt (BullMQ handles retries automatically)
       if (ctx.attemptNumber >= (payload.retryPolicy?.maxAttempts || 1)) {
         // Final failure - fail workflow
-        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
       }
 
       // Re-throw to let BullMQ handle retry
@@ -925,14 +932,15 @@ async function failInvokeAgentStep(
 async function checkAndResumeWorkflow(
   em: EntityManager,
   container: AwilixContainer,
-  workflowInstanceId: string
+  workflowInstanceId: string,
+  branchInstanceId?: string | null,
 ): Promise<void> {
   // Import here to avoid circular dependency
   const { resumeWorkflowAfterActivities } = await import('./workflow-executor')
 
 
   try {
-    await resumeWorkflowAfterActivities(em, container, workflowInstanceId)
+    await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
     // Ignore error if workflow not ready to resume yet
     if (!error.message?.includes('Activities still pending')) {
