@@ -81,7 +81,7 @@ describe('CustomDataSection relation display', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     expect(await screen.findByText('Używana w kampaniach urodzinowych.')).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Data urodzenia' })).toHaveTextContent('2000-06-15')
+    expect(screen.getByRole('button', { name: 'Data urodzenia' })).toHaveTextContent('2000-06-15')
   })
 
   it('resolves relation UUIDs into linked labels in read-only mode', async () => {
