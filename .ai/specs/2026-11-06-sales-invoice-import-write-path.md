@@ -229,6 +229,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 This spec differs from App Spec § 0.2.3, § 6.2a and § 10 #19 on `main`, which say `sales.invoices.update` replaces lines whenever `lines` is sent and that header totals keep `min: 0`. An adapter built from that text would send `lines` without the flag, succeed and keep stale lines. The App Spec must say instead that:
 
 - the adapter sends `replaceLines: true` with the five summing totals;
+- the adapter sends the source's invoice number, so it runs its commands as a system actor without `auth` and `request`, or for an actor that holds `sales.documents.number.edit` (#10206);
 - the three net and tax header amounts may be negative;
 - a line with a net of 0 and a positive gross is stored rewritten, so its write-on-change comparison must not read it as a difference on every full pass;
 - a `DueDate` removed at the source stays stored, because the update cannot clear it;
@@ -246,6 +247,8 @@ Custom-field values keep the existing storage and per-definition encryption of `
 ## API Contracts
 
 Route guards stay as they are: `requireAuth` with `sales.invoices.manage` on every method. Tenant and organization scoping stay in the route and command. `openApi` is updated for the new fields.
+
+A caller that sends `invoiceNumber` on create, or a different one on update, also needs `sales.documents.number.edit` (#10206). Update compares the sent number with the row read under the lock. A command call with `systemActor: true` and neither `auth` nor `request` is exempt.
 
 ### `POST /api/sales/invoices`
 
