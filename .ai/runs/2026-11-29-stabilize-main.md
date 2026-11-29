@@ -10,6 +10,8 @@ Branch: `stabilize/main-2026-11-29-1600`, based on `origin/main` at `714940bb5c3
 Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 Claim run: 1445efa9-8c05-4595-90ad-bd1fc6a76f6e
+Claim comment: 7258032103
+Claim lock: refs/om-locks/pr-11165 at c4a66a0f395c114be5747667ad001468ff2a410d
 
 Existing main already supports `ci-full`, all 15 integration shards on same-repository stabilization heads, draft stabilization CI, and independent PR concurrency. Preserve these controls. Recent completed main CI runs are green; the latest run is still executing. PR #10850 is a separately owned older stabilization run and is outside this run's scope.
 
@@ -36,10 +38,12 @@ Non-goals: merging into main, changing QA or review policy, weakening tests, cha
 
 - Main may advance while this fixed snapshot is tested; report the exact tested commit.
 - No failure is assumed from historical red runs that newer main already fixed. A passing snapshot needs no invented source edits.
-- Local dependencies are not installed initially. CI remains the full integration environment; local validation limitations must be explicit.
+- Local dependencies are not installed initially. For a plan-only change the docs gate is manual reread plus `git diff --check`; no docs lint command is configured. Any later source fix must run the configured gate. CI remains the full integration environment.
 - Review/QA requirements and host approval still apply to any eventual merge; adding `automerge` grants no waiver.
 
 ## Progress
+
+PR: #11165
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
