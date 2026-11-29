@@ -190,7 +190,7 @@ describe('customers people check-phone route', () => {
     )
   })
 
-  it('rejects a stale hit and checks only unindexed rows with an active lookup secret', async () => {
+  it('rejects a stale hit and checks unindexed rows first with an active lookup secret', async () => {
     process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
     mockFindWithDecryption
       .mockResolvedValueOnce([{ id: 'stale', primaryPhone: '5555' }])
@@ -203,6 +203,50 @@ describe('customers people check-phone route', () => {
       2, expect.anything(), expect.anything(), expect.objectContaining({ primaryPhoneDigitsHash: null }),
       expect.objectContaining({ limit: 500 }), expect.anything(),
     )
+  })
+
+  it('finds an encrypted phone changed by an older writer that left a non-null stale digest', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
+    const stalePerson = {
+      id: 'mixed-version-person',
+      primaryPhone: '+1 415 555 0148',
+      primaryPhoneDigitsHash: hashPersonPhoneDigits('12125550100', 'org-1'),
+      displayName: 'Mixed Version',
+    }
+    mockFindWithDecryption.mockImplementation(async (_em, _entity, where) => {
+      const digest = where.primaryPhoneDigitsHash
+      if (digest === null || (digest?.$in && !digest.$in.includes(stalePerson.primaryPhoneDigitsHash))) return []
+      return [stalePerson]
+    })
+
+    expect(await (await GET(requestFor('14155550148'))).json()).toEqual({
+      match: { id: stalePerson.id, displayName: stalePerson.displayName },
+    })
+    expect(mockFindWithDecryption).toHaveBeenLastCalledWith(
+      expect.anything(), expect.anything(),
+      expect.objectContaining({
+        kind: 'person', deletedAt: null, tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+        primaryPhoneDigitsHash: { $ne: null },
+      }),
+      expect.objectContaining({ limit: 500, orderBy: { updatedAt: 'DESC', id: 'ASC' } }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(await (await GET(requestFor('12125550100'))).json()).toEqual({ match: null })
+  })
+
+  it('looks up current plaintext digits independently of the digest left by an older writer', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
+    const person = { id: 'mixed-version-person', displayName: 'Mixed Version', primaryPhone: '+1 415 555 0148' }
+    const em = useFastPathMatch(person)
+    mockFindWithDecryption.mockResolvedValue([])
+
+    expect(await (await GET(requestFor('14155550148'))).json()).toEqual({
+      match: { id: person.id, displayName: person.displayName },
+    })
+    expect(em.queryBuilder.where).toHaveBeenCalledWith({
+      kind: 'person', deletedAt: null, primaryPhone: { $ne: null },
+      tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
   })
 
   it('rechecks the index when a backfill indexes a contact between the initial lookup and legacy scan', async () => {

@@ -89,6 +89,13 @@ test('TC-CRM-5515: an older person stays discoverable and a phone edit replaces 
     expect(await checkPhone(request, token, phone)).toEqual({ match: null })
     expect(await checkPhone(request, token, editedPhone)).toEqual({ match: { id: personId, displayName: fixtureName } })
 
+    await withClient((client) => client.query(
+      'update customer_entities set primary_phone_digits_hash = $1 where id = $2',
+      [original.digest, personId],
+    ))
+    expect(await checkPhone(request, token, editedPhone)).toEqual({ match: { id: personId, displayName: fixtureName } })
+    expect(await checkPhone(request, token, phone)).toEqual({ match: null })
+
     await updatePhone(request, token, personId, null)
     expect(await readPhoneState(personId)).toMatchObject({ phone: null, digest: null })
     expect(await checkPhone(request, token, editedPhone)).toEqual({ match: null })

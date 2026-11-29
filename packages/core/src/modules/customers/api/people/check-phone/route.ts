@@ -104,11 +104,10 @@ export async function GET(req: Request) {
   const indexedMatch = await findIndexedMatch()
   if (indexedMatch) return respondWithMatch(indexedMatch)
 
-  const fallbackWhere = hasPersonPhoneLookupPepper() ? { ...where, primaryPhoneDigitsHash: null } : where
   if (!isTenantDataEncryptionEnabled()) {
     const person = await em.createQueryBuilder(CustomerEntity, 'person')
       .select(['person.id', 'person.displayName', 'person.primaryPhone'])
-      .where(fallbackWhere)
+      .where(where)
       .andWhere("person.primary_phone not like '%:%:%:v1'")
       .andWhere("regexp_replace(person.primary_phone, '\\D', '', 'g') = ?", [digits])
       .limit(1)
@@ -116,10 +115,19 @@ export async function GET(req: Request) {
     return respondWithMatch(person && matchesDigits(person) ? person : await findIndexedMatch())
   }
 
+  const hasPepper = hasPersonPhoneLookupPepper()
+  const fallbackWhere = hasPepper ? { ...where, primaryPhoneDigitsHash: null } : where
   const legacy = await findWithDecryption(
     em, CustomerEntity, fallbackWhere, { limit: MATCH_CANDIDATE_LIMIT, orderBy: { createdAt: 'DESC' }, fields }, decryptScope,
   )
-  return respondWithMatch(legacy.find(matchesDigits) ?? await findIndexedMatch())
+  const match = legacy.find(matchesDigits) ?? await findIndexedMatch()
+  if (match || !hasPepper) return respondWithMatch(match)
+
+  const recentlyUpdated = await findWithDecryption(
+    em, CustomerEntity, { ...where, primaryPhoneDigitsHash: { $ne: null } },
+    { limit: MATCH_CANDIDATE_LIMIT, orderBy: { updatedAt: 'DESC', id: 'ASC' }, fields }, decryptScope,
+  )
+  return respondWithMatch(recentlyUpdated.find(matchesDigits))
 }
 
 const phoneCheckSuccessSchema = z.object({
