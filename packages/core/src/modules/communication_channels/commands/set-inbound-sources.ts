@@ -60,6 +60,8 @@ export interface InboundSourcesView {
 
 export interface SetInboundSourcesResult {
   channelId: string
+  /** The channel's own organization (`null` for a tenant-wide channel); used for the action log. */
+  channelOrganizationId: string | null
   previousSources: string[] | null
   inboundSources: string[] | null
   version: string | null
@@ -324,6 +326,7 @@ export async function setInboundSources(params: {
   if (sameSources(previousSources, nextSources)) {
     return {
       channelId: channel.id,
+      channelOrganizationId: channel.organizationId ?? null,
       previousSources,
       inboundSources: previousSources,
       version: inboundSourcesVersion(channel),
@@ -412,7 +415,7 @@ export async function setInboundSources(params: {
         input: { channelId: channel.id },
         options: { preserveSyncCursor: true },
       })
-      pushStatus = registration.pushStatus
+      pushStatus = registration.error?.code === 'push_inactive' ? undefined : registration.pushStatus
     } catch (error) {
       reportInboundSourcesFailure(error, channel, 'push_reregister_failed')
       pushStatus = 'failed'
@@ -438,6 +441,7 @@ export async function setInboundSources(params: {
 
   return {
     channelId: channel.id,
+    channelOrganizationId: channel.organizationId ?? null,
     previousSources: committed.previous,
     inboundSources: nextSources,
     version: committed.version,
@@ -478,7 +482,7 @@ const setInboundSourcesCommand: CommandHandler<SetInboundSourcesCommandInput, Se
       resourceKind: 'communication_channels.channel',
       resourceId: result.channelId,
       tenantId: input.scope.tenantId,
-      organizationId: input.scope.organizationId,
+      organizationId: result.channelOrganizationId,
       snapshotBefore: { inboundSources: result.previousSources },
       snapshotAfter: { inboundSources: result.inboundSources },
       payload: { previousSources: result.previousSources, inboundSources: result.inboundSources },

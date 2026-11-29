@@ -330,7 +330,7 @@ export default async function handle(
   // the page, keep the cursor and write no error, so the next tick refetches
   // with the new sources.
   if (staleInboundSources) {
-    logger.debug('inbound sources changed during the poll; discarding the rest of the page', { channelId: channel.id })
+    logger.info('inbound sources changed during the poll; discarding the rest of the page', { channelId: channel.id })
     return
   }
 
@@ -349,7 +349,13 @@ export default async function handle(
   // state (next tick bootstraps from there).
   const decodedCursor =
     typeof nextCursor === 'string' && nextCursor.length > 0 ? decodeChannelStateCursor(nextCursor) : null
-  const committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
+  let committed: boolean
+  try {
+    committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
+  } catch (err) {
+    await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+    return
+  }
   if (!committed) {
     logger.debug('poll progress not committed (sync cursor or inbound sources moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
     return

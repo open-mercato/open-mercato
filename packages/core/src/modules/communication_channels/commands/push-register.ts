@@ -26,6 +26,14 @@ const WATCH_RECONCILE_DELAY_MS = 60_000
  * `pushReconcilePending` and the renewal worker re-registers it against the
  * newest saved labels shortly after, keeping the sync cursor.
  */
+function reportPushRegisterError(error: unknown, channelId: string, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'communication_channels', code, attributes: { channelId } })
+  } catch {
+    logger.warn('could not report a push registration failure', { channelId })
+  }
+}
+
 async function markReconcilePending(
   em: EntityManager,
   channel: Pick<CommunicationChannel, 'id' | 'tenantId' | 'organizationId'>,
@@ -37,6 +45,7 @@ async function markReconcilePending(
     })
   } catch (error) {
     logger.warn('could not mark the watch for reconciliation', { channelId: channel.id, err: error })
+    reportPushRegisterError(error, channel.id, 'communication_channels.watch_reconcile_mark_failed')
   }
 }
 
@@ -323,6 +332,7 @@ export async function pushRegister(params: {
         })
       } catch (error) {
         logger.warn('could not stop the watch created after push was turned off', { channelId: channel.id, err: error })
+        reportPushRegisterError(error, channel.id, 'communication_channels.watch_stop_after_turn_off_failed')
       }
     }
     return {

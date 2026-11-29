@@ -187,7 +187,7 @@ export default async function handle(
         }
       })
       if (!fenced.current) {
-        logger.debug('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
+        logger.info('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
         return
       }
     }

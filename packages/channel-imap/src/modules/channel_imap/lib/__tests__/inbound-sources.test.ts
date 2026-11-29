@@ -426,6 +426,29 @@ describe('IMAP history import over selected mailboxes', () => {
     }
   })
 
+  it('skips a folder whose UIDVALIDITY changed between import pages', async () => {
+    const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+    process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'
+    try {
+      const statuses: ImapMailboxStatus[] = [{ path: 'Offers', state: { uidValidity: 3, uidNext: 10 } }]
+      const { fetchCalls } = fakeClient({
+        statuses,
+        search: { Offers: [1, 5] },
+        messages: { Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 5, messageId: 'o5@x' }] },
+      })
+      const adapter = getImapChannelAdapter()
+      const first = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'] })
+      expect(first.messages.map((message) => message.externalMessageId)).toEqual(['o5@x'])
+      statuses[0] = { path: 'Offers', state: { uidValidity: 99, uidNext: 2 } }
+      const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'], cursor: first.nextCursor })
+      expect(second.messages).toEqual([])
+      expect(fetchCalls).toHaveLength(1)
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+      else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
+    }
+  })
+
   it('keeps the INBOX-only import for a default channel', async () => {
     const { searchCalls, statusCalls } = fakeClient({ search: { INBOX: [3] }, messages: { INBOX: [{ uid: 3, messageId: 'in@x' }] } })
     const page = await getImapChannelAdapter().importHistory({ credentials, scope, sinceDays: 30 })

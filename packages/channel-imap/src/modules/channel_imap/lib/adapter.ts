@@ -648,10 +648,21 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (leftover.length > 0) rest.push({ folder: group.folder, uids: leftover })
     }
 
+    const batchPaths = Array.from(new Set(batches.map((batch) => cursor.folders[batch.folder]?.path).filter((path): path is string => Boolean(path))))
+    const currentValidity = new Map<string, number | undefined>()
+    for (const status of await statusOrThrow(imap, connection, batchPaths)) {
+      if (!('error' in status)) currentValidity.set(status.path, status.state.uidValidity)
+    }
     const messages: NormalizedInboundMessage[] = []
     for (const batch of batches) {
       const folder = cursor.folders[batch.folder]
       if (!folder) continue
+      // The UIDs were found under this UIDVALIDITY; a mailbox rebuilt (or
+      // removed) since then would map them to different messages, so skip it.
+      if (!currentValidity.has(folder.path) || currentValidity.get(folder.path) !== folder.uidValidity) {
+        logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
+        continue
+      }
       const fetched = await imap.fetchUidRange(connection, batch.uids.join(','), { limit: batch.uids.length, mailbox: folder.path })
       for (const item of fetched) {
         messages.push(

@@ -399,7 +399,7 @@ describe('set inbound sources command', () => {
     const input = { scope: ownerScope, channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null }
     const log = await setInboundSourcesCommand.buildLog!({
       input,
-      result: { channelId: CHANNEL, previousSources: null, inboundSources: ['Offers'], version: 'v', unchanged: false },
+      result: { channelId: CHANNEL, channelOrganizationId: ORG, previousSources: null, inboundSources: ['Offers'], version: 'v', unchanged: false },
       ctx: {} as never,
     } as never)
     expect(log).toMatchObject({
@@ -412,7 +412,7 @@ describe('set inbound sources command', () => {
     })
     const unchanged = await setInboundSourcesCommand.buildLog!({
       input,
-      result: { channelId: CHANNEL, previousSources: ['Offers'], inboundSources: ['Offers'], version: 'v', unchanged: true },
+      result: { channelId: CHANNEL, channelOrganizationId: ORG, previousSources: ['Offers'], inboundSources: ['Offers'], version: 'v', unchanged: true },
       ctx: {} as never,
     } as never)
     expect(unchanged).toBeNull()

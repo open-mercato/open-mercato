@@ -1277,6 +1277,11 @@ async function resolveExistingLabels(
     ids = new Set((response.labels ?? []).map((label) => label.id))
   } catch (error) {
     logger.warn('could not list Gmail labels; reading the configured labels as they are', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'channel_gmail', code: 'channel_gmail.labels_list_failed' })
+    } catch {
+      logger.warn('could not report a Gmail labels listing failure')
+    }
     return { sources: configured, issues: [] }
   }
   const sources: string[] = []

@@ -37,13 +37,40 @@ type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
 }
 
-function validationFieldErrors(error: z.ZodError): Record<string, string> {
+type BodyErrorCode = 'empty' | 'too_many' | 'invalid_entry' | 'invalid_body'
+
+function bodyErrorCode(issue: z.ZodIssue): BodyErrorCode {
+  if (issue.path.length <= 1 && issue.code === 'too_small') return 'empty'
+  if (issue.path.length <= 1 && issue.code === 'too_big') return 'too_many'
+  if (issue.path.length > 1) return 'invalid_entry'
+  return 'invalid_body'
+}
+
+const BODY_ERROR_MESSAGES: Record<BodyErrorCode, [string, string]> = {
+  empty: ['communication_channels.profile.inboundSources.errors.empty', 'Select at least one source.'],
+  too_many: ['communication_channels.inboundSources.errors.tooMany', 'Too many sources selected'],
+  invalid_entry: ['communication_channels.inboundSources.errors.invalidEntry', 'A source name is empty, too long or contains control characters'],
+  invalid_body: ['communication_channels.inboundSources.errors.invalidBody', 'Invalid inbound sources'],
+}
+
+async function validationErrorBody(error: z.ZodError) {
+  const { translate } = await resolveTranslations()
   const fieldErrors: Record<string, string> = {}
+  const codes: Record<string, BodyErrorCode> = {}
   for (const issue of error.issues) {
     const key = issue.path.length > 0 ? issue.path.join('.') : 'inboundSources'
-    if (!fieldErrors[key]) fieldErrors[key] = issue.message
+    if (fieldErrors[key]) continue
+    const code = bodyErrorCode(issue)
+    const [i18nKey, fallback] = BODY_ERROR_MESSAGES[code]
+    fieldErrors[key] = translate(i18nKey, fallback)
+    codes[key] = code
   }
-  return fieldErrors
+  return {
+    error: translate('communication_channels.inboundSources.errors.invalidBody', 'Invalid inbound sources'),
+    code: 'invalid_inbound_sources',
+    fieldErrors,
+    codes,
+  }
 }
 
 export async function PUT(req: Request, context: RouteContext): Promise<Response> {
@@ -62,11 +89,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const parsed = inboundSourcesBodySchema.safeParse(await readJsonSafe(req, null))
   if (!parsed.success) {
     return NextResponse.json(
-      {
-        error: (await resolveTranslations()).translate('communication_channels.inboundSources.errors.invalidBody', 'Invalid inbound sources'),
-        code: 'invalid_inbound_sources',
-        fieldErrors: validationFieldErrors(parsed.error),
-      },
+      await validationErrorBody(parsed.error),
       { status: 422 },
     )
   }
@@ -111,7 +134,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
       },
     )
     if (!result.unchanged) await guard.afterSuccess()
-    const { previousSources: _previousSources, ...body } = result
+    const { previousSources: _previousSources, channelOrganizationId: _channelOrganizationId, ...body } = result
     return NextResponse.json(body, { status: 200 })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
