@@ -12,6 +12,27 @@ jest.mock('../../lib/inbound-sources-fence', () => ({
   }),
 }))
 
+type FenceWork = (control: { canStartMessage: () => boolean }) => Promise<unknown>
+
+function trackFenceBatches() {
+  const fence = withInboundSourcesFence as jest.Mock
+  const original = fence.getMockImplementation() as (em: unknown, channel: unknown, version: unknown, work: FenceWork) => Promise<unknown>
+  const state = { depth: 0, batches: 0 }
+  fence.mockImplementation((em: unknown, channel: unknown, version: unknown, work: FenceWork) =>
+    original(em, channel, version, async () => {
+      state.depth += 1
+      state.batches += 1
+      let started = 0
+      try {
+        return await work({ canStartMessage: () => started++ === 0 })
+      } finally {
+        state.depth -= 1
+      }
+    }),
+  )
+  return { state, restore: () => fence.mockImplementation(original) }
+}
+
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
@@ -796,6 +817,31 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
     expect(dbRow.lastError).toBeNull()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('persists every message inside a fence batch, one batch per message at batch size 1', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const tracker = trackFenceBatches()
+    const insideAtIngest: boolean[] = []
+    const execute = jest.fn(async () => {
+      insideAtIngest.push(tracker.state.depth > 0)
+      return { result: {}, logEntry: null }
+    })
+    const ctx = makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }, { externalMessageId: 'c@x' }],
+      nextCursor: encode({ uidValidity: 7, uidNext: 9 }),
+      hasMore: false,
+    }))
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    try {
+      await handler(makeJob(), ctx)
+    } finally {
+      tracker.restore()
+    }
+    expect(insideAtIngest).toEqual([true, true, true])
+    expect(tracker.state.batches).toBe(3)
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 9 })
   })
 
   it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {

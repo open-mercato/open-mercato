@@ -2,6 +2,7 @@ import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-his
 import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
+import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 
 jest.mock('../../lib/inbound-sources-fence', () => ({
   withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => {
@@ -11,6 +12,27 @@ jest.mock('../../lib/inbound-sources-fence', () => ({
     return { current: true, value: await work({ canStartMessage: () => true }) }
   }),
 }))
+
+type FenceWork = (control: { canStartMessage: () => boolean }) => Promise<unknown>
+
+function trackFenceBatches() {
+  const fence = withInboundSourcesFence as jest.Mock
+  const original = fence.getMockImplementation() as (em: unknown, channel: unknown, version: unknown, work: FenceWork) => Promise<unknown>
+  const state = { depth: 0, batches: 0 }
+  fence.mockImplementation((em: unknown, channel: unknown, version: unknown, work: FenceWork) =>
+    original(em, channel, version, async () => {
+      state.depth += 1
+      state.batches += 1
+      let started = 0
+      try {
+        return await work({ canStartMessage: () => started++ === 0 })
+      } finally {
+        state.depth -= 1
+      }
+    }),
+  )
+  return { state, restore: () => fence.mockImplementation(original) }
+}
 
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
@@ -162,6 +184,27 @@ describe('gmail-history-sync worker behaviour', () => {
     await handler(makeJob(), ctx)
     expect(execute).not.toHaveBeenCalled()
     expect(current.channelState).toEqual({ historyId: '100' })
+  })
+
+  it('persists every pushed message inside a fence batch, one batch per message at batch size 1', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    const tracker = trackFenceBatches()
+    const insideAtIngest: boolean[] = []
+    const execute = jest.fn(async () => {
+      insideAtIngest.push(tracker.state.depth > 0)
+      return { result: {}, logEntry: null }
+    })
+    const { ctx } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }],
+      nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }) }, execute)
+    try {
+      await handler(makeJob(), ctx)
+    } finally {
+      tracker.restore()
+    }
+    expect(insideAtIngest).toEqual([true, true])
+    expect(tracker.state.batches).toBe(2)
   })
 
   it('records unreadable labels from push sync in lastError and clears them on a clean sync', async () => {
