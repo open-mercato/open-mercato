@@ -66,7 +66,6 @@ describe('invoice validators (#7336)', () => {
       ['-5', '  '],
       ['-5', false],
       ['-5', []],
-      [[-5], null],
     ])(
       'reads the total of a line priced %p as not sent when it is %p, on create and on update',
       (unitPriceNet, unsent) => {

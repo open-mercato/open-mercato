@@ -41,7 +41,7 @@
 - **Recommended, and assumed by this spec:** yes to both, with this scope:
   - Code that issues an invoice inside Open Mercato, such as the worker in `.ai/specs/2026-10-21-sales-recurring-orders.md`, still computes it from its order with `salesCalculationService` and links that order. The link is stored once #9482 lands.
   - Q2 is guidance, not a check. The API keeps `orderId` optional, because requiring it would narrow the request schema. The Xero App Spec recognizes an imported invoice by a `SyncExternalIdMapping` row with `internalEntityType='sales.invoice'`, written after the invoice commits.
-  - An invoice without an order takes no Open Mercato payments, because `sales.payments.create` requires an order (`commands/payments.ts:503`). An imported invoice is therefore a mirror whose paid and outstanding amounts come from the source. Changing that is for #7202 and the Xero App Spec.
+  - No Open Mercato payment is created for an invoice without an order, because `sales.payments.create` requires an order (`commands/payments.ts:503`); an allocation of an order's payment can still name such an invoice (App Spec § 6.2 rule 4). An imported invoice is therefore a mirror whose paid and outstanding amounts come from the source. Changing that is for #7202 and the Xero App Spec.
   - Credit memos are not covered. Importing credit notes needs its own decision.
   - One exception to amounts as sent remains: `deriveExactLineNetFromGross` rewrites a line with a net of 0 and a positive gross (see [Risks](#risk-register)).
 
@@ -502,10 +502,10 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 - **Residual risk**: #7202 may add a rule.
 
 #### Line replacement or create undo on a posted invoice
-- **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, not implemented yet) has posted an invoice and stored a revenue account per line id. A `replaceLines` update gives the invoice new line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
+- **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, not implemented yet) has posted an invoice and stored a revenue account per line id. A `replaceLines` update or its undo gives the invoice other line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
 - **Severity**: Medium once posting ships; none today
 - **Affected area**: The GL posting module
-- **Mitigation**: None in `sales`, which does not depend on that module. Command interceptors run before execute and before undo, so the posting module can refuse both writes for a posted invoice. An organization that mirrors an external ledger is not expected to post in Open Mercato.
+- **Mitigation**: None in `sales`, which does not depend on that module. Command interceptors run before execute and before undo, so the posting module can refuse these writes for a posted invoice. An organization that mirrors an external ledger is not expected to post in Open Mercato.
 - **Residual risk**: The posting spec accepts a later edit of a posted invoice as a risk and has no guard yet; this spec adds a second way to reach it.
 
 #### New lines are missing from search until a reindex
