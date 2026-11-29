@@ -109,10 +109,8 @@ const EMPTY_FORM: CycleCountFormState = {
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
-  reason: '',
+  reason: 'cycle_count',
 }
-
-const CYCLE_COUNT_DEFAULT_REASON_CODE = 'cycle_count'
 
 function CycleCountStepIndicator({ step }: { step: WizardStep }) {
   const steps = [1, 2, 3] as const
@@ -315,7 +313,7 @@ export function CycleCountWizardDialog({
   const commitSchema = React.useMemo(
     () =>
       z.object({
-        reason: z.string().trim().max(500),
+        reason: z.string().trim().min(1).max(500),
       }),
     [],
   )
@@ -370,7 +368,7 @@ export function CycleCountWizardDialog({
         lotId: nextItem.lotId ?? '',
         countedQuantity: 0,
         countNotes: '',
-        reason: '',
+        reason: 'cycle_count',
       }))
     } else {
       setForm((current) => ({
@@ -380,7 +378,7 @@ export function CycleCountWizardDialog({
         lotId: '',
         countedQuantity: 0,
         countNotes: '',
-        reason: '',
+        reason: 'cycle_count',
       }))
     }
   }, [])
@@ -907,7 +905,7 @@ export function CycleCountWizardDialog({
         catalogVariantId: form.catalogVariantId,
         countedQuantity: form.countedQuantity,
         autoAdjust,
-        reason: parsed.data.reason || CYCLE_COUNT_DEFAULT_REASON_CODE,
+        reason: parsed.data.reason,
         referenceId,
         performedBy: form.assigneeId.trim() || access.userId,
       }
@@ -1876,6 +1874,7 @@ export function CycleCountWizardDialog({
 
                 <FormField
                   label={t('wms.backend.inventory.cycleCount.form.reason', 'Reason')}
+                  required
                   error={fieldErrors.reason}
                 >
                   <Textarea
