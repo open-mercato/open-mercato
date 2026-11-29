@@ -96,14 +96,15 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
     setSelected(response.result.effectiveSources)
   }, [t])
 
+  const channelId = channel?.id ?? null
   React.useEffect(() => {
-    if (channel) {
+    if (channelId) {
       setView(null)
       setSelected([])
       setSubmitting(false)
-      void load(channel.id)
+      void load(channelId)
     }
-  }, [channel?.id, load])
+  }, [channelId, load])
 
   const toggle = React.useCallback((id: string, checked: boolean) => {
     setFormError(null)
