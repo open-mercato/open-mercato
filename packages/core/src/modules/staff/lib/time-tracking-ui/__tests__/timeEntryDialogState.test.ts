@@ -268,6 +268,7 @@ describe('localizeRateText', () => {
     ['100', 'es', '100'],
     ['100.5', 'fa', '100.5'],
     ['100.5', 'ar-EG', '100.5'],
+    ['100.5', 'pl--pl', '100.5'],
   ])('shows %p for %s as %p', (text, locale, expected) => {
     expect(localizeRateText(text, locale)).toBe(expected)
   })

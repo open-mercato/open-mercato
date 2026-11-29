@@ -6,6 +6,7 @@ import {
   type IntervalInput,
 } from '../time-tracking/interval'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { TimeEntryMode } from '../time-tracking/settings'
 
 export type IntervalField = 'start' | 'end' | 'duration'
@@ -179,7 +180,7 @@ export function shiftIsoDate(date: string, days: number): string {
  * round-trip through `parseLocaleDecimal`, and saving the untouched form must keep the rate.
  */
 export function localizeRateText(text: string, locale: string): string {
-  const decimal = new Intl.NumberFormat(locale).formatToParts(1.5).find((part) => part.type === 'decimal')?.value
+  const { decimal } = resolveLocaleNumberSeparators(locale)
   return decimal === ',' ? text.replace('.', ',') : text
 }
 

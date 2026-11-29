@@ -904,6 +904,48 @@ describe('TimeEntryDialog — saving', () => {
     expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
   })
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'keeps the stored override rate when a widget answers %p',
+    async (injectedRate) => {
+      const preciseRate = '98.765432109876543212'
+      mockInjection.fieldChange = {}
+      entryRows = [
+        {
+          id: ENTRY_ID,
+          date: '2026-07-20',
+          started_at: '2026-07-20T09:00:00.000Z',
+          ended_at: '2026-07-20T10:00:00.000Z',
+          duration_minutes: 60,
+          description: 'Analiza planów zapytań',
+          task_id: TASK_ID,
+          time_project_id: PROJECT_ID,
+          is_billable: true,
+          rate_override_amount: preciseRate,
+          isLocked: false,
+          updated_at: VERSION,
+          tags: [],
+        },
+      ]
+      renderDialog({ entryId: ENTRY_ID })
+      const rateInput = (await screen.findByTestId('entry-dialog-rate')) as HTMLInputElement
+      await waitFor(() => expect(rateInput.value).toBe(preciseRate))
+
+      mockInjection.fieldChange = { sideEffects: { rateOverrideAmount: injectedRate } }
+      fireEvent.change(screen.getByTestId('entry-dialog-description'), { target: { value: 'Nowy opis' } })
+      await waitFor(() =>
+        expect(
+          mockInjection.calls.some((call) => call.event === 'onFieldChange' && call.fieldValue === 'Nowy opis'),
+        ).toBe(true),
+      )
+      await act(async () => {})
+      expect(rateInput.value).toBe(preciseRate)
+      fireEvent.click(saveButton())
+
+      await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+      expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
+    },
+  )
+
   it('sends a typed decimal-comma override rate as an exact string', async () => {
     renderDialog()
     await pickTask()

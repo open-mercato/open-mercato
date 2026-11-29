@@ -217,7 +217,7 @@ function injectedRateText(current: string, value: unknown, locale: string): stri
   if (typeof value === 'number') {
     const exact = parseRateText(current)
     if (exact !== null && decimalToNumber(exact) === value) return current
-    return Number.isFinite(value) ? localizeRateText(String(value), locale) : ''
+    return localizeRateText(String(value), locale)
   }
   return typeof value === 'string' ? value : ''
 }
@@ -1004,6 +1004,7 @@ function DefaultTimeEntryDialog({
         setRateOverrideEnabled(value === true)
         return
       case 'rateOverrideAmount':
+        if (typeof value === 'number' && !Number.isFinite(value)) return
         injectedFieldWritesRef.current.add(fieldId)
         setRateText((current) => injectedRateText(current, value, locale))
         return
