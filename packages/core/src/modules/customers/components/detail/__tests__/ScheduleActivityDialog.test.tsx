@@ -202,12 +202,41 @@ describe('ScheduleActivityDialog', () => {
     mockCatalogItems = []
     mockRetryCatalog.mockReset()
     mockConfirmDialog.mockClear()
-    readApiResultOrThrowMock.mockResolvedValue({ hasConflicts: false, conflicts: [] })
+    readApiResultOrThrowMock.mockResolvedValue({ ok: true, result: { hasConflicts: false, conflicts: [] } })
   })
 
   afterEach(() => {
     jest.useRealTimers()
     jest.restoreAllMocks()
+  })
+
+  it.each([
+    { description: 'Original&#x20;', expectedBody: undefined, expectedFormat: undefined },
+    { description: 'Edited \\&#x20; then a space&#x20;', expectedBody: 'Edited \\&#x20; then a space&#x20;', expectedFormat: 'markdown' },
+    { description: '', expectedBody: null, expectedFormat: null },
+  ])('preserves note metadata when reselecting its type and editing the description to $description', async ({ description, expectedBody, expectedFormat }) => {
+    mockScheduleState = createScheduleState({ activityType: 'note', title: 'Existing note', description })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={jest.fn()}
+        entityId="11111111-1111-4111-8111-111111111111"
+        editData={{ id: 'note-id', interactionType: 'note', body: 'Original&#x20;', scheduledAt: null, visibility: null }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Note$/ }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const init = apiCallOrThrowMock.mock.calls[0][1] as { method: string; body: string }
+    const payload = JSON.parse(init.body) as Record<string, unknown>
+    expect(payload.body).toBe(expectedBody)
+    expect(payload.bodyFormat).toBe(expectedFormat)
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('visibility')
+    expect(payload).not.toHaveProperty('dealId')
+    expect(payload).not.toHaveProperty('linkedEntities')
   })
 
   describe('custom activity edits (#8026)', () => {
@@ -421,6 +450,52 @@ describe('ScheduleActivityDialog', () => {
     expect(requestUrl.searchParams.get('timezoneOffsetMinutes')).toBe('120')
   })
 
+  describe('conflict warning envelope unwrap (#8047)', () => {
+    it('shows no conflict when the API returns no conflicts in the standard envelope', async () => {
+      readApiResultOrThrowMock.mockResolvedValue({ ok: true, result: { hasConflicts: false, conflicts: [] } })
+
+      renderWithProviders(
+        <ScheduleActivityDialog
+          open
+          onClose={() => undefined}
+          entityId="person-1"
+          entityType="person"
+        />,
+      )
+
+      await flushConflictCheck()
+
+      expect(setConflictMock).toHaveBeenLastCalledWith(null)
+    })
+
+    it('calls setConflict with the conflict description when the API returns conflicts in the standard {ok,result} envelope (#8047)', async () => {
+      readApiResultOrThrowMock.mockResolvedValue({
+        ok: true,
+        result: {
+          hasConflicts: true,
+          conflicts: [
+            { id: 'aaaa-1111', title: 'Meeting A', startTime: '10:00', endTime: '11:00', type: 'meeting' },
+          ],
+        },
+      })
+
+      renderWithProviders(
+        <ScheduleActivityDialog
+          open
+          onClose={() => undefined}
+          entityId="person-1"
+          entityType="person"
+        />,
+      )
+
+      await flushConflictCheck()
+
+      expect(setConflictMock).toHaveBeenLastCalledWith(
+        expect.stringContaining('Meeting A'),
+      )
+    })
+  })
+
   it('shows an inline phone error without submitting an invalid call phone', async () => {
     mockScheduleState = createScheduleState({
       activityType: 'call',
@@ -497,8 +572,8 @@ describe('ScheduleActivityDialog', () => {
     fireEvent.change(screen.getByDisplayValue('Historical note'), { target: { value: 'Renamed historical note' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
-    expect(payload).toMatchObject({ title: 'Renamed historical note', body: 'Keep this body' })
-    for (const field of ['scheduledAt', 'date', 'time', 'visibility', 'occurredAt', 'status']) {
+    expect(payload).toMatchObject({ title: 'Renamed historical note' })
+    for (const field of ['body', 'bodyFormat', 'scheduledAt', 'date', 'time', 'visibility', 'occurredAt', 'status']) {
       expect(payload).not.toHaveProperty(field)
     }
   })
