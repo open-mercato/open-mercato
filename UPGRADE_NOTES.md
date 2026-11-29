@@ -3592,7 +3592,9 @@ This does not rotate existing credentials. If a deployment previously initialize
 
 ## Workflow event emission requires module opt-in (#9134)
 
-Review stored `EMIT_EVENT` activities before rollout. For a custom business signal,
+Review stored `EMIT_EVENT` activities before rollout. Existing activities
+targeting undeclared events or events without module opt-in will fail at execution.
+For a custom business signal,
 declare its exact event ID with `workflowEmittable: true` after checking that its
 subscribers accept tenant-authored data. Route privileged state changes through the
 owning module's authorized operation. The instance supplies tenant and organization

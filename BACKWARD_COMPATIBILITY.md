@@ -591,4 +591,16 @@ STABLE: remove header-only HTTP auth. An opt-in retains the bypass. Named waiver
 
 ## Workflow events (2026-11-20, #9134)
 
-STABLE configs: opt-in and instance scope. A bridge retains the bypass. [Upgrade](UPGRADE_NOTES.md).
+**STABLE contract:** Stored workflow configurations targeting undeclared events or
+events without module opt-in stop emitting. Gateway status and index jobs now
+require trusted scope from the emitting server. A compatibility bridge for
+arbitrary workflow emission or payload-supplied authority would preserve the
+vulnerability those checks close.
+
+The v0.9 backport proposes the [Emergency Security Exception](#emergency-security-exception)
+for those two behaviors. It requires explicit approval from a maintainer. Workflow
+authors can declare a dedicated workflow-safe event or use the owning module's
+authorized operation. Operators must upgrade the app and workers together, then
+reconcile incomplete gateway statuses and resubmit affected index jobs through
+supported operations. See the [upgrade notes](UPGRADE_NOTES.md#workflow-event-emission-requires-module-opt-in-9134)
+and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migration--backward-compatibility).
