@@ -35,8 +35,10 @@ beforeEach(() => {
     resolve: (name: string) => {
       if (name === 'integrationCredentialsService') return {}
       if (name === 'em') return {
-        transactional: async (run: (transaction: { execute: () => Promise<void> }) => Promise<unknown>) =>
-          run({ execute: async () => undefined }),
+        fork: () => ({
+          transactional: async (run: (transaction: { execute: () => Promise<Array<{ locked: boolean }>> }) => Promise<unknown>) =>
+            run({ execute: async () => [{ locked: true }] }),
+        }),
       }
       throw new Error(`Unexpected dependency: ${name}`)
     },
@@ -64,7 +66,7 @@ describe('Tillio operator API diagnostics', () => {
     let releaseSave: () => void = () => undefined
     const saveGate = new Promise<void>((resolve) => { releaseSave = resolve })
     let transactionTail = Promise.resolve()
-    const execute = jest.fn().mockResolvedValue(undefined)
+    const execute = jest.fn().mockResolvedValue([{ locked: true }])
     const em = {
       transactional: <Result>(run: (transaction: { execute: typeof execute }) => Promise<Result>) => {
         const result = transactionTail.then(() => run({ execute }))
@@ -75,7 +77,7 @@ describe('Tillio operator API diagnostics', () => {
     createRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'integrationCredentialsService') return {}
-        if (name === 'em') return em
+        if (name === 'em') return { fork: () => em }
         throw new Error(`[internal] Unexpected dependency: ${name}`)
       },
     })
@@ -108,7 +110,7 @@ describe('Tillio operator API diagnostics', () => {
     expect(concurrentResponse.status).toBe(200)
     expect(await concurrentResponse.json()).toEqual({ ok: true, detached: false, revoked: false })
     expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute).toHaveBeenCalledWith('select pg_advisory_xact_lock(hashtext(?::text))', ['tillio:operators:tn:org'])
+    expect(execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:operators:tn:org'])
   })
 
   it('does not expose provider response text when attach fails', async () => {
