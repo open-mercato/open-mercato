@@ -27,6 +27,7 @@ type CrudMethodConfig = {
   schema: ZodTypeAny
   description?: string
   responseSchema?: ZodTypeAny
+  errors?: OpenApiResponseDoc[]
 }
 
 type CrudCreateConfig = CrudMethodConfig & {
@@ -161,6 +162,7 @@ export function createCrudOpenApiFactory(config: CrudOpenApiFactoryConfig) {
             schema: create.responseSchema ?? fallbackCreateResponseSchema,
           },
         ],
+        ...(create.errors && create.errors.length > 0 ? { errors: create.errors } : {}),
       }
     }
 
@@ -190,6 +192,7 @@ export function createCrudOpenApiFactory(config: CrudOpenApiFactoryConfig) {
             schema: update.responseSchema ?? fallbackOkResponseSchema,
           },
         ],
+        ...(update.errors && update.errors.length > 0 ? { errors: update.errors } : {}),
       }
     }
 
