@@ -35,6 +35,7 @@ import './activity-registry-bootstrap'
 import { CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 
@@ -302,6 +303,7 @@ export function createActivityWorkerHandler(
       })
 
       if (error instanceof CallApiRefusalError) {
+        reportCallApiRefusal(error)
         await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
         return
       }
@@ -929,6 +931,17 @@ async function failInvokeAgentStep(
 /**
  * Helper to check if workflow can resume after activities complete/fail
  */
+export function reportCallApiRefusal(error: CallApiRefusalError): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'workflows',
+      code: 'workflows.call_api_refused',
+    })
+  } catch (reportingError) {
+    logger.warn('Failed to report CALL_API refusal', { err: reportingError })
+  }
+}
+
 async function checkAndResumeWorkflow(
   em: EntityManager,
   container: AwilixContainer,

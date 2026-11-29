@@ -16,7 +16,7 @@ import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance } from '../data/entities'
 import { logWorkflowEvent } from '../lib/event-logger'
 import { CallApiRefusalError } from '../lib/activity-executor'
-import { executeRegistryActivity } from '../lib/activity-worker-handler'
+import { executeRegistryActivity, reportCallApiRefusal } from '../lib/activity-worker-handler'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { handleInvokeAgentJob, resumeParentAfterSubWorkflow } from '../lib/activity-worker-handler'
 
@@ -298,6 +298,7 @@ export default async function handle(
     })
 
     if (error instanceof CallApiRefusalError) {
+      reportCallApiRefusal(error)
       await checkAndResumeWorkflow(em, ctx, payload.workflowInstanceId, payload.branchInstanceId)
       return
     }

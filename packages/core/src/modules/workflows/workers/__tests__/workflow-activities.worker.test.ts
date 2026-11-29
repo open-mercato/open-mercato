@@ -13,6 +13,12 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: jest.fn(() => mockLoggerInstance),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('../../lib/event-logger', () => ({
   logWorkflowEvent: jest.fn(async () => undefined),
 }))
@@ -84,6 +90,7 @@ describe('workflow-activities worker (registry dispatch)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockReportError.mockReset()
 
     mockInstance = {
       id: 'instance-1',
@@ -191,6 +198,11 @@ describe('workflow-activities worker (registry dispatch)', () => {
       await expect(run({ branchInstanceId })).resolves.toBeUndefined()
 
       expect(mockExecute).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledWith(refusal, {
+        module: 'workflows',
+        code: 'workflows.call_api_refused',
+      })
       expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
       expect(mockLogWorkflowEvent).toHaveBeenCalledWith(mockEm, expect.objectContaining({
         workflowInstanceId: 'instance-1',
@@ -213,6 +225,16 @@ describe('workflow-activities worker (registry dispatch)', () => {
       )
     })
 
+    test('acknowledges the refusal and resumes even when telemetry fails', async () => {
+      mockExecute.mockRejectedValueOnce(new CallApiRefusalError('Activity refused'))
+      mockReportError.mockImplementationOnce(() => { throw new Error('Telemetry unavailable') })
+
+      await expect(run()).resolves.toBeUndefined()
+
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledTimes(1)
+    })
+
     test('rethrows an untyped error even when its message matches a refusal', async () => {
       const error = new Error('Activity refused')
       mockExecute.mockRejectedValueOnce(error)
@@ -224,6 +246,7 @@ describe('workflow-activities worker (registry dispatch)', () => {
         expect.objectContaining({ eventType: 'ACTIVITY_FAILED' }),
       )
       expect(resumeWorkflowAfterActivities).not.toHaveBeenCalled()
+      expect(mockReportError).not.toHaveBeenCalled()
     })
 
     test('runs final-attempt workflow handling and still rethrows a transient error', async () => {
