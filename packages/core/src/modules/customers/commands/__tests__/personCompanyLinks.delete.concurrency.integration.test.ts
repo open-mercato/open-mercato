@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CommandBus, type CommandExecuteResult, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { ActionLogCreateInput } from '@open-mercato/core/modules/audit_logs/data/validators'
 import * as customerEntities from '../../data/entities'
 import { CustomerEntity, CustomerPersonCompanyLink, CustomerPersonProfile } from '../../data/entities'
 import '../personCompanyLinks'
@@ -70,9 +71,18 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     return fixture
   }
 
-  function unlink(fixture: Fixture): Promise<unknown> {
-    const command = commandRegistry.get('customers.personCompanyLinks.delete')
-    if (!command) throw new Error('[internal] Unlink command is not registered')
+  function createUnlink(fixture: Fixture) {
+    const bus = new CommandBus()
+    let savedLog: (ActionLogCreateInput & { id: string }) | null = null
+    const actionLogService = {
+      log: async (input: ActionLogCreateInput) => {
+        savedLog = { ...input, id: randomUUID() }
+        return savedLog
+      },
+      findByUndoToken: async (token: string) => savedLog?.undoToken === token ? savedLog : null,
+      claimForUndo: async () => true,
+      markUndone: async () => undefined,
+    }
     const context = {
       auth: { sub: randomUUID(), tenantId: fixture.tenantId, orgId: fixture.organizationId, roles: [] },
       selectedOrganizationId: fixture.organizationId,
@@ -80,10 +90,17 @@ describeWithPostgres('person-company unlink observes the state committed by a co
       container: { resolve: (name: string) => {
         if (name === 'em') return orm.em.fork()
         if (name === 'dataEngine') return {}
+        if (name === 'actionLogService') return actionLogService
         throw new Error(`[internal] Unexpected service ${name}`)
       } },
     } as unknown as CommandRuntimeContext
-    return command.execute({ tenantId: fixture.tenantId, organizationId: fixture.organizationId, linkId: fixture.linkIds[1] }, context)
+    return {
+      execute: () => bus.execute('customers.personCompanyLinks.delete', {
+        input: { tenantId: fixture.tenantId, organizationId: fixture.organizationId, linkId: fixture.linkIds[1] },
+        ctx: context,
+      }),
+      undo: (token: string) => bus.undo(token, context),
+    }
   }
 
   async function waitForUnlinkLock(blockerPid: number, pending: Promise<unknown>): Promise<void> {
@@ -103,14 +120,18 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     throw new Error('[internal] Unlink did not wait for the person lock')
   }
 
-  async function withConcurrentWrite(fixture: Fixture, write: (blocker: EntityManager) => Promise<void>): Promise<PromiseSettledResult<unknown>> {
+  async function withConcurrentWrite(
+    fixture: Fixture,
+    execute: () => Promise<CommandExecuteResult<unknown>>,
+    write: (blocker: EntityManager) => Promise<void>,
+  ): Promise<PromiseSettledResult<CommandExecuteResult<unknown>>> {
     const blocker = orm.em.fork()
-    let pending: Promise<unknown> | undefined
+    let pending: Promise<CommandExecuteResult<unknown>> | undefined
     await blocker.begin()
     try {
       await blocker.execute('select id from customer_entities where id = ? for no key update', [fixture.personId])
       const [{ pid }] = await blocker.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
-      pending = unlink(fixture)
+      pending = execute()
       const settled = Promise.allSettled([pending])
       await waitForUnlinkLock(pid, pending)
       await write(blocker)
@@ -122,31 +143,42 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     }
   }
 
-  it('deletes the newly promoted link, restores the fallback and returns 404 on a retry', async () => {
+  it('logs and restores the newly promoted link through command-bus undo', async () => {
     const fixture = await createFixture()
-    const result = await withConcurrentWrite(fixture, async (blocker) => {
+    const unlink = createUnlink(fixture)
+    const result = await withConcurrentWrite(fixture, unlink.execute, async (blocker) => {
       await blocker.execute('update customer_person_company_links set is_primary = (id = ?) where person_entity_id = ?', [fixture.linkIds[1], fixture.personId])
       await blocker.execute('update customer_people set company_entity_id = ? where entity_id = ?', [fixture.companyIds[1], fixture.personId])
     })
-    expect(result.status).toBe('fulfilled')
+    if (result.status === 'rejected') throw result.reason
+    const { logEntry } = result.value
+    expect(logEntry?.snapshotBefore).toMatchObject({ id: fixture.linkIds[1], isPrimary: true })
     const em = orm.em.fork()
     const links = await em.find(CustomerPersonCompanyLink, { person: fixture.personId, deletedAt: null })
     expect(links.filter((link) => link.isPrimary).map((link) => link.id)).toEqual([fixture.linkIds[0]])
     const profile = await em.findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
     expect(profile.company?.id).toBe(fixture.companyIds[0])
-    await expect(unlink(fixture)).rejects.toMatchObject({ status: 404 })
-    await em.refresh(profile, { populate: ['company'] })
-    expect(profile.company?.id).toBe(fixture.companyIds[0])
+    await expect(unlink.execute()).rejects.toMatchObject({ status: 404 })
+    const undoToken = logEntry?.undoToken
+    if (!undoToken) throw new Error('[internal] Unlink did not create an undo token')
+    await unlink.undo(undoToken)
+    const restored = orm.em.fork()
+    const restoredLinks = await restored.find(CustomerPersonCompanyLink, { person: fixture.personId, deletedAt: null })
+    expect(restoredLinks).toHaveLength(2)
+    expect(restoredLinks.filter((link) => link.isPrimary).map((link) => link.id)).toEqual([fixture.linkIds[1]])
+    const restoredProfile = await restored.findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
+    expect(restoredProfile.company?.id).toBe(fixture.companyIds[1])
   }, 30_000)
 
   it('rejects a link removed by the lock holder without altering the remaining primary', async () => {
     const fixture = await createFixture()
-    const result = await withConcurrentWrite(fixture, async (blocker) => {
+    const unlink = createUnlink(fixture)
+    const result = await withConcurrentWrite(fixture, unlink.execute, async (blocker) => {
       await blocker.execute('update customer_person_company_links set deleted_at = now() where id = ?', [fixture.linkIds[1]])
     })
     expect(result.status).toBe('rejected')
     if (result.status === 'rejected') expect(result.reason).toMatchObject({ status: 404 })
-    await expect(unlink(fixture)).rejects.toMatchObject({ status: 404 })
+    await expect(unlink.execute()).rejects.toMatchObject({ status: 404 })
     const profile = await orm.em.fork().findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
     expect(profile.company?.id).toBe(fixture.companyIds[0])
   }, 30_000)

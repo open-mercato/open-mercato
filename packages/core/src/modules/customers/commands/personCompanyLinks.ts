@@ -906,7 +906,10 @@ async function detachProfileOnlyCompany(
   }
 
   await withAtomicFlush(em, [
-    () => removePersonCompanyLink(em, person, profile, target.companyEntityId),
+    async () => {
+      await ctx.beforeTransactionalWrite?.(em, parsed)
+      await removePersonCompanyLink(em, person, profile, target.companyEntityId)
+    },
   ], { transaction: true })
 
   // There is no link entity to hand to `emitCrudSideEffects`; what changed is the
@@ -1006,6 +1009,7 @@ async function restoreProfileOnlyCompany(
 
 const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInput, PersonCompanyLinkDeleteResult> = {
   id: 'customers.personCompanyLinks.delete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkDeleteSchema.parse(rawInput)
     const profileOnlyTarget = resolveProfileOnlyTarget(parsed)
@@ -1020,7 +1024,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
         } satisfies PersonCompanyProfileAssignmentSnapshot,
       }
     }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadPersonCompanyLinkSnapshot(em, parsed.linkId as string, {
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1060,6 +1064,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
         if (!currentLink || currentLink.deletedAt) throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
 
         link = currentLink
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         profile = await requirePersonProfile(em, person)
         remainingLinks = (await loadPersonCompanyLinks(em, person)).filter((entry) => entry.id !== link.id)
         linkWasPrimary = link.isPrimary
