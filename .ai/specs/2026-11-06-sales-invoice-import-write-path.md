@@ -84,7 +84,7 @@ Phase 1 does not depend on the answers. Phases 2 and 3 need Q1 confirmed before 
 | Negative amounts are allowed on every line `kind` | `kind` describes what the line is, not its sign. A source system can put a negative amount on a product line (a correction), and remapping it to `adjustment` would change the source document and complicate a later re-sync |
 | `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount` may be negative | They are components of the total, and a negative line can push one below 0 while the total stays ≥ 0: a taxed discount line pushes tax below 0, a tax-free deposit line pushes net below 0 |
 | `subtotalGrossAmount` and `grandTotalGrossAmount` stay ≥ 0 | A document with a negative total is a credit memo, and `SalesCreditMemo` covers that |
-| Line replacement is allowed on an invoice with payment allocations | Nothing computes from invoice lines today (the allocation loop at `commands/payments.ts:628` does not recompute invoice totals). #7202 may revisit this |
+| Line replacement is allowed on an invoice with payment allocations | Nothing computes from invoice lines today (the allocation loop at `commands/payments.ts:628` does not recompute invoice totals). #7202 may revisit this. The command allows it; the Xero adapter does not use it on such an invoice until then (App Spec § 6.2 rule 4) |
 | Undo answers 409 unless the invoice still matches the write's `after`, header-only updates included | `buildCustomFieldResetMap` writes back every key in `before`, not only the keys the update changed, so an unchecked undo would overwrite another actor's custom field, or put old totals on newer lines |
 | The row lock and stale check ship in Phase 1 | Phase 1 is the first undo that touches custom fields, and neither piece depends on the maintainers' decision |
 | Create undo answers 409 when a payment allocation, credit memo or note references the invoice | Allocation and credit memo foreign keys are `on delete set null`, and notes have no foreign key, so the delete would succeed and silently strand them |
@@ -237,6 +237,8 @@ This spec differs from App Spec § 0.2.3, § 6.2a and § 10 #19 on `main`, which
 - the commit estimate for this platform work grows, wherever the App Spec repeats it.
 
 That change lands in its own PR, before Xero Phase 2 starts.
+
+One rule is already in the App Spec, because it does not depend on the answers above: until #7202 is settled, the adapter does not change the lines of an invoice that has payment allocations, and refuses such an item with a warning (App Spec § 6.2 rule 4).
 
 ## Data Models
 
@@ -496,7 +498,7 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 - **Scenario**: Lines change on an invoice with payment allocations.
 - **Severity**: Low
 - **Affected area**: Future allocation work in #7202
-- **Mitigation**: Nothing computes from invoice lines today, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent.
+- **Mitigation**: Nothing computes from invoice lines today, and `paidTotalAmount` and `outstandingAmount` keep their values unless sent. The Xero adapter refuses to replace lines on such an invoice (App Spec § 6.2 rule 4).
 - **Residual risk**: #7202 may add a rule.
 
 #### New lines are missing from search until a reindex
@@ -640,6 +642,7 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 ### 2026-11-29
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
 - A sent `invoiceNumber` needs `sales.documents.number.edit` (#10206)
+- The Xero adapter leaves the lines of an invoice with payment allocations alone until #7202 (App Spec § 6.2 rule 4)
 
 ### 2026-11-17
 - Invoice lines store their order line
