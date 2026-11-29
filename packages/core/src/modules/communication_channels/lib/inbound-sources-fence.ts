@@ -111,8 +111,13 @@ function createControl(): InboundSourcesFenceControl {
   }
 }
 
-function reportFenceCommitFailure(error: unknown, channelId: string): void {
-  logger.warn('inbound sources fence transaction ended with an error after its batch was written', { channelId, err: error })
+function reportFenceCommitFailure(error: unknown, channelId: string, batchWritten: boolean): void {
+  logger.warn(
+    batchWritten
+      ? 'inbound sources fence transaction ended with an error after its batch was written'
+      : 'inbound sources fence transaction ended with an error after it found the setting changed',
+    { channelId, err: error },
+  )
   try {
     getTelemetryRuntime()?.reportError(error, {
       module: 'communication_channels',
@@ -161,7 +166,7 @@ export async function withInboundSourcesFence<T>(
     })
   } catch (error) {
     if (state.outcome === null) throw error
-    reportFenceCommitFailure(error, channel.id)
+    reportFenceCommitFailure(error, channel.id, state.outcome.current)
   } finally {
     release()
   }

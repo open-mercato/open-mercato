@@ -147,6 +147,31 @@ describe('Gmail selected labels', () => {
     expect(state(page.nextCursor)).toEqual({ historyId: '500' })
   })
 
+  it('bounds the history pages read per tick with selected labels and keeps its place', async () => {
+    const pages: Array<Record<string, unknown>> = Array.from({ length: 12 }, (_, index) => ({
+      historyId: '500',
+      history: [{ id: String(index), labelsAdded: [{ message: { id: `other-${index}`, threadId: 't' }, labelIds: ['CATEGORY_UPDATES'] }] }],
+      nextPageToken: `h${index + 1}`,
+    }))
+    const calls: GmailHistoryListInput[] = []
+    fakeApi({})
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    setGmailApiClient({
+      ...api,
+      listHistory: async (_auth, input) => {
+        calls.push(input)
+        const index = input.pageToken ? Number(String(input.pageToken).slice(1)) : 0
+        return pages[index] as never
+      },
+    })
+    const page = await getGmailChannelAdapter().fetchHistory({
+      conversationId: 'c', credentials, scope, channelState: { historyId: '100' }, inboundSources: ['Label_1'],
+    })
+    expect(calls).toHaveLength(10)
+    expect(state(page.nextCursor)).toEqual({ historyId: '100', pendingHistoryPageToken: 'h10' })
+    expect(page.hasMore).toBe(true)
+  })
+
   it('skips the user’s own replies and drafts in a labelled conversation', async () => {
     fakeApi({
       history: [

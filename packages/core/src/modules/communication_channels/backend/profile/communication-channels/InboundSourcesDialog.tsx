@@ -127,7 +127,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
   )
 
   const handleSubmit = React.useCallback(async () => {
-    if (!channel || !view || submitting) return
+    if (!channel || !view || submitting || loading || loadError || view.providerError) return
     if (selected.length === 0) {
       setFormError(t('communication_channels.profile.inboundSources.errors.empty', 'Select at least one source.'))
       return

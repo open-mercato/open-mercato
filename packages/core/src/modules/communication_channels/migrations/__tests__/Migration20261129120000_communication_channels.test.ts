@@ -19,10 +19,13 @@ describe('Migration20261129120000_communication_channels', () => {
     expect(statements[0]).not.toMatch(/default|not null|update /i)
   })
 
-  test('down() drops exactly those columns and tolerates a partial state', async () => {
+  test('down() refuses while any channel still has selected sources, then drops exactly those columns', async () => {
     const statements = await collectSql('down')
-    expect(statements).toEqual([
+    expect(statements).toHaveLength(2)
+    expect(statements[0]).toContain('raise exception')
+    expect(statements[0]).toContain('"inbound_sources" is not null')
+    expect(statements[1]).toBe(
       'alter table "communication_channels" drop column if exists "inbound_sources", drop column if exists "inbound_sources_updated_at";',
-    ])
+    )
   })
 })

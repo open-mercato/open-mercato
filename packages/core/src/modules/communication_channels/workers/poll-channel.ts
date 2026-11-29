@@ -269,7 +269,9 @@ export default async function handle(
   let staleInboundSources = false
   let nextIndex = 0
   while (nextIndex < normalized.length && !transientIngestAbort) {
-    const fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async (control) => {
+    let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>>
+    try {
+      fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async (control) => {
       while (nextIndex < normalized.length && control.canStartMessage()) {
         const message = normalized[nextIndex]
         nextIndex += 1
@@ -310,7 +312,14 @@ export default async function handle(
           logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
         }
       }
-    })
+      })
+    } catch (err) {
+      // The fence itself failed (pool acquire timeout, lock timeout, a session
+      // ended by the database): keep the cursor and handle it like any other
+      // poll failure, with backoff and the channel's error state.
+      await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+      return
+    }
     if (!fenced.current) {
       staleInboundSources = true
       break

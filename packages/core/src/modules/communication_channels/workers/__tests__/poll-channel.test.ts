@@ -1,6 +1,7 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
+import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 
 jest.mock('../../lib/inbound-sources-fence', () => ({
   withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => {
@@ -795,6 +796,17 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
     expect(dbRow.lastError).toBeNull()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    ;(withInboundSourcesFence as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }))
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'm@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false,
+    })))
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toEqual(expect.stringContaining('timeout'))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), expect.objectContaining({ delayMs: expect.any(Number) }))
   })
 
   it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {

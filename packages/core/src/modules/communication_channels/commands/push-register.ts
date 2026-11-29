@@ -329,7 +329,7 @@ export async function pushRegister(params: {
       channelId: channel.id,
       pushStatus: 'failed',
       channelState: persistedState,
-      error: { code: 'push_inactive', message: 'Push delivery was turned off while the watch was being re-registered' },
+      error: { code: 'push_inactive', message: '[internal] Push delivery was turned off while the watch was being re-registered' },
     }
   }
 

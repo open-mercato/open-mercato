@@ -48,15 +48,22 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     )
   }
 
-  it('goes down and up again on a table with rows, keeping existing rows readable', async () => {
+  it('refuses to go down while a channel has selected sources, then goes down and up on a table with rows', async () => {
     if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
     const em = orm.em.fork()
-    em.create(CommunicationChannel, {
-      tenantId: randomUUID(), organizationId: null, providerKey: 'imap', channelType: 'email', displayName: 'Existing',
+    const configured = em.create(CommunicationChannel, {
+      tenantId: randomUUID(), organizationId: null, providerKey: 'imap', channelType: 'email', displayName: 'Configured',
       inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date(),
+    })
+    em.create(CommunicationChannel, {
+      tenantId: randomUUID(), organizationId: null, providerKey: 'imap', channelType: 'email', displayName: 'Default',
     })
     await em.flush()
 
+    await expect(run('down')).rejects.toThrow(/inbound sources rollback procedure/)
+    expect((await columns()).map((column) => column.column_name)).toEqual(['inbound_sources', 'inbound_sources_updated_at'])
+
+    await orm.em.getConnection().execute(`update communication_channels set inbound_sources = null where id = ?`, [configured.id])
     await run('down')
     expect(await columns()).toEqual([])
     await run('down')
@@ -67,6 +74,9 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       { column_name: 'inbound_sources_updated_at', is_nullable: 'YES', column_default: null },
     ])
     const rows = await orm.em.getConnection().execute(`select inbound_sources, inbound_sources_updated_at from communication_channels`)
-    expect(rows).toEqual([{ inbound_sources: null, inbound_sources_updated_at: null }])
+    expect(rows).toEqual([
+      { inbound_sources: null, inbound_sources_updated_at: null },
+      { inbound_sources: null, inbound_sources_updated_at: null },
+    ])
   }, 60_000)
 })

@@ -642,6 +642,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     let pageToken: string | undefined = channelState.pendingHistoryPageToken
     let lastResponseHistoryId: string | undefined
     let drained = false
+    let pagesRead = 0
 
     // Fully consume each page before deciding to stop: `pageToken` must only ever
     // advance past refs we have actually collected, otherwise a page carrying more
@@ -667,6 +668,11 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
       pageToken = history.nextPageToken
       if (collected.length >= limit) break
+      // Without `labelId` most history records belong to other labels and never
+      // count toward `limit`; bound the pages read per tick so a busy mailbox
+      // keeps its place (pendingHistoryPageToken) instead of walking it all.
+      pagesRead += 1
+      if (sources && pagesRead >= SOURCES_HISTORY_PAGES_PER_TICK) break
     }
 
     const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, collected, accountIdentifier, sources)
@@ -1068,6 +1074,8 @@ class GmailChannelAdapter implements ChannelAdapter {
 // ── Backlog import (importHistory) helpers ───────────────────
 
 const GMAIL_IMPORT_CURSOR_VERSION = 1
+/** History pages read per `fetchHistory` call when selected labels are configured. */
+const SOURCES_HISTORY_PAGES_PER_TICK = 10
 const GMAIL_IMPORT_LABELS_CURSOR_VERSION = 2
 const IMPORT_SINCE_DAYS_MIN = 1
 const IMPORT_SINCE_DAYS_DEFAULT = IMPORT_HISTORY_DEFAULT_SINCE_DAYS
