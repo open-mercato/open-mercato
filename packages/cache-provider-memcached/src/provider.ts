@@ -46,7 +46,7 @@ export async function createMemcachedCacheStrategy(
 export const provider = defineCacheProvider<MemcachedProviderConfig>({
   id: MEMCACHED_PROVIDER_ID,
   settings: memcachedSettingsSchema,
-  capability: () => ({ placement: 'shared' }),
+  capability: () => ({ placement: 'local' }),
   create: (config, context) => createMemcachedCacheStrategy(config, context),
   redact: redactMemcachedSettings,
 })

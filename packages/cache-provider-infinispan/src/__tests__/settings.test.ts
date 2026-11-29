@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import { infinispanSettingsSchema, redactInfinispanSettings } from '../settings'
 
 const minimal = {
@@ -21,6 +22,25 @@ describe('infinispan settings schema', () => {
       indexPruneGraceMs: 120000,
     })
     expect(parsed.tls).toBeUndefined()
+  })
+
+  it.each(['production', 'development'])('requires verified TLS in %s without an eligible opt-in', (nodeEnv) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: nodeEnv,
+      CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT: nodeEnv === 'production' ? '1' : undefined,
+    })
+    try {
+      expect(infinispanSettingsSchema.safeParse(minimal)).toMatchObject({
+        success: false, error: { issues: [expect.objectContaining({ path: ['tls'] })] },
+      })
+      const tls = { enabled: true, caFiles: ['/ca.pem'] }
+      expect(infinispanSettingsSchema.safeParse({ ...minimal, tls }).success).toBe(true)
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+      expect(infinispanSettingsSchema.safeParse({ ...minimal, tls }).success).toBe(false)
+    } finally {
+      env.restore()
+    }
   })
 
   it('rejects unknown keys at every level', () => {

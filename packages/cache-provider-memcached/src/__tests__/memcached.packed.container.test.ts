@@ -111,7 +111,7 @@ describeWithMemcached('packed @open-mercato/cache-provider-memcached', () => {
       "import { defineCacheProviderRegistration } from '@open-mercato/cache/provider'",
       "import type { MemcachedProviderConfig, MemcachedProviderSettingsInput } from '@open-mercato/cache-provider-memcached'",
       "import { createMemcachedClient, createTcpTransport, type MemcachedClient } from '@open-mercato/cache-provider-memcached/protocol'",
-      "const settings: MemcachedProviderSettingsInput = { host: 'cache.internal', bucketCount: 32 }",
+      "const settings: MemcachedProviderSettingsInput = { host: '127.0.0.1', bucketCount: 32 }",
       'export const cacheProviders = [defineCacheProviderRegistration<MemcachedProviderConfig>({',
       "  id: 'open-mercato/memcached',",
       "  load: () => import('@open-mercato/cache-provider-memcached').then(({ provider }) => provider),",
@@ -151,7 +151,7 @@ describeWithMemcached('packed @open-mercato/cache-provider-memcached', () => {
     })
     const result = JSON.parse(stdout.trim().split('\n').pop() ?? '{}')
     expect(result.id).toBe('open-mercato/memcached')
-    expect(result.placement).toBe('shared')
+    expect(result.placement).toBe('local')
     expect(result.redacted).toMatchObject({ host: endpoint.host, port: endpoint.port, transport: 'tcp', bucketCount: 16 })
     for (const entry of [result.providerEntry, result.protocolEntry, result.cacheEntry]) {
       expect(String(entry)).toContain(path.basename(workDir))

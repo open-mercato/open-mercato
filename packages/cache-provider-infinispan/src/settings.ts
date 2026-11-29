@@ -25,6 +25,11 @@ export const infinispanTlsSchema = z.object({
   serverName: hostSchema.optional(),
 }).strict()
 
+function allowsInsecureDevelopmentTransport(): boolean {
+  return process.env.CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT === '1'
+    && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+}
+
 export const infinispanSettingsSchema = z.object({
   servers: z.array(infinispanServerSchema).min(1).max(32),
   cacheName: z.string().trim().min(1).max(255).regex(/^[a-zA-Z0-9._-]+$/, 'Expected a cache name of letters, digits, ".", "_" or "-"'),
@@ -42,6 +47,12 @@ export const infinispanSettingsSchema = z.object({
   maxValueBytes: z.number().int().min(1_024).max(64 * 1024 * 1024).default(4 * 1024 * 1024),
   indexPruneGraceMs: z.number().int().min(1_000).max(24 * 60 * 60 * 1000).default(120_000),
 }).strict().superRefine((config, context) => {
+  if (!config.tls && !allowsInsecureDevelopmentTransport()) {
+    context.addIssue({ code: 'custom', path: ['tls'], message: 'TLS with certificate verification is required' })
+  }
+  if (config.tls && process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    context.addIssue({ code: 'custom', path: ['tls'], message: 'Node.js TLS certificate verification must be enabled' })
+  }
   if (config.indexPruneGraceMs < config.commandTimeoutMs * 6) {
     context.addIssue({
       code: 'custom',

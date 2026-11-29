@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import { CacheProviderError, resolveCacheProvider } from '@open-mercato/cache/provider'
 import {
   DEFAULT_CACHE_NAME_PREFIX,
@@ -75,8 +76,27 @@ describe('Ignite provider settings schema', () => {
     expect((failure as Error).message).not.toContain(SECRET_PASSWORD)
   })
 
-  it('resolves through a registration with shared placement', async () => {
-    const resolved = await resolveCacheProvider([igniteRegistration(() => ({ endpoints: ['127.0.0.1:10800'] }))], {
+  it.each(['production', 'development'])('requires verified TLS in %s without an eligible opt-in', (nodeEnv) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: nodeEnv,
+      CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT: nodeEnv === 'production' ? '1' : undefined,
+    })
+    try {
+      const plain = { endpoints: ['ignite:10800'], username: 'om', password: SECRET_PASSWORD }
+      for (const input of [plain, { ...plain, tls: { rejectUnauthorized: false } }, { endpoints: plain.endpoints }]) {
+        expect(igniteCacheProviderSettingsSchema.safeParse(input)).toMatchObject({
+          success: false, error: { issues: [expect.objectContaining({ path: ['tls'] })] },
+        })
+      }
+      expect(igniteCacheProviderSettingsSchema.safeParse({ ...plain, tls: {} }).success).toBe(true)
+    } finally {
+      env.restore()
+    }
+  })
+
+  it('resolves verified TLS with shared placement', async () => {
+    const resolved = await resolveCacheProvider([igniteRegistration(() => ({ endpoints: ['127.0.0.1:10800'], tls: {} }))], {
       env: { CACHE_PROVIDER: IGNITE_PROVIDER_ID, CACHE_PROVIDER_NAMESPACE: 'unit-ns' },
     })
     expect(resolved).toMatchObject({ id: IGNITE_PROVIDER_ID, placement: 'shared', namespace: 'unit-ns' })

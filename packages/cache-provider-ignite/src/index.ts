@@ -4,6 +4,7 @@ import { igniteCacheName } from './layout'
 import { createIgniteStrategy } from './strategy'
 import {
   IGNITE_PROVIDER_ID,
+  hasVerifiedIgniteTransport,
   igniteCacheProviderSettingsSchema,
   igniteTransportWarnings,
   redactIgniteCacheProviderConfig,
@@ -36,8 +37,8 @@ export { IgniteCacheValueTooLargeError } from './strategy'
 export const provider = defineCacheProvider<IgniteCacheProviderConfig>({
   id: IGNITE_PROVIDER_ID,
   settings: igniteCacheProviderSettingsSchema,
-  capability() {
-    return { placement: 'shared' }
+  capability(config) {
+    return { placement: hasVerifiedIgniteTransport(config) ? 'shared' : 'local' }
   },
   async create(config, context) {
     for (const warning of igniteTransportWarnings(config)) context.logger.warn(TRANSPORT_WARNING_MESSAGES[warning])

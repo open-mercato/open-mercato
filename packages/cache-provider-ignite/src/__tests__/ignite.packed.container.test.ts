@@ -115,7 +115,7 @@ describeContainer('packed @open-mercato/cache-provider-ignite installed into a f
     })
     expect(JSON.parse(output)).toEqual({
       id: 'open-mercato/ignite',
-      placement: 'shared',
+      placement: 'local',
       namespace,
       hit: { name: 'Kettle', price: 42 },
       keys: ['product:1', 'product:2'],

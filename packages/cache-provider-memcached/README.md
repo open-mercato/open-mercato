@@ -1,6 +1,6 @@
 # @open-mercato/cache-provider-memcached
 
-Open Mercato cache provider (`open-mercato/memcached`) for **one self-hosted Memcached server**. It plugs into the `@open-mercato/cache` v1 provider host: tenant scoping, tag invalidation, TTL, enumeration, stats, cleanup and readiness all keep working through the regular `cache` DI service.
+Open Mercato cache provider (`open-mercato/memcached`) for **one loopback-only Memcached server**. It plugs into the `@open-mercato/cache` v1 provider host: tenant scoping, tag invalidation, TTL, enumeration, stats, cleanup and readiness all keep working through the regular `cache` DI service.
 
 Memcached has no tags, no key enumeration and no server-side sets, so this provider stores entries in **fixed CAS buckets**: a namespace owns `bucketCount` memcached items, each holding its own entries, tags and per-entry logical expiry. Every mutation reads a bucket and writes it back with compare-and-swap.
 
@@ -41,8 +41,10 @@ CACHE_PROVIDER_NAMESPACE=prod-eu-1   # stable per deployment; 1-64 chars [A-Za-z
 Docker recipe (the qualified image):
 
 ```bash
-docker run -d --name om-memcached -p 11211:11211 memcached:1.6.45-alpine memcached -m 256
+docker run -d --name om-memcached -p 127.0.0.1:11211:11211 memcached:1.6.45-alpine memcached -m 256
 ```
+
+The provider reports `local` placement. Keep the daemon bound to loopback or publish its container port only on loopback.
 
 ## Settings
 
@@ -50,7 +52,7 @@ The schema is strict: unknown keys are rejected, including TLS, SASL and multi-s
 
 | Setting | Default | Bounds | Meaning |
 |---|---|---|---|
-| `host` | — (required) | hostname or IP | Memcached server |
+| `host` | — (required) | `127.0.0.1` or `::1` | Literal loopback address |
 | `port` | `11211` | 1–65535 | |
 | `bucketCount` | `64` | 1–4096 | Fixed number of bucket items per namespace. Part of the key layout (see below). |
 | `maxItemBytes` | `1048576` | 4 KiB–128 MiB | Upper bound for one encoded bucket. The lower of this and the server's `item_size_max` (`-I`) is used. |
@@ -74,7 +76,7 @@ The schema is strict: unknown keys are rejected, including TLS, SASL and multi-s
   - `c`: creation time.
 
   The memcached item itself is stored without an expiry.
-- **Coherent records:** the tenant wrapper writes a value record and a metadata record for each logical key. The provider routes both by the shared tenant and key hash, so they always land in the **same bucket**. Eviction, corruption and invalidation therefore never split them.
+- **Coherent records:** the host stores the value and its enumeration metadata together in one record. Each record is stored in exactly one bucket.
 - **Writes:** mutations to one bucket within a process are coalesced (up to 64 per commit) and committed with these steps:
   1. `mg` (value + CAS).
   2. Apply the queued mutations, then reclaim entries whose logical expiry has passed.
@@ -103,7 +105,7 @@ Errors never include endpoints, keys or values.
 
 | Profile | Status | Evidence |
 |---|---|---|
-| One self-hosted memcached 1.6 server, plain TCP, no auth | **Supported** | `memcached:1.6.45-alpine` (linux/arm64), see Evidence |
+| One loopback-only Memcached 1.6 server, plain TCP | **Supported** | `memcached:1.6.45-alpine` (linux/arm64), see Evidence |
 | Multiple servers (client-side routing) | Unverified, not offered | No settings for it. Needs identical routing across clients and per-server qualification. |
 | SASL authentication | Unverified, not offered | Not implemented. The meta protocol over the text port has no SASL. |
 | TLS (`-Z`, memcached built with TLS) | Unverified, not offered | `createTlsTransport` exists in `./protocol` for later profiles but is not reachable from settings or qualified |
@@ -111,11 +113,11 @@ Errors never include endpoints, keys or values.
 
 ## Limitations and operating envelope
 
-- **Capacity per namespace** is roughly `bucketCount × item_size_max`, where `item_size_max` is `min(maxItemBytes, -I)` minus the bucket envelope: about 64 MiB with the defaults (64 × 1 MiB). Adding server memory (`-m`) does not raise it. Only `bucketCount` (with a new namespace) or the item limit does. When a bucket would exceed its item limit, the provider evicts that bucket's **oldest value+metadata pairs** to make room and logs a rate-limited warning (`capacityEvictions` in `diagnostics()`). A single value that cannot fit even in an empty bucket fails with `item_too_large`.
+- **Capacity per namespace** is roughly `bucketCount × item_size_max`, where `item_size_max` is `min(maxItemBytes, -I)` minus the bucket envelope: about 64 MiB with the defaults (64 × 1 MiB). Adding server memory (`-m`) does not raise it. Only `bucketCount` (with a new namespace) or the item limit does. When a bucket would exceed its item limit, the provider evicts that bucket's **oldest entries** to make room and logs a rate-limited warning (`capacityEvictions` in `diagnostics()`). A single value that cannot fit even in an empty bucket fails with `item_too_large`.
 - **Memcached LRU eviction** drops whole buckets, so every entry routed to an evicted bucket becomes a miss at once. Under memory pressure, any bucket rewrite (including one done by `deleteByTags`) may cause the server to evict other buckets. Size `-m` well above the working set of `bucketCount × typical bucket size`.
 - **Restarts and flushes** lose the whole cache. After a server restart the provider reconnects on the next command. The suite shows a whole-namespace miss followed by normal operation.
 - **Read amplification:** every `get`/`has` fetches the **whole bucket** item and decodes it to return one entry. With the defaults a read moves up to 1 MiB for a 1 KiB value once buckets fill up. Read latency and network traffic grow with bucket fill, not with value size. Keep buckets small by raising `bucketCount` for large working sets, and prefer the Valkey/Redis providers for read-heavy caches with many entries.
-- **Write cost:** each logical `set` updates two physical records (value and metadata) in one bucket: two CAS round trips, each re-sending the bucket. Large buckets therefore make writes more expensive. Raise `bucketCount` for larger working sets.
+- **Write cost:** each logical `set` updates one record by rewriting the bucket through CAS. Large buckets therefore make writes more expensive. Raise `bucketCount` for larger working sets.
 - **Enumeration cost:** `deleteByTags`, `clear`, `keys`, `stats` and `cleanup` read the whole namespace (`bucketCount` items). Their latency grows with total namespace bytes, not with the number of matches. The host's `keys()` then reads one bucket per listed key.
 - **Logical expiry** is reclaimed on bucket writes and by `cleanup()`. Schedule `cleanup()` if many entries expire without being rewritten.
 - **Contention:** at most one commit per bucket is in flight per process. Cross-process conflicts are resolved by CAS retries. With 1 bucket and 2 processes × 16 concurrent writers, the suite had conflicts but no retries were exhausted.
