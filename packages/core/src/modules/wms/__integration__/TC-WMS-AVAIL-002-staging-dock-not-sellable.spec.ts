@@ -60,6 +60,7 @@ test.describe('TC-WMS-AVAIL-002: wms availability provider — staging/dock stoc
     let dockLocationId: string | null = null
     let profileId: string | null = null
     let reservationId: string | null = null
+    const appliedAdjustments: Array<{ locationId: string; delta: number }> = []
 
     const check = async (quantity: number): Promise<AvailabilityCheckResponse['availability']> => {
       const response = await apiRequest(request, 'POST', CHECK_API_BASE, {
@@ -84,6 +85,7 @@ test.describe('TC-WMS-AVAIL-002: wms availability provider — staging/dock stoc
         referenceId: randomUUID(),
         performedBy: scope.userId,
       })
+      if (locationId) appliedAdjustments.push({ locationId, delta })
     }
 
     try {
@@ -185,6 +187,13 @@ test.describe('TC-WMS-AVAIL-002: wms availability provider — staging/dock stoc
             reason: 'TC-WMS-AVAIL-002 cleanup',
           },
         })
+      }
+      for (const applied of appliedAdjustments.splice(0).reverse()) {
+        try {
+          await adjust(applied.locationId, -applied.delta, 'TC-WMS-AVAIL-002 cleanup reversal')
+        } catch {
+          // best effort; the fixtures below still get removed either way
+        }
       }
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', dockLocationId)
