@@ -81,7 +81,9 @@ export async function runInOwnedRequestScope<T>(fn: () => T | Promise<T>): Promi
       const finish = () => finishing ??= Promise.resolve().then(async () => {
         if (cancellation) await Promise.allSettled([cancellation])
         reader.releaseLock()
-        await closeRequestScopes(ownership)
+        const hasPendingWork = ownership.pending.size > 0
+        const cleanup = closeRequestScopes(ownership)
+        if (!hasPendingWork) await cleanup
       })
       const body = new ReadableStream<Uint8Array>({
         pull: (controller) => requestScopeStorage.run(store, async () => {

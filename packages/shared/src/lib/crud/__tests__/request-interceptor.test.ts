@@ -82,7 +82,7 @@ describe('request-scoped API admission', () => {
     expect(await result).toMatchObject({ ok: false, statusCode: 504 })
   })
 
-  test('keeps request resources owned while a timed-out admission hook settles', async () => {
+  test('completes the timeout response while retaining resources until the admission hook settles', async () => {
     const dispose = jest.fn(async () => {})
     let finishHook: () => void = () => {}
     const hook = new Promise<{ ok: true }>((resolve) => {
@@ -99,11 +99,10 @@ describe('request-scoped API admission', () => {
     const response = await pendingResponse
     expect(response.status).toBe(504)
 
-    const body = response.json()
-    await jest.advanceTimersByTimeAsync(0)
+    await expect(response.json()).resolves.toMatchObject({ ok: false, statusCode: 504 })
     expect(dispose).not.toHaveBeenCalled()
     finishHook()
-    await body
+    await jest.advanceTimersByTimeAsync(0)
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 })
