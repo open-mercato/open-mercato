@@ -9,13 +9,15 @@ import {
   seedSystemEmailChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import {
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
+  deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
  * TC-CHANNEL-EMAIL-035 — inbound sources (selected IMAP folders / Gmail labels, #11160).
@@ -239,6 +241,82 @@ test.describe('TC-CHANNEL-EMAIL-035: channel inbound sources', () => {
       await deleteUserIfExists(request, adminToken, ownerOnlyUserId)
       await deleteRoleIfExists(request, adminToken, delegatedRoleId)
       await deleteRoleIfExists(request, adminToken, ownerOnlyRoleId)
+    }
+  })
+
+  test('masks channels of another organization and of another tenant on GET and PUT', async ({ request }) => {
+    const stamp = Date.now()
+    const password = `Secret-${stamp}-Aa1!`
+    let superadminToken: string | null = null
+    let adminToken: string | null = null
+    let otherOrgId: string | null = null
+    let otherOrgRoleId: string | null = null
+    let otherOrgUserId: string | null = null
+    let otherOrgToken: string | null = null
+    let otherOrgPersonalId: string | null = null
+    let otherOrgSharedId: string | null = null
+    let otherTenantId: string | null = null
+    let otherTenantOrgId: string | null = null
+    let otherTenantRoleId: string | null = null
+    let otherTenantUserId: string | null = null
+    let otherTenantToken: string | null = null
+    let otherTenantChannelId: string | null = null
+    const channelFeatures = [
+      'communication_channels.view',
+      'communication_channels.connect_user_channel',
+      'communication_channels.channel.inbound_sources.manage',
+      'communication_channels.admin',
+    ]
+    try {
+      adminToken = await getAuthToken(request, 'admin')
+      test.skip(!(await isChannelSeedingAvailable(request, adminToken)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+      superadminToken = await getAuthToken(request, 'superadmin')
+      const { tenantId } = getTokenContext(adminToken)
+
+      otherOrgId = await createOrganizationFixture(request, superadminToken, { name: `QA TC-035 Org B ${stamp}`, tenantId })
+      otherOrgRoleId = await createRoleFixture(request, superadminToken, { name: `qa-tc-035-org-b-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, { roleId: otherOrgRoleId, features: channelFeatures, organizations: [otherOrgId] })
+      const otherOrgEmail = `qa-tc-035-org-b-${stamp}@example.com`
+      otherOrgUserId = await createUserFixture(request, superadminToken, {
+        email: otherOrgEmail, password, organizationId: otherOrgId, roles: [otherOrgRoleId], name: 'QA TC-035 Org B',
+      })
+      otherOrgToken = await getAuthToken(request, otherOrgEmail, password)
+      otherOrgPersonalId = await seedConnectedChannel(request, otherOrgToken, { displayName: `Org B mailbox ${stamp}`, externalIdentifier: `org-b-${stamp}@example.com` })
+      otherOrgSharedId = await seedSystemEmailChannel(request, otherOrgToken)
+      expect((await readSources(request, otherOrgToken, otherOrgSharedId)).supported, 'the owner organization can read its shared channel').toBe(true)
+
+      const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', { token: superadminToken, data: { name: `QA TC-035 Tenant B ${stamp}` } })
+      expect(tenantResponse.status()).toBe(201)
+      otherTenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'tenant id')
+      otherTenantOrgId = await createOrganizationFixture(request, superadminToken, { name: `QA TC-035 Tenant B org ${stamp}`, tenantId: otherTenantId })
+      otherTenantRoleId = await createRoleFixture(request, superadminToken, { name: `qa-tc-035-tenant-b-${stamp}`, tenantId: otherTenantId })
+      await setRoleAclFeatures(request, superadminToken, { roleId: otherTenantRoleId, features: channelFeatures, organizations: [otherTenantOrgId] })
+      const otherTenantEmail = `qa-tc-035-tenant-b-${stamp}@example.com`
+      otherTenantUserId = await createUserFixture(request, superadminToken, {
+        email: otherTenantEmail, password, organizationId: otherTenantOrgId, roles: [otherTenantRoleId], name: 'QA TC-035 Tenant B',
+      })
+      otherTenantToken = await getAuthToken(request, otherTenantEmail, password)
+      otherTenantChannelId = await seedConnectedChannel(request, otherTenantToken, { displayName: `Tenant B mailbox ${stamp}`, externalIdentifier: `tenant-b-${stamp}@example.com` })
+
+      for (const foreignId of [otherOrgPersonalId, otherOrgSharedId, otherTenantChannelId]) {
+        expect((await apiRequest(request, 'GET', sourcesPath(foreignId), { token: adminToken })).status(), `GET ${foreignId} from organization A`).toBe(404)
+        expect((await putSources(request, adminToken, foreignId, ['Offers'])).status(), `PUT ${foreignId} from organization A`).toBe(404)
+      }
+      expect((await readSources(request, otherOrgToken, otherOrgSharedId)).inboundSources, 'the foreign PUT changed nothing').toBeNull()
+      expect((await readSources(request, otherTenantToken, otherTenantChannelId)).inboundSources).toBeNull()
+    } finally {
+      await deleteChannelIfExists(request, otherOrgToken, otherOrgPersonalId)
+      await deleteChannelIfExists(request, otherTenantToken, otherTenantChannelId)
+      if (otherOrgToken && otherOrgSharedId) {
+        await apiRequest(request, 'DELETE', `/api/communication_channels/admin/channels/${encodeURIComponent(otherOrgSharedId)}`, { token: otherOrgToken }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, otherOrgUserId)
+      await deleteUserIfExists(request, superadminToken, otherTenantUserId)
+      await deleteRoleIfExists(request, superadminToken, otherOrgRoleId)
+      await deleteRoleIfExists(request, superadminToken, otherTenantRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, otherOrgId)
+      await deleteOrganizationIfExists(request, superadminToken, otherTenantOrgId)
+      if (superadminToken && otherTenantId) await deleteGeneralEntityIfExists(request, superadminToken, '/api/directory/tenants', otherTenantId)
     }
   })
 

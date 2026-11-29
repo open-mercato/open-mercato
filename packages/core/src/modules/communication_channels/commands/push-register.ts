@@ -26,6 +26,20 @@ const WATCH_RECONCILE_DELAY_MS = 60_000
  * `pushReconcilePending` and the renewal worker re-registers it against the
  * newest saved labels shortly after, keeping the sync cursor.
  */
+async function markReconcilePending(
+  em: EntityManager,
+  channel: Pick<CommunicationChannel, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  try {
+    await withLockedChannel(em, channel, async (current, transaction) => {
+      current.channelState = { ...(current.channelState ?? {}), pushReconcilePending: true }
+      await transaction.flush()
+    })
+  } catch (error) {
+    logger.warn('could not mark the watch for reconciliation', { channelId: channel.id, err: error })
+  }
+}
+
 export async function scheduleWatchReconciliation(
   channel: Pick<CommunicationChannel, 'id'>,
   scope: { tenantId: string; organizationId: string },
@@ -223,6 +237,13 @@ export async function pushRegister(params: {
         ...(sources ? { inboundSources: sources } : {}),
       })
     } catch (err) {
+      // A retry runs because a newer save landed during the previous call, so
+      // Gmail may now hold the older labels: leave the channel marked for
+      // reconciliation instead of relying on the next renewal days later.
+      if (attempt > 1) {
+        await markReconcilePending(em, { ...channel, ...dscope })
+        await scheduleWatchReconciliation(channel, scope)
+      }
       const message = err instanceof Error ? err.message : 'registerPush threw'
       throw createCrudFormError(
         'Push registration failed',

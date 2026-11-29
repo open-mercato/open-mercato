@@ -20,6 +20,11 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  * transactions and connections, and that work MUST NOT update or row-lock the
  * `communication_channels` row (it would wait on the fence it runs under).
  *
+ * Writers of the setting first take an exclusive transaction advisory lock on
+ * the channel (`inboundSourcesWriterLock`) and the fence takes it shared.
+ * Advisory locks queue in arrival order, so once a save is waiting, new batches
+ * wait behind it instead of starving it with fresh `FOR SHARE` row locks.
+ *
  * The fence connection stays idle inside its transaction while the batch runs,
  * so the transaction sets its own explicit `idle_in_transaction_session_timeout`
  * (the pool default would otherwise end it, and release the lock, mid-batch),
@@ -46,7 +51,22 @@ export interface InboundSourcesFenceControl {
   canStartMessage(): boolean
 }
 
-export type InboundSourcesFenceResult<T> = { current: true; value: T } | { current: false }
+export type InboundSourcesFenceResult<T> =
+  | { current: true; value: T }
+  | { current: false; reason: 'changed' | 'missing' }
+
+function advisoryKey(channelId: string): string {
+  return `communication_channels:inbound_sources:${channelId}`
+}
+
+/**
+ * Taken by the setting change inside its transaction, before its `FOR UPDATE`
+ * on the channel row: waits for batches already under the fence and makes
+ * later batches queue behind the change.
+ */
+export async function inboundSourcesWriterLock(transaction: EntityManager, channelId: string): Promise<void> {
+  await transaction.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [advisoryKey(channelId)])
+}
 
 function positiveIntFromEnv(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] ?? '', 10)
@@ -114,9 +134,11 @@ export async function withInboundSourcesFence<T>(
   const state: { outcome: InboundSourcesFenceResult<T> | null } = { outcome: null }
   const idleTimeoutMs = positiveIntFromEnv('OM_CHANNEL_INBOUND_FENCE_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS)
   try {
-    const db = em.getKysely() as unknown as Kysely<Record<string, never>>
+    const isolated = em.fork({ clear: true, disableContextResolution: true, useContext: false })
+    const db = isolated.getKysely() as unknown as Kysely<Record<string, never>>
     await db.transaction().execute(async (transaction) => {
       await sql.raw(`set local idle_in_transaction_session_timeout = ${idleTimeoutMs}`).execute(transaction)
+      await sql`select pg_advisory_xact_lock_shared(hashtextextended(${advisoryKey(channel.id)}, 0))`.execute(transaction)
       const result = await sql<{ inbound_sources_updated_at: Date | string | null }>`
         select inbound_sources_updated_at
           from communication_channels
@@ -126,13 +148,13 @@ export async function withInboundSourcesFence<T>(
          for share`.execute(transaction)
       const row = result.rows[0]
       if (!row) {
-        state.outcome = { current: false }
+        state.outcome = { current: false, reason: 'missing' }
         return
       }
       const stored = row.inbound_sources_updated_at
       const storedVersion = stored === null ? null : new Date(stored).getTime()
       if (storedVersion !== startingVersion) {
-        state.outcome = { current: false }
+        state.outcome = { current: false, reason: 'changed' }
         return
       }
       state.outcome = { current: true, value: await work(createControl()) }
@@ -143,5 +165,5 @@ export async function withInboundSourcesFence<T>(
   } finally {
     release()
   }
-  return state.outcome ?? { current: false }
+  return state.outcome ?? { current: false, reason: 'missing' }
 }

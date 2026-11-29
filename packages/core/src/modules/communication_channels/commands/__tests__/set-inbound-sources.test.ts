@@ -80,7 +80,7 @@ function buildAdapter(overrides: Record<string, unknown> = {}) {
 
 function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow?: Row) {
   const flush = jest.fn(async () => undefined)
-  const em: Record<string, unknown> = { flush }
+  const em: Record<string, unknown> = { flush, execute: jest.fn(async () => []) }
   em.fork = jest.fn(() => em)
   em.transactional = jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em))
   ;(findOneWithDecryption as jest.Mock).mockReset()
@@ -332,6 +332,16 @@ describe('setInboundSources', () => {
     )
     expect(result.pushStatus).toBe('active')
     expect(row.channelState).toEqual({ historyId: '100', pushStatus: 'active' })
+  })
+
+  it('defers the watch for a channel in error status and schedules reconciliation', async () => {
+    const row = buildRow({ providerKey: 'gmail', status: 'error', channelState: { historyId: '100', pushStatus: 'active' } })
+    const { container } = setup(row, buildAdapter({ providerKey: 'gmail', registerPush: jest.fn() }))
+    const result = await setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } })
+    expect(result.pushStatus).toBe('deferred')
+    expect(pushRegister).not.toHaveBeenCalled()
+    expect(row.channelState).toMatchObject({ pushReconcilePending: true })
+    expect(scheduleWatchReconciliation).toHaveBeenCalled()
   })
 
   it('reports a failed watch re-register without failing the save', async () => {

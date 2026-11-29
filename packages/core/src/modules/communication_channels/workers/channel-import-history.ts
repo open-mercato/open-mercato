@@ -26,6 +26,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
+const CHANNEL_REMOVED_REASON = 'the channel was removed during the import'
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
@@ -254,7 +255,7 @@ export default async function handle(
           }
         })
         if (!fenced.current) {
-          truncationReason = INBOUND_SOURCES_CHANGED_REASON
+          truncationReason = fenced.reason === 'missing' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
           break
         }
       }

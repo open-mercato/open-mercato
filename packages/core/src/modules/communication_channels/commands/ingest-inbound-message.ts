@@ -161,6 +161,9 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     // Channel + adapter lookup (the channel must exist + be active).
+    // Read-only: workers run this command under the inbound-sources fence, which
+    // holds FOR SHARE on this channel row, so ingest MUST NOT update or row-lock
+    // `communication_channels` (see lib/inbound-sources-fence.ts and its guard test).
     const channel = await findOneWithDecryption(
       em,
       CommunicationChannel,

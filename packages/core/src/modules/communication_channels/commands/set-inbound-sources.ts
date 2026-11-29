@@ -14,6 +14,7 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { withLockedChannel } from '../lib/channel-state-write'
+import { inboundSourcesWriterLock } from '../lib/inbound-sources-fence'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapter, InboundSourceIssue, InboundSourceOption, InboundSourcesChangePlan } from '../lib/adapter'
 import {
@@ -63,7 +64,8 @@ export interface SetInboundSourcesResult {
   inboundSources: string[] | null
   version: string | null
   unchanged: boolean
-  pushStatus?: 'active' | 'failed'
+  /** `deferred`: the channel is not `connected`, so the watch is reconciled once it recovers. */
+  pushStatus?: 'active' | 'failed' | 'deferred'
   issues?: InboundSourceIssue[]
 }
 
@@ -386,9 +388,10 @@ export async function setInboundSources(params: {
       return {
         version: inboundSourcesVersion(current),
         pushActive: (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active',
+        connected: current.status === 'connected',
         previous: lockedPrevious,
       }
-    })
+    }, { beforeLock: (transaction) => inboundSourcesWriterLock(transaction, channel.id) })
   }
 
   let pushStatus: SetInboundSourcesResult['pushStatus']
@@ -397,7 +400,11 @@ export async function setInboundSources(params: {
       channelId: channel.id,
     })
   }
-  if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId) {
+  if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId && !committed.connected) {
+    await markWatchReconcilePending(em, channel)
+    await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
+    pushStatus = 'deferred'
+  } else if (committed.pushActive && typeof adapter.registerPush === 'function' && channel.organizationId) {
     try {
       const registration = await pushRegister({
         container,

@@ -126,7 +126,7 @@ const responseSchema = z.object({
   inboundSources: z.array(z.string()).nullable(),
   version: z.string().nullable(),
   unchanged: z.boolean(),
-  pushStatus: z.enum(['active', 'failed']).optional(),
+  pushStatus: z.enum(['active', 'failed', 'deferred']).optional(),
   issues: z
     .array(z.object({ source: z.string(), code: z.enum(['not_found', 'unavailable']), message: z.string().optional() }))
     .optional(),
@@ -148,10 +148,11 @@ export const openApi = {
         { status: 400, description: 'Invalid channel id, or the provider cannot read selected sources' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
-        { status: 409, description: 'Stale version (optimistic lock) or channel not connected' },
+        { status: 409, description: 'Stale version (optimistic lock), `channel_not_connected`, or `inbound_sources_changed` (another save changed the selection between validation and the lock)' },
         { status: 422, description: 'Invalid, unknown or non-inbound sources' },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
         { status: 502, description: 'The mail provider could not be reached' },
+        { status: 503, description: '`channel_busy`: the channel row could not be locked within the database lock timeout' },
       ],
     },
   },

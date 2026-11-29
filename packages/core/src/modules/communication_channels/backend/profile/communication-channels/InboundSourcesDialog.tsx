@@ -23,6 +23,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 const INBOUND_SOURCES_MUTATION_CONTEXT_ID = 'communication-channels-inbound-sources'
 const DEFAULT_SOURCE = 'INBOX'
+
+/** Configured entries the provider no longer offers as selectable (deleted, or now outbound / unreadable). */
+function staleEntries(view: SourcesView): string[] {
+  const selectable = new Set(view.available.filter((option) => option.selectable).map((option) => option.id))
+  return (view.inboundSources ?? []).filter((entry) => !selectable.has(entry))
+}
 const MAX_SOURCES = 20
 
 export type InboundSourcesChannel = {
@@ -172,7 +178,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
       return
     }
     const result = response.result
-    if (result?.pushStatus === 'failed') {
+    if (result?.pushStatus === 'failed' || result?.pushStatus === 'deferred') {
       flash(t('communication_channels.profile.inboundSources.flash.pushFailed', 'Saved. Push delivery is being updated in the background; until then new mail from the selected sources arrives with the next sync.'), 'warning')
     } else if (result?.issues && result.issues.length > 0) {
       flash(t('communication_channels.profile.inboundSources.flash.partial', 'Saved. Some sources could not be read yet and start with the next sync.'), 'warning')
@@ -195,9 +201,9 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
   const title = gmail
     ? t('communication_channels.profile.inboundSources.titleGmail', 'Inbound labels')
     : t('communication_channels.profile.inboundSources.title', 'Inbound folders')
-  const missing = view?.missing ?? []
+  const missing = view && !view.providerError ? staleEntries(view) : []
   const selectableOptions = view?.available.filter((option) => option.selectable) ?? []
-  const unselectableOptions = view?.available.filter((option) => !option.selectable) ?? []
+  const unselectableOptions = view?.available.filter((option) => !option.selectable && !missing.includes(option.id)) ?? []
 
   return (
     <Dialog open={channel !== null} onOpenChange={(open) => { if (!open) onClose() }}>
@@ -227,7 +233,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
             {missing.length > 0 ? (
               <Alert status="warning">
                 <AlertDescription>
-                  {t('communication_channels.profile.inboundSources.missing', 'These sources no longer exist in the mailbox: {sources}. Clear them and save.', { sources: missing.join(', ') })}
+                  {t('communication_channels.profile.inboundSources.missing', 'These selected sources are no longer available in the mailbox: {sources}. Clear them and save.', { sources: missing.join(', ') })}
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -251,7 +257,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
                   <div key={id} className="flex items-center gap-2">
                     <Checkbox id={inputId} checked={selected.includes(id)} onCheckedChange={(checked) => toggle(id, checked === true)} />
                     <label htmlFor={inputId} className="text-sm text-muted-foreground">
-                      {t('communication_channels.profile.inboundSources.missingEntry', '{source} (missing)', { source: id })}
+                      {t('communication_channels.profile.inboundSources.missingEntry', '{source} (unavailable)', { source: id })}
                     </label>
                   </div>
                 )

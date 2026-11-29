@@ -142,8 +142,22 @@ describe('InboundSourcesDialog', () => {
   it('lists configured sources that disappeared so they can be cleared', async () => {
     apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view({ inboundSources: ['Offers', 'Gone'], effectiveSources: ['Offers', 'Gone'], missing: ['Gone'] }) } as never)
     await renderDialog()
-    expect(screen.getByText('These sources no longer exist in the mailbox: Gone. Clear them and save.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Gone (missing)')).toHaveAttribute('data-state', 'checked')
+    expect(screen.getByText('These selected sources are no longer available in the mailbox: Gone. Clear them and save.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Gone (unavailable)')).toHaveAttribute('data-state', 'checked')
+  })
+
+  it('lets the user clear a selected source that is no longer selectable', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view({ inboundSources: ['Offers', 'Sent'], effectiveSources: ['Offers', 'Sent'] }) } as never)
+    runMutationMock.mockResolvedValue({ ok: true, status: 200, result: {} })
+    await renderDialog()
+    const stale = screen.getByLabelText('Sent (unavailable)')
+    expect(stale).toHaveAttribute('data-state', 'checked')
+    expect(screen.queryByText('Sent — Holds sent or discarded mail')).not.toBeInTheDocument()
+    fireEvent.click(stale)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+    expect(runMutationMock).toHaveBeenCalledWith(expect.objectContaining({ mutationPayload: { inboundSources: ['Offers'] } }))
   })
 
   it('disables saving when the mailbox cannot be reached', async () => {

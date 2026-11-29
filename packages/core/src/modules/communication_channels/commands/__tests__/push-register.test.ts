@@ -376,3 +376,18 @@ it('does not bring a watch back when push was turned off during an automatic re-
   expect(flushSpy).not.toHaveBeenCalled()
   expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
 })
+
+it('marks the channel and schedules reconciliation when a retry after a newer save throws', async () => {
+  const started = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date(1000) })
+  const newer = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date(2000) })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(newer)
+  const registerPush = jest.fn()
+    .mockResolvedValueOnce({ status: 'active', channelStatePatch: { pushStatus: 'active' } })
+    .mockRejectedValueOnce(new Error('Gmail 500'))
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  await expect(pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })).rejects.toMatchObject({ status: 502 })
+  expect(newer.channelState).toMatchObject({ pushReconcilePending: true })
+  expect(enqueueMock).toHaveBeenCalledWith({ scope: { tenantId: TENANT, organizationId: ORG }, channelId: CHANNEL }, { delayMs: 60_000 })
+})

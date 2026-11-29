@@ -4,7 +4,7 @@ import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
 import { CommunicationChannel } from '../../data/entities'
 import { withLockedChannel } from '../channel-state-write'
-import { withInboundSourcesFence } from '../inbound-sources-fence'
+import { inboundSourcesWriterLock, withInboundSourcesFence } from '../inbound-sources-fence'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -88,7 +88,7 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
         current.inboundSourcesUpdatedAt = new Date('2026-11-02T00:00:00.000Z')
         await transaction.flush()
         order.push('saved')
-      })
+      }, { beforeLock: (transaction) => inboundSourcesWriterLock(transaction, channel.id) })
       await sleep(400)
       expect(order).toEqual(['checked'])
 
@@ -98,7 +98,7 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
       expect(order).toEqual(['checked', 'persisted', 'saved'])
 
       const lateWork = jest.fn(async () => 'should not run')
-      await expect(withInboundSourcesFence(em, channel, startingVersion.getTime(), lateWork)).resolves.toEqual({ current: false })
+      await expect(withInboundSourcesFence(em, channel, startingVersion.getTime(), lateWork)).resolves.toEqual({ current: false, reason: 'changed' })
       expect(lateWork).not.toHaveBeenCalled()
 
       await expect(
@@ -208,6 +208,41 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
       else process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_SIZE = previous.size
       if (previous.budget === undefined) delete process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS
       else process.env.OM_CHANNEL_INBOUND_FENCE_BATCH_BUDGET_MS = previous.budget
+      await em.fork({ clear: true }).nativeDelete(CommunicationChannel, { tenantId: channel.tenantId })
+    }
+  }, 30_000)
+
+  it('does not let batches that start while a save waits starve that save', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const em = orm.em.fork() as EntityManager
+    const startingVersion = new Date('2026-11-01T00:00:00.000Z')
+    const channel = await createChannel(em, startingVersion)
+    const order: string[] = []
+    const releaseFirst = deferred()
+    try {
+      const first = withInboundSourcesFence(em, channel, startingVersion.getTime(), async () => {
+        order.push('first checked')
+        await releaseFirst.promise
+        order.push('first written')
+      })
+      await waitFor(() => order.includes('first checked'))
+      const save = withLockedChannel(em, channel, async (current, transaction) => {
+        current.inboundSourcesUpdatedAt = new Date('2026-11-02T00:00:00.000Z')
+        await transaction.flush()
+        order.push('saved')
+      }, { beforeLock: (transaction) => inboundSourcesWriterLock(transaction, channel.id) })
+      await sleep(200)
+      const second = withInboundSourcesFence(em, channel, startingVersion.getTime(), async () => {
+        order.push('second written')
+      })
+      await sleep(200)
+      expect(order).toEqual(['first checked'])
+      releaseFirst.resolve()
+      await first
+      await save
+      await expect(second).resolves.toEqual({ current: false, reason: 'changed' })
+      expect(order).toEqual(['first checked', 'first written', 'saved'])
+    } finally {
       await em.fork({ clear: true }).nativeDelete(CommunicationChannel, { tenantId: channel.tenantId })
     }
   }, 30_000)

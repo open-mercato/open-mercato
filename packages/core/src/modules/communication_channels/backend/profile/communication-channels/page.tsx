@@ -465,7 +465,7 @@ export default function ProfileCommunicationChannelsPage() {
               <Tag variant="warning" dot className="max-w-60">
                 {t(
                   'communication_channels.profile.inboundSources.unavailable',
-                  'Source not found: {sources}. Update the inbound sources.',
+                  'Source not found or unreadable: {sources}. Update the inbound sources.',
                   { sources: sourceIssues.join(', ') },
                 )}
               </Tag>
