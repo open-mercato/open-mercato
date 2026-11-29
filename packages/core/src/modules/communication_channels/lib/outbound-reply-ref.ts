@@ -90,9 +90,9 @@ export async function resolveOutboundReplyExternalId(
 
   if (!parentExternal) return null
   // Re-assert the conversation invariant on the row that actually carries the
-  // provider id. Both producers write the link and the external message together,
-  // so these cannot disagree today — checking here keeps the guard correct even if
-  // that coupling is ever relaxed, rather than trusting a second table's field.
+  // provider id. An outbound delivery recorded on the provider's inbound copy
+  // (deliver-outbound-message) points its link at a row that may sit in another
+  // conversation, so the link's conversation is not enough on its own.
   if (parentExternal.conversationId !== input.externalConversationId) return null
 
   const externalId = parentExternal.externalMessageId

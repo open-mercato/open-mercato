@@ -1,0 +1,239 @@
+/** @jest-environment node */
+import { randomUUID } from 'node:crypto'
+import { MikroORM } from '@mikro-orm/core'
+import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
+import type { StartedTestContainer } from 'testcontainers'
+import * as entities from '../../data/entities'
+import { Message } from '../../../messages/data/entities'
+import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../../messages/lib/messageSourceEntityTypes'
+import deliverOutboundMessageCommand from '../deliver-outbound-message'
+import ingestInboundMessageCommand from '../ingest-inbound-message'
+import processInboundReactionCommand from '../process-inbound-reaction'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(
+    async (em: EntityManager, entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) =>
+      em.find(entity as never, where as never, options as never),
+  ),
+  findOneWithDecryption: jest.fn(
+    async (em: EntityManager, entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) =>
+      em.findOne(entity as never, where as never, options as never),
+  ),
+}))
+
+jest.mock('../../events', () => ({
+  emitCommunicationChannelsEvent: jest.fn(async () => undefined),
+}))
+
+jest.mock('../../lib/thread-matcher', () => ({
+  matchThread: jest.fn(async () => null),
+}))
+
+jest.mock('../../lib/contact-resolver', () => ({
+  resolveContact: jest.fn(async () => null),
+}))
+
+jest.mock('../../lib/system-user', () => ({
+  resolveCommunicationChannelsSystemUserId: jest.fn(async () => '00000000-0000-0000-0000-000000000000'),
+  COMMUNICATION_CHANNELS_SYSTEM_USER_ID: '00000000-0000-0000-0000-000000000000',
+}))
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+
+const { ChannelThreadMapping, CommunicationChannel, ExternalConversation, ExternalMessage, MessageChannelLink } = entities
+
+const DATABASE_NAME = 'deliver_provider_copy_test'
+const DATABASE_USER = 'deliver_provider_copy'
+const DATABASE_PASSWORD = 'deliver_provider_copy'
+const PROVIDER_MESSAGE_ID = 'chat-msg-1001'
+
+type TestOrm = MikroORM<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>
+
+describeWithPostgres('deliver_outbound when the provider copy is ingested before the success flush (real PostgreSQL)', () => {
+  let postgres: StartedTestContainer | null = null
+  let orm: TestOrm | null = null
+
+  function rootEm(): EntityManager {
+    if (!orm) throw new Error('[internal] ORM is not started')
+    return orm.em.fork()
+  }
+
+  beforeAll(async () => {
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16')
+      .withEnvironment({ POSTGRES_DB: DATABASE_NAME, POSTGRES_USER: DATABASE_USER, POSTGRES_PASSWORD: DATABASE_PASSWORD })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+      .start()
+    orm = await MikroORM.init<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>({
+      driver: PostgreSqlDriver,
+      host: postgres.getHost(),
+      port: postgres.getMappedPort(5432),
+      dbName: DATABASE_NAME,
+      user: DATABASE_USER,
+      password: DATABASE_PASSWORD,
+      entities: [
+        ...(Object.values(entities).filter((value) => typeof value === 'function') as never[]),
+        Message as never,
+      ],
+      debug: false,
+      pool: { min: 0, max: 8 },
+    })
+    await orm.schema.create()
+  }, 180_000)
+
+  afterAll(async () => {
+    await orm?.close(true)
+    await postgres?.stop()
+  })
+
+  it('records the delivery on the stored provider copy, never sends twice, and routes reactions to the sent message', async () => {
+    // A channel adapter whose inbound feed also returns the messages it sent,
+    // under the same provider id (chat platforms whose event stream includes the
+    // bot's own messages). The feed is ingested while the send is in flight, so
+    // the provider copy takes (channelId, externalMessageId) before the delivery's
+    // success flush does.
+    const em = rootEm()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const channel = em.create(CommunicationChannel, {
+      providerKey: 'echo_chat',
+      channelType: 'chat',
+      displayName: 'Team chat',
+      userId: null,
+      isActive: true,
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const conversation = em.create(ExternalConversation, {
+      channelId: channel.id,
+      externalConversationId: 'room-1',
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const threadId = randomUUID()
+    const message = em.create(Message, {
+      senderUserId: randomUUID(),
+      subject: 'Status',
+      body: 'Deploy is done',
+      threadId,
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+      sourceEntityId: conversation.id,
+      tenantId,
+      organizationId,
+    } as never)
+    em.create(ChannelThreadMapping, {
+      externalConversationId: conversation.id,
+      messageThreadId: threadId,
+      channelId: channel.id,
+      providerKey: 'echo_chat',
+      externalThreadRef: 'room-1',
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+
+    const scope = { tenantId, organizationId }
+    const composeBus = {
+      execute: jest.fn(async () => ({ result: { id: randomUUID(), threadId } })),
+    }
+    let feedIngested = false
+    const sendMessage = jest.fn(async () => {
+      if (!feedIngested) {
+        feedIngested = true
+        await ingestInboundMessageCommand.execute(
+          {
+            channelId: channel.id,
+            providerKey: 'echo_chat',
+            channelType: 'chat',
+            scope,
+            message: {
+              externalMessageId: PROVIDER_MESSAGE_ID,
+              externalConversationId: 'room-1',
+              senderIdentifier: 'bot',
+              body: 'Deploy is done',
+              bodyFormat: 'text',
+              timestamp: new Date(),
+              channelPayload: {},
+              channelContentType: 'text/plain',
+              channelMetadata: {},
+            },
+          } as never,
+          ctxFor(composeBus) as never,
+        )
+      }
+      return { externalMessageId: PROVIDER_MESSAGE_ID, status: 'sent' as const, metadata: {} }
+    })
+    const adapter = {
+      providerKey: 'echo_chat',
+      channelType: 'chat',
+      capabilities: {},
+      convertOutbound: jest.fn(async ({ body }: { body: string }) => ({ content: { text: body }, metadata: {} })),
+      sendMessage,
+    }
+
+    function ctxFor(commandBus: unknown) {
+      const root = rootEm()
+      return {
+        auth: null,
+        organizationScope: null,
+        selectedOrganizationId: organizationId,
+        organizationIds: [organizationId],
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return root
+            if (name === 'channelAdapterRegistry') return { get: () => adapter }
+            if (name === 'commandBus') return commandBus
+            throw new Error(`[internal] unexpected resolve ${name}`)
+          },
+        },
+      }
+    }
+
+    const first = await deliverOutboundMessageCommand.execute(
+      { messageId: message.id, scope } as never,
+      ctxFor(composeBus) as never,
+    )
+    const replay = await deliverOutboundMessageCommand.execute(
+      { messageId: message.id, scope } as never,
+      ctxFor(composeBus) as never,
+    )
+
+    const check = rootEm()
+    const storedRows = await check.find(ExternalMessage, { channelId: channel.id })
+    expect(storedRows).toHaveLength(1)
+    const [storedCopy] = storedRows
+    expect(storedCopy.externalMessageId).toBe(PROVIDER_MESSAGE_ID)
+    const outboundLink = await check.findOneOrFail(MessageChannelLink, { messageId: message.id, tenantId })
+
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(first).toEqual({
+      status: 'delivered',
+      messageId: message.id,
+      channelLinkId: outboundLink.id,
+      externalMessageId: storedCopy.id,
+      providerKey: 'echo_chat',
+    })
+    expect(replay).toEqual({ status: 'already_delivered', messageId: message.id, channelLinkId: outboundLink.id })
+    expect(outboundLink.deliveryStatus).toBe('sent')
+    expect(outboundLink.externalMessageId).toBe(storedCopy.id)
+    expect(outboundLink.channelMetadata).toMatchObject({ externalMessageId: PROVIDER_MESSAGE_ID })
+
+    const linksOnStoredCopy = await check.find(MessageChannelLink, { externalMessageId: storedCopy.id, tenantId })
+    expect(linksOnStoredCopy.map((link) => link.direction).sort()).toEqual(['inbound', 'outbound'])
+
+    const reaction = await processInboundReactionCommand.execute(
+      {
+        channelId: channel.id,
+        providerKey: 'echo_chat',
+        channelType: 'chat',
+        scope,
+        event: { externalMessageId: PROVIDER_MESSAGE_ID, emoji: '👍', userIdentifier: 'U-1', action: 'added' },
+      } as never,
+      ctxFor(composeBus) as never,
+    )
+    expect(reaction).toMatchObject({ status: 'added', messageId: message.id })
+  }, 60_000)
+})

@@ -28,6 +28,7 @@ import { isUniqueViolation } from '../lib/pg-errors'
 import { Message } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
+  CommunicationChannel,
   ExternalMessage,
   MessageChannelLink,
 } from '../data/entities'
@@ -89,6 +90,126 @@ export const COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID =
 function omitRawMessage(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!metadata) return {}
   return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'rawMessage'))
+}
+
+const DELIVERED_LINK_STATUSES = ['queued', 'sent', 'delivered', 'read']
+
+type MarkDelivered = (link: MessageChannelLink, channel: CommunicationChannel, externalRowId: string) => void
+
+function reportStoredCopyMiss(reason: string, attributes: Record<string, string>, err: unknown): void {
+  moduleLogger.warn('outbound success could not be recorded on the stored provider copy', { reason, ...attributes, err })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.outbound_success_persist_conflict',
+      attributes: { reason, ...attributes },
+    })
+  } catch (telemetryErr) {
+    moduleLogger.warn('could not report an outbound success persist conflict to telemetry', { err: telemetryErr })
+  }
+}
+
+type StoredCopyOutcome = { outcome: 'recorded'; externalRowId: string } | { outcome: 'already_delivered' }
+
+/**
+ * After a successful provider send whose success flush hit a unique violation,
+ * look for the `ExternalMessage` row the provider's own copy of this message
+ * already occupies under `(channelId, externalMessageId)` and record the
+ * delivery against it on a fresh fork (the failed flush poisoned the caller's
+ * unit of work). Returns `null` when the violation cannot be attributed to this
+ * message — the caller then rethrows the original error unchanged.
+ *
+ * A link that is already delivered means an overlapping delivery of the same
+ * message committed and announced it first (`already_delivered`). Otherwise the
+ * row qualifies when it already belongs to this message's own link, or is the
+ * provider's copy (an inbound row, ingested while the send was in flight) that no
+ * other delivery claimed. An empty provider id, an outbound row of another
+ * message, or an inbound row another delivery already claimed means the adapter
+ * reused an id, so recording the delivery on it would attach this message to another.
+ */
+async function recordDeliveryOnStoredProviderCopy(
+  em: EntityManager,
+  args: {
+    channelId: string
+    linkId: string
+    messageId: string
+    providerMessageId: string
+    scope: { tenantId: string; organizationId: string | null }
+    markDelivered: MarkDelivered
+  },
+  persistErr: unknown,
+): Promise<StoredCopyOutcome | null> {
+  const attributes = { messageId: args.messageId, channelId: args.channelId, channelLinkId: args.linkId }
+  if (!args.providerMessageId.trim()) {
+    reportStoredCopyMiss('empty_provider_message_id', attributes, persistErr)
+    return null
+  }
+  try {
+    const fresh = em.fork()
+    // No organizationId filter: the unique key is per channel, and a tenant-wide
+    // channel may store the provider copy with a different organization than the send.
+    const storedCopy = await findOneWithDecryption(
+      fresh,
+      ExternalMessage,
+      { channelId: args.channelId, externalMessageId: args.providerMessageId, tenantId: args.scope.tenantId },
+      undefined,
+      args.scope,
+    )
+    if (!storedCopy) {
+      reportStoredCopyMiss('no_stored_copy', attributes, persistErr)
+      return null
+    }
+    const freshLink = await findOneWithDecryption(
+      fresh,
+      MessageChannelLink,
+      { id: args.linkId, tenantId: args.scope.tenantId, organizationId: args.scope.organizationId },
+      undefined,
+      args.scope,
+    )
+    const freshChannel = await findOneWithDecryption(
+      fresh,
+      CommunicationChannel,
+      { id: args.channelId, tenantId: args.scope.tenantId, deletedAt: null },
+      undefined,
+      args.scope,
+    )
+    if (!freshLink || !freshChannel) {
+      reportStoredCopyMiss('delivery_rows_missing', attributes, persistErr)
+      return null
+    }
+    if (DELIVERED_LINK_STATUSES.includes(freshLink.deliveryStatus)) return { outcome: 'already_delivered' }
+    if (freshLink.externalMessageId !== storedCopy.id) {
+      const otherDelivery =
+        storedCopy.direction === 'inbound'
+          ? await findOneWithDecryption(
+              fresh,
+              MessageChannelLink,
+              {
+                externalMessageId: storedCopy.id,
+                direction: 'outbound',
+                id: { $ne: args.linkId },
+                tenantId: args.scope.tenantId,
+              },
+              undefined,
+              args.scope,
+            )
+          : null
+      if (storedCopy.direction !== 'inbound' || otherDelivery) {
+        reportStoredCopyMiss('stored_row_of_other_message', attributes, persistErr)
+        return null
+      }
+    }
+    args.markDelivered(freshLink, freshChannel, storedCopy.id)
+    await fresh.flush()
+    moduleLogger.info('provider copy of an outbound message was stored before its delivery, recorded the delivery on it', {
+      ...attributes,
+      externalMessageRowId: storedCopy.id,
+    })
+    return { outcome: 'recorded', externalRowId: storedCopy.id }
+  } catch (recoveryErr) {
+    reportStoredCopyMiss('stored_copy_write_failed', attributes, recoveryErr)
+    return null
+  }
 }
 
 type CredentialsServiceLike = {
@@ -177,7 +298,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       dscope,
     )
 
-    if (link && ['queued', 'sent', 'delivered', 'read'].includes(link.deliveryStatus)) {
+    if (link && DELIVERED_LINK_STATUSES.includes(link.deliveryStatus)) {
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
     }
 
@@ -520,6 +641,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       // externalMessage.id` before the flush would silently persist NULL on the
       // link's FK. Mirrors the inbound ingest path (ingest-inbound-message.ts).
       const externalMessageRowId = randomUUID()
+      const providerTimestamp = new Date()
       const externalMessage = em.create(ExternalMessage, {
         id: externalMessageRowId,
         channelId: channel.id,
@@ -528,24 +650,15 @@ const deliverOutboundMessageCommand: CommandHandler<
         direction: 'outbound',
         senderIdentifier: null,
         senderDisplayName: null,
-        providerTimestamp: new Date(),
+        providerTimestamp,
         tenantId: input.scope.tenantId,
         organizationId: input.scope.organizationId ?? null,
       })
       em.persist(externalMessage)
 
-      // A successful send proves the credentials are valid — clear any prior
-      // `requires_reauth` / `error` state so a recovered channel doesn't keep
-      // showing a stale reconnect banner (e.g. after a forced-refresh retry).
-      if (channel.status === 'requires_reauth' || channel.status === 'error') {
-        channel.status = 'connected'
-      }
-
       const providerConversationId = stringOrUndefined(sendResult.conversationId)
-      link.deliveryStatus = sendResult.status === 'sent' ? 'sent' : 'queued'
-      link.externalMessageId = externalMessageRowId
-      link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+      const deliveredStatus = sendResult.status === 'sent' ? 'sent' : 'queued'
+      const deliveredMetadata: Record<string, unknown> = {
         ...omitRawMessage(converted.metadata),
         externalMessageId: sendResult.externalMessageId,
         // Always persist the RFC2822 Message-ID so inbound reply matching (JWZ
@@ -573,7 +686,48 @@ const deliverOutboundMessageCommand: CommandHandler<
         // conversation's ref.
         ...(providerConversationId ? { providerConversationId } : {}),
       }
-      await em.flush()
+      const markDelivered: MarkDelivered = (targetLink, targetChannel, externalRowId) => {
+        // A successful send proves the credentials are valid — clear any prior
+        // `requires_reauth` / `error` state so a recovered channel doesn't keep
+        // showing a stale reconnect banner (e.g. after a forced-refresh retry).
+        if (targetChannel.status === 'requires_reauth' || targetChannel.status === 'error') {
+          targetChannel.status = 'connected'
+        }
+        targetLink.deliveryStatus = deliveredStatus
+        targetLink.externalMessageId = externalRowId
+        targetLink.channelMetadata = {
+          ...((targetLink.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+          ...deliveredMetadata,
+        }
+      }
+      markDelivered(link, channel, externalMessageRowId)
+
+      let deliveredExternalRowId: string = externalMessageRowId
+      try {
+        await em.flush()
+      } catch (persistErr) {
+        // The provider already accepted the message, so a rethrow here sends it
+        // again on the worker's retry. A unique violation on
+        // `external_messages_channel_external_uq` means the provider's own copy
+        // of this message was stored first (an adapter whose inbound feed
+        // returns the messages it sent, ingested before this flush). Record the
+        // delivery against that stored row instead of re-sending.
+        const storedCopy = isUniqueViolation(persistErr)
+          ? await recordDeliveryOnStoredProviderCopy(em, {
+              channelId: channel.id,
+              linkId: link.id,
+              messageId: message.id,
+              providerMessageId: sendResult.externalMessageId,
+              scope: dscope,
+              markDelivered,
+            }, persistErr)
+          : null
+        if (!storedCopy) throw persistErr
+        if (storedCopy.outcome === 'already_delivered') {
+          return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+        }
+        deliveredExternalRowId = storedCopy.externalRowId
+      }
 
       // A first send through `sendAsUser` sits in an `outbound:<thread>` placeholder
       // conversation. Adopt the provider's own conversation id so the provider's copy
@@ -616,7 +770,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         'communication_channels.message.sent',
         {
           messageId: message.id,
-          externalMessageId: externalMessage.id,
+          externalMessageId: deliveredExternalRowId,
           channelLinkId: link.id,
           conversationId: mapping.externalConversationId,
           channelId: channel.id,
@@ -627,10 +781,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           // the event so consumers (the customers timeline) date their rows
           // from it instead of reading the ExternalMessage row across the
           // module boundary. ISO string because this event is persistent.
-          providerTimestamp:
-            externalMessage.providerTimestamp instanceof Date
-              ? externalMessage.providerTimestamp.toISOString()
-              : null,
+          providerTimestamp: providerTimestamp.toISOString(),
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
         },
@@ -641,7 +792,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         status: 'delivered',
         messageId: message.id,
         channelLinkId: link.id,
-        externalMessageId: externalMessage.id,
+        externalMessageId: deliveredExternalRowId,
         providerKey: channel.providerKey,
       }
     } catch (sendErr) {

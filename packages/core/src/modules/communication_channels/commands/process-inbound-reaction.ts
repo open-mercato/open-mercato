@@ -103,6 +103,10 @@ const processInboundReactionCommand: CommandHandler<
       return { status: 'no_message_link' }
     }
 
+    // An outbound delivery can share its ExternalMessage row with the provider's
+    // inbound copy of the same message (see deliver-outbound-message). A reaction
+    // then belongs to the message the hub sent, so the outbound link wins
+    // ('outbound' sorts after 'inbound').
     const channelLink = await findOneWithDecryption(
       em,
       MessageChannelLink,
@@ -111,7 +115,7 @@ const processInboundReactionCommand: CommandHandler<
         tenantId: input.scope.tenantId,
         organizationId: input.scope.organizationId ?? null,
       },
-      undefined,
+      { orderBy: { direction: 'desc', createdAt: 'asc' } },
       dscope,
     )
     if (!channelLink) {

@@ -1,5 +1,34 @@
 # Upgrade Notes
 
+## Outbound delivery adopts a provider copy stored before its success write
+
+When a channel adapter's inbound feed returns the messages it sent under the same provider id,
+the provider's copy can be ingested while the send is still in flight. It then takes
+`external_messages_channel_external_uq` before the delivery records its own row. The delivery
+used to fail on that unique violation after the provider had already accepted the message, and
+each worker retry sent it again. `deliverOutboundMessage` now records the delivery on the stored
+row instead: the link becomes `sent` (or `queued`), and `communication_channels.message.sent` and
+the command result carry that row's id as `externalMessageId`.
+
+- **Who is affected:** custom adapters only. The built-in email adapters store outbound and
+  inbound Message-IDs in different forms, and Discord drops bot-authored messages, so neither
+  can hit this.
+- **Still shown twice:** the ingested copy is still a separate inbound hub message. Filter your
+  adapter's own messages out of its inbound feed, as the Discord adapter does.
+- **Reactions:** two links can now share one `ExternalMessage` row. An inbound reaction to it
+  goes to the outbound (sent) message when both sit in the same organization. On a tenant-wide
+  channel whose copy was stored under another organization, reactions resolve to the copy, and
+  hub replies to the sent message go out unthreaded. The same happens to replies when the copy
+  was ingested into a different conversation.
+- **Still failing as before:** any other error on the success write. A unique violation the
+  delivery cannot attribute to this message is also reported to telemetry as
+  `communication_channels.outbound_success_persist_conflict`, with `reason` set to
+  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing`,
+  `stored_row_of_other_message` or `stored_copy_write_failed`. When an overlapping delivery of the
+  same message already marked the link delivered, the late worker returns `already_delivered`
+  and emits nothing. A provider copy that another outbound delivery already claimed is refused
+  as `stored_row_of_other_message`.
+
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
 The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
