@@ -99,7 +99,7 @@ Phase 1 does not depend on the answers. Phases 2 and 3 need Q1 confirmed before 
 | Delete the invoice and create it again on a re-sync | `sales_invoices_number_unique` counts soft-deleted invoices, so the number stays taken, and the invoice id would change under its payment allocations |
 | Diff lines by a source line id | Needs a new stored key on `sales_invoice_lines`; replacing the set gives the same result with no schema change |
 | Write through `runCrudCommandWrite` | It writes custom fields after its transaction, so a failed write would leave an invoice without its Company link |
-| Write with `dataEngine.setCustomFields` | It validates values, but it writes outside the transaction |
+| Write with `dataEngine.setCustomFields` | It validates values and, since #10662, can write in the caller's transaction (`transactionalEm`). Invoices keep the write order and quote documents use, so the three answer alike; validating them is one change for all three |
 | Reuse `assertOrderGraphUndoCurrent` | It ignores header amounts and line values, which are the fields this undo must protect |
 | Copy create's single flush phase | A scalar change followed by a query in one phase is lost (`packages/shared/src/lib/commands/flush.ts:131-136`) |
 
@@ -193,7 +193,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 ### Negative amounts (Phase 2)
 
 - Allow negative `unitPriceNet`, `unitPriceGross`, `taxAmount`, `totalNetAmount` and `totalGrossAmount` on invoice lines. Keep `quantity` and `discountAmount` ≥ 0.
-- A line with any of those five fields below 0 must send both `totalNetAmount` and `totalGrossAmount`.
+- A line with any of those five fields below 0 must send both `totalNetAmount` and `totalGrossAmount`. A `null`, blank or non-numeric total counts as not sent; `z.coerce.number()` would read it as 0.
 - On such a line, a net ≤ 0 with a positive gross is rejected, because `deriveExactLineNetFromGross` rewrites that state (`commands/shared.ts`), and that function stays unchanged. These lines are rejected today, so this narrows nothing.
 - The negative-line rule sits on the `lines` array, not on the line object: under zod 4 a refined object throws on `.partial()` and `.pick()`, so the exported line object stays unrefined.
 - Allow negative `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount` in the header.
@@ -203,7 +203,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 - With `replaceLines: true`, `lines` is required and non-empty, and the update replaces every line.
 - It requires `subtotalNetAmount`, `subtotalGrossAmount`, `taxTotalAmount`, `grandTotalNetAmount` and `grandTotalGrossAmount`, and answers 400 otherwise. `discountTotalAmount`, `paidTotalAmount` and `outstandingAmount` stay optional and keep their values when omitted.
 - Without the flag, or with `replaceLines: false`, `lines` stays accepted and ignored, as today.
-- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema = invoiceUpdateSchema.superRefine(…)` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
+- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, blank or a non-number, so the request answers 400 instead of storing a zero. Other amounts keep reading those values as 0. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
 - Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists.
 - The audit keeps lines in `snapshotBefore` and `snapshotAfter`, as for orders.
 
@@ -333,7 +333,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | PUT `/api/sales/invoices` | A missing or soft-deleted invoice, or one in another organization the caller may access, answers 404 instead of 500; `sales.invoices.update` throws `CrudHttpError(404)` instead of MikroORM `NotFoundError` (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
 | PUT `/api/sales/invoices` | A live invoice id from another tenant keeps its 403 (Phase 1) | Unchanged |
 | Redo of `sales.invoices.update` | Answers 404 instead of `400 Redo failed` when the invoice is gone; the redo route's `openApi` lists 404 and the undo route's lists 409 (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
-| `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
+| `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceCreateInputSchema`, `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
 | PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line (Phase 3) | Behavior change, `UPGRADE_NOTES.md` |
 | Invoice create and update undo | A command-bus caller outside the organization gets 403 even when the invoice is gone; it used to report success. The undo route refuses such a caller earlier with 400, as before (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
 | `sales.invoices.update` audit log | `changes` include `customFields`; redo replays them and undo resets them (Phase 1) | Additive |
@@ -381,7 +381,7 @@ Built on the recommended answer to Q1 and on Phases 1 and 2; it merges only once
 
 | File | Action | Purpose |
 |---|---|---|
-| `sales/data/validators.ts` | Modify | `customFields`, negative rules, `replaceLines`, `invoiceUpdateInputSchema` |
+| `sales/data/validators.ts` | Modify | `customFields`, negative rules, `replaceLines`, `invoiceCreateInputSchema`, `invoiceUpdateInputSchema` |
 | `sales/api/invoices/route.ts` | Modify | Fold `custom`, use the refined schema, `openApi` |
 | `sales/commands/documents.ts` | Modify | Create, update, undo and `throwDocumentUndoStale` |
 | `sales/commands/shared.ts` | Modify | `sales_invoices` in `lockSalesDocumentRow` |
@@ -553,7 +553,7 @@ The blast radius is limited to invoices. A large replacement holds one row lock 
 - **Severity**: Low
 - **Affected area**: invoice lines with an `orderLineId`, order undo, invoice update undo
 - **Mitigation**: Invoice create and update undo answer 409 when a cleared link no longer matches their `after`. Undo of an invoice update or delete links only order lines whose row still exists, so it never fails on the foreign key.
-- **Residual risk**: A link cleared by an order change stays cleared; the imports this spec serves send no `orderLineId`.
+- **Residual risk**: A link cleared by an order change stays cleared. A deleted invoice keeps its lines (`sales.invoices.delete` soft-deletes the header only), so its links keep order undo at 409. The imports this spec serves send no `orderLineId`.
 
 #### Overlap with the invoice order-link fix
 - **Scenario**: PR #9482 persists the invoice's order through the `order` relation, while this work still reads and writes `orderId` in create, the invoice snapshot and `restoreInvoiceHeader`.
