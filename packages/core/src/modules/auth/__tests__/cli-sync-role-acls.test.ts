@@ -83,16 +83,25 @@ const persistAndFlush = jest.fn(async (entity: any) => {
   await flush()
 })
 
+const invalidateTenantCache = jest.fn(async (_tenantId: string) => {})
+const invalidateCustomerTenantCache = jest.fn(async (_tenantId: string) => {})
+const deleteByTags = jest.fn(async (_tags: string[]) => {})
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (_: string) => createTransactionalEntityManagerDouble({
-      findOne,
-      find,
-      create,
-      persist,
-      persistAndFlush,
-      flush,
-    }),
+    resolve: (name: string) => {
+      if (name === 'rbacService') return { invalidateTenantCache }
+      if (name === 'customerRbacService') return { invalidateTenantCache: invalidateCustomerTenantCache }
+      if (name === 'cache') return { deleteByTags }
+      return createTransactionalEntityManagerDouble({
+        findOne,
+        find,
+        create,
+        persist,
+        persistAndFlush,
+        flush,
+      })
+    },
   }),
 }))
 
@@ -274,6 +283,54 @@ describe('auth CLI sync-role-acls', () => {
     )
     const adminAcl = persistedAcls.find((a) => a.role?.name === 'admin')
     expect(adminAcl?.featuresJson).toEqual(expect.arrayContaining(['auth.*', 'customers.*']))
+  })
+
+  /**
+   * The sync writes role_acls outside the ACL commands, so the running app kept
+   * serving the cached feature set (403 on pages the sync had just granted) until
+   * the RBAC entry expired. It must invalidate the same caches as
+   * auth.acl.updateRole.
+   */
+  it('invalidates the RBAC and nav caches of every synced tenant', async () => {
+    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    tenantsList = [{ id: 't-1' }, { id: 't-2' }]
+    seedRoles('t-1')
+    seedRoles('t-2')
+
+    await cmd.run([])
+
+    expect(invalidateTenantCache.mock.calls).toEqual([['t-1'], ['t-2']])
+    expect(deleteByTags).toHaveBeenCalledWith(['rbac:tenant:t-1'])
+    expect(deleteByTags).toHaveBeenCalledWith(['rbac:tenant:t-2'])
+    expect(invalidateCustomerTenantCache).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the portal RBAC cache when portal roles gained features', async () => {
+    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    seedRoles('t-1')
+    const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
+    customerRolesByTenant['t-1'] = [buyerRole]
+    existingCustomerAcls = [{ role: buyerRole, tenantId: 't-1', featuresJson: ['portal.orders.view'] }]
+
+    await cmd.run(['--tenant', 't-1'])
+
+    expect(invalidateCustomerTenantCache).toHaveBeenCalledWith('t-1')
+  })
+
+  it('still completes the sync when cache invalidation fails', async () => {
+    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    seedRoles('t-1')
+    invalidateTenantCache.mockRejectedValueOnce(new Error('cache unavailable'))
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+    await cmd.run(['--tenant', 't-1'])
+
+    expect(persistedAcls.find((a) => a.role?.name === 'admin')).toBeDefined()
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('could not be invalidated'), expect.any(Error))
+    expect(logSpy).toHaveBeenCalledWith('✅ Synced role ACLs for tenant t-1')
+    warnSpy.mockRestore()
+    logSpy.mockRestore()
   })
 
   it('errors and writes nothing when --tenant points at a non-existent tenant', async () => {
