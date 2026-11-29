@@ -301,3 +301,4 @@ Existing helper unit tests establish that the dispatcher result is reused; the H
 - **2026-11-23** — #2958 row: the API dispatcher now shares its `authenticated` resolution with the route handler through the trusted-auth hook (`shareDispatcherAuthResolution`), on by default with an `OM_DISPATCHER_TRUSTED_AUTH=off` kill switch.
 
 - **2026-11-24** — Added real HTTP coverage for dispatcher auth reuse across permissions, MFA, session revocation and selected tenant/organization boundaries, addressing PR #10479’s integration review.
+- **2026-11-23** — #8990 (request-scoped memos, encryption-policy part): encryption-policy reads are shared across one owned request or worker job (`getRequestScopeSlot` in `lib/di/request-scope`), bounded by `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS` (default 5000, `0` = per-EntityManager as before); transactional reads keep their own memo.
