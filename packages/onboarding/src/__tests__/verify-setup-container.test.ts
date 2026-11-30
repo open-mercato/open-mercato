@@ -23,7 +23,10 @@ test('verification uses the live onboarding container and manager for tenant set
   })
 
   try {
-    const manager = { fork: jest.fn(() => manager), getUnitOfWork: () => ({ unsetIdentity: jest.fn() }) }
+    const manager: { getUnitOfWork: () => { unsetIdentity: jest.Mock }; fork: () => unknown } = {
+      getUnitOfWork: () => ({ unsetIdentity: jest.fn() }),
+      fork: () => manager,
+    }
     const container = { resolve: () => manager, dispose: jest.fn() }
     const modules = [{ id: 'configs' }, { id: 'record_locks' }]
     const email = 'owner@example.com'
@@ -61,6 +64,7 @@ test('verification uses the live onboarding container and manager for tenant set
       findByToken: jest.fn().mockResolvedValue(pending),
       findById: jest.fn().mockResolvedValue(claimed),
       startProcessing: jest.fn().mockResolvedValue(true),
+      renewProcessing: jest.fn().mockResolvedValue(true),
       updateProvisioningIds,
       markCompleted,
     } as never))

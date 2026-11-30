@@ -1,12 +1,12 @@
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
-import { isInvalidDatabaseExecutionContextError, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { isDatabaseRuntimeEnabled, isInvalidDatabaseExecutionContextError, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-import { attachTrustedAuthContext, resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
+import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import { bootstrap } from '@/bootstrap-api'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -544,7 +544,10 @@ async function dispatchRequest(
   const methodMetadata = extractMethodMetadata(routeMetadata, method)
   const authResolution = await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
-  attachTrustedAuthContext(req, authResolution)
+  const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
+  if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
+    attachTrustedAuthContext(req, { auth, status: authResolution.status })
+  }
   const runAuthorizedContinuation = async (): Promise<Response> => {
     await emitLifecycleEvent(applicationLifecycleEvents.requestAuthResolved, {
       ...receivedPayload,
