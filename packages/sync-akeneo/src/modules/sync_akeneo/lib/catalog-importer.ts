@@ -38,6 +38,7 @@ import type { IntegrationLogService } from '@open-mercato/core/modules/integrati
 import { attachmentCrudEvents, attachmentCrudIndexer } from '@open-mercato/core/modules/attachments/lib/crud'
 import { emitCatalogQueryIndexEvent } from '@open-mercato/core/modules/catalog/commands/shared'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { areSalesChannelsAvailable } from './salesChannelsAvailability'
 import type { CustomFieldDefinition } from '@open-mercato/shared/modules/entities'
 import {
   buildAkeneoFieldsetCode,
@@ -813,7 +814,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
   const preferredPriceKindCodeCache = new Map<string, Promise<string | null>>()
   const attributeOptionLabelCache = new Map<string, Promise<Map<string, string>>>()
   const defaultProductSettings = buildDefaultAkeneoMapping('products').settings?.products
-  const salesChannelsAvailable = em.getMetadata().has(SalesChannel)
+  const salesChannelsAvailable = areSalesChannelsAvailable(em)
   let salesChannelsUnavailableReported = false
 
   function buildCommandContext(): CommandRuntimeContext {
