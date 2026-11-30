@@ -1,4 +1,4 @@
-import { ensureMessagesModuleSchedule, stableScheduleUuid, type SchedulerSource } from './emailRetrySchedule'
+import { ensureMessagesModuleSchedule, stableScheduleUuid, type ScheduleTransactionOptions, type SchedulerSource } from './emailRetrySchedule'
 
 export const MESSAGES_SCHEDULED_RELEASE_QUEUE_NAME = 'messages-scheduled-release'
 export const RELEASE_SCHEDULED_COMMAND_ID = 'messages.messages.release_scheduled'
@@ -26,7 +26,7 @@ export function isSchedulingAvailableFor(container: unknown, organizationId: str
 }
 
 type SchedulerServiceLike = {
-  register: (registration: Record<string, unknown>) => Promise<void>
+  register: (registration: Record<string, unknown>, options?: ScheduleTransactionOptions) => Promise<void>
 }
 
 /**
@@ -39,10 +39,12 @@ type SchedulerServiceLike = {
 export async function registerMessagesScheduledReleaseSchedule(
   container: import('awilix').AwilixContainer | undefined,
   scope: { tenantId: string; organizationId: string },
+  options?: ScheduleTransactionOptions,
 ): Promise<void> {
   if (!container || !isSchedulingAvailable(container)) return
   const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
-  await schedulerService.register(buildScheduledReleaseRegistration(scope))
+  const registration = buildScheduledReleaseRegistration(scope)
+  await (options ? schedulerService.register(registration, options) : schedulerService.register(registration))
 }
 
 /** Lazily registers the release tick when a message is scheduled (see `ensureMessagesModuleSchedule`). */

@@ -5,8 +5,13 @@ export const MESSAGES_EMAIL_RETRY_QUEUE_NAME = 'messages-email-retry'
 
 const EMAIL_RETRY_TICK_SCHEDULE_VALUE = '60s'
 
+export type ScheduleTransactionOptions = {
+  em?: unknown
+  afterCommit?: (callback: () => void | Promise<void>) => void
+}
+
 type SchedulerServiceLike = {
-  register: (registration: Record<string, unknown>) => Promise<void>
+  register: (registration: Record<string, unknown>, options?: ScheduleTransactionOptions) => Promise<void>
 }
 
 export type SchedulerSource = { resolve: (name: string) => unknown } | null | undefined
@@ -64,13 +69,15 @@ export function stableScheduleUuid(stableKey: string): string {
 export async function registerMessagesEmailRetrySchedule(
   container: import('awilix').AwilixContainer | undefined,
   scope: { tenantId: string; organizationId: string },
+  options?: ScheduleTransactionOptions,
 ): Promise<void> {
   if (!container) return
   const cradle = container as { hasRegistration?: (name: string) => boolean }
   if (typeof cradle.hasRegistration !== 'function' || !cradle.hasRegistration('schedulerService')) return
 
   const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
-  await schedulerService.register(buildEmailRetryTickRegistration(scope))
+  const registration = buildEmailRetryTickRegistration(scope)
+  await (options ? schedulerService.register(registration, options) : schedulerService.register(registration))
 }
 
 /** Lazily registers the retry tick when a delivery is left pending (see `ensureMessagesModuleSchedule`). */

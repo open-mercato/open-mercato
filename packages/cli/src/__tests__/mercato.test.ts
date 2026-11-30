@@ -1300,6 +1300,7 @@ describe('init command failure output', () => {
     const exitCode = await mercato.run(['node', 'mercato', 'init'])
 
     expect(exitCode).toBe(1)
+    expect(consoleErrorSpy).toHaveBeenCalledWith('❌ Initialization failed:', 'strict restore rollback')
     expect(configsRestoreDefaults).toHaveBeenCalledTimes(1)
     expect(authSetup).not.toHaveBeenCalled()
     expect(authSeedRoles).not.toHaveBeenCalled()
