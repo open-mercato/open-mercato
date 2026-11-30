@@ -969,6 +969,20 @@ jobs:
       - name: Check paginated lists forward totalIsCapped
         run: yarn check:pagination-capped
 
+      - name: Check module coupling against the baseline
+        run: yarn check:module-coupling --fail
+
+      - name: Boot packed standalone kernel
+        timeout-minutes: 30
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] \
+            && git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null \
+            && git diff --quiet HEAD^1 HEAD -- apps/mercato packages scripts config/verdaccio docker-compose.yml package.json yarn.lock .yarnrc.yml tsconfig.json tsconfig.base.json .github/workflows/ci.yml; then
+            echo "No package or runtime changes affect the packed kernel."
+            exit 0
+          fi
+          yarn test:create-app:kernel
+
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
 
@@ -1599,6 +1613,15 @@ jobs:
           RATE_LIMIT_LOGIN_IP_POINTS: '2'
           RATE_LIMIT_CUSTOMER_LOGIN_IP_POINTS: '2'
         run: yarn test:integration:ephemeral TC-AUTH-016 --no-reuse-env
+
+      - name: Verify Entities settings with Configs omitted
+        # Rebuild the registry and app after all steps using the default profile.
+        if: >-
+          matrix.shard == '1/15' ||
+          (matrix.shard == 'none' &&
+          (contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
+          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',configs,')))
+        run: bash scripts/ci/test-configs-omitted.sh
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
   # Final gate — runs after all integration shards AND the test job complete.

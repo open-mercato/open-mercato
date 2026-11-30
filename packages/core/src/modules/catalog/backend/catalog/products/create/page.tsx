@@ -1,5 +1,6 @@
 "use client";
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -238,7 +239,8 @@ export default function CreateCatalogProductPage() {
   );
   const router = useRouter();
   const searchParams = useSearchParams();
-  const fromInboxAction = searchParams.get("fromInboxAction");
+  const inboxEnabled = useModuleEnabled("inbox_ops")
+  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
 
   const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
     if (!fromInboxAction) return null;
