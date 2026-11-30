@@ -548,6 +548,31 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect(receivedEvents()).toHaveLength(0)
   })
 
+  it('throws a transient error when another job created the same new conversation first', async () => {
+    const store = createStore()
+    seedChannel(store)
+    const { ctx, commandBus } = createRuntime(store)
+    const rootEm = ctx.container.resolve('em')
+    const originalFork = rootEm.fork
+    let forkCount = 0
+    rootEm.fork = () => {
+      const em = originalFork()
+      forkCount += 1
+      if (forkCount === 1) em.flush = jest.fn().mockRejectedValue(uniqueViolation('external_conversations_channel_external_uq'))
+      return em
+    }
+
+    const failure = await ingestInboundMessageCommand
+      .execute(emailInput() as never, ctx)
+      .then(() => null, (err: unknown) => err)
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(classifyOutboundError(failure).transient).toBe(true)
+    expect((failure as Error & { cause?: unknown }).cause).toMatchObject({ constraint: 'external_conversations_channel_external_uq' })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(receivedEvents()).toHaveLength(0)
+  })
+
   it('throws a transient error when the clashing mapping is gone by the time it is read back', async () => {
     const store = createStore()
     seedChannel(store)

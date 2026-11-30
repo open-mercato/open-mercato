@@ -102,6 +102,7 @@ export type IngestInboundMessageResult = {
 }
 
 const THREAD_MAPPING_CONVERSATION_UNIQUE = 'channel_thread_mappings_ext_conv_uq'
+const EXTERNAL_CONVERSATION_UNIQUE = 'external_conversations_channel_external_uq'
 
 export const COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID = 'communication_channels.message.ingest_inbound'
 
@@ -310,7 +311,14 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
     // We'll fill `messageThreadId` after composing the platform Message (since the
     // first inbound message becomes the thread root in the messages module).
-    await em.flush()
+    try {
+      await em.flush()
+    } catch (conversationFlushErr) {
+      if (getUniqueViolationConstraint(conversationFlushErr) === EXTERNAL_CONVERSATION_UNIQUE) {
+        throw transientIngestError('another job created this conversation first', conversationFlushErr)
+      }
+      throw conversationFlushErr
+    }
 
     // (3b) Spec B — layered thread match.
     //
@@ -843,7 +851,7 @@ function reportUnexplainedUniqueViolation(
   input: IngestInboundMessageInput,
   constraint: string | null,
 ): void {
-  logger.warn('unique violation on the final ingest flush with no stored message; treating it as a duplicate', {
+  logger.warn('unexplained unique violation on the final ingest flush; treating it as a duplicate', {
     channelId: input.channelId,
     constraint,
   })
