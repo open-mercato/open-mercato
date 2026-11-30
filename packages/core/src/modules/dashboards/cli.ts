@@ -259,7 +259,7 @@ const debugAnalytics: ModuleCli = {
     }
 
     const { resolve } = await createRequestContainer()
-    await provider.debug(resolve<EntityManager>('em'), { tenantId, organizationId })
+    await provider.debug(resolve<EntityManager>('em'), { tenantId, organizationId }, (...values) => console.log(...values))
   },
 }
 

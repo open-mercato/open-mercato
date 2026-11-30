@@ -65,7 +65,7 @@ export type AnalyticsExampleResult = {
 export type AnalyticsExampleData = {
   id: string
   seed: (em: EntityManager, scope: AnalyticsExampleScope, options: AnalyticsExampleOptions) => Promise<AnalyticsExampleResult>
-  debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }) => Promise<void>
+  debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }, writeOutput: (...values: unknown[]) => void) => Promise<void>
 }
 
 export type AnalyticsModuleConfig = {

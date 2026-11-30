@@ -3,10 +3,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 export async function debugSalesAnalyticsData(
   em: EntityManager,
   { tenantId, organizationId }: { tenantId: string; organizationId: string | null },
+  writeOutput: (...values: unknown[]) => void,
 ): Promise<void> {
   const conn = em.getConnection()
 
-  console.log('Checking analytics data...\n')
+  writeOutput('Checking analytics data...\n')
 
   const ordersResult = await conn.execute(
     `SELECT COUNT(*) as total, MIN(placed_at) as earliest, MAX(placed_at) as latest
@@ -14,7 +15,7 @@ export async function debugSalesAnalyticsData(
      WHERE tenant_id = ? AND order_number LIKE 'SO-ANALYTICS-%'`,
     [tenantId]
   )
-  console.log('Orders summary:', ordersResult[0])
+  writeOutput('Orders summary:', ordersResult[0])
 
   const recentOrders = await conn.execute(
     `SELECT order_number, placed_at, status, grand_total_gross_amount::numeric as total
@@ -23,7 +24,7 @@ export async function debugSalesAnalyticsData(
      ORDER BY placed_at DESC LIMIT 5`,
     [tenantId]
   )
-  console.log('\nRecent orders:', recentOrders)
+  writeOutput('\nRecent orders:', recentOrders)
 
   const januaryOrders = await conn.execute(
     `SELECT COUNT(*) as count, SUM(grand_total_gross_amount::numeric) as total
@@ -34,7 +35,7 @@ export async function debugSalesAnalyticsData(
        AND placed_at <= '2026-01-31 23:59:59'`,
     [tenantId]
   )
-  console.log('\nJanuary 2026 orders:', januaryOrders[0])
+  writeOutput('\nJanuary 2026 orders:', januaryOrders[0])
 
   const allOrders = await conn.execute(
     `SELECT COUNT(*) as count
@@ -42,7 +43,7 @@ export async function debugSalesAnalyticsData(
      WHERE tenant_id = ?`,
     [tenantId]
   )
-  console.log('\nTotal orders in tenant:', allOrders[0])
+  writeOutput('\nTotal orders in tenant:', allOrders[0])
 
   const orgCheck = await conn.execute(
     `SELECT organization_id, COUNT(*) as count
@@ -51,7 +52,7 @@ export async function debugSalesAnalyticsData(
      GROUP BY organization_id`,
     [tenantId]
   )
-  console.log('\nOrders by organization:', orgCheck)
+  writeOutput('\nOrders by organization:', orgCheck)
 
   if (organizationId) {
     const orgOrders = await conn.execute(
@@ -63,7 +64,7 @@ export async function debugSalesAnalyticsData(
          AND placed_at <= '2026-01-31 23:59:59'`,
       [tenantId, organizationId]
     )
-    console.log(`\nJanuary orders for org ${organizationId}:`, orgOrders[0])
+    writeOutput(`\nJanuary orders for org ${organizationId}:`, orgOrders[0])
   }
 
   // Check for NULL placed_at
@@ -73,7 +74,7 @@ export async function debugSalesAnalyticsData(
      WHERE tenant_id = ? AND placed_at IS NULL`,
     [tenantId]
   )
-  console.log('\nOrders with NULL placed_at:', nullPlacedAt[0])
+  writeOutput('\nOrders with NULL placed_at:', nullPlacedAt[0])
 
   // Check non-analytics orders
   const nonAnalytics = await conn.execute(
@@ -83,10 +84,10 @@ export async function debugSalesAnalyticsData(
      ORDER BY placed_at DESC NULLS LAST LIMIT 10`,
     [tenantId]
   )
-  console.log('\nNon-analytics orders:', nonAnalytics)
+  writeOutput('\nNon-analytics orders:', nonAnalytics)
 
   // Simulate widget query
-  console.log('\n--- Simulating widget query for this_month ---')
+  writeOutput('\n--- Simulating widget query for this_month ---')
   const widgetQuery = await conn.execute(
     `SELECT COALESCE(SUM(grand_total_gross_amount::numeric), 0) AS value
      FROM sales_orders
@@ -97,7 +98,7 @@ export async function debugSalesAnalyticsData(
        AND placed_at <= '2026-01-31 23:59:59'`,
     [tenantId, `{${organizationId}}`]
   )
-  console.log('Widget query result (revenue sum):', widgetQuery[0])
+  writeOutput('Widget query result (revenue sum):', widgetQuery[0])
 
   const widgetCountQuery = await conn.execute(
     `SELECT COUNT(*) AS value
@@ -109,5 +110,5 @@ export async function debugSalesAnalyticsData(
        AND placed_at <= '2026-01-31 23:59:59'`,
     [tenantId, `{${organizationId}}`]
   )
-  console.log('Widget query result (order count):', widgetCountQuery[0])
+  writeOutput('Widget query result (order count):', widgetCountQuery[0])
 }
