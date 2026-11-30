@@ -387,7 +387,7 @@ describe('CrudForm initialValues', () => {
     expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
   })
 
-  it.each([false, true])('keeps read-only values behind the notice and refuses submission (grouped: %s)', (grouped) => {
+  it.each([false, true])('shows read-only values below the notice and refuses submission (grouped: %s)', (grouped) => {
     const onSubmit = jest.fn()
     const { container, getByText } = renderWithProviders(
       <CrudForm
@@ -403,13 +403,30 @@ describe('CrudForm initialValues', () => {
 
     const input = getInput(container)
     expect(input).toHaveValue('Readable value')
-    expect(input.closest('.opacity-70')).not.toBeNull()
-    expect(getByText('View only notice').closest('.absolute')).not.toBeNull()
+    expect(input.closest('.opacity-70')).toBeNull()
+    const notice = getByText('View only notice')
+    expect(notice.closest('.absolute')).toBeNull()
+    expect(notice.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(input.closest('.pointer-events-none')).not.toBeNull()
+
+    act(() => input.focus())
+    expect(input).not.toHaveFocus()
 
     fireEvent.submit(input.closest('form')!)
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('renders read-only values without an empty notice when none is supplied', () => {
+    const { container } = renderWithProviders(
+      <CrudForm title="Form" fields={fields} initialValues={{ name: 'Readable value' }} readOnly onSubmit={() => {}} />,
+    )
+
+    const input = getInput(container)
+    expect(input).toHaveValue('Readable value')
+    expect(input.closest('.opacity-70')).toBeNull()
+    expect(container.querySelector('.absolute.inset-0')).toBeNull()
   })
 
   it('autofocuses the first combobox without opening suggestions on mount', async () => {

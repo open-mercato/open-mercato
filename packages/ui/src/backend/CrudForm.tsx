@@ -3928,16 +3928,14 @@ function CrudFormImpl<
   const wrapFormBody = React.useCallback((children: React.ReactNode, className?: string) => {
     if (!formReadOnly) return children
     return (
-      <div
-        className={cn('relative', className)}
-        onFocusCapture={handleReadOnlyFocusCapture}
-        onKeyDownCapture={handleReadOnlyKeyDownCapture}
-      >
-        <div className="pointer-events-none select-none opacity-70">
+      <div className={cn('space-y-4', className)}>
+        {readOnlyOverlay}
+        <div
+          className="pointer-events-none"
+          onFocusCapture={handleReadOnlyFocusCapture}
+          onKeyDownCapture={handleReadOnlyKeyDownCapture}
+        >
           {children}
-        </div>
-        <div className="absolute inset-0 z-10 flex items-start justify-center rounded-lg bg-background/80 p-4 backdrop-blur-[1px] sm:p-6">
-          {readOnlyOverlay ?? <div className="rounded-xl border border-border/70 bg-background/95 px-4 py-3 shadow-sm" />}
         </div>
       </div>
     )

@@ -28,7 +28,7 @@ Custom widgets must remain noninteractive; readonly presentation cannot grant mu
 
 ### Phase 1: Readable view-only presentation
 
-- [ ] 1.1 Characterize current read-only presentation and blocked submission before changing source.
-- [ ] 1.2 Move the supplied notice above the guarded body, removing dimming and covering layers; update shared-form tests.
+- [x] 1.1 Characterize current read-only presentation and blocked submission before changing source. — a4efaefb15
+- [x] 1.2 Move the supplied notice above the guarded body, removing dimming and covering layers; update shared-form tests.
 - [ ] 1.3 Add self-contained Customer Groups viewer integration coverage and run the ordered configured validation gate using the local runner.
 - [ ] 1.4 Archive the design Delta and obtain the requested independent final review.
