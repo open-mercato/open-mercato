@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Outbound channel retries after provider acceptance (#8589)
+
+After a channel provider accepts a send, the outbound worker retries only persistence using a bounded receipt on the existing queue. Pause outbound consumers during a mixed-version rollout, then resume them once all consumers understand receipts. Current workers accept existing send jobs. If a receipt cannot be queued or its persistence retries run out, the link stays pending for operator investigation. Sent-event publication remains best effort.
+
 ## Enterprise maintenance mode and protected key rotation
 
 The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODULES=true` ([guide](apps/docs/docs/enterprise/maintenance-mode.mdx), [specification](.ai/specs/enterprise/2026-11-13-maintenance-mode.md)). There is no database migration.
