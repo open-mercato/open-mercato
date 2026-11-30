@@ -346,7 +346,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, deletedAt: null },
+    { id: warehouseId, ...resolvedScope, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -509,6 +509,7 @@ async function listCandidateBalances(
   scope: Scope,
 ) {
   const where: Record<string, unknown> = {
+    ...scope,
     warehouse: input.warehouseId,
     catalogVariantId: input.catalogVariantId,
     deletedAt: null,
@@ -700,6 +701,7 @@ async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      ...scope,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -974,36 +976,33 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
       const { lotId, serialNumber, ...untargetedInput } = input
       const targetLotId = lotId?.toLowerCase()
       const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
-      let existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        trx,
-        scope,
-        reservationIdempotencyKey,
-      )
-      let lockedBalances: InventoryBalance[] | undefined
-      if (!existingReservation && (targetLotId || serialNumber)) {
+      const legacyKey = targetLotId || serialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          trx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
         const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
           trx,
           scope,
-          buildReservationIdempotencyKey(untargetedInput),
+          legacyKey,
         )
-        if (legacyReservation) {
-          const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
-          if (Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
-            (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
-              (!targetLotId || bucket.lotId === targetLotId) &&
-              (!serialNumber || bucket.serialNumber === serialNumber),
-          )) {
-            existingReservation = legacyReservation
-          }
-        }
-        if (!existingReservation) {
-          lockedBalances = await listCandidateBalances(trx, ctx, input, scope)
-          existingReservation = await findExistingActiveReservationByIdempotencyKey(
-            trx,
-            scope,
-            reservationIdempotencyKey,
-          )
-        }
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId === targetLotId) &&
+            (!serialNumber || bucket.serialNumber === serialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(trx, ctx, input, scope)
+        existingReservation = await findReplay()
       }
       if (existingReservation) {
         const metadata = extractReservationMetadata(existingReservation)

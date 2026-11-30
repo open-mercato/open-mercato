@@ -38,6 +38,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const FOREIGN_ORG = '22222222-2222-4222-8222-222222222223'
 const WAREHOUSE_ID = '55555555-5555-4555-8555-555555555555'
 const LOCATION_A = '66666666-6666-4666-8666-666666666661'
 const LOCATION_B = '66666666-6666-4666-8666-666666666662'
@@ -443,6 +444,73 @@ describe('wms inventory reserve command', () => {
     expect(reservations).toHaveLength(2)
     expect(balances.map((balance) => balance.quantityReserved)).toEqual(targets.map(() => String(quantityOnHand)))
     expect(em.flush).toHaveBeenCalledTimes(2)
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryBalance,
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT }),
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryBalance,
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT }),
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
+  it('rejects a warehouse outside the operation scope for a multi-organization actor', async () => {
+    const em = createEm()
+    const ctx = createCtx(em)
+    const foreignWarehouse = { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: FOREIGN_ORG }
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse && where.organizationId !== ORG) return foreignWarehouse
+      return null
+    })
+    const handler = commandRegistry.get('wms.inventory.reserve')
+
+    await expect(handler!.execute!(makeReserveInput({ lotId: LOT_A }), {
+      ...ctx,
+      auth: { ...ctx.auth, isSuperAdmin: true },
+    })).rejects.toMatchObject({ status: 404 })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      Warehouse,
+      { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
+      undefined,
+      { organizationId: ORG, tenantId: TENANT },
+    )
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('replays a matching legacy reservation that appears while locking candidate stock', async () => {
+    const em = createEm()
+    const legacyReservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [{ balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: LOT_A, serialNumber: null, quantity: 5 }],
+      },
+    })
+    let lockedCandidates = false
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where.idempotencyKey === LEGACY_KEY && lockedCandidates) {
+        return legacyReservation
+      }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) lockedCandidates = true
+      return []
+    })
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    await expect(handler!.execute!(makeReserveInput({ lotId: LOT_A }), createCtx(em))).resolves.toMatchObject({
+      reservationId: RESERVATION_ID,
+    })
+    expect(lockedCandidates).toBe(true)
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
   it.each([
