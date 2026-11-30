@@ -127,10 +127,12 @@ test('ci-scope.json parses and matches its schema keys', () => {
   assert.deepEqual(config.levels, ['ci-targeted', 'ci-full'])
 })
 
-test('fullSuitePatterns are exactly FULL_SUITE_PATTERN from the pre-resolver prepare job', () => {
+test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare job and add only reviewed runners', () => {
   const match = /FULL_SUITE_PATTERN='([^']+)'/.exec(legacyScopeScript)
   assert.ok(match, 'FULL_SUITE_PATTERN not found in the frozen pre-resolver script')
-  assert.equal(config.fullSuitePatterns.join('|'), match[1])
+  const legacyPatterns = match[1].split('|^').map((pattern, index) => (index === 0 ? pattern : `^${pattern}`))
+  assert.deepEqual(config.fullSuitePatterns.slice(0, legacyPatterns.length), legacyPatterns)
+  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), ['^scripts/ci/test-configs-omitted\\.sh$'])
 })
 
 test('the prepare job no longer carries inline scope rules', () => {

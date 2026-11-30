@@ -27,6 +27,7 @@ import {
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
 import {
   clearRecordLockFormState,
+  getLockedOperationRetry,
   getRecordLockFormState,
   setRecordLockFormState,
   subscribeRecordLockFormState,
@@ -34,7 +35,12 @@ import {
   type RecordLockUiConflict,
   type RecordLockUiView,
 } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
-import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
+import {
+  isUuid,
+  resolveConflictId,
+  retryAfterKeepMine,
+  runAcceptIncoming,
+} from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -89,11 +95,12 @@ export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_u
 
 const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
 
-let validationUnavailableTranslator: TranslateFn | null = null
+const validationUnavailableTranslators = new Map<symbol, TranslateFn>()
 
 export function resolveValidationUnavailableMessage(): string {
-  if (!validationUnavailableTranslator) return RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
-  return validationUnavailableTranslator(
+  const translate = Array.from(validationUnavailableTranslators.values()).at(-1)
+  if (!translate) return RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+  return translate(
     RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
     'Lock validation is temporarily unavailable. Try saving again in a moment.',
   )
@@ -631,9 +638,10 @@ export default function RecordLockingWidget({
 }: InjectionWidgetComponentProps<CrudInjectionContext, Record<string, unknown>>) {
   const t = useT()
   React.useEffect(() => {
-    validationUnavailableTranslator = t
+    const registration = Symbol()
+    validationUnavailableTranslators.set(registration, t)
     return () => {
-      if (validationUnavailableTranslator === t) validationUnavailableTranslator = null
+      validationUnavailableTranslators.delete(registration)
     }
   }, [t])
   const searchParams = useSearchParams()
@@ -1386,15 +1394,17 @@ export default function RecordLockingWidget({
         const guardedRetry = recordedRetry?.formId === formId && recordedRetry.conflictId === state.conflict?.id
           ? recordedRetry
           : null
-        if (!guardedRetry && submitCrudForm(formId)) return
-
         const sourceFormId = guardedRetry?.sourceFormId
         const sourceConflict = sourceFormId && sourceFormId !== formId
           ? getRecordLockFormState(sourceFormId)?.conflict
           : null
         const retried = guardedRetry
           ? await guardedRetry.retry(formId)
-          : await Promise.resolve(context.retryLastMutation?.()).catch(() => false)
+          : await retryAfterKeepMine({
+            operationRetry: getLockedOperationRetry(formId),
+            submitForm: () => submitCrudForm(formId),
+            fallbackRetry: context.retryLastMutation,
+          })
         if (retried && sourceFormId && sourceConflict?.id === conflictId
           && getRecordLockFormState(sourceFormId)?.conflict === sourceConflict
           && (!ownerKey || getRecordLockOwnerMap().get(ownerKey)?.formId !== sourceFormId)) {
