@@ -215,5 +215,14 @@
   "ledger.reports.errors.invalidAccountId": "Identyfikator konta jest nieprawidłowy.",
   "ledger.reports.errors.invalidAsOf": "Data salda musi być prawidłową datą (RRRR-MM-DD).",
   "ledger.reports.errors.invalidInput": "Parametry żądania są nieprawidłowe.",
+  "ledger.reports.errors.invalidPage": "Numer strony musi być dodatnią liczbą całkowitą.",
+  "ledger.reports.errors.invalidPageSize": "Rozmiar strony musi być liczbą całkowitą od 1 do 100.",
+  "ledger.reports.errors.invalidPeriodId": "Identyfikator okresu obrachunkowego jest nieprawidłowy.",
+  "ledger.reports.errors.invalidReportVersion": "Wersja raportu jest nieprawidłowa. Zacznij raport od pierwszej strony.",
+  "ledger.reports.errors.periodNotFound": "Nie znaleziono okresu obrachunkowego.",
+  "ledger.reports.errors.reportVersionRequired": "Kolejne strony wymagają wersji raportu zwróconej z pierwszą stroną.",
+  "ledger.reports.trialBalance.errors.fiscalYearUnavailable": "Nie można ustalić roku obrotowego tego okresu na podstawie okresów obrachunkowych. Skontaktuj się z administratorem księgowości.",
+  "ledger.reports.trialBalance.errors.goLiveReportingUnsupported": "Ten okres zaczyna się w dniu pierwszego księgowania organizacji lub wcześniej i nie może zostać zestawiony. Wybierz późniejszy okres.",
+  "ledger.reports.trialBalance.errors.reportChanged": "Raport zmienił się od wczytania pierwszej strony. Zacznij go od pierwszej strony.",
   "ledger.reversal.defaultDescription": "Storno zapisu księgowego nr {sequenceNumber}"
 }

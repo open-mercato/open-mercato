@@ -229,3 +229,61 @@ export async function readSnapshotUtcDay(em: EntityManager): Promise<string> {
   if (!today || !isIsoDate(today)) throw new Error('[internal] Could not read the database UTC day')
   return today
 }
+
+/**
+ * Debit and credit sums over every posted line of the scope for `window`,
+ * straight from the journal: no join to the chart of accounts and no grouping.
+ * Used as the independent side of the trial-balance reconciliation and for
+ * the zero-sum check. Same snapshot and transaction rules as
+ * `loadAccountTurnovers`.
+ */
+export async function loadJournalTotals(
+  em: EntityManager,
+  scope: BalanceScope,
+  window: BalanceWindow,
+): Promise<AccountTurnoverUnits> {
+  assertBalanceWindow(window)
+  const rows = await em.execute<Array<Omit<TurnoverRow, 'account_id'>>>(
+    `select
+        sum(l.debit) filter (where e.operation_date < ?::date)::text as opening_debit,
+        sum(l.credit) filter (where e.operation_date < ?::date)::text as opening_credit,
+        sum(l.debit) filter (where e.operation_date between ?::date and ?::date)::text as period_debit,
+        sum(l.credit) filter (where e.operation_date between ?::date and ?::date)::text as period_credit,
+        sum(l.debit) filter (where e.operation_date between ?::date and ?::date)::text as ytd_debit,
+        sum(l.credit) filter (where e.operation_date between ?::date and ?::date)::text as ytd_credit
+      from journal_entry_lines l
+      join journal_entries e
+        on e.id = l.journal_entry_id
+       and e.tenant_id = l.tenant_id
+       and e.organization_id = l.organization_id
+      where l.tenant_id = ?
+        and l.organization_id = ?
+        and e.operation_date <= ?::date`,
+    [
+      window.periodStart, window.periodStart,
+      window.periodStart, window.periodEnd, window.periodStart, window.periodEnd,
+      window.yearStart, window.periodEnd, window.yearStart, window.periodEnd,
+      scope.tenantId, scope.organizationId, window.periodEnd,
+    ],
+  )
+  const row = rows[0]
+  return {
+    openingDebit: parseAmountUnits(row?.opening_debit),
+    openingCredit: parseAmountUnits(row?.opening_credit),
+    periodDebit: parseAmountUnits(row?.period_debit),
+    periodCredit: parseAmountUnits(row?.period_credit),
+    ytdDebit: parseAmountUnits(row?.ytd_debit),
+    ytdCredit: parseAmountUnits(row?.ytd_credit),
+  }
+}
+
+/** First accounting date with a posting in the scope, or null when nothing is posted. */
+export async function readFirstPostingDate(em: EntityManager, scope: BalanceScope): Promise<string | null> {
+  const rows = await em.execute<Array<{ first_day: string | null }>>(
+    `select to_char(min(operation_date), 'YYYY-MM-DD') as first_day
+       from journal_entries
+      where tenant_id = ? and organization_id = ?`,
+    [scope.tenantId, scope.organizationId],
+  )
+  return rows[0]?.first_day ?? null
+}

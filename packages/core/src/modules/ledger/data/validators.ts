@@ -328,3 +328,67 @@ export const accountBalanceQuerySchema = z.object({
 })
 
 export type AccountBalanceQuery = z.infer<typeof accountBalanceQuerySchema>
+
+// `GET /api/ledger/reports/trial-balance` query. Same `.refine()` + i18nKey
+// convention as `accountBalanceQuerySchema`. `page`/`pageSize` arrive as
+// strings and are refined before the transform so their issues stay
+// translatable.
+const POSITIVE_INTEGER_PATTERN = /^[1-9]\d{0,8}$/
+export const TRIAL_BALANCE_MAX_PAGE_SIZE = 100
+export const TRIAL_BALANCE_REPORT_VERSION_MAX_LENGTH = 2048
+
+export const trialBalanceQuerySchema = z
+  .object({
+    periodId: z.string().refine((value) => UUID_PATTERN.test(value), {
+      message: '[internal] periodId must be a UUID.',
+      params: {
+        i18nKey: 'ledger.reports.errors.invalidPeriodId',
+        i18nFallback: 'The fiscal period id is not valid.',
+      },
+    }),
+    page: z
+      .string()
+      .optional()
+      .refine((value) => value === undefined || POSITIVE_INTEGER_PATTERN.test(value), {
+        message: '[internal] page must be a positive integer.',
+        params: {
+          i18nKey: 'ledger.reports.errors.invalidPage',
+          i18nFallback: 'The page number must be a positive whole number.',
+        },
+      })
+      .transform((value) => (value === undefined ? 1 : Number(value))),
+    pageSize: z
+      .string()
+      .optional()
+      .refine(
+        (value) => value === undefined || (POSITIVE_INTEGER_PATTERN.test(value) && Number(value) <= TRIAL_BALANCE_MAX_PAGE_SIZE),
+        {
+          message: '[internal] pageSize must be an integer between 1 and 100.',
+          params: {
+            i18nKey: 'ledger.reports.errors.invalidPageSize',
+            i18nFallback: 'The page size must be a whole number from 1 to 100.',
+          },
+        },
+      )
+      .transform((value) => (value === undefined ? TRIAL_BALANCE_MAX_PAGE_SIZE : Number(value))),
+    reportVersion: z
+      .string()
+      .optional()
+      .refine((value) => value === undefined || (value.length > 0 && value.length <= TRIAL_BALANCE_REPORT_VERSION_MAX_LENGTH), {
+        message: '[internal] reportVersion must be 1 to 2048 characters.',
+        params: {
+          i18nKey: 'ledger.reports.errors.invalidReportVersion',
+          i18nFallback: 'The report version is not valid. Restart the report from the first page.',
+        },
+      }),
+  })
+  .refine((value) => value.page === 1 || value.reportVersion !== undefined, {
+    path: ['reportVersion'],
+    message: '[internal] reportVersion is required after the first page.',
+    params: {
+      i18nKey: 'ledger.reports.errors.reportVersionRequired',
+      i18nFallback: 'Pages after the first one need the report version returned with the first page.',
+    },
+  })
+
+export type TrialBalanceQuery = z.infer<typeof trialBalanceQuerySchema>

@@ -215,5 +215,14 @@
   "ledger.reports.errors.invalidAccountId": "The account id is not valid.",
   "ledger.reports.errors.invalidAsOf": "The balance date must be a valid date (YYYY-MM-DD).",
   "ledger.reports.errors.invalidInput": "The request parameters are not valid.",
+  "ledger.reports.errors.invalidPage": "The page number must be a positive whole number.",
+  "ledger.reports.errors.invalidPageSize": "The page size must be a whole number from 1 to 100.",
+  "ledger.reports.errors.invalidPeriodId": "The fiscal period id is not valid.",
+  "ledger.reports.errors.invalidReportVersion": "The report version is not valid. Restart the report from the first page.",
+  "ledger.reports.errors.periodNotFound": "Fiscal period not found.",
+  "ledger.reports.errors.reportVersionRequired": "Pages after the first one need the report version returned with the first page.",
+  "ledger.reports.trialBalance.errors.fiscalYearUnavailable": "The fiscal year of this period cannot be determined from the fiscal periods. Contact an accounting administrator.",
+  "ledger.reports.trialBalance.errors.goLiveReportingUnsupported": "This period starts on or before the first posting of the organization and cannot be reported. Choose a later period.",
+  "ledger.reports.trialBalance.errors.reportChanged": "The report has changed since the first page was loaded. Restart it from the first page.",
   "ledger.reversal.defaultDescription": "Reversal of journal entry #{sequenceNumber}"
 }

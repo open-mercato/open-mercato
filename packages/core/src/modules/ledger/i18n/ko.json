@@ -215,5 +215,14 @@
   "ledger.reports.errors.invalidAccountId": "계정 ID가 올바르지 않습니다.",
   "ledger.reports.errors.invalidAsOf": "잔액 기준일은 올바른 날짜(YYYY-MM-DD)여야 합니다.",
   "ledger.reports.errors.invalidInput": "요청 매개변수가 올바르지 않습니다.",
+  "ledger.reports.errors.invalidPage": "페이지 번호는 양의 정수여야 합니다.",
+  "ledger.reports.errors.invalidPageSize": "페이지 크기는 1에서 100 사이의 정수여야 합니다.",
+  "ledger.reports.errors.invalidPeriodId": "회계 기간 ID가 올바르지 않습니다.",
+  "ledger.reports.errors.invalidReportVersion": "보고서 버전이 올바르지 않습니다. 첫 페이지부터 다시 시작하세요.",
+  "ledger.reports.errors.periodNotFound": "회계 기간을 찾을 수 없습니다.",
+  "ledger.reports.errors.reportVersionRequired": "첫 페이지 이후의 페이지에는 첫 페이지와 함께 반환된 보고서 버전이 필요합니다.",
+  "ledger.reports.trialBalance.errors.fiscalYearUnavailable": "회계 기간으로부터 이 기간의 회계연도를 확인할 수 없습니다. 회계 관리자에게 문의하세요.",
+  "ledger.reports.trialBalance.errors.goLiveReportingUnsupported": "이 기간은 조직의 첫 전기일 또는 그 이전에 시작하므로 보고할 수 없습니다. 이후 기간을 선택하세요.",
+  "ledger.reports.trialBalance.errors.reportChanged": "첫 페이지를 불러온 이후 보고서가 변경되었습니다. 첫 페이지부터 다시 시작하세요.",
   "ledger.reversal.defaultDescription": "전표 #{sequenceNumber}의 역분개"
 }

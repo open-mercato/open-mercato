@@ -215,5 +215,14 @@
   "ledger.reports.errors.invalidAccountId": "Die Konto-ID ist ungültig.",
   "ledger.reports.errors.invalidAsOf": "Das Stichtagsdatum muss ein gültiges Datum sein (JJJJ-MM-TT).",
   "ledger.reports.errors.invalidInput": "Die Anfrageparameter sind ungültig.",
+  "ledger.reports.errors.invalidPage": "Die Seitennummer muss eine positive ganze Zahl sein.",
+  "ledger.reports.errors.invalidPageSize": "Die Seitengröße muss eine ganze Zahl von 1 bis 100 sein.",
+  "ledger.reports.errors.invalidPeriodId": "Die ID der Buchungsperiode ist ungültig.",
+  "ledger.reports.errors.invalidReportVersion": "Die Berichtsversion ist ungültig. Starten Sie den Bericht erneut ab der ersten Seite.",
+  "ledger.reports.errors.periodNotFound": "Buchungsperiode nicht gefunden.",
+  "ledger.reports.errors.reportVersionRequired": "Seiten nach der ersten benötigen die mit der ersten Seite zurückgegebene Berichtsversion.",
+  "ledger.reports.trialBalance.errors.fiscalYearUnavailable": "Das Geschäftsjahr dieser Periode lässt sich aus den Buchungsperioden nicht bestimmen. Wenden Sie sich an die Buchhaltungsadministration.",
+  "ledger.reports.trialBalance.errors.goLiveReportingUnsupported": "Diese Periode beginnt am Tag der ersten Buchung der Organisation oder davor und kann nicht ausgewertet werden. Wählen Sie eine spätere Periode.",
+  "ledger.reports.trialBalance.errors.reportChanged": "Der Bericht hat sich seit dem Laden der ersten Seite geändert. Starten Sie ihn erneut ab der ersten Seite.",
   "ledger.reversal.defaultDescription": "Storno des Buchungssatzes Nr. {sequenceNumber}"
 }

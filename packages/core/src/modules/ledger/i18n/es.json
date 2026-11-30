@@ -215,5 +215,14 @@
   "ledger.reports.errors.invalidAccountId": "El identificador de la cuenta no es válido.",
   "ledger.reports.errors.invalidAsOf": "La fecha del saldo debe ser una fecha válida (AAAA-MM-DD).",
   "ledger.reports.errors.invalidInput": "Los parámetros de la solicitud no son válidos.",
+  "ledger.reports.errors.invalidPage": "El número de página debe ser un número entero positivo.",
+  "ledger.reports.errors.invalidPageSize": "El tamaño de página debe ser un número entero de 1 a 100.",
+  "ledger.reports.errors.invalidPeriodId": "El identificador del periodo contable no es válido.",
+  "ledger.reports.errors.invalidReportVersion": "La versión del informe no es válida. Reinicia el informe desde la primera página.",
+  "ledger.reports.errors.periodNotFound": "No se encontró el periodo contable.",
+  "ledger.reports.errors.reportVersionRequired": "Las páginas posteriores a la primera necesitan la versión del informe devuelta con la primera página.",
+  "ledger.reports.trialBalance.errors.fiscalYearUnavailable": "No se puede determinar el ejercicio de este periodo a partir de los periodos contables. Contacta con un administrador de contabilidad.",
+  "ledger.reports.trialBalance.errors.goLiveReportingUnsupported": "Este periodo empieza el día del primer asiento de la organización o antes y no se puede informar. Elige un periodo posterior.",
+  "ledger.reports.trialBalance.errors.reportChanged": "El informe ha cambiado desde que se cargó la primera página. Reinícialo desde la primera página.",
   "ledger.reversal.defaultDescription": "Reversión del asiento contable n.º {sequenceNumber}"
 }

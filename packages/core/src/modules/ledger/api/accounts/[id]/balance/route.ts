@@ -27,6 +27,15 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { accountBalanceParamsSchema, accountBalanceQuerySchema } from '../../../../data/validators'
 import { getAccountBalance, type AccountBalanceFailure } from '../../../../lib/getAccountBalance'
+import {
+  SHARED_REPORT_FAILURES,
+  invalidReportInputResponse,
+  reportDecimalStringSchema,
+  reportErrorBodySchema,
+  reportErrorResponse,
+  reportFailureResponse,
+  type ReportFailureSpec,
+} from '../../../../lib/reportHttp'
 
 const logger = createLogger('ledger').child({ component: 'api/accounts/balance' })
 
@@ -38,42 +47,13 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-type Translate = Awaited<ReturnType<typeof resolveTranslations>>['translate']
-
-const FAILURES: Record<AccountBalanceFailure, { status: number; key: string; fallback: string }> = {
+const FAILURES: Record<AccountBalanceFailure, ReportFailureSpec> = {
   account_not_found: {
     status: 404,
     key: 'ledger.reports.errors.accountNotFound',
     fallback: 'Account not found.',
   },
-  report_future_date_unsupported: {
-    status: 422,
-    key: 'ledger.reports.errors.futureDateUnsupported',
-    fallback: 'Balances cannot be reported for a future date.',
-  },
-  accounting_policy_unavailable: {
-    status: 422,
-    key: 'ledger.reports.errors.accountingPolicyUnavailable',
-    fallback: 'The balance cannot be reported because the organization has no single base currency configured.',
-  },
-  report_hierarchy_invalid: {
-    status: 503,
-    key: 'ledger.reports.errors.hierarchyInvalid',
-    fallback: 'The balance is unavailable because the chart of accounts is inconsistent. Contact an accounting administrator.',
-  },
-}
-
-function errorResponse(status: number, error: string, message: string, details?: unknown) {
-  return NextResponse.json({ error, message, ...(details ? { details } : {}) }, { status })
-}
-
-function translateIssues(issues: z.core.$ZodIssue[], translate: Translate) {
-  return issues.map((issue) => {
-    const params = (issue as { params?: Record<string, unknown> }).params
-    const key = typeof params?.i18nKey === 'string' ? params.i18nKey : null
-    const fallback = typeof params?.i18nFallback === 'string' ? params.i18nFallback : issue.message
-    return { path: issue.path, message: key ? translate(key, fallback) : issue.message }
-  })
+  ...SHARED_REPORT_FAILURES,
 }
 
 export async function GET(req: Request, context: RouteContext) {
@@ -81,7 +61,7 @@ export async function GET(req: Request, context: RouteContext) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth || !auth.sub || !auth.tenantId) {
-      return errorResponse(401, 'unauthorized', translate('ledger.errors.unauthorized', 'Unauthorized'))
+      return reportErrorResponse(401, 'unauthorized', translate('ledger.errors.unauthorized', 'Unauthorized'))
     }
 
     const params = accountBalanceParamsSchema.safeParse(await context.params)
@@ -89,12 +69,7 @@ export async function GET(req: Request, context: RouteContext) {
     const query = accountBalanceQuerySchema.safeParse({ asOf: url.searchParams.get('asOf') ?? undefined })
     if (!params.success || !query.success) {
       const issues = [...(params.success ? [] : params.error.issues), ...(query.success ? [] : query.error.issues)]
-      return errorResponse(
-        400,
-        'invalid_input',
-        translate('ledger.reports.errors.invalidInput', 'The request parameters are not valid.'),
-        translateIssues(issues, translate),
-      )
+      return invalidReportInputResponse(issues, translate)
     }
 
     const container = await createRequestContainer()
@@ -102,15 +77,14 @@ export async function GET(req: Request, context: RouteContext) {
     const tenantId = scope.tenantId ?? auth.tenantId
     const organizationId = scope.selectedId
     if (!tenantId || !organizationId) {
-      return errorResponse(
+      return reportErrorResponse(
         400,
         'organization_required',
         translate('ledger.errors.organizationRequired', 'Organization context is required'),
       )
     }
     if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId)) {
-      const failure = FAILURES.account_not_found
-      return errorResponse(failure.status, 'account_not_found', translate(failure.key, failure.fallback))
+      return reportFailureResponse('account_not_found', FAILURES.account_not_found, translate)
     }
 
     const em = container.resolve('em') as EntityManager
@@ -121,8 +95,7 @@ export async function GET(req: Request, context: RouteContext) {
       asOf: query.data.asOf,
     })
     if (!result.ok) {
-      const failure = FAILURES[result.error]
-      return errorResponse(failure.status, result.error, translate(failure.key, failure.fallback))
+      return reportFailureResponse(result.error, FAILURES[result.error], translate)
     }
     return NextResponse.json(result.value)
   } catch (err) {
@@ -131,28 +104,17 @@ export async function GET(req: Request, context: RouteContext) {
       module: 'ledger',
       attributes: { route: 'accounts.balance', errorName: err instanceof Error ? err.name : undefined },
     })
-    return errorResponse(500, 'internal_error', translate('ledger.errors.internal', 'Internal server error'))
+    return reportErrorResponse(500, 'internal_error', translate('ledger.errors.internal', 'Internal server error'))
   }
 }
-
-const decimalString = z
-  .string()
-  .regex(/^-?(0|[1-9]\d*)\.\d{4}$/)
-  .describe('Exact base-currency decimal with exactly four fractional digits; never a JSON number')
 
 const balanceResponseSchema = z.object({
   accountId: z.uuid(),
   asOf: z.string().describe('Accounting date (YYYY-MM-DD, UTC) the balance is reported for'),
-  balance: decimalString.describe('Balance on the account normal side (debit minus credit for DEBIT-normal accounts, credit minus debit for CREDIT-normal accounts)'),
+  balance: reportDecimalStringSchema.describe('Balance on the account normal side (debit minus credit for DEBIT-normal accounts, credit minus debit for CREDIT-normal accounts)'),
   currencyId: z.uuid().describe('The organization base currency the amounts are expressed in'),
   currency: z.null().describe('Phase 1: always null'),
   balanceInAccountCurrency: z.null().describe('Phase 1: always null'),
-})
-
-const errorBodySchema = z.object({
-  error: z.string().describe('Machine-readable error code'),
-  message: z.string().describe('Localized explanation'),
-  details: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -167,12 +129,12 @@ export const openApi: OpenApiRouteDoc = {
       query: accountBalanceQuerySchema,
       responses: [{ status: 200, description: 'Account balance', schema: balanceResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid account id or asOf (invalid_input), or no single selected organization (organization_required)', schema: errorBodySchema },
-        { status: 401, description: 'Unauthorized', schema: errorBodySchema },
+        { status: 400, description: 'Invalid account id or asOf (invalid_input), or no single selected organization (organization_required)', schema: reportErrorBodySchema },
+        { status: 401, description: 'Unauthorized', schema: reportErrorBodySchema },
         { status: 403, description: 'Missing ledger.reports.view' },
-        { status: 404, description: 'No live account with that id in the selected organization (account_not_found)', schema: errorBodySchema },
-        { status: 422, description: 'asOf after the current UTC day (report_future_date_unsupported) or no single base currency (accounting_policy_unavailable)', schema: errorBodySchema },
-        { status: 503, description: 'The account type of the account is missing (report_hierarchy_invalid)', schema: errorBodySchema },
+        { status: 404, description: 'No live account with that id in the selected organization (account_not_found)', schema: reportErrorBodySchema },
+        { status: 422, description: 'asOf after the current UTC day (report_future_date_unsupported) or no single base currency (accounting_policy_unavailable)', schema: reportErrorBodySchema },
+        { status: 503, description: 'The account type of the account is missing (report_hierarchy_invalid)', schema: reportErrorBodySchema },
       ],
     },
   },
