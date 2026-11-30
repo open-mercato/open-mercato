@@ -35,8 +35,55 @@ test('coverage aggregation requires every direct dependency to succeed', () => {
   }
 })
 
-test('coverage aggregation skips unsharded integration runs', () => {
-  assert.equal(evaluateJobCondition(coverageJob, {}, { shardMatrix: '["none"]' }), false)
+test('coverage aggregation runs for every sharded integration run, PRs with one shard included', () => {
+  for (const shardMatrix of ['["1/1"]', '["1/4","2/4","3/4","4/4"]', JSON.stringify(Array.from({ length: 15 }, (_, index) => `${index + 1}/15`))]) {
+    assert.equal(evaluateJobCondition(coverageJob, {}, { shardMatrix }), true, shardMatrix)
+  }
+})
+
+test('coverage aggregation is skipped when integration is skipped', () => {
+  assert.equal(evaluateJobCondition(coverageJob, { 'ephemeral-integration': 'skipped' }, { shardMatrix: '["none"]' }), false)
+})
+
+const integrationJob = workflow.jobs['ephemeral-integration']
+const integrationStep = (name) => integrationJob.steps.find((step) => step.name === name)
+
+function runShardMeta(shard) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-shard-meta-'))
+  try {
+    const output = path.join(directory, 'output')
+    const script = integrationStep('Compute shard metadata').run.replaceAll('${{ matrix.shard }}', shard)
+    const result = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8', timeout: 10000 })
+    assert.equal(result.status, 0, result.stderr)
+    return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split(/=(.*)/s).slice(0, 2)))
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+test('every integration shard gets an indexed artifact and a --shard flag', () => {
+  assert.deepEqual(runShardMeta('1/1'), { artifact_name: 'integration-test-results-1', shard_flag: '--shard 1/1', shard_index: '1' })
+  assert.deepEqual(runShardMeta('3/4'), { artifact_name: 'integration-test-results-3', shard_flag: '--shard 3/4', shard_index: '3' })
+  assert.deepEqual(runShardMeta('15/15'), { artifact_name: 'integration-test-results-15', shard_flag: '--shard 15/15', shard_index: '15' })
+})
+
+test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
+  const condition = integrationStep('Verify staff and portal auth rate limits').if
+  for (const count of [1, 4, 15]) {
+    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => {
+      const expression = condition.replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index)).replace(/==/g, '===')
+      return vm.runInNewContext(expression, {}, { timeout: 1000 })
+    })
+    assert.deepEqual(matches, [`1/${count}`])
+  }
+})
+
+test('no integration step special-cases an unsharded run', () => {
+  for (const step of integrationJob.steps) {
+    assert.doesNotMatch(String(step.if ?? ''), /matrix\.shard/, step.name)
+    assert.doesNotMatch(String(step.run ?? ''), /"none"/, step.name)
+  }
+  assert.equal(integrationStep('Stage coverage for shard merge').if, 'always()')
 })
 
 const cancellableJobNames = ['test', 'core-timezone', 'documents-multi-instance', 'ephemeral-integration', 'merge-coverage']
