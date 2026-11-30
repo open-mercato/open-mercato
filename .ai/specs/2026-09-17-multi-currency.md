@@ -345,26 +345,70 @@ opposite of the adjusting entry made in the previous period."*
         `0.012087`, which are per one unit, not per 100 as in the printed
         table.
 
-      `fx_revaluation.ratePriority` (an ordered `source` list in
-      `ModuleConfigService`) defaults to `['nbp_average']`, each entry
-      resolved with `provider: <source>` (Design decision 9g). **The module
-      refuses to post — 422 `EXCHANGE_RATE_UNAVAILABLE` naming the source —
-      rather than fall back to Table C or Raiffeisen** when no `nbp_average`
-      rate is resolvable for a currency and date; another source enters
-      `ratePriority` only by an explicit tenant decision. Any ambiguity left
-      after priority ordering (two manual entries from differently-named
-      sources, both listed) is rejected — **422 `EXCHANGE_RATE_AMBIGUOUS`**.
-      The provider requires PLN on one side of the pair, so the policy is
-      written for the PLN-base case this spec treats as the working
+      `fx_revaluation.ratePriority` (an ordered list in `ModuleConfigService`)
+      holds **registered rate providers only**, each entry with an explicit
+      rate-type contract: `{ provider, rateType }`. It defaults to
+      `[{ provider: 'nbp_average', rateType: 'average' }]`, and each entry is
+      resolved with `provider` and `rateType` set (Design decision 9g).
+      `ExchangeRateService` refuses an unregistered `provider` before any
+      lookup (`normalizeOptions` throws `provider must name a registered rate
+      provider`, `currencies/services/exchangeRateService.ts:288-289`, called
+      at `:59` before `findRateWithFallback`). So a manually named source,
+      which is free text on a manual rate row
+      (`currencies/data/validators.ts:25-29`) and has no registered provider,
+      cannot be reached through this path. Writing the key therefore
+      validates every entry: `provider` must be registered
+      (`RateFetchingService.hasProvider`, `services/rateFetchingService.ts:51`)
+      and `rateType` must be `buy`, `sell` or `average`; anything else is
+      refused. Before a run reads any rate, it checks every entry with
+      `hasProvider` again; an entry whose provider is no longer registered
+      ends the run with **422 `EXCHANGE_RATE_UNAVAILABLE`** naming that
+      provider, before any rate is read. **Manually entered rates are not
+      a supported source in this phase** (Non-goals); supporting them would
+      need a separate lookup by stored `source` that `ExchangeRateService`
+      does not offer today. **The module refuses to post — 422
+      `EXCHANGE_RATE_UNAVAILABLE` naming the source — rather than fall back
+      to Table C or Raiffeisen** when no `nbp_average` rate is resolvable for
+      a currency and date; another provider enters `ratePriority` only by an
+      explicit tenant decision. The first entry that resolves a rate wins.
+      One entry cannot yield two candidate rows: a lookup with `provider`
+      set reads only that source, and the unique index
+      `exchange_rates_pair_datetime_source_unique` (`organizationId,
+      tenantId, fromCurrencyCode, toCurrencyCode, date, source`,
+      `currencies/data/entities.ts:70-72`) allows at most one row per source,
+      pair and day. The provider requires PLN on one side of the pair, so the
+      policy is written for the PLN-base case this spec treats as the working
       assumption (Design decision 8).
 
-      **Table B. ⚠ NEEDS HUMAN CONFIRMATION** (working decision, Commerce
-      Weavers, 2026-11-28): an average rate from Table B is treated like one
-      from Table A; for a currency quoted only in Table B (published weekly),
-      the rate is the last Table B publication before the operation day,
-      within `maxDaysBack`. Whether art. 30 UoR covers Table B rates in the
-      same way is **Unverified**: the statutory text has not been checked
-      for this point.
+      **Table B. ⚠ NEEDS HUMAN CONFIRMATION** (Mateusz; working decision,
+      Commerce Weavers, 2026-11-30). The `nbp_average` provider writes Table
+      A and Table B rows under one source; a Table B row carries a
+      `…/B/NBP/…` table number in `externalReference`
+      (`services/providers/nbpAverage.ts:46-49`, `:93`, `:110`). UoR names
+      neither table: art. 30 ust. 1 pkt 1 and ust. 2 pkt 2 speak of the
+      average rate "ogłoszony dla danej waluty przez Narodowy Bank Polski".
+      The two cases use different cutoffs in the statute, so this spec keeps
+      them apart:
+      - *Document (art. 30 ust. 2 pkt 2).* An operation is booked "po kursie
+        … średnim ogłoszonym dla danej waluty przez Narodowy Bank Polski z
+        dnia poprzedzającego ten dzień" (for payments only when the rate
+        actually applied, pkt 1, is not justified). The lookup date is
+        `D` = operation date − 1 day (Design decision 9f).
+      - *Period-end valuation (art. 30 ust. 1 pkt 1).* Assets and
+        liabilities are valued "po obowiązującym na ten dzień średnim kursie
+        ogłoszonym dla danej waluty przez Narodowy Bank Polski". The lookup
+        date is `D` = `valuationDate` (Design decision 9f).
+
+      For a Table A currency both cases are settled by the statute and by 9f.
+      For a currency quoted only in Table B (published weekly), the statute
+      does not say which publication counts when none was published on the
+      preceding day (document) or on the valuation day (valuation). Until an
+      accounting owner confirms the cutoff, **posting at a Table B rate is
+      held**: a resolved `nbp_average` row whose `externalReference` names
+      Table B is not used, and the document creation, the backfill command
+      and the valuation run answer **422 `EXCHANGE_RATE_UNAVAILABLE`** with
+      the reason `table_b_pending_confirmation`, naming the currency. The
+      confirmed rule, one for each case, replaces this hold.
    d. **Empty/error results.** `RateResult.rates.length === 0` after
       the service's own `maxDaysBack`/`autoFetch` fallback, or a
       populated `RateResult.error` from a batched `getRates()` call,
@@ -391,14 +435,18 @@ opposite of the adjusting entry made in the previous period."*
       rule of 2026-10-12 asks for. Callers pass **`D` = operation date − 1
       day** for a document and **`D` = `valuationDate`** for the period-end
       valuation, and take the last published `nbp_average` row on or before `D`.
-      One rule and one fallback serve both; there is no separate behaviour
-      for documents and for valuation. Decided by the team 2026-10-23; not yet
-      reviewed by a maintainer.
+      One lookup and one fallback serve both; the cases differ only in `D`,
+      which follows the two cutoffs of art. 30 UoR (ust. 2 pkt 2 for a
+      document, ust. 1 pkt 1 for valuation; Design decision 9c). For a
+      currency quoted only in Table B, posting is held until the cutoff is
+      confirmed (Design decision 9c, Table B). Decided by the team
+      2026-10-23; not yet reviewed by a maintainer.
 
    g. **Explicit provider selection in `getRate` (PR 9411, merged
       2026-11-27).** `getRate` and `getRates` take optional `provider` and
       `rateType`. Every call in this spec passes `provider: 'nbp_average'`
-      and `rateType: 'average'` (or the `ratePriority` entry being tried).
+      and `rateType: 'average'` (or the `provider` and `rateType` of the
+      `ratePriority` entry being tried).
       With `provider` set, only stored rows of that source count, a missing
       row triggers a fetch from that provider only, and the lookup steps back
       a day at a time up to `maxDaysBack` (default 30) when that provider has
@@ -937,9 +985,11 @@ route (it isn't CRUD — it computes and posts); `GET /runs` and
   decision 16).
 - **Rates are resolved first, outside the transaction** (Design decision
   10a): **422 `EXCHANGE_RATE_UNAVAILABLE`** (no row from a `ratePriority`
-  source after lookback and auto-fetch — never a fallback to Table C) or
-  **422 `EXCHANGE_RATE_AMBIGUOUS`**, with the specific currency and date;
-  no ledger write has happened.
+  source after lookback and auto-fetch — never a fallback to Table C — a
+  `ratePriority` provider that is no longer registered, or a Table B rate
+  held by Design decision 9c with the reason
+  `table_b_pending_confirmation`), with the specific currency and date; no
+  ledger write has happened.
 - **In the transaction** (Design decision 10b–e): takes the per-tenant
   advisory lock; reads all vendor invoices (posted, open amount `> 0` as of
   `valuationDate`, `currencyId` ≠ tenant base currency; Design decision 18)
@@ -1034,10 +1084,20 @@ line detail.
 - **No `nbp_average` rate for a currency and date, but a Table C or
   Raiffeisen row exists.** Not used: **422 `EXCHANGE_RATE_UNAVAILABLE`**
   naming the source (Design decision 9c). The statutory rate class is not traded for availability. With explicit provider selection (Design decision 9g) the missing `nbp_average` rate is first fetched; the 422 remains when neither table A nor table B is published for that day or any earlier day within `maxDaysBack`.
-- **Two sources both listed in `ratePriority` return a rate for the same
+- **Two providers both listed in `ratePriority` return a rate for the same
   pair and date.** Resolved deterministically by the list order (Design
-  decision 9c); a genuine tie (two equally-ranked manual entries) is
-  rejected (**422 `EXCHANGE_RATE_AMBIGUOUS`**), never picked arbitrarily.
+  decision 9c). A tie within one provider cannot occur: the lookup reads
+  only that provider's source, and the unique index allows one row per
+  source, pair and day.
+- **`ratePriority` names a manually entered source or an unregistered
+  provider.** Refused when the key is written. If a provider is
+  unregistered later, the run answers **422 `EXCHANGE_RATE_UNAVAILABLE`**
+  naming it before any rate is read (Design decision 9c).
+- **A currency quoted only in Table B.** Its `nbp_average` row is not used
+  while the Table B cutoff awaits confirmation: **422
+  `EXCHANGE_RATE_UNAVAILABLE`** with the reason
+  `table_b_pending_confirmation` (Design decision 9c, ⚠ NEEDS HUMAN
+  CONFIRMATION).
 - **Two concurrent `POST /runs` calls for the same tenant/org.** The second
   waits on the advisory lock (Design decision 10b) until the first
   commits, then supersedes it — also on a tenant's first run, which a row
@@ -1093,11 +1153,22 @@ line detail.
   `nbp_average` provider for tables A and B (Design decision 9c), and this
   spec resolves every rate through it (Design decision 9g). **Severity:
   High** if a Table C rate were ever used. **Mitigation**: `ratePriority`
-  defaults to `['nbp_average']` and the module refuses to post (422
+  holds registered providers only and defaults to
+  `[{ provider: 'nbp_average', rateType: 'average' }]`, and the module refuses to post (422
   `EXCHANGE_RATE_UNAVAILABLE`) rather than fall back to another source, so a
   missing table can delay a run but cannot produce a posting at the wrong
   rate class. **Detection**: Testing Strategy case 21, and the stored
   `valuationRateSource` on every line.
+- **Table B cutoff unconfirmed (Design decision 9c).** UoR gives a document
+  the average rate of the preceding day (art. 30 ust. 2 pkt 2) and a
+  valuation the average rate in force on the valuation day (art. 30 ust. 1
+  pkt 1), but does not say which weekly Table B publication counts when none
+  falls on that day. **Severity: Medium**, a wrong rate for every document
+  and valuation in such a currency. **Mitigation**: posting at a Table B rate
+  is held (422 `EXCHANGE_RATE_UNAVAILABLE`, `table_b_pending_confirmation`)
+  until an accounting owner confirms the rule for each case. **Residual
+  risk**: tenants with Table B-only currencies cannot post those documents or
+  value those balances until then. ⚠ NEEDS HUMAN CONFIRMATION (Mateusz).
 - **The reversing entry needs an unlocked next period (Design decision 12).**
   A tenant that locks the next fiscal year's periods early, or has not
   generated them, cannot run the valuation (409 `NEXT_PERIOD_UNAVAILABLE`).
@@ -1250,7 +1321,7 @@ and its 2026-10-23 changelog entry).
   both balances are signed with the debit side positive and taken as of
   `valuationDate`, and `valuationRate` is the NBP average rate (`nbp_average`) for the
   account's currency against the base currency, resolved as in Design decision
-  9 (`ratePriority` defaulting to `['nbp_average']`, 9c; date rule 9f). A positive
+  9 (`ratePriority` defaulting to `[{ provider: 'nbp_average', rateType: 'average' }]`, 9c; date rule 9f). A positive
   difference debits the account and credits the unrealized gain account; a
   negative one credits the account and debits the unrealized loss account. The
   signed formula needs no document-type sign (Design decision 11's factor
@@ -1374,9 +1445,10 @@ maintainer; the column names are a proposal).
   case where a "currency-free" account produces a line.
 - **No NBP average rate for the account's currency** (a currency NBP
   publishes in neither table A nor table B). The run fails with 422 `EXCHANGE_RATE_UNAVAILABLE`, as
-  for documents (Design decision 9c); art. 30 ust. 3 (rate via a reference
-  currency) is not designed here and is **to be verified** against the act
-  before it is.
+  for documents (Design decision 9c). Art. 30 ust. 3 covers this case
+  (checked 2026-11-30 against Dz.U. 2026 poz. 522): "kurs tych walut określa
+  się w relacji do wskazanej przez jednostkę waluty odniesienia, której kurs
+  jest ogłaszany przez Narodowy Bank Polski". It is not designed here.
 - **Lines dated on or before `valuationDate` posted after the run** (an
   unlocked period). The posted valuation does not include them; the next run
   for that period supersedes it (Design decision 6). Same as for documents.
@@ -1514,6 +1586,10 @@ maintainer; the column names are a proposal).
   (documents get their rate from `ExchangeRateService` at creation;
   correcting a wrong rate means correcting/reversing the document,
   same "reversal not undo" discipline as GL core engine).
+- Manually entered exchange rates as a `ratePriority` source (Design
+  decision 9c). `ExchangeRateService` selects by registered provider only;
+  a source of manual rows would need its own lookup path, specified and
+  tested separately.
 - Point-in-time reconstruction of AP/AR balances beyond the dated filter of Design decision 13 — a change that leaves no dated trace (a document cancelled or re-priced after the valuation date) is not reconstructed; revaluation must run within `valuationGraceDays` of the period it values.
 - Automatic bulk backfill of `exchangeRate` on documents that predate this feature (Design decision 15) — the explicit, per-document `backfill` command of the owning module (`sales`, `accounts_payable`) is the supported path.
 - Preventing (rather than detecting after the fact) a tenant's base
@@ -1666,7 +1742,7 @@ base / EUR foreign currency):
 | 5 | Document `exchangeRate: null` (pre-existing, not yet backfilled) | `422 EXCHANGE_RATE_MISSING_ON_DOCUMENT` |
 | 6 | The owning module's `backfill` command on that same document (and `409 EXCHANGE_RATE_ALREADY_SET` on a second call), then re-run | Succeeds; document now included |
 | 7 | Rate unavailable even after lookback | `422 EXCHANGE_RATE_UNAVAILABLE` |
-| 8 | Two listed sources return conflicting manual entries for the same pair/date | `422 EXCHANGE_RATE_AMBIGUOUS` |
+| 8 | Writing `ratePriority` with a manually named source (no registered provider); then a run after a listed provider is unregistered; then a document in a currency quoted only in Table B | Write refused; run `422 EXCHANGE_RATE_UNAVAILABLE` naming the provider before any rate is read; `422 EXCHANGE_RATE_UNAVAILABLE` with `table_b_pending_confirmation` |
 | 9 | Second `POST /runs` call for the same fiscal period | Both entries of run #1 cancelled via `ledger.reverseJournalEntry` (each dated with its own date), run #1 `SUPERSEDED`, fresh pair posted; `supersedesRunId` set; each period nets to the new valuation only |
 | 10 | Earlier run for the period was a no-op (both entry ids `null`) | Marked `SUPERSEDED` with no `reverseJournalEntry` call |
 | 11 | Two concurrent first-ever `POST /runs` calls (no `POSTED` row exists) | Serialized by the advisory lock; the second supersedes the first; exactly one `POSTED` run remains |
@@ -2323,3 +2399,9 @@ Not yet reviewed by a maintainer.
 - **Table B.** Working decision added to 9c: a Table B average rate is treated like a Table A one, and a currency quoted only in Table B takes the last publication before the operation day. ⚠ NEEDS HUMAN CONFIRMATION; whether art. 30 UoR covers Table B in the same way is Unverified.
 - **Units and precision.** Observed on the public NBP API on 2026-11-28 (table `231/A/NBP/2026`, `effectiveDate` 2026-11-27): `mid` for JPY (`0.025549`) and HUF (`0.012087`) is per one unit, and values carry up to eight decimals (IDR `0.00022282`). This replaces the earlier "Unverified" unit check and the "four decimals" note.
 - **Implementation Plan Step 0** is removed (the provider exists), with its three File Manifest rows, the open High item in Non-Compliant Items and the Step 0 condition in the Verdict. Risks, Edge Cases, R3, the "No NBP average rate" case and Testing Strategy case 21 now name `nbp_average`. Earlier changelog entries that mention `NBP_A` are kept as history.
+
+### 2026-11-30 — review of PR 11033 (automatic review, haxiorz, head `58f7bf8286`)
+
+- **Blocker, manual sources in `ratePriority`.** Valid. `ExchangeRateService.normalizeOptions` throws for an unregistered `provider` before any lookup (`currencies/services/exchangeRateService.ts:288-289`, called at `:59`). Design decision 9c now limits `ratePriority` to registered providers, each entry `{ provider, rateType }`, validated on write and checked again before a run. Manual rates are a Non-goal. `422 EXCHANGE_RATE_AMBIGUOUS` is removed: one provider cannot return two rows for a pair and day (unique index `exchange_rates_pair_datetime_source_unique`). Edge Cases, API Contracts and Testing Strategy case 8 follow.
+- **Major, Table B cutoffs.** Valid in substance. Design decision 9c now separates the document case (art. 30 ust. 2 pkt 2 UoR, rate of the preceding day, `D` = operation date − 1) from the valuation case (art. 30 ust. 1 pkt 1, rate in force on the valuation day, `D` = `valuationDate`), quoted from Dz.U. 2026 poz. 522. Posting at a Table B rate is held (`422 EXCHANGE_RATE_UNAVAILABLE`, `table_b_pending_confirmation`) until an accounting owner confirms the cutoff for each case; ⚠ NEEDS HUMAN CONFIRMATION. Decision 9f and Risks updated. Art. 30 ust. 3 is quoted instead of "to be verified".
+- **Minor, `NBP_A` in Accounts Payable.** Valid. `accounts-payable.md` and `accounts-payable-payments.md` now read the booking-day and payment rates with `provider: 'nbp_average'` and `rateType: 'average'`.

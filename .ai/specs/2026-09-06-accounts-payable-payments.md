@@ -652,9 +652,10 @@ async seedDefaults({ em, tenantId, organizationId }) {
   base-currency `debit`/`credit` are the original amount times the rate,
   rounded half up (GL's consistency rule). `paymentRate` is one rate per
   batch (invoices of a batch share a currency): the optional `paymentRate`
-  override of the send route, else the NBP Table A rate of the last day
+  override of the send route, else the NBP average rate of the last day
   published before `sentOn`, read with `ExchangeRateService.getRate({ ...,
-  source: 'NBP_A' })` (Multi-Currency Design decision 9g); `1` for a
+  provider: 'nbp_average', rateType: 'average' })` (Multi-Currency Design
+  decisions 9c and 9g); `1` for a
   base-currency batch. A rate that cannot be resolved rejects the send with
   `422 EXCHANGE_RATE_REQUIRED`, nothing posted. The vendor invoice was booked
   at its own stored `exchangeRate` (`invoiceRateBooked`, Multi-Currency), so
@@ -694,7 +695,7 @@ async seedDefaults({ em, tenantId, organizationId }) {
   booked at 4.30 → `bookedLiability` = round(430.344) = 430.34; sent at 4.35
   → `settledLiability` = round(435.348) = 435.35; `adjustmentBase` = 5.01,
   not the 5.00 an unrounded `100.08 × 0.05` gives — with 5.00 the liability
-  would keep PLN 0.01 open after a full settlement. **Cash account in another currency (decided by the team 2026-10-23 on the controller's e-mail of the same day, which describes a payment from an account in another currency as one entry with lines in different currencies balancing in the base currency; not yet reviewed by a maintainer).** The cash account (`defaultCashAccountId`) may carry its own currency (`LedgerAccount.currencyId`); the cash line is then posted in that currency, never in the batch's: `amountCurrency` = `cashAmount`, rate `cashRate`, base = `cashAmount` x `cashRate` rounded half up. `cashRate` is the cash currency's rate to the base currency (optional override on send; else the NBP Table A rate of the last day published before `sentOn`; `1` for a base-currency account; equal to `paymentRate` when the cash currency is the batch's currency). `cashAmount` is the amount the bank debits in the cash account's currency (optional input, for when the clerk knows it from the bank's confirmation of the conversion; else the batch total x `paymentRate` / `cashRate`, rounded to the currency's decimals; equal to the batch total when the currencies are the same). The entry balances in the base currency only; when the base total of the liability debits and the base amount of the cash line differ (rounding, or an explicit `cashAmount`), one ordinary base-currency line (rate `1`) takes the difference on the side that balances: on `realizedFxGainAccountId` when it is a credit, on `realizedFxLossAccountId` when it is a debit, the conversion difference of two currencies, as in the Cash & Bank spec. Worked check: EUR 1,000 invoice booked at 4.30, sent with `paymentRate` 4.35 from a PLN account (`cashRate` 1, `cashAmount` 4,350): DR liability EUR 1,000 = 4,350, CR cash PLN 4,350, no conversion line; difference entry as above. If the bank in fact debits another amount, the statement line shows `amountMismatch` when matched in Cash & Bank; posting the correction for a cross-currency payment is not done here (a named Phase 1 gap, no posting is invented for it). **Until the lots of the Cash & Bank spec exist, a foreign-currency cash account is credited at `cashRate` (outflow at the rate of the day), so realized differences of the outflow appear only at the next valuation; with the lots, matching the statement line posts a cost adjustment entry there and this module's entry stays as it is.** The valuation read contract above is unchanged: the difference entry's lines carry `amountCurrency = 0`, so they change no open currency amount. The
+  would keep PLN 0.01 open after a full settlement. **Cash account in another currency (decided by the team 2026-10-23 on the controller's e-mail of the same day, which describes a payment from an account in another currency as one entry with lines in different currencies balancing in the base currency; not yet reviewed by a maintainer).** The cash account (`defaultCashAccountId`) may carry its own currency (`LedgerAccount.currencyId`); the cash line is then posted in that currency, never in the batch's: `amountCurrency` = `cashAmount`, rate `cashRate`, base = `cashAmount` x `cashRate` rounded half up. `cashRate` is the cash currency's rate to the base currency (optional override on send; else the NBP average rate (`provider: 'nbp_average'`, `rateType: 'average'`) of the last day published before `sentOn`; `1` for a base-currency account; equal to `paymentRate` when the cash currency is the batch's currency). `cashAmount` is the amount the bank debits in the cash account's currency (optional input, for when the clerk knows it from the bank's confirmation of the conversion; else the batch total x `paymentRate` / `cashRate`, rounded to the currency's decimals; equal to the batch total when the currencies are the same). The entry balances in the base currency only; when the base total of the liability debits and the base amount of the cash line differ (rounding, or an explicit `cashAmount`), one ordinary base-currency line (rate `1`) takes the difference on the side that balances: on `realizedFxGainAccountId` when it is a credit, on `realizedFxLossAccountId` when it is a debit, the conversion difference of two currencies, as in the Cash & Bank spec. Worked check: EUR 1,000 invoice booked at 4.30, sent with `paymentRate` 4.35 from a PLN account (`cashRate` 1, `cashAmount` 4,350): DR liability EUR 1,000 = 4,350, CR cash PLN 4,350, no conversion line; difference entry as above. If the bank in fact debits another amount, the statement line shows `amountMismatch` when matched in Cash & Bank; posting the correction for a cross-currency payment is not done here (a named Phase 1 gap, no posting is invented for it). **Until the lots of the Cash & Bank spec exist, a foreign-currency cash account is credited at `cashRate` (outflow at the rate of the day), so realized differences of the outflow appear only at the next valuation; with the lots, matching the statement line posts a cost adjustment entry there and this module's entry stays as it is.** The valuation read contract above is unchanged: the difference entry's lines carry `amountCurrency = 0`, so they change no open currency amount. The
   valuation read contract above is unchanged: the difference entry's lines
   carry `amountCurrency = 0`, so they change no open currency amount.
 - `cancelPaymentBatch` — `DRAFT`/`CONFIRMED` → `CANCELLED` (soft
@@ -970,7 +971,7 @@ Custom write route (mapped to `update`).
 Custom write route (mapped to `update`).
 
 - **Request body** (added 2026-10-15): `{ sentOn?: 'YYYY-MM-DD', paymentRate?: number, cashRate?: number, cashAmount?: number }` —
-  `sentOn` optional, default today, not later than today; `paymentRate` (added 2026-10-23) optional, base-currency units per 1 unit of the batch's currency, default the NBP Table A rate, rejected when it is not `1` on a base-currency batch; `cashRate` and `cashAmount` (added 2026-10-23) optional, see Commands.
+  `sentOn` optional, default today, not later than today; `paymentRate` (added 2026-10-23) optional, base-currency units per 1 unit of the batch's currency, default the NBP average rate (`nbp_average`), rejected when it is not `1` on a base-currency batch; `cashRate` and `cashAmount` (added 2026-10-23) optional, see Commands.
 - **Response 200**: `{ id, status: 'SENT', sentOn, postedJournalEntryId, fxDifferenceJournalEntryId }` (`fxDifferenceJournalEntryId` added 2026-10-23, `null` when no difference entry was needed).
 - **Response 409**: `status !== 'CONFIRMED'`.
 - **Response 422**: `sentOn` is later than today.
@@ -1118,7 +1119,7 @@ through the module configuration screen.
   booking rates, one paid above and one below its booking rate, post one
   difference entry with a liability line each, one debit line on `realizedFxLossAccountId` and one
   credit line on `realizedFxGainAccountId` (not netted). Without `paymentRate` the rate is read with
-  `source: 'NBP_A'` for the day before `sentOn`; with none available the send
+  `provider: 'nbp_average'` and `rateType: 'average'` for the day before `sentOn`; with none available the send
   is `422 EXCHANGE_RATE_REQUIRED` and posts nothing; an invoice with a `null`
   `exchangeRate` is `422 INVOICE_EXCHANGE_RATE_MISSING`; a PLN cash account
   paying the EUR batch posts a cash line in PLN (`cashAmount` 4,350 at `cashRate` 1) and no conversion line, and an explicit `cashAmount` 4,360 adds a base-currency debit line of 10 on `realizedFxLossAccountId`; a repeated send is a
@@ -1757,3 +1758,7 @@ change to behaviour or schema. Not yet reviewed by a maintainer.
   example (5.01, not 5.00) is documented and covered by a test.
 - **Plan alignment.** The Phase 1 implementation plan no longer re-opens the
   closed thin-query alternative.
+
+### 2026-11-30 — payment and cash rates from the merged `nbp_average` provider
+
+- The default `paymentRate` and `cashRate` are read with `provider: 'nbp_average'` and `rateType: 'average'` (PR 9411, merged 2026-11-27) instead of the superseded `NBP_A` source and the Table A wording; the date rule (last day published before `sentOn`) is unchanged (Multi-Currency Design decisions 9c and 9g).
