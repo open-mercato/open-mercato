@@ -288,15 +288,10 @@ export class TenantDataEncryptionService {
   private static globalReadDekLists = new Map<string, ReadDekList>()
   private static globalInflightReadDekLists = new Map<string, PendingReadDekList>()
   private readonly kms: KmsService
-<<<<<<< HEAD
-  private readonly dekCache = TenantDataEncryptionService.globalDekCache
-  private readonly inflightDeks = TenantDataEncryptionService.globalInflightDeks
-=======
   private readonly dekCache: Map<string, TenantDek>
   private readonly inflightDeks: Map<string, Promise<TenantDek | null>>
   private readonly readDekLists: Map<string, ReadDekList>
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
->>>>>>> 2fd5e8c94d (fix(encryption): read values sealed with the fallback key after Vault recovers (#11251))
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
 
   constructor(
@@ -305,17 +300,15 @@ export class TenantDataEncryptionService {
       /** Accepted for compatibility; encryption policy is never cached across units of work. */
       cache?: CacheStrategy
       kms?: KmsService
+      isolatedKeyCache?: boolean
       defaultEncryptionMaps?: readonly ModuleEncryptionMap[]
     }
   ) {
     this.kms = opts?.kms ?? createKmsService()
-<<<<<<< HEAD
-=======
     this.dekCache = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalDekCache
     this.inflightDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightDeks
     this.readDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalReadDekLists
     this.inflightReadDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightReadDekLists
->>>>>>> 2fd5e8c94d (fix(encryption): read values sealed with the fallback key after Vault recovers (#11251))
     this.systemDefaultMaps = new Map(
       (opts?.defaultEncryptionMaps ?? [])
         .filter((map) => map.keyScope === 'system')
