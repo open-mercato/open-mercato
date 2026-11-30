@@ -114,7 +114,9 @@ describe('EditDefinitionsPage submit (#3115)', () => {
 
     await waitFor(() => expect(calledUrls()).toContain('/api/entities/definitions.batch'))
     expect(calledUrls()).toEqual(['/api/entities/definitions.batch'])
-    expect(JSON.parse(apiCallMock.mock.calls[0][1].body)).not.toHaveProperty('entityMetadata')
+    const [, definitionSave] = apiCallMock.mock.calls.find(([url]) => url === '/api/entities/definitions.batch') ?? []
+    expect(JSON.parse(definitionSave.body)).toMatchObject({ preserveOrder: true })
+    expect(JSON.parse(definitionSave.body)).not.toHaveProperty('entityMetadata')
   })
 
   it('submits custom entity metadata and definitions together', async () => {
