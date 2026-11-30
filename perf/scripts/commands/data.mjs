@@ -5,6 +5,7 @@ import { apiRequest, login, sleep, waitForHealth } from '../lib/http.mjs'
 import { log, loadContext, quoteIdentifier, requireTier } from '../lib/context.mjs'
 import { assertTargetAcknowledged } from '../lib/target.mjs'
 import { queryMigrationHead } from '../lib/sutinfo.mjs'
+import { checkSearchCounts, formatSearchCount } from '../lib/search-counts.mjs'
 import { ensureStateDir, readJsonFile, writeJsonFile, writeTextFile } from '../lib/state.mjs'
 import { APP_SERVICES, CONFIG_DIR, meiliDataVolume, meiliTemplateVolume, statePath, templateDatabaseName, tierDataDir } from '../lib/paths.mjs'
 import { provisionUsers } from '../provision-users.mjs'
@@ -157,7 +158,9 @@ async function seedMeasured(context, tier, flags) {
   const fulltextAt = Date.now()
   await vacuumAnalyze(sut, database)
   const searchCheck = await verifySearch(target, scope, catalog)
-  const verified = searchCheck.ok && meili !== null
+  const searchCounts = meili === null ? null : await checkSearchCounts(sut, scope, database)
+  for (const row of searchCounts?.rows ?? []) log(`search count ${formatSearchCount(row)}`)
+  const verified = searchCheck.ok && searchCounts?.ok === true
   writeJsonFile(statePath(`seed-${tier}.json`), {
     tier,
     verified,
@@ -166,6 +169,7 @@ async function seedMeasured(context, tier, flags) {
     counts: manifest.counts,
     meiliDocuments: meili?.documents ?? null,
     searchCheck,
+    searchCounts,
     durationsMs: { seed: seededAt - startedAt, queryIndex: indexedAt - seededAt, fulltext: fulltextAt - indexedAt, total: Date.now() - startedAt },
     finishedAt: new Date().toISOString(),
   })

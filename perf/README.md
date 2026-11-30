@@ -218,7 +218,7 @@ findings (`file:line`, mechanism, P1/P2/P3). Issues and fix PRs only on human re
 | `init-secrets` | Generates missing secrets only; existing values are kept. Pushes the file to the SUT when `SUT_SSH` is set |
 | `up [--build]` | Refuses default/placeholder secrets; waits for `/api/healthz` through TLS; creates `pg_stat_statements` |
 | `down [--volumes] [--purge-secrets]` | `--purge-secrets` deletes the user pool and tenant credentials; keys stay (snapshots need them) |
-| `seed --tier T` | Requires `tenant` and `users`. Exit codes of `seed-perf`: 2 usage, 3 verification failed, 4 resumable (`--resume`). If the seeder finished but a later step failed, re-run with `--resume --skip-query-index` (the seeder no-ops on a completed checkpoint) |
+| `seed --tier T` | Requires `tenant` and `users`. Exit codes of `seed-perf`: 2 usage, 3 verification failed, 4 resumable (`--resume`). If the seeder finished but a later step failed, re-run with `--resume --skip-query-index` (the seeder no-ops on a completed checkpoint). A seed is verified only when a sample search returns hits and, for people, companies, deals and comments, the Meilisearch document counts equal the database rows |
 | `snapshot --tier T` | Only after a verified seed (`.state/seed-<T>.json`); stops app/worker/scheduler; `CREATE DATABASE … STRATEGY FILE_COPY` |
 | `restore --tier T` | Refuses when the encryption-key fingerprint differs; flushes Redis; re-runs migrations via the app start |
 | `run <scenario>` | `smoke`, `baseline`, `step`, `stress`, `soak`, `interference`, `browser`; `--profile mini` for Phase 2 |
@@ -236,6 +236,7 @@ findings (`file:line`, mechanism, P1/P2/P3). Issues and fix PRs only on human re
 | `up` refuses to start | A secret is unset, a placeholder, or still the compose default. Run `init-secrets` |
 | Browser VUs cannot log in | Cookies are `Secure`; the browser must use `https://`. Check `PERF_APP_ALLOWED_ORIGINS` contains the origin k6 uses |
 | Meilisearch count never settles during `seed` | The `worker` service must run the fulltext-indexing queue: `docker compose … logs worker`. The wait times out after 4 h |
+| `seed` ends NOT verified with a `search count FAIL` line | The full-text index differs from the database for that record type. Check the `worker` logs for failed indexing batches, fix the cause, then re-run the seed as described in the `seed --tier T` row above. Do not take a snapshot of this data |
 | No OM runtime metrics in Grafana | `TELEMETRY_BACKEND=otlp` must reach the app; the OTLP reader exports every 60 s, so wait two minutes; check `otel-collector` logs |
 | Empty BullMQ panels | Queue keys use the `bull:<queue>:<state>` prefix; check with `redis-cli --scan --pattern 'bull:*' \| head` |
 | cAdvisor shows no containers | Older cAdvisor cannot read the containerd image store (default in Docker Desktop and fresh Docker Engine 29). The pinned `ghcr.io/google/cadvisor:v0.60.6` with the docker/containerd socket mounts handles it; check `docker logs mercato-cadvisor-perf` for `failed to identify the read-write layer ID` |
