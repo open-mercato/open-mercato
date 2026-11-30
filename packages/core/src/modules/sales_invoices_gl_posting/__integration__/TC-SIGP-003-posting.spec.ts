@@ -164,12 +164,24 @@ test.describe('TC-SIGP-003: posting a sales invoice to the General Ledger', () =
         expect(response.status(), `PUT settings: ${JSON.stringify(body)}`).toBe(200);
         return body?.updatedAt ?? null;
       };
-      const post = (invoice: { id: string; lineIds: string[] }) =>
+      const post = (invoice: { id: string; lineIds: string[] }, operationDate?: string) =>
         apiRequest(request, 'POST', `/api/sales_invoices_gl_posting/postings/${invoice.id}/post`, {
           token: superadminToken,
           headers,
-          data: { lineAccounts: invoice.lineIds.map((salesInvoiceLineId) => ({ salesInvoiceLineId, accountId: revenueId })) },
+          data: {
+            lineAccounts: invoice.lineIds.map((salesInvoiceLineId) => ({ salesInvoiceLineId, accountId: revenueId })),
+            ...(operationDate ? { operationDate } : {}),
+          },
         });
+      const entryDates = (journalEntryId: string | undefined) =>
+        withClient(async (client) =>
+          (
+            await client.query<{ operation_date: string; document_date: string }>(
+              "select to_char(operation_date, 'YYYY-MM-DD') as operation_date, to_char(document_date, 'YYYY-MM-DD') as document_date from journal_entries where id = $1",
+              [journalEntryId],
+            )
+          ).rows[0],
+        );
 
       const disabledVersion = await settings(false, null);
       const invoice = await createInvoice(request, superadminToken, headers, {
@@ -190,6 +202,11 @@ test.describe('TC-SIGP-003: posting a sales invoice to the General Ledger', () =
       const postedBody = await readJsonSafe<{ salesInvoiceId?: string; journalEntryId?: string; postedAt?: string }>(posted);
       expect(posted.status(), `First POST: ${JSON.stringify(postedBody)}`).toBe(200);
       expect(postedBody?.salesInvoiceId).toBe(invoice.id);
+      expect(postedBody).toMatchObject({ operationDate: '2034-01-15' });
+      expect(await entryDates(postedBody?.journalEntryId), 'an issue date at midnight UTC posts on that day').toEqual({
+        operation_date: '2034-01-15',
+        document_date: '2034-01-15',
+      });
 
       const entry = await withClient(async (client) => {
         const header = await client.query(
@@ -219,6 +236,27 @@ test.describe('TC-SIGP-003: posting a sales invoice to the General Ledger', () =
       const again = await post(invoice);
       expect(again.status()).toBe(409);
       expect(await readJsonSafe<{ code?: string }>(again)).toMatchObject({ code: 'ALREADY_POSTED' });
+
+      const warsawMidnight = await createInvoice(request, superadminToken, headers, {
+        currencyCode: base.code,
+        issueDate: '2034-01-16T00:00:00+01:00',
+        invoiceNumber: `QA/SIGP/003/D/${stamp.slice(0, 8)}`,
+      });
+      const ambiguous = await post(warsawMidnight);
+      expect(ambiguous.status(), 'an issue moment that is not midnight UTC needs an explicit day').toBe(422);
+      expect(await readJsonSafe<{ code?: string }>(ambiguous)).toMatchObject({ code: 'OPERATION_DATE_REQUIRED' });
+      const ambiguousRows = await withClient((client) =>
+        client.query('select count(*)::int as n from journal_entries where reference_id = $1', [warsawMidnight.id]),
+      );
+      expect(ambiguousRows.rows[0].n).toBe(0);
+      const explicit = await post(warsawMidnight, '2034-01-16');
+      const explicitBody = await readJsonSafe<{ journalEntryId?: string; operationDate?: string }>(explicit);
+      expect(explicit.status(), `explicit day: ${JSON.stringify(explicitBody)}`).toBe(200);
+      expect(explicitBody?.operationDate).toBe('2034-01-16');
+      expect(await entryDates(explicitBody?.journalEntryId), 'the explicit day is both operation and document date').toEqual({
+        operation_date: '2034-01-16',
+        document_date: '2034-01-16',
+      });
 
       const lockResponse = await apiRequest(request, 'POST', `/api/ledger/fiscal-periods/${periodId}/lock`, { token: superadminToken, headers });
       expect(lockResponse.ok(), `lock period: ${lockResponse.status()}`).toBeTruthy();
