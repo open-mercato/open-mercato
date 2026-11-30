@@ -143,7 +143,8 @@ platform abstraction (not extracted).
   Consumers: inbox_ops
 
 * `communication_channels` → `@open-mercato/communication-channels`
-  Depends on: core, integrations, notifications
+  Uses core messaging. Integrations, Progress and Notifications have explicit absence behavior on
+  `main`. Verify each provider separately for delivery, mailbox history import and re-authentication.
   Consumers: customers, sales
 
 ### Phase 3 – Commerce
@@ -153,7 +154,7 @@ platform abstraction (not extracted).
   Consumers: cart, promotions, warranty_claims, wms, invoices
 
 * `cart` → `@open-mercato/cart`
-  Depends on: core, catalog, sales, customer_groups, promotions. Verify other providers in
+  Depends on: core, catalog, sales, promotions. Verify other providers in
   Specification II.
   Consumers: ecommerce, checkout
 
@@ -162,8 +163,9 @@ platform abstraction (not extracted).
   Consumers: cart, sales
 
 * `ecommerce` → `@open-mercato/ecommerce`
-  Depends on: core, catalog, sales, customer_accounts, customer_groups. Verify additional
-  Customers and Availability use in Specification II.
+  `main` still declares catalog, sales, customer_accounts and customer_groups. The optional-peer
+  change is tracked in [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Preserve
+  the scoped buyer-context contract in Specification II.
   Consumers: apps
 
 * `shipping_carriers` → `@open-mercato/shipping-carriers`
@@ -179,7 +181,8 @@ platform abstraction (not extracted).
 
 ### Phase 4 – Operations
 * `wms` → `@open-mercato/wms`
-  Depends on: core, catalog, customers, sales, feature_toggles. Verify optional Availability.
+  Declares Catalog and Sales. Sales still requires Customers transitively. Verify behavior without
+  Feature Toggles and Availability.
   Consumers: sales, warranty_claims
 
 * `warranty_claims` → `@open-mercato/warranty-claims`
@@ -200,7 +203,7 @@ platform abstraction (not extracted).
   Consumers: apps
 
 * `resources` → `@open-mercato/resources`
-  Depends on: core, entities, dictionaries, directory, auth, @open-mercato/planner
+  Uses core host capabilities. Planner and Dictionaries have scoped absence behavior on `main`.
   Consumers: apps
 
 * `staff` → `@open-mercato/staff` – already planned for extraction
@@ -220,7 +223,8 @@ platform abstraction (not extracted).
   Consumers: apps using the Excel adapter
 
 * `workflows` → `@open-mercato/workflows`
-  Depends on: business_rules, customer_accounts and required host capabilities.
+  Declares Business Rules. Customer Accounts provides portal task identity and permissions. Verify
+  any mandatory activation edge and the required host capabilities in Specification II.
   Consumers: agent_orchestrator; catalog, customers and sales collaborate through definitions
   or widgets. See Specification II for the dependency and activation gates.
 
@@ -228,15 +232,44 @@ platform abstraction (not extracted).
 
 ### Evidence and classification
 
-The matrix covers every extraction target. It records candidate decisions against
-[the source reviewed for PR #9678](https://github.com/open-mercato/open-mercato/tree/64abf3138d09701be933aeecd130d9cc620084ad)
-and cross-checks the [ERP Map 0.9.0](https://erp-map.observer/module-map/0.9.0). ERP Map separates code
-findings, `requires` and npm declarations. Its release snapshot predates this branch, and its static
-classifications can mistake a widget or guarded call for a hard edge. The authenticated
-[MCP service](https://erp-map.observer/mcp) returned HTTP 401, so this audit used the public module pages.
-Cart, promotions and ecommerce had no public 0.9.0 module pages and were checked against the branch.
-For example, the map shows zero declared requirements for Workflows, while this branch already declares
-`business_rules`. Source and packed-app behavior decide discrepancies.
+The matrix covers the approved extraction targets. The original audit used the reviewed source
+and [ERP Map 0.9.0](https://erp-map.observer/module-map/0.9.0). The release map is useful for finding
+edges. Current code, module metadata and packed-app behavior decide their classification. The
+November 30 review used [main at `2d1b3fbcf9`](https://github.com/open-mercato/open-mercato/tree/2d1b3fbcf92a511e197e7f4db954642082bb8106).
+
+| Merged work used by this spec | Remaining proof or implementation |
+|---|---|
+| [#10129](https://github.com/open-mercato/open-mercato/pull/10129) and [#10540](https://github.com/open-mercato/open-mercato/pull/10540), which carried [#10542](https://github.com/open-mercato/open-mercato/pull/10542), established optional-module fallbacks, owner-provided instance defaults and the one-time API key provider for Workflows. | Migrate and test the remaining retained-to-domain imports. Workflows still declares Business Rules. Its app/template bootstrap import is tracked in [#11257](https://github.com/open-mercato/open-mercato/pull/11257). |
+| [#9569](https://github.com/open-mercato/open-mercato/pull/9569), [#10650](https://github.com/open-mercato/open-mercato/pull/10650), [#9395](https://github.com/open-mercato/open-mercato/pull/9395), [#9381](https://github.com/open-mercato/open-mercato/pull/9381) and [#9534](https://github.com/open-mercato/open-mercato/pull/9534) added targeted fallback coverage for Translations, Query Index, Resources and Staff. | Carry the same tests through extraction. Extend them to builds with the optional provider packages physically absent. |
+| [#10277](https://github.com/open-mercato/open-mercato/pull/10277) and [#10111](https://github.com/open-mercato/open-mercato/pull/10111) added Communications Hub and Tillio unavailable-provider behavior. | Verify enabled-provider behavior and clean startup without optional provider packages. |
+| [#10153](https://github.com/open-mercato/open-mercato/pull/10153) removed Cart's Customer Groups requirement. [#10010](https://github.com/open-mercato/open-mercato/pull/10010) added trusted buyer resolution in Ecommerce. [#10718](https://github.com/open-mercato/open-mercato/pull/10718) reduced WMS's direct requirements to Catalog and Sales. | Preserve the merged contracts. Ecommerce's optional customer peers are still under review in [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Audit WMS's transitive closure and Cart's Promotions dependency. |
+| [#8790](https://github.com/open-mercato/open-mercato/pull/8790) defined the dependency integrity design. [#7138](https://github.com/open-mercato/open-mercato/pull/7138) added standalone CI scaffolding and [#10079](https://github.com/open-mercato/open-mercato/pull/10079) added preset initialization coverage. | The dependency diagnostics, packed kernel proof and preset browser CI are in open [#11257](https://github.com/open-mercato/open-mercato/pull/11257). [#6863](https://github.com/open-mercato/open-mercato/pull/6863) remains open. Reuse the `optionalRequires` shape and module index that land on `main`. |
+| [#10766](https://github.com/open-mercato/open-mercato/pull/10766) added release cuts from green tags. | The package publisher still updates npm one package at a time. Complete the staged publication prerequisite before the first extraction release. |
+
+Phase 0 must classify module directories added since the original audit, including `ledger` and
+`assisted_selling`. Record their owners and required edges in the inventory before freezing the
+production closure. [Ledger #9860](https://github.com/open-mercato/open-mercato/pull/9860) has no
+declared module requirement. Its posting invariants, fiscal locks, sequence and scoped reads need
+ownership proof. [Assisted Selling #10446](https://github.com/open-mercato/open-mercato/pull/10446)
+declares Cart and ships store-level settings, ACLs, events and a migration. Include those contracts
+in its inventory. Exclude the `core` and `__tests__` test-helper directories from activation.
+
+Keep the newer domain contracts in the extraction evidence. Preserve Availability's undo and
+transactional audit snapshots, Currency's NBP provider and stored rate provenance, and Staff's
+advisory availability and CRM appointment feed. Preserve Cart repricing, Commerce's scoped buyer
+and trusted command contexts, and Workflow event opt-in and task veto behavior. The merged Release
+5 Cart, Checkout and Storefront specs define future work. Preserve the features actually present in
+the release under test. [Availability undo](https://github.com/open-mercato/open-mercato/pull/9247)
+· [Audit snapshots](https://github.com/open-mercato/open-mercato/pull/11076)
+· [NBP rates](https://github.com/open-mercato/open-mercato/pull/9411)
+· [Staff and CRM](https://github.com/open-mercato/open-mercato/pull/10386)
+· [Cart repricing](https://github.com/open-mercato/open-mercato/pull/10775)
+· [Trusted command context](https://github.com/open-mercato/open-mercato/pull/10011)
+· [Workflow events](https://github.com/open-mercato/open-mercato/pull/10139)
+· [Task veto](https://github.com/open-mercato/open-mercato/pull/7191)
+· [Cart design](https://github.com/open-mercato/open-mercato/pull/9999)
+· [Checkout design](https://github.com/open-mercato/open-mercato/pull/9998)
+· [Storefront design](https://github.com/open-mercato/open-mercato/pull/10000)
 
 Keep these layers separate for each directed edge:
 
@@ -264,9 +297,11 @@ and the absence test or required-provider proof for each retained edge in the de
 A missing or unresolved classification blocks the affected extraction. Check retained platform
 providers and external/provider/enterprise consumers too, including their transitive package closure.
 
-**Retained platform edges to clear:** `configs/lib/upgrade-actions.ts` loads Devices, Phone Calls,
-Customers, Ecommerce, Cart and Promotions through core paths. Attach each action to its enabled
-owner through the existing upgrade framework or an additive registration seam. Verify existing
+**Retained platform edges to clear:** instance defaults use the owner-provided seam from #10540.
+`configs/lib/upgrade-actions.ts` still loads domain actions through core paths on `main`. Adopt
+the owner-provided catalog and operator CLI proposed in
+[#10475](https://github.com/open-mercato/open-mercato/pull/10475) once merged. Coordinate it with
+the optional Upgrade Actions package and compatibility endpoint in #11257. Verify existing
 upgrade markers and retry semantics when enabled. Audit Auth and Forms → Customer Accounts,
 Entities → Currencies, Translations → Catalog/Customers/Resources and the shared UI NotesSection →
 Customers. For each, replace implementation ownership with a platform primitive, scoped capability
@@ -278,16 +313,16 @@ app and physically absent in the kernel-only app.
 |---|---|---|
 | availability | No confirmed domain prerequisite in the base module. Directory and event capabilities stay on the host. | Cart/ecommerce own stock-policy consumption. Integrate catalog/WMS by IDs, scoped reads or provider events. Prove availability alone and callers' existing behavior with and without policy. |
 | business_rules | No Workflows requirement once the example asset is owned locally. Keep platform auth/API key/directory/notification capabilities where used. | `cli.ts` reads `../workflows/examples/guard-rules-example.json`; move the fixture to its owning CLI package and preserve the command. Prove rules evaluate and CLI fixtures load without Workflows. |
-| cart | Keep declared catalog, sales, customer_groups and promotions for visibility, pricing and atomic repricing. | Audit `lib/visibility.ts`/repricing for ecommerce, availability and currency assumptions. Move storefront assortment integration to a provider if both storefront and non-storefront behavior pass. Checkout consumes Cart's lock commands, with no reverse dependency. |
+| cart | Keep declared Catalog, Sales and Promotions for visibility, pricing and atomic repricing. Customer Groups is absent from Cart's declaration and runtime resolution after #10153. | Audit `lib/visibility.ts` and repricing for Ecommerce, Availability and currency assumptions. Preserve storefront assortment and non-storefront behavior. Checkout consumes Cart's lock commands without a reverse dependency. |
 | catalog | Keep currencies and its declared platform providers. | Audit Sales imports used by pricing/admin UI and move sales-specific reads/UI into a Sales-owned integration or host extension. InboxOps, AI and code workflow contributions should be discovered only when their provider is enabled. Prove product/variant pricing works without Sales. |
-| communication_channels | Keep enabled integration registry, messaging, progress and notifications capabilities where delivery requires them. | Resolve message and directory data through scoped services. Scheduler and concrete channel adapter packages are opt-in unless a selected capability requires them. Adapters require the channel registry, with no reverse adapter edge. |
+| communication_channels | Verify required messaging and other host capabilities per delivery path. | Preserve #10277's unavailable-provider behavior for history import, system email and re-authentication. Resolve message and directory data through scoped services. Scheduler and concrete channel adapters are opt-in unless a selected capability requires them. Adapters require the channel registry. |
 | currencies | No confirmed domain prerequisite. Keep necessary host directory/event/messaging capabilities. | Provider owns FX precision and rate APIs. Consumers resolve by code/service and must not copy rate logic. Prove currency and rate APIs without catalog or sales. |
-| customer_accounts | Keep Customers while CRM lookup/linking in account code is required. Audit auth, directory and notification providers. | Optional CRM linking is possible only if customer provisioning and portal identity semantics hold without CRM. Remove retained Auth/Forms static backedges with host-owned contracts or account-owned extensions. |
+| customer_accounts | Verify Customer Accounts provisioning and portal identity across Auth, Directory and CRM. | Preserve the CRM and Notifications fallback behavior from #10745. Audit dynamic CRM entity imports for physical package absence. Remove retained Auth/Forms backedges with host-owned contracts or account-owned extensions. |
 | customer_groups | Preserve membership and pricing contracts. Verify mandatory Customers/Catalog use before declaring either hard. | Catalog pricing-widget and CRM integrations should be consumer-owned where the group API works by IDs. Keep a declared requirement wherever a group write or validation cannot run independently. |
 | customers | Confirm currencies for CRM money fields, communication_channels for channel UI, and dashboards for registered dashboard consumers. Keep the declared dictionaries/feature_toggles/progress and other proven host requirements. | Isolate communication and dashboard UI contributions behind their existing extension points where possible. Preserve exact currency normalization through scoped provider access. Keep workflow examples, AI and inbox collaboration optional. |
 | dashboards | Keep host authorization, directory and widget storage capabilities; verify which commerce/CRM imports are needed by the base UI. | Catalog, Customers and Sales should own their metrics/widgets and register contributions into Dashboards. Remove mutual imports with those domains before claiming a dashboards-only install. |
 | devices | No confirmed domain prerequisite. Declare required Auth and verify Directory. | Phone and push provider glue belongs to the consumers. Move the device encryption upgrade hook behind enabled-module discovery with the same retry/completion semantics. |
-| ecommerce | Keep declared catalog, sales, customer_accounts and customer_groups. | Audit direct Customers and Availability reads and declare any mandatory service path. Remove any Ecommerce→Cart assumption from the original phase sketch unless a real mandatory path proves it. Cart→Ecommerce visibility and Ecommerce→Cart must not form a cycle. |
+| ecommerce | On `main`, keep declared Catalog, Sales, Customer Accounts and Customer Groups until #10115 lands with guest-storefront and domain-binding proof. | Preserve `storeContextService.resolveForBuyer` from #10010 and its tenant/organization refusals. Audit Customers and Availability reads. Cart visibility and Ecommerce must not form a package cycle. |
 | eudr | Verify Catalog/Sales document lookups and command guards in actual compliance paths. Declare providers where the action cannot work without them. | Keep product/order widgets optional where the compliance record works alone. Move command integration to the owning consumer with the same deny and rollback behavior. |
 | inbox_ops | Keep AI Assistant where extraction needs it; verify host messages, notifications and entity capabilities. | CRM/Sales/Catalog adapters, widgets and enrichers should be injection contributions or optional service lookups. Missing target disables that extraction action; intake and independent routing remain usable where supported. |
 | phone_calls | No current hard Customers/Devices declaration. Verify the base call log and assignment paths. | Keep Tillio and device/CRM links as consumer-owned integrations by ID when possible; move the phone-call encryption upgrade hook behind enabled-module discovery. |
@@ -295,14 +330,14 @@ app and physically absent in the kernel-only app.
 | portal | Keep customer_accounts and platform feature_toggles. | Warranty and workflow task pages are consumer contributions. Portal startup and auth should work independently of those consumers. |
 | promotions | Keep Catalog, Currencies and Customer Groups where rule evaluation relies on product scope, amounts or group eligibility; prove whether Customers has any independent required path. | Cart/Sales consume promotion evaluation through provider contracts. Move optional channel/schedule glue without changing exact discount arithmetic. |
 | push_notifications | Keep Devices and Communication Channels plus declared Auth, Notifications and Integrations. | APNs/Expo/FCM are concrete adapter choices. Selecting Push must not select every adapter; selecting a provider must activate the capabilities it requires. |
-| resources | Keep Planner and needed host dictionaries/entities/auth/directory. | Evaluate moving the sales document integration out of the resource scheduler; keep Sales required if any supported resource action still needs synchronous access. |
+| resources | Verify needed host Dictionaries, Entities, Auth and Directory by supported path. | Preserve the Planner and Dictionaries absence handling from #9395. Remove the remaining static Planner editor and schedule parser imports before claiming physical absence. Evaluate moving the Sales document integration out of the scheduler. |
 | sales | Keep declared Catalog, Customers and Dictionaries; classify currency and other platform services from the order/pricing paths. | Preserve transactional customer/catalog lookup, FX, locking and undo through scoped services. Sales contributes workflow definitions; order approval UI can collaborate with Workflows without a static reverse dependency. Audit dashboard/inbox/carrier integrations separately. |
 | shipping_carriers | Keep Integrations. | Sales/WMS shipment UI and events are collaboration when carrier registration and webhook handling work independently. Carriers own adapter packages; do not auto-install every provider. |
 | staff | Keep declared Planner, Resources and Dictionaries initially. Verify Customers/Dashboards and host capabilities from Staff's current source, including guarded account access. | Keep the official-modules agreement. Optional CRM dashboard, calendar and customer account bridges must not create a Planner→Staff hard edge. Independently prove packed Staff on its release channel. |
 | sync_excel | Keep Customers and Data Sync as declared for current import profiles; verify Integrations and Attachments. | A generic Excel adapter can become CRM-independent only after customer-specific mapping/setup is moved to a consumer with parity coverage. Data Sync remains usable without Excel or any other adapter. |
 | warranty_claims | Keep Customers, Customer Accounts and Portal for current claim/portal flows; classify Sales/Catalog from order lookups, registrations, returns, credits and replacements. Verify AI Assistant if the shipped intake path requires it. | Scheduler, inbox and carriers should collaborate optionally where claim handling still works. Preserve account scope, command compensation and portal ACL. Require Workflows only if a supported claim flow cannot operate without it. |
-| wms | Keep declared Catalog, Customers, Sales and feature_toggles for current warehouse and order flows. | Availability enrichers/stock policy are optional if warehouse movements and their invariants pass without it. Do not use eventual consistency to replace allocation locks. |
-| workflows | Keep Business Rules for transition evaluation, definition validation, editor controls and seeds. Keep Customer Accounts while portal task routes require its auth/RBAC and customer identity. Verify mandatory host Auth, API Keys, Directory, Entities, Notifications, Progress and Dictionaries by activity/route/worker. | Remove the static Sales UI edge and preserve approval behavior through a host extension or a Sales-owned widget keyed to the existing spot/event. Customers is workflow/spot collaboration. AI Assistant, Agent Orchestrator and Scheduler remain optional from Workflows; Agent Orchestrator must declare Workflows while it resolves or imports the engine unconditionally. |
+| wms | Keep declared Catalog and Sales after #10718. Sales still brings Customers into the activation closure. | Preserve guarded Customer links, Feature Toggles seeding and independent WMS role setup. Verify optional Availability and preserve allocation locks. |
+| workflows | Keep the declared Business Rules dependency. Portal tasks need Customer Accounts identity and permissions. Verify their registration boundary before deciding whether Customer Accounts must be declared for the whole module. | Reuse the merged Progress fallback and optional API Keys provider. Remove the static Sales UI edge while preserving its existing spot/event. Customers is workflow/spot collaboration. AI Assistant, Agent Orchestrator and Scheduler remain optional from Workflows. Agent Orchestrator must declare Workflows while it imports or resolves the engine unconditionally. |
 
 ### Workflows package and isolation
 
@@ -327,7 +362,8 @@ the existing shared contract. Do not duplicate the code registry or the evaluato
 - Business Rules goes before Workflows after the sample asset backedge is gone. Customer Accounts
   goes before Workflows while its portal dependency remains. Every importing consumer, including
   Agent Orchestrator and example/harness fixtures, must switch to its canonical provider or shared
-  contract. Keep the enterprise release/entitlement boundary and prevent an engine→enterprise edge.
+  contract. Reuse the API Keys-owned issuer and named rule evaluation seams merged through #10540.
+  Keep the enterprise release/entitlement boundary and prevent an engine→enterprise edge.
 - Compare generated registry cardinality and packed imports against the baseline. Rehearse an
   existing paused timer, queued activity and pending portal task across upgrade and rollback.
   Include definition editing/publishing, code registration, triggers, rule branching, compensation,
@@ -337,8 +373,8 @@ the existing shared contract. Do not duplicate the code registry or the evaluato
 ### One dependency plan across selectors and installers
 
 The in-repo interactive picker is `create-mercato-app` (`packages/create-app/src/index.ts` and
-`lib/catalog/{catalog-step,selection}.ts`). It resolves some catalog edges and saves a plan;
-it prints commands for the user to apply. The separate
+`lib/catalog/{catalog-step,selection}.ts`). It already walks advertised catalog requirements and
+deduplicates selections. It saves a plan and prints commands for the user to apply. The separate
 [`create-mercato-module install` source](https://github.com/open-mercato/create-mercato-module/tree/56a3a7df74b5eba8551c0bf071d6989889eb246d)
 prompts for a package/repository and reports missing requirements, but the warning is not
 a recursive installation. `yarn mercato module add` checks enablement. All three need compatible
@@ -361,12 +397,8 @@ behavior before the extraction release.
    prerequisite cannot be unchecked separately. Use the same closure for `--modules`, all bundled
    presets and installer preview. Preserve the scaffold's plan-first behavior. An approved install
    must install compatible packages **and** enable each required module in `modules.ts`, once, in
-   dependency order. Stage activation changes until all required packages are fetched and verified.
-   Re-read the app state before applying activation and stop if its configuration changed since
-   preview. Verify the actual closure before generating registries. If package installation fails,
-   leave activation unchanged and report any package-manager changes. If activation or generation
-   fails, report which changes landed and how to retry. A rerun must reconcile partial progress
-   without clobbering user entries. Migrations remain a separate explicit action.
+   dependency order. Apply the shared write contract below. Migrations remain a separate explicit
+   action.
 4. Coordinate the external installer changes and verify the compatible released tool in a clean
    app before release. Never add a limitation to the release notes in place of automatic required
    dependency installation. Preserve the external tool's source trust, package quarantine,
@@ -376,9 +408,40 @@ behavior before the extraction release.
    and the proven required closure without pulling in Sales, AI or Enterprise solely through
    optional collaboration. Cover Cart's transitive commerce prerequisites, Staff's channel,
    already-installed-but-disabled providers, a shared diamond, deselection, a cycle, same-ID
-   wrong-origin, version conflict, optional absence, package fetching failure/retry, and
+   wrong-origin, version conflict, optional absence, package fetching failure/retry, concurrent
+   applies and a manual configuration edit after preview, and
    deterministic parity across picker, flags, exported plan and applied install. Run generation,
    build and startup in the packed app, and assert both package presence and exact activation.
+
+#### Shared installer write contract
+
+Use one exclusive application lock keyed by the canonical app root for every supported installer
+writer. `mercato module add`, `mercato module enable` and `create-mercato-module install` must use
+the same lock contract, including across processes and symlinked paths. Cover `module eject` and
+other automated `modules.ts` writers when they share the target app, retaining their existing
+behavior outside the lock. A competing apply returns a retryable busy result
+before it changes the manifest, lockfile, activation or registries. Show which apply is in progress.
+The owner releases the lock after verification or failure. Stale-lock recovery must verify that the
+prior owner is gone and reconcile its recorded writes before retrying.
+
+On apply, take the lock before re-reading the app configuration, package manifest and lockfile.
+Reject a stale preview before mutation and show which inputs changed. Fetch compatible packages and
+verify the installed closure while holding the lock. Build the replacement from the validated
+configuration. Persist the apply record with the before and intended configuration fingerprints,
+then recheck `modules.ts` immediately before atomically renaming the same-directory temporary file
+into place. A manual edit detected since the preview stops activation and is preserved. A retry or
+rollback only replaces a file that still matches the installer-written version. Editors outside the
+lock can still race the final replacement. If recovery finds a different fingerprint, preserve the
+current file and report the two recorded versions for reconciliation.
+
+If package installation fails, leave activation unchanged and report the package-manager changes.
+If generation fails after activation, report the files that changed and the verified recovery or
+retry path. Restore activation only if it still matches the installer's written version. Verify
+the exact closure, manifest and lockfile against the applied plan and regenerate before releasing
+the lock on success. Rehearse two independently started applies using the same preview, a race
+between the CLI and external installer, an intervening manual edit, and interruption immediately
+after activation replacement. The losing apply must leave the winning activation and unrelated
+user entries intact.
 
 ## Architecture and Dependency Inventory
 
@@ -461,7 +524,9 @@ or `dist/modules/<id>`, and `module-package.ts` rejects packages lacking those d
 `packages/core/package.json` exposes explicit paths and wildcard nested paths. The shared
 `scripts/build-package.mjs` transpiles unbundled files; `turbo.json` and workspace manifests
 still determine the package/task graph. Neither `workspace:*` nor DI makes a graph cycle safe.
-The topology above must pass source and packed-consumer proofs before the first physical move.
+Before the first physical move, prove the topology with source contract tests and a disposable
+packed compatibility fixture. The first extraction unit must repeat the proof using its real
+packages and compatibility exports.
 
 ## Package Layout
 
@@ -518,12 +583,15 @@ Workspace distribution and `official-modules` are channels, not first-party/thir
 Most domains in this specification target workspace packages. Staff retains its previously agreed
 `open-mercato/official-modules` destination from
 `implemented/2026-05-08-staff-decouple-from-core.md`; this specification does not supersede that
-agreement. Coordinate its separate repo PR and release, preserve contributor credit, and never
-bump the host submodule pointer as an incidental extraction change. Staff must satisfy the same
+agreement. This spec replaces the old proposal's Core peer with host contracts for the extracted
+Staff provider. Coordinate its separate repo PR and release, preserve contributor credit, and
+keep any host submodule pointer change under its own approval. Staff must satisfy the same
 no-core-backedge contract before core adds its optional compatibility peer. Land additive shared
-contracts in the host repo first, publish through the existing prerelease process, then update
-and verify staff in its destination repo, and finally consume that released staff package in
-the extraction release. Record the versions and cross-repo PRs; no cross-repo atomic commit or
+contracts in the host repo first. Stage the exact Planner and Resources artifacts with those
+contracts and prove Staff's packed closure in its destination repo against that release set.
+Coordinate the Staff prerelease through its agreed channel, then consume the verified package in
+the assembled extraction release. Stage the cross-repo rehearsal without promoting a partial public
+package set. Record the versions and cross-repo PRs; no cross-repo atomic commit or
 unpublished submodule checkout may stand in for packed-install evidence. The synchronized
 workspace-release rule applies to packages managed by this repo, not to changing the external
 repo's publishing policy.
@@ -620,16 +688,17 @@ updates its affected checkboxes and attaches its unit's contract/API/test manife
 linked committed evidence artifact. No separately approved child spec is assumed.
 
 **Release boundary:** Phase 0 and decoupling changes may ship while preserving existing ownership.
-Phases 1–4 may be reviewed incrementally on the implementation branch, but a partial extraction
-must not publish as the thin-core release. The first extraction release contains all domain
-packages, bridges and app dependency changes together; core contains no business implementation
+Phases 1–4 may be reviewed incrementally on an implementation branch outside the publication
+workflows. A partial extraction must stay off branches that automatically publish snapshots,
+including `main` while its snapshot workflow points at the `develop` dist-tag. The first extraction
+release contains all domain packages, bridges and app dependency changes together; core contains no business implementation
 and its production closure installs no business domain. Only the final gate permits that release.
 "Immediate" describes this first released topology; it does not permit an unsafe all-at-once
 refactor without the preparatory checks.
 
 ### Phase 0 — Inventory and prerequisite decoupling
 
-- [ ] Enumerate every current directory in `packages/core/src/modules` into keep/move ownership;
+- [ ] Enumerate every current module in `packages/core/src/modules` into keep/move ownership;
       list future/external consumers separately. The literal `core` bootstrap entry in the old
       draft is not a module directory. `payment_gateways` stays in core.
 - [ ] Produce the dependency and public-surface manifests, discover entity/validator imports
@@ -638,9 +707,23 @@ refactor without the preparatory checks.
       unresolved edge from Specification II and record its disposition and verification.
 - [ ] Replace prohibited entity/business-logic imports through sanctioned seams, preserving
       transaction and locking semantics. Run module-decoupling checks with optional peers absent.
-- [ ] Implement the approved thin-core seams and optional-peer facades before physical extraction.
-      Prove clean install/build/generate/start and old imports with explicit domain dependencies
-      without workspace caches. Add the installation migration to upgrade notes.
+- [ ] Implement the host seams before physical extraction. Rehearse optional peers, clean
+      install/build/generate/start and legacy imports with a disposable packed fixture. Ship the real
+      facades and installation migration notes with each extraction unit.
+
+### Cross-tool prerequisites
+
+- [ ] CLI and scaffolder maintainers own the provider-map schema, dependency-plan semantics and
+      shared installer write contract. Before the first extraction unit, demonstrate compatible
+      picker, CLI and external installer builds against one fixture map, including overlapping
+      applies and interruption. The external installer maintainers review and test their matching
+      change in its repository. Each extraction unit updates the test map and repeats the relevant
+      installation proof. The final gate freezes the exact package versions, publishes the verified
+      provider map and verifies the released external installer against it.
+- [ ] Release maintainers own the public channel and recovery procedure. Land the separately
+      reviewed release-tooling prerequisite before any extraction reaches `main` or another
+      branch or tag that publishes artifacts. Record the staging and promotion sequence and prove
+      interrupted-upload and interrupted-promotion recovery in an isolated registry.
 
 ### Phase 0 Exit Gate
 
@@ -681,13 +764,67 @@ module must later pass the same proof; the two examples do not waive that requir
       registry counts match the baseline, except explicitly removed domain entries in kernel mode.
 - [ ] `UPGRADE_NOTES.md` and app/template dependencies explain the mandatory installation migration;
       compatibility targets are available through the approved publishing process before rollout.
-- [ ] Ship and verify compatible selector/installer versions and the complete release provider map.
+- [ ] Ship and verify compatible selector/installer versions and the complete release provider map
+      established by the cross-tool prerequisites.
       Selecting any extracted module installs and enables its required closure in a packed app.
+- [ ] Prove that the publication and recovery procedure below keeps the previously advertised
+      release installable throughout an interrupted publish. Get separate maintainer approval for
+      any release-tooling prerequisite before moving the supported npm channels.
+
+### Package publication and recovery prerequisite
+
+Treat the extraction as one versioned release set. Build one immutable manifest from the approved
+commit. Record package names, exact versions, tarball integrity, the required dependency closure,
+the provider map and compatible selector and installer versions. Stage that exact set in an
+isolated registry. Verify each tarball against the manifest and rehearse clean kernel, domain and
+legacy-bridge installs with empty caches. Test the previous public release in a clean consumer too.
+
+The current snapshot workflow publishes `develop` on a push to `main`. The stable workflow sends
+the public tag directly to a publisher that updates packages one at a time and reuses published
+versions without integrity verification. These paths need a separate tooling change before
+extraction can reach a publication branch or tag. A candidate tag alone cannot hide a stable
+version from `npm` semver resolution. Apply the following safeguards from the first public upload
+through promotion. [Snapshot workflow](https://github.com/open-mercato/open-mercato/blob/2d1b3fbcf92a511e197e7f4db954642082bb8106/.github/workflows/snapshot.yml)
+· [Stable workflow](https://github.com/open-mercato/open-mercato/blob/2d1b3fbcf92a511e197e7f4db954642082bb8106/.github/workflows/release-publish.yml)
+· [Package publisher](https://github.com/open-mercato/open-mercato/blob/2d1b3fbcf92a511e197e7f4db954642082bb8106/scripts/publish-packages.sh)
+· [npm version and tag resolution](https://docs.npmjs.com/cli/v11/commands/npm-install/)
+
+- Existing supported consumers continue to resolve their previous coherent release during staging.
+  Verify their supported direct and transitive ranges against the candidate before uploading any
+  public tarball. If those ranges could
+  select the extraction version before activation, keep the candidate private or use an approved
+  publication mechanism that provides equivalent isolation. A different public dist-tag is
+  insufficient on its own.
+- Publish the approved package versions in dependency order, verifying integrity and required
+  dependencies at each step. Keep public selector and installer defaults, starter entry points,
+  provider-map references, public channel tags and announcements on the previous release until
+  every exact target is reachable. Promote provider tags before consumer entry points. Enable the
+  new provider map and compatible installer defaults only once every package and consumer path
+  resolves to the verified set. Pin one release version throughout a selection. Verify both
+  default-channel and explicit-version installs before announcing the release.
+
+Serialize promotion per public channel. Verify that both old and new consumer entry points resolve
+a coherent set at each promotion stage. If a supported consumer needs several independent tags to
+change together, give that consumer a single versioned release manifest to select or require
+separately approved tooling that provides equivalent coherence.
+
+Before promotion, record the old tag targets and the manifest of the candidate. If an upload or
+integrity check fails, stop before exposing the candidate through supported entry points. Resume
+from the same commit and manifest, accept already-published versions only if their integrity
+matches, and retry only missing artifacts or incomplete tag updates. If promotion is interrupted,
+restore moved public tags and selector defaults that still point to this candidate to the recorded
+prior release, then verify a clean install of that release. Leave published versions intact. An integrity mismatch requires a new
+approved version and manifest. Rehearse an interrupted upload, interrupted tag promotion and clean
+consumer installs before and after recovery. Record the commands, versions, integrity results and
+public tag targets in the release evidence.
+
+The release-tooling prerequisite requires separate maintainer approval. It must support this
+sequence on both snapshot and stable channels and preserve the synchronized version policy.
 
 ### Rollout and Rollback
 
-Publish the existing release set through the approved release process only after tarball and
-upgrade checks pass. Deploy one coherent package version set, regenerate before starting app
+After the publication prerequisite and upgrade checks pass, deploy one coherent package version
+set. Regenerate before starting app
 and workers, and roll processes together so old and new providers cannot concurrently register
 jobs. Disable a domain through activation first; do not uninstall it while legacy code still
 imports it. Retain its tables, data, job payload identities and migration ledger when disabled.
@@ -748,6 +885,8 @@ Every extraction unit must also prove:
 | Shared identity or guard weakened while decoupling | Critical / tenant data and mutations | Canonical entity/command identity; two-scope, encryption, locking and undo regressions | Refactoring transactional seams warrants separate review |
 | Tests or translations disappear after move | High / undetected regressions | Compare discovered suite counts, locales and packed assets; update harness and configs | External consumer suites remain downstream responsibility |
 | New release policy or staff destination assumed | High / publication and contributor agreement | Preserve synchronized release tooling and the existing staff official-modules agreement | Any later change needs named maintainer approval |
+| A partial package set becomes visible to consumers | High / broken fresh installs and upgrades | Stage and verify a complete set, gate supported public entry points and rehearse interrupted upload and tag recovery | Registry promotion is per package. Do not expose the extraction version until the consumer checks pass. |
+| Two installers overwrite app activation | High / lost module configuration or inconsistent registries | Hold a shared app-wide apply lock, reject stale previews and condition recovery on the installer-written fingerprint | External editors do not take the lock. Detected changes stop activation or recovery. |
 
 ## Final Compliance Report
 
@@ -763,8 +902,8 @@ root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/cl
 | Database ownership and rollback | Module-local snapshots/history/ledgers unchanged; disposable upgrade evidence required |
 | Security, encryption and commands | Existing mechanisms preserved; no new schema or mutation design; negative and undo tests required |
 | UI, cache and performance | Existing boundaries/primitives/cache behavior preserved; before/after runtime evidence required |
-| Installer partial failure and recovery | Verify packages before activation, detect app changes since preview, report partial outcomes and test retry |
-| Release and external-module governance | Synchronized publication and staff agreement retained; no automation/pointer changes |
+| Installer partial failure and recovery | Shared apply lock, stale-preview rejection, verified package closure and conditional recovery tested across writers |
+| Release and external-module governance | Synchronized package set and Staff agreement retained. Staging, promotion and recovery are release gates. Any tooling change needs separate approval. |
 | Scope and dependency topology | Maintainer chose immediate thin core and one implementation spec; the acyclic topology and physical-absence proofs are explicit prerequisites |
 
 ## Changelog
@@ -789,3 +928,11 @@ root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/cl
   integration requirements.
 * Added the dependency audit for every extraction target and the release gates for recursive
   package installation and module activation across the picker and installers.
+
+### 2026-11-30 — Merged baseline and review findings
+
+* Reconciled Phase 0 and the domain matrix with the merged optional-module fixes, owner-provided
+  seams, preset coverage and release cuts. Recorded which parts still need extraction or runtime proof.
+* Defined the shared installer lock, stale-preview rejection and interrupted-apply recovery.
+* Added a staged package publication and interrupted-promotion release gate without changing the
+  approved version policy or authorizing release automation changes.
