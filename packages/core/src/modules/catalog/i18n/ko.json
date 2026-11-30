@@ -956,7 +956,7 @@
   "catalog.services.work.actions.remove": "제거",
   "catalog.services.work.allocation.fixedHours": "고정 시간",
   "catalog.services.work.allocation.ratio": "비율",
-  "catalog.services.work.description": "라벨 스냅샷과 함께 분리된 직원 및 리소스 참조를 저장합니다.",
+  "catalog.services.work.description": "이 서비스를 제공하는 데 필요한 팀, 역할, 담당자 또는 리소스를 추가하세요. 각 항목에 작업 비율이나 고정 시간 수를 지정하세요.",
   "catalog.services.work.empty": "작업 요구사항이 없습니다.",
   "catalog.services.work.field.allocationMode": "모드",
   "catalog.services.work.field.label": "라벨",

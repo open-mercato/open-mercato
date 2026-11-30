@@ -956,7 +956,7 @@
   "catalog.services.work.actions.remove": "Quitar",
   "catalog.services.work.allocation.fixedHours": "Horas fijas",
   "catalog.services.work.allocation.ratio": "Ratio",
-  "catalog.services.work.description": "Guarda referencias desacopladas de personal y recursos con snapshots de etiquetas.",
+  "catalog.services.work.description": "Añade los equipos, roles, personas o recursos necesarios para prestar este servicio. Para cada uno, indica su parte del trabajo o un número fijo de horas.",
   "catalog.services.work.empty": "Aún no hay requisitos de trabajo.",
   "catalog.services.work.field.allocationMode": "Modo",
   "catalog.services.work.field.label": "Etiqueta",

@@ -956,7 +956,7 @@
   "catalog.services.work.actions.remove": "Usuń",
   "catalog.services.work.allocation.fixedHours": "Stałe godziny",
   "catalog.services.work.allocation.ratio": "Udział",
-  "catalog.services.work.description": "Zapisz odseparowane referencje do zespołów i zasobów wraz ze snapshotem etykiety.",
+  "catalog.services.work.description": "Dodaj zespoły, role, osoby lub zasoby potrzebne do realizacji usługi. Dla każdej pozycji określ udział w pracy lub stałą liczbę godzin.",
   "catalog.services.work.empty": "Brak wymagań pracy.",
   "catalog.services.work.field.allocationMode": "Tryb",
   "catalog.services.work.field.label": "Etykieta",

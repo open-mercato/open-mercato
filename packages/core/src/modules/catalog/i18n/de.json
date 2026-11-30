@@ -956,7 +956,7 @@
   "catalog.services.work.actions.remove": "Entfernen",
   "catalog.services.work.allocation.fixedHours": "Feste Stunden",
   "catalog.services.work.allocation.ratio": "Verhältnis",
-  "catalog.services.work.description": "Speichert entkoppelte Personal- und Ressourcenreferenzen mit Label-Snapshots.",
+  "catalog.services.work.description": "Fügen Sie die Teams, Rollen, Personen oder Ressourcen hinzu, die Sie für diese Dienstleistung benötigen. Geben Sie für jeden Eintrag einen Anteil oder eine feste Stundenzahl an.",
   "catalog.services.work.empty": "Noch keine Arbeitsanforderungen.",
   "catalog.services.work.field.allocationMode": "Modus",
   "catalog.services.work.field.label": "Label",
