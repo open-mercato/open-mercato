@@ -134,5 +134,6 @@
   "integrations.marketplace.sort.order": "Kolejność sortowania",
   "integrations.marketplace.sort.title": "Tytuł",
   "integrations.marketplace.title": "Integracje",
-  "integrations.nav.title": "Integracje"
+  "integrations.nav.title": "Integracje",
+  "integrations.optionalRequires.scheduler": "Zaplanowane kontrole integracji i ponawianie wysyłki"
 }

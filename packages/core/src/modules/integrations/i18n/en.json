@@ -134,5 +134,6 @@
   "integrations.marketplace.sort.order": "Sort order",
   "integrations.marketplace.sort.title": "Title",
   "integrations.marketplace.title": "Integrations",
-  "integrations.nav.title": "Integrations"
+  "integrations.nav.title": "Integrations",
+  "integrations.optionalRequires.scheduler": "Scheduled integration health checks and outbox retries"
 }
