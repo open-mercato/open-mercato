@@ -35,7 +35,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
 }))
 
 function renderSavedView(element: React.ReactElement, tableId: string, settings: PerspectiveSettings) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
   queryClient.setQueryData(['feature-check', 'perspectives'], { use: true, roleDefaults: false })
   queryClient.setQueryData(['table-perspectives', tableId], {
     tableId, perspectives: [{ id: 'my-view', name: 'My view', tableId, settings, isDefault: true }],
@@ -99,7 +99,7 @@ describe('current-view CSV from saved DataTable perspectives', () => {
       columnOrder: ['todoIsDone', 'customer_displayName', 'todoTitle'], columnVisibility: { todoTitle: false },
     })
     await screen.findByText('Acme')
-    expectTableHeaders(['Done', 'Customer'])
+    await waitFor(() => expectTableHeaders(['Done', 'Customer']))
     expect(screen.queryByText('Call back')).not.toBeInTheDocument()
     expect(await readDownload('view')).toBe('Done,Customer\nfalse,Acme')
     expect(await readDownload('full')).toBe('Customer,Task,Done\nAcme,Call back,false\nAcme,Follow up,false')
@@ -115,7 +115,7 @@ describe('current-view CSV from saved DataTable perspectives', () => {
       columnOrder: ['status', 'id', 'name'], columnVisibility: { name: false, id: true },
     })
     await screen.findByText('Ready')
-    expectTableHeaders(['Status', 'ID'])
+    await waitFor(() => expectTableHeaders(['Status', 'ID']))
     expect(screen.getByRole('cell', { name: 'record-1' })).toBeInTheDocument()
     expect(screen.queryByText('Hidden name')).not.toBeInTheDocument()
     expect(await readDownload('view')).toBe('Status,ID\nReady,record-1')

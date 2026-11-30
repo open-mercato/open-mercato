@@ -11,7 +11,7 @@ const tenantId = randomUUID()
 const organizationId = randomUUID()
 const before = '2026-10-20T00:00:00.000Z'
 const commandAction = { id: 'approve', commandId: 'tests.approve' }
-const linkAction = { id: 'view', href: '/backend/example' }
+const linkAction = { id: 'view', href: '/backend/notifications' }
 const options = { tenant: tenantId, before, apply: true, limit: 100 }
 
 async function insertNotification(overrides: {
