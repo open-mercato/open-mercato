@@ -13,6 +13,8 @@
   "sales_invoices_gl_posting.errors.invoicePosted": "Diese Rechnung ist gebucht. Korrigieren Sie sie mit einer Gutschrift, statt sie zu ändern.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "Der Bruttobetrag der Rechnung weicht von der Summe der Nettobeträge und Steuern der Positionen ab.",
   "sales_invoices_gl_posting.errors.issueDateMissing": "Die Rechnung hat kein Ausstellungsdatum.",
+  "sales_invoices_gl_posting.errors.operationDateInvalid": "operationDate muss ein Kalenderdatum im Format YYYY-MM-DD sein.",
+  "sales_invoices_gl_posting.errors.operationDateRequired": "Das Ausstellungsdatum der Rechnung enthält eine Uhrzeit, daher ist ihr Kalendertag nicht eindeutig. Senden Sie operationDate im Format YYYY-MM-DD.",
   "sales_invoices_gl_posting.errors.organizationRequired": "Wählen Sie eine Organisation aus, um ihre Einstellungen für die Buchung von Ausgangsrechnungen zu verwalten.",
   "sales_invoices_gl_posting.errors.postingBusy": "Diese Rechnung wird gerade von einer anderen Anfrage gebucht. Versuchen Sie es erneut.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Die Buchung von Ausgangsrechnungen ist für diese Organisation nicht aktiviert.",

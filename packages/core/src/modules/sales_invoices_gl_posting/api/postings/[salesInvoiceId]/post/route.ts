@@ -26,6 +26,7 @@ const postingResponseSchema = z.object({
   salesInvoiceId: z.uuid(),
   journalEntryId: z.uuid(),
   postedAt: z.string(),
+  operationDate: z.string().describe('The calendar day (YYYY-MM-DD) the entry was posted on; also its document date'),
 })
 
 type RouteParams = { params: Promise<{ salesInvoiceId: string }> }
@@ -75,6 +76,7 @@ async function POST(req: Request, context: RouteParams) {
       salesInvoiceId: result.salesInvoiceId,
       journalEntryId: result.journalEntryId,
       postedAt: result.postedAt,
+      operationDate: result.operationDate,
     })
   } catch (err) {
     return routeErrorResponse(err, 'sales_invoices_gl_posting.postings.POST', POSTING_BUSY)
@@ -84,19 +86,19 @@ async function POST(req: Request, context: RouteParams) {
 const postDoc: OpenApiMethodDoc = {
   summary: 'Post a sales invoice to the General Ledger',
   description:
-    'Builds a balanced journal entry from the invoice lines and header totals, posts it through the ledger and records the posting. One posting per invoice.',
+    'Builds a balanced journal entry from the invoice lines and header totals, posts it through the ledger and records the posting. One posting per invoice. The optional operationDate (YYYY-MM-DD) sets the operation and document date of the entry; it is required when the invoice issue date is not exactly midnight UTC.',
   tags: ['Sales Invoice GL Posting'],
   requestBody: { schema: postInvoiceBodySchema },
   responses: [{ status: 200, description: 'The invoice was posted', schema: postingResponseSchema }],
   errors: [
-    { status: 400, description: 'Invalid invoice id or request body' },
+    { status: 400, description: 'Invalid invoice id or request body (including an operationDate that is not a calendar date in YYYY-MM-DD format)' },
     { status: 403, description: 'Organization outside the caller scope' },
     { status: 404, description: 'Invoice not found in the selected organization (INVOICE_NOT_FOUND)' },
     { status: 409, description: 'The invoice is already posted (ALREADY_POSTED)' },
     {
       status: 422,
       description:
-        'Posting refused before any write: POSTING_DISABLED, ACCOUNTS_NOT_CONFIGURED, ISSUE_DATE_MISSING, INVOICE_TOTALS_MISMATCH, UNSUPPORTED_LINE_KIND, INVALID_LINE_ACCOUNTS, ACCOUNT_OUT_OF_SCOPE, CURRENCY_UNRESOLVED, BASE_CURRENCY_UNRESOLVED, EXCHANGE_RATE_MISSING, UNPOSTABLE_INVOICE_AMOUNTS, CONTRACTOR_OUT_OF_SCOPE, ORGANIZATION_REQUIRED, or a ledger rejection (for example a locked fiscal period) passed through without a code',
+        'Posting refused before any write: POSTING_DISABLED, ACCOUNTS_NOT_CONFIGURED, ISSUE_DATE_MISSING, OPERATION_DATE_REQUIRED, INVOICE_TOTALS_MISMATCH, UNSUPPORTED_LINE_KIND, INVALID_LINE_ACCOUNTS, ACCOUNT_OUT_OF_SCOPE, CURRENCY_UNRESOLVED, BASE_CURRENCY_UNRESOLVED, EXCHANGE_RATE_MISSING, UNPOSTABLE_INVOICE_AMOUNTS, CONTRACTOR_OUT_OF_SCOPE, ORGANIZATION_REQUIRED, or a ledger rejection (for example a locked fiscal period) passed through without a code',
     },
     { status: 503, description: 'The invoice is being posted by another request' },
   ],

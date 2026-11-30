@@ -239,7 +239,7 @@ describe('postSalesInvoiceToLedger', () => {
     })
     expect(payload.lines).toHaveLength(4)
 
-    expect(result).toMatchObject({ salesInvoiceId: INVOICE, journalEntryId: ENTRY, sequenceNumber: 7, contractorId: null })
+    expect(result).toMatchObject({ salesInvoiceId: INVOICE, journalEntryId: ENTRY, sequenceNumber: 7, contractorId: null, operationDate: '2026-11-30' })
     expect(findOneOptions.find((entry) => entry.entity === SalesInvoice)?.options).toEqual({ lockMode: LockMode.PESSIMISTIC_READ })
   })
 
@@ -273,6 +273,26 @@ describe('postSalesInvoiceToLedger', () => {
     const lines = store.get(SalesInvoiceLine)!
     store.set(SalesInvoiceLine, [{ ...lines[0], kind: 'discount' }, lines[1]])
     await expectRejection('UNSUPPORTED_LINE_KIND')
+  })
+
+  it('requires an explicit operation date when the issue date is not midnight UTC, before any write', async () => {
+    store.set(SalesInvoice, [{ ...store.get(SalesInvoice)![0], issueDate: new Date('2026-11-30T00:00:00+01:00') }])
+    await expectRejection('OPERATION_DATE_REQUIRED')
+  })
+
+  it('posts on an explicit operation date, used as the document date too', async () => {
+    store.set(SalesInvoice, [{ ...store.get(SalesInvoice)![0], issueDate: new Date('2026-11-30T00:00:00+01:00') }])
+    const result = await run({}, { ...input, operationDate: '2026-11-30' })
+    const [, options] = mockLedgerExecute.mock.calls[0]
+    expect(options.input.operationDate).toEqual(new Date('2026-11-30T00:00:00.000Z'))
+    expect(options.input.documentDate).toEqual(new Date('2026-11-30T00:00:00.000Z'))
+    expect(mockEmit.mock.calls[0][1]).toMatchObject({ operationDate: '2026-11-30' })
+    expect(result).toMatchObject({ operationDate: '2026-11-30' })
+  })
+
+  it('refuses an operation date that is not a calendar day as invalid input', async () => {
+    await expect(run({}, { ...input, operationDate: '2026-02-30' })).rejects.toMatchObject({ name: 'ZodError' })
+    expect(mockLedgerExecute).not.toHaveBeenCalled()
   })
 
   it('requires exactly one account per invoice line', async () => {

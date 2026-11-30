@@ -19,6 +19,7 @@ import { postSalesInvoiceToLedgerSchema, type PostSalesInvoiceToLedgerInput } fr
 import { readSettingsSnapshot } from '../lib/moduleConfig'
 import { assertAccountsInScope, type Translate } from '../lib/accounts'
 import { buildInvoiceJournalLines, invoiceTotalsBalance, isPostableLineKind } from '../lib/postingAmounts'
+import { resolvePostingDate } from '../lib/postingDates'
 
 export const POST_SALES_INVOICE_COMMAND_ID = 'sales_invoices_gl_posting.postSalesInvoiceToLedger'
 export const POSTING_DOCUMENT_TYPE = 'external_own'
@@ -37,11 +38,13 @@ export type PostSalesInvoiceResult = {
   sequenceNumber: number
   contractorId: string | null
   postedAt: string
+  operationDate: string
 }
 
 type TransactionOutcome = {
   posting: SalesInvoiceGlPosting
   ledgerResult: PostJournalEntryResult
+  operationDate: string
   event: LedgerJournalEntryPostedPayload
 }
 
@@ -67,10 +70,6 @@ function resolvePostingScope(ctx: CommandRuntimeContext, translate: Translate): 
     )
   }
   return { tenantId, organizationId }
-}
-
-function toIsoDate(value: Date): string {
-  return value.toISOString().slice(0, 10)
 }
 
 async function loadInvoice(em: EntityManager, scope: PostingScope, salesInvoiceId: string, translate: Translate) {
@@ -199,6 +198,17 @@ async function runPosting(
       translate('sales_invoices_gl_posting.errors.issueDateMissing', 'The invoice has no issue date.'),
     )
   }
+  const postingDate = resolvePostingDate(invoice.issueDate, input.operationDate)
+  if (!postingDate.ok) {
+    throw reject(
+      422,
+      'OPERATION_DATE_REQUIRED',
+      translate(
+        'sales_invoices_gl_posting.errors.operationDateRequired',
+        'The invoice issue date has a time of day, so its calendar day is ambiguous. Send operationDate in the format YYYY-MM-DD.',
+      ),
+    )
+  }
   if (!invoiceTotalsBalance(invoice, lines)) {
     throw reject(
       422,
@@ -255,10 +265,10 @@ async function runPosting(
   const ledgerInput: PostJournalEntryInput = {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
-    operationDate: invoice.issueDate,
+    operationDate: postingDate.value.date,
     documentType: POSTING_DOCUMENT_TYPE,
     documentNumber: invoice.invoiceNumber,
-    documentDate: invoice.issueDate,
+    documentDate: postingDate.value.date,
     description: translate('sales_invoices_gl_posting.posting.description', 'Sales invoice {number}', {
       number: invoice.invoiceNumber,
     }),
@@ -298,11 +308,12 @@ async function runPosting(
   return {
     posting,
     ledgerResult,
+    operationDate: postingDate.value.day,
     event: {
       journalEntryId: ledgerResult.journalEntryId,
       sequenceNumber: ledgerResult.sequenceNumber,
       type: 'NORMAL',
-      operationDate: toIsoDate(invoice.issueDate),
+      operationDate: postingDate.value.day,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       referenceType: POSTING_REFERENCE_TYPE,
@@ -377,6 +388,7 @@ const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerIn
       sequenceNumber: outcome.ledgerResult.sequenceNumber,
       contractorId: outcome.posting.contractorId ?? null,
       postedAt: outcome.posting.postedAt.toISOString(),
+      operationDate: outcome.operationDate,
     }
   },
   buildLog: async ({ input, result, ctx }) => {
@@ -388,7 +400,12 @@ const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerIn
       resourceId: result.salesInvoiceId,
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      payload: { journalEntryId: result.journalEntryId, sequenceNumber: result.sequenceNumber, input },
+      payload: {
+        journalEntryId: result.journalEntryId,
+        sequenceNumber: result.sequenceNumber,
+        operationDate: result.operationDate,
+        input,
+      },
     }
   },
 }

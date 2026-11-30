@@ -71,7 +71,7 @@ beforeEach(() => {
   mockScope.mockResolvedValue({ selectedId: ORG, filterIds: [ORG], allowedIds: [ORG], tenantId: TENANT })
   mockGuard.mockResolvedValue({ ok: true, runAfterSuccess: mockAfterSuccess })
   mockExecute.mockResolvedValue({
-    result: { salesInvoiceId: INVOICE, journalEntryId: ENTRY, sequenceNumber: 1, contractorId: null, postedAt: POSTED_AT },
+    result: { salesInvoiceId: INVOICE, journalEntryId: ENTRY, sequenceNumber: 1, contractorId: null, postedAt: POSTED_AT, operationDate: '2034-01-15' },
     logEntry: null,
   })
 })
@@ -82,24 +82,28 @@ describe('POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post', ()
     expect(metadata.POST.requireFeatures).toEqual(['sales_invoices_gl_posting.invoices.post'])
     const response = await POST(postRequest(body), params())
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ salesInvoiceId: INVOICE, journalEntryId: ENTRY, postedAt: POSTED_AT })
+    await expect(response.json()).resolves.toEqual({ salesInvoiceId: INVOICE, journalEntryId: ENTRY, postedAt: POSTED_AT, operationDate: '2034-01-15' })
 
     const [commandId, options] = mockExecute.mock.calls[0]
     expect(commandId).toBe('sales_invoices_gl_posting.postSalesInvoiceToLedger')
     expect(options.input).toEqual({ ...body, salesInvoiceId: INVOICE })
+    await POST(postRequest({ ...body, operationDate: '2034-01-15' }), params())
+    expect(mockExecute.mock.calls[1][1].input).toEqual({ ...body, operationDate: '2034-01-15', salesInvoiceId: INVOICE })
     expect(options.ctx).toMatchObject({ selectedOrganizationId: ORG, organizationIds: [ORG] })
     expect(mockGuard).toHaveBeenCalledWith(
       expect.objectContaining({
         input: expect.objectContaining({ resourceKind: 'sales_invoices_gl_posting.posting', resourceId: INVOICE, operation: 'update' }),
       }),
     )
-    expect(mockAfterSuccess).toHaveBeenCalledTimes(1)
+    expect(mockAfterSuccess).toHaveBeenCalledTimes(2)
   })
 
   it('answers 400 for an invalid invoice id or body', async () => {
     const { POST } = await import('../[salesInvoiceId]/post/route')
     expect((await POST(postRequest(body), params('not-a-uuid'))).status).toBe(400)
     expect((await POST(postRequest({ lineAccounts: [{ salesInvoiceLineId: 'x', accountId: ACCOUNT }] }), params())).status).toBe(400)
+    expect((await POST(postRequest({ ...body, operationDate: '2034-02-30' }), params())).status).toBe(400)
+    expect((await POST(postRequest({ ...body, operationDate: '15.01.2034' }), params())).status).toBe(400)
     expect(mockExecute).not.toHaveBeenCalled()
   })
 

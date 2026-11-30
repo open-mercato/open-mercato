@@ -13,6 +13,8 @@
   "sales_invoices_gl_posting.errors.invoicePosted": "이 송장은 원장에 전기되었습니다. 수정하는 대신 대변 메모로 정정하세요.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "송장 총액이 라인 순액과 세액의 합계와 다릅니다.",
   "sales_invoices_gl_posting.errors.issueDateMissing": "송장에 발행일이 없습니다.",
+  "sales_invoices_gl_posting.errors.operationDateInvalid": "operationDate는 YYYY-MM-DD 형식의 달력 날짜여야 합니다.",
+  "sales_invoices_gl_posting.errors.operationDateRequired": "송장 발행일에 시각이 포함되어 있어 달력 날짜가 모호합니다. operationDate를 YYYY-MM-DD 형식으로 보내세요.",
   "sales_invoices_gl_posting.errors.organizationRequired": "매출 송장 전기 설정을 관리하려면 조직을 선택하세요.",
   "sales_invoices_gl_posting.errors.postingBusy": "다른 요청이 이 송장을 전기하는 중입니다. 다시 시도하세요.",
   "sales_invoices_gl_posting.errors.postingDisabled": "이 조직에서는 매출 송장 전기가 활성화되어 있지 않습니다.",

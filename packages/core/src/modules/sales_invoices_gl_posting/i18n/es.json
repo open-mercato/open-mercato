@@ -13,6 +13,8 @@
   "sales_invoices_gl_posting.errors.invoicePosted": "Esta factura está contabilizada. Corrígela con una nota de crédito en lugar de modificarla.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "El total bruto de la factura no coincide con la suma de los importes netos e impuestos de las líneas.",
   "sales_invoices_gl_posting.errors.issueDateMissing": "La factura no tiene fecha de emisión.",
+  "sales_invoices_gl_posting.errors.operationDateInvalid": "operationDate debe ser una fecha natural con el formato YYYY-MM-DD.",
+  "sales_invoices_gl_posting.errors.operationDateRequired": "La fecha de emisión de la factura incluye una hora, por lo que su día natural es ambiguo. Envía operationDate con el formato YYYY-MM-DD.",
   "sales_invoices_gl_posting.errors.organizationRequired": "Seleccione una organización para gestionar su configuración de contabilización de facturas de venta.",
   "sales_invoices_gl_posting.errors.postingBusy": "Otra solicitud está contabilizando esta factura. Inténtalo de nuevo.",
   "sales_invoices_gl_posting.errors.postingDisabled": "La contabilización de facturas de venta no está habilitada para esta organización.",

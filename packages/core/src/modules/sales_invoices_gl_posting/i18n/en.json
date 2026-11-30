@@ -13,6 +13,8 @@
   "sales_invoices_gl_posting.errors.invoicePosted": "This invoice is posted to the ledger. Correct it with a credit memo instead of changing it.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "The invoice gross total differs from the sum of its line net totals and taxes.",
   "sales_invoices_gl_posting.errors.issueDateMissing": "The invoice has no issue date.",
+  "sales_invoices_gl_posting.errors.operationDateInvalid": "operationDate must be a calendar date in YYYY-MM-DD format.",
+  "sales_invoices_gl_posting.errors.operationDateRequired": "The invoice issue date has a time of day, so its calendar day is ambiguous. Send operationDate in the format YYYY-MM-DD.",
   "sales_invoices_gl_posting.errors.organizationRequired": "Select an organization to manage its sales invoice posting settings.",
   "sales_invoices_gl_posting.errors.postingBusy": "This invoice is being posted by another request. Try again.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Sales invoice posting is not enabled for this organization.",

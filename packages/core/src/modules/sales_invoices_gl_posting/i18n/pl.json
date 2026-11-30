@@ -13,6 +13,8 @@
   "sales_invoices_gl_posting.errors.invoicePosted": "Ta faktura jest zaksięgowana. Zamiast ją zmieniać, skoryguj ją notą kredytową.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "Kwota brutto faktury różni się od sumy kwot netto i podatku z pozycji.",
   "sales_invoices_gl_posting.errors.issueDateMissing": "Faktura nie ma daty wystawienia.",
+  "sales_invoices_gl_posting.errors.operationDateInvalid": "operationDate musi być datą kalendarzową w formacie RRRR-MM-DD (YYYY-MM-DD).",
+  "sales_invoices_gl_posting.errors.operationDateRequired": "Data wystawienia faktury zawiera godzinę, więc jej dzień kalendarzowy jest niejednoznaczny. Podaj operationDate w formacie RRRR-MM-DD (YYYY-MM-DD).",
   "sales_invoices_gl_posting.errors.organizationRequired": "Wybierz organizację, aby zarządzać jej ustawieniami księgowania faktur sprzedaży.",
   "sales_invoices_gl_posting.errors.postingBusy": "Ta faktura jest właśnie księgowana przez inne żądanie. Spróbuj ponownie.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Księgowanie faktur sprzedaży nie jest włączone w tej organizacji.",

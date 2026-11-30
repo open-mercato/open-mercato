@@ -19,6 +19,14 @@ describe('postSalesInvoiceToLedgerSchema', () => {
     expect(parsed.lineAccounts).toHaveLength(2)
   })
 
+  it('accepts an optional operation date that is a real calendar day only', () => {
+    const base = { salesInvoiceId: INVOICE, lineAccounts: [{ salesInvoiceLineId: LINE_A, accountId: ACCOUNT }] }
+    expect(postSalesInvoiceToLedgerSchema.parse({ ...base, operationDate: '2034-01-15' }).operationDate).toBe('2034-01-15')
+    for (const invalid of ['2034-02-30', '2034-13-01', '15.01.2034', '2034-01-15T00:00:00Z', '']) {
+      expect(postSalesInvoiceToLedgerSchema.safeParse({ ...base, operationDate: invalid }).success).toBe(false)
+    }
+  })
+
   it('accepts an explicit contractor id', () => {
     const parsed = postSalesInvoiceToLedgerSchema.parse({
       salesInvoiceId: INVOICE,
