@@ -1,4 +1,5 @@
 import { createLogger } from '../logger'
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import type { EntityId } from '../../modules/entities'
 import type { partitionFilters, ResolvedJoin } from './join-utils'
 
@@ -13,7 +14,14 @@ export type CiphertextWarningEncryptionService = {
     entityId: EntityId,
     tenantId?: string | null,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ) => Promise<readonly string[]>
+  getEncryptedFieldNamesBatch?: (
+    entityIds: readonly EntityId[],
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
+  ) => Promise<ReadonlyMap<string, readonly string[]>>
   isEnabled?: () => boolean
 } | null | undefined
 
@@ -124,9 +132,29 @@ export async function warnOnQueryCiphertextEqualityFilters(params: ReturnType<ty
   }
   if (!fieldsByEntity.size) return
 
-  const service = params.getService()
   for (const [targetEntity, fields] of fieldsByEntity) {
-    await warnOnCiphertextEqualityFilter({ entity: targetEntity, fields, tenantId, service })
+    const candidates = fields.filter((field) => !field.startsWith('cf:') && !field.startsWith('l10n:'))
+      .map(normalizeColumnName)
+      .filter((field) => field.length > 0 && !warned.has(`equality|${targetEntity}|${tenantId ?? 'null'}|${field}`))
+    if (candidates.length) fieldsByEntity.set(targetEntity, candidates)
+    else fieldsByEntity.delete(targetEntity)
+  }
+  if (!fieldsByEntity.size || !isTenantDataEncryptionEnabled()) return
+  const service = params.getService()
+  let diagnosticService = service
+  if (service?.getEncryptedFieldNamesBatch) {
+    const getBatch = service.getEncryptedFieldNamesBatch.bind(service)
+    const entityIds = [...fieldsByEntity.keys()]
+    let encryptedFields: ReturnType<typeof getBatch> | undefined
+    diagnosticService = {
+      getEncryptedFieldNames: async (entityId) => {
+        encryptedFields ??= getBatch(entityIds, tenantId, null, { ignoreRuntimeHealth: true })
+        return (await encryptedFields).get(entityId) ?? []
+      },
+    }
+  }
+  for (const [targetEntity, fields] of fieldsByEntity) {
+    await warnOnCiphertextEqualityFilter({ entity: targetEntity, fields, tenantId, service: diagnosticService })
   }
 }
 
@@ -146,12 +174,14 @@ async function warnOnCiphertextFields(params: CiphertextFilterTarget & {
   if (!candidates.length) return
 
   try {
-    if (!service || service.isEnabled?.() === false) return
+    if (!service || (equality ? !isTenantDataEncryptionEnabled() : service.isEnabled?.() === false)) return
     if (typeof service.getEncryptedFieldNames !== 'function') return
     // `organizationId: null` resolves the global map plus every per-organization
     // override, so a field encrypted for any organization is reported.
     const encrypted = new Set(
-      (await service.getEncryptedFieldNames(entity, tenantId, null)).map((field) =>
+      (await (equality
+        ? service.getEncryptedFieldNames(entity, tenantId, null, { ignoreRuntimeHealth: true })
+        : service.getEncryptedFieldNames(entity, tenantId, null))).map((field) =>
         normalizeColumnName(String(field)),
       ),
     )

@@ -7,6 +7,7 @@ import {
 } from '../ciphertext-search-warning'
 import { normalizeFilters, partitionFilters, resolveJoins } from '../join-utils'
 import { createLogger } from '../../logger'
+import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
   const warn = jest.fn()
@@ -244,9 +245,76 @@ describe('encrypted equality diagnostics', () => {
       entity: 'auth:role', tenantId: 'synthetic-scope', getService: () => service,
     })
 
-    expect(service.getEncryptedFieldNames.mock.calls).toEqual([['auth:user', 'synthetic-scope', null]])
+    expect(service.getEncryptedFieldNames.mock.calls).toEqual([['auth:user', 'synthetic-scope', null, { ignoreRuntimeHealth: true }]])
     expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
     expect(loggerModule.__warn.mock.calls[0][1]).toMatchObject({ entity: 'auth:user', field: 'email' })
+  })
+
+  it('batches policy reads for plain equality and multiple joined entities without caching plaintext decisions', async () => {
+    const tenantId = 'diagnostic-tenant'
+    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => {
+      const entityIds = parameters.slice(0, -1)
+      return ['auth:role', 'auth:user', 'customers:customer_entity']
+        .filter((entityId) => entityIds.includes(entityId))
+        .map((entityId) => ({
+          entity_id: entityId, tenant_id: tenantId, organization_id: null,
+          fields_json: [{ field: 'secret' }],
+        }))
+    })
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    const joinMap = new Map(resolveJoins('roles', [
+      { alias: 'member', entityId: 'auth:user', table: 'users', from: { field: 'id' }, to: { field: 'role_id' } },
+      { alias: 'customer', entityId: 'customers:customer_entity', table: 'customers', from: { field: 'id' }, to: { field: 'role_id' } },
+    ], () => null).map((join) => [join.alias, join]))
+    const check = async (filter: Record<string, unknown>) => warnOnQueryCiphertextEqualityFilters({
+      ...partitionFilters('roles', normalizeFilters(filter), joinMap), joinMap,
+      entity: 'auth:role', tenantId, getService: () => service,
+    })
+
+    await check({ id: 'synthetic-id' })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(loggerModule.__warn).not.toHaveBeenCalled()
+    await check({ id: 'synthetic-id' })
+    expect(execute).toHaveBeenCalledTimes(2)
+
+    execute.mockClear()
+    await check({ secret: 'synthetic-value', 'member.secret': 'synthetic-value', 'customer.secret': 'synthetic-value' })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('entity_id in ('), [
+      'auth:role', 'auth:user', 'customers:customer_entity', tenantId,
+    ])
+    expect(loggerModule.__warn).toHaveBeenCalledTimes(3)
+    await check({ secret: 'synthetic-value', 'member.secret': 'synthetic-value', 'customer.secret': 'synthetic-value' })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(loggerModule.__warn.mock.calls)).not.toContain('synthetic-value')
+  })
+
+  it('warns during a KMS outage without reading keys and still respects the encryption switch', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const execute = jest.fn(async () => [{
+      entity_id: 'auth:user', tenant_id: 'diagnostic-outage', organization_id: null,
+      fields_json: [{ field: 'email' }],
+    }])
+    const kms = { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() }
+    const service = new TenantDataEncryptionService({ execute } as never, { kms })
+    try {
+      await warnOnCiphertextEqualityFilter({ entity: 'auth:user', fields: ['email'], tenantId: 'diagnostic-outage', service })
+      expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      resetCiphertextLikeWarnCache()
+      process.env.TENANT_DATA_ENCRYPTION = 'false'
+      await warnOnCiphertextEqualityFilter({ entity: 'auth:user', fields: ['email'], tenantId: 'diagnostic-outage', service })
+      expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(kms.getTenantDek).not.toHaveBeenCalled()
+      expect(kms.createTenantDek).not.toHaveBeenCalled()
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
   })
 
   it('skips the production warning and encryption lookup', async () => {
@@ -269,6 +337,22 @@ describe('encrypted equality diagnostics', () => {
     } finally {
       process.env.NODE_ENV = environment
     }
+  })
+
+  it('shares a failed batch safely without exposing its error or changing the query', async () => {
+    const getEncryptedFieldNamesBatch = jest.fn().mockRejectedValue(new Error('synthetic-private-policy-error'))
+    const service = createService([], { getEncryptedFieldNamesBatch })
+    const joinMap = new Map(resolveJoins('roles', [{
+      alias: 'member', entityId: 'auth:user', table: 'users', from: { field: 'id' }, to: { field: 'role_id' },
+    }], () => null).map((join) => [join.alias, join]))
+    await expect(warnOnQueryCiphertextEqualityFilters({
+      ...partitionFilters('roles', normalizeFilters({ name: 'synthetic', 'member.email': 'synthetic' }), joinMap),
+      joinMap, entity: 'auth:role', tenantId: 'diagnostic-failure', getService: () => service,
+    })).resolves.toBeUndefined()
+    expect(getEncryptedFieldNamesBatch).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNames).not.toHaveBeenCalled()
+    expect(loggerModule.__warn).not.toHaveBeenCalled()
+    expect(JSON.stringify(loggerModule.__debug.mock.calls)).not.toContain('synthetic-private-policy-error')
   })
 
   it('continues when the encryption lookup fails and leaves the error detail out of logs', async () => {

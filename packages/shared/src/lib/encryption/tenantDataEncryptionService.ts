@@ -387,6 +387,11 @@ export class TenantDataEncryptionService {
       ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
       : []
 
+    return this.resolvePolicyRecords(key, records)
+  }
+
+  private resolvePolicyRecords(key: MapCacheKey, records: Record<string, unknown>[]): ResolvedEncryptionPolicy {
+    const includeAllOrganizations = key.organizationId == null
     const map = this.pickMostSpecificMap(key, records)
     const mapRules = normalizeEncryptedFieldRules(map?.fields)
     if (!includeAllOrganizations) return { map, fields: mapRules }
@@ -474,14 +479,16 @@ export class TenantDataEncryptionService {
       lookupEm,
       () => this.loadPolicy(key, lookupEm),
       { memoizeNonTransactionalEntityManager: em !== undefined },
-    ).then((policy) => {
-      const map = this.applySystemDefault(policy.map, key.entityId)
-      const mapFields = map === policy.map ? policy.fields : normalizeEncryptedFieldRules(map?.fields)
-      const fields = policy.organizationFields
-        ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
-        : mapFields
-      return { map, fields }
-    })
+    ).then((policy) => this.applyPolicyDefaults(key.entityId, policy))
+  }
+
+  private applyPolicyDefaults(entityId: string, policy: ResolvedEncryptionPolicy): ResolvedEncryptionPolicy {
+    const map = this.applySystemDefault(policy.map, entityId)
+    const mapFields = map === policy.map ? policy.fields : normalizeEncryptedFieldRules(map?.fields)
+    const fields = policy.organizationFields
+      ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
+      : mapFields
+    return { map, fields }
   }
 
   /**
@@ -528,6 +535,46 @@ export class TenantDataEncryptionService {
       options?.em,
     )
     return fields.map((rule) => rule.field)
+  }
+
+  /** @internal */
+  async getEncryptedFieldNamesBatch(
+    entityIds: readonly string[],
+    tenantId: string | null | undefined,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+  ): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (options?.ignoreRuntimeHealth ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) return new Map()
+    const distinctIds = [...new Set(entityIds)]
+    if (!distinctIds.length) return new Map()
+    const connection = getSqlExecutor(options?.em ?? this.em)
+    if (!connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
+    const includeAllOrganizations = organizationId == null
+    const scopeClause = includeAllOrganizations
+      ? 'tenant_id is not distinct from ?'
+      : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
+    const placeholders = distinctIds.map(() => '?').join(', ')
+    const parameters = includeAllOrganizations
+      ? [...distinctIds, tenantId ?? null]
+      : [...distinctIds, tenantId ?? null, organizationId]
+    const rows = await connection.execute(`
+      select entity_id, tenant_id, organization_id, fields_json
+      from encryption_maps
+      where entity_id in (${placeholders})
+        and is_active = true
+        and deleted_at is null
+        and (${scopeClause} or (tenant_id is null and organization_id is null))
+      order by organization_id asc, created_at asc, id asc
+    `, parameters)
+    const records = Array.isArray(rows)
+      ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+      : []
+    return new Map(distinctIds.map((entityId) => {
+      const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
+      const entityRecords = records.filter((record) => (record.entity_id ?? record.entityId) === entityId)
+      const policy = this.applyPolicyDefaults(entityId, this.resolvePolicyRecords(key, entityRecords))
+      return [entityId, policy.fields.map((rule) => rule.field)]
+    }))
   }
 
   async getLookupHashRules(

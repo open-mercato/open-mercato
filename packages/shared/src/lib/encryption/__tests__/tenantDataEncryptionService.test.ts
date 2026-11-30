@@ -442,6 +442,65 @@ function makePolicyEm(readTable: () => readonly PolicyRow[]) {
   return { em: { execute }, execute }
 }
 
+describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
+  it('preserves canonical tenant, organization, duplicate and system-default policy decisions in one statement', async () => {
+    const table: PolicyRow[] = [
+      { entity_id: 'test:first', tenant_id: null, organization_id: null, fields_json: [{ field: 'global' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: null, fields_json: [{ field: 'tenant' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: null, fields_json: [{ field: 'duplicate' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: 'org-a', fields_json: [{ field: 'org_a' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: 'org-b', fields_json: [{ field: 'org_b' }] },
+      { entity_id: 'test:first', tenant_id: 'foreign-tenant', organization_id: null, fields_json: [{ field: 'foreign' }] },
+      { entity_id: 'test:second', tenant_id: null, organization_id: null, fields_json: [{ field: 'second_global' }] },
+    ]
+    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => {
+      const ids = parameters.slice(0, parameters.indexOf('batch-tenant'))
+      const scope = parameters.slice(ids.length)
+      return ids.flatMap((entityId) => selectPolicyRows(table, [entityId, ...scope]))
+    })
+    const kms = { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() }
+    const service = new TenantDataEncryptionService({ execute } as never, { kms })
+    const options = { ignoreRuntimeHealth: true }
+    const fields = await service.getEncryptedFieldNamesBatch(['test:first', 'test:second', 'test:first'], 'batch-tenant', null, options)
+    expect(fields.get('test:first')).toEqual(['tenant', 'duplicate', 'org_a', 'org_b'])
+    expect(fields.get('test:second')).toEqual(['second_global'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('entity_id in (?, ?)'), ['test:first', 'test:second', 'batch-tenant'])
+    for (const [entityId, expected] of fields) {
+      expect(await service.getEncryptedFieldNames(entityId, 'batch-tenant', null, options)).toEqual(expected)
+    }
+    execute.mockClear()
+    const scoped = await service.getEncryptedFieldNamesBatch(['test:first', 'test:second'], 'batch-tenant', 'org-a', options)
+    expect(scoped.get('test:first')).toEqual(['org_a'])
+    expect(scoped.get('test:second')).toEqual(['second_global'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('organization_id = ?'), ['test:first', 'test:second', 'batch-tenant', 'org-a'])
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+    expect(kms.createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('retains declared system defaults and skips empty or disabled diagnostic batches', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const execute = jest.fn(async () => [])
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+      defaultEncryptionMaps: [{ entityId: 'test:system', keyScope: 'system', fields: [{ field: 'declared' }] }],
+    })
+    try {
+      expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).get('test:system')).toEqual(['declared'])
+      execute.mockClear()
+      expect((await service.getEncryptedFieldNamesBatch([], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
+      process.env.TENANT_DATA_ENCRYPTION = 'false'
+      expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+})
+
 describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
   it('returns active encryption-map field names for query planning', async () => {
     const entityId = 'customers:customer_entity'
