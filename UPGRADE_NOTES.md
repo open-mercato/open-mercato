@@ -1,5 +1,18 @@
 # Upgrade Notes
 
+## Customer task and dashboard analytics grants (#11192)
+
+The legacy customer todos endpoint now uses `customers.interactions.view`,
+the same grant as canonical task reads. Review custom roles, user grants and
+API keys configured with the undeclared `customers.view` value before upgrading.
+Grant `customers.interactions.view` only where the principal should read CRM
+interactions. Customer Growth and `customers:entities` analytics require both
+`customers.people.view` and `customers.companies.view` because the source
+includes both record types. `catalog:products` analytics uses
+`catalog.products.view`. Review custom grants that used `catalog.view` and
+grant `catalog.products.view` where product access is intended. Both analytics
+sources also require `analytics.view`.
+
 ## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
 
 - **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)
