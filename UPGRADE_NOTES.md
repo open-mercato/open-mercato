@@ -18,6 +18,10 @@ Action for operators and integrators: a user or API key whose `view_tenant` role
 
 [Compatibility spec](.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md).
 
+## Outbound channel retries after provider acceptance (#8589)
+
+After a channel provider accepts a send, the outbound worker retries only persistence using a bounded receipt on the existing queue. Pause outbound consumers during a mixed-version rollout, then resume them once all consumers understand receipts. Current workers accept existing send jobs. If a receipt cannot be queued or its persistence retries run out, the link stays pending for operator investigation. Sent-event publication remains best effort.
+
 ## An empty organization scope is stopped at the feature guard (#10503)
 
 A non-super-admin principal whose organization scope resolves to **no organization** is now denied
