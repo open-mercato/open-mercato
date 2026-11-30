@@ -16,7 +16,7 @@ import {
 } from '@open-mercato/ui/primitives/drawer'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
@@ -40,6 +40,7 @@ function retentionBadgeVariant(status: DatabaseUsageRetentionStatus): 'default' 
 
 export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDetailDrawerProps) {
   const t = useT()
+  const locale = useLocale()
   const [detail, setDetail] = React.useState<DatabaseUsageEntityDetailDto | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -135,7 +136,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                       {t('database_usage.detail.totalBytes', 'Total allocated')}
                     </dt>
                     <dd className="font-semibold tabular-nums">
-                      {formatBytesDecimal(detail.entity.totalBytes)}
+                      {formatBytesDecimal(detail.entity.totalBytes, locale)}
                     </dd>
                   </div>
                   <div>
@@ -143,20 +144,20 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                       {t('database_usage.detail.estimatedRows', 'Estimated live records')}
                     </dt>
                     <dd className="font-semibold tabular-nums">
-                      {formatEstimatedRowsDecimal(detail.entity.estimatedRows)}
+                      {formatEstimatedRowsDecimal(detail.entity.estimatedRows, locale)}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-xs text-muted-foreground">
                       {t('database_usage.detail.tableBytes', 'Table & TOAST bytes')}
                     </dt>
-                    <dd className="tabular-nums">{formatBytesDecimal(detail.entity.tableBytes)}</dd>
+                    <dd className="tabular-nums">{formatBytesDecimal(detail.entity.tableBytes, locale)}</dd>
                   </div>
                   <div>
                     <dt className="text-xs text-muted-foreground">
                       {t('database_usage.detail.indexBytes', 'Index bytes')}
                     </dt>
-                    <dd className="tabular-nums">{formatBytesDecimal(detail.entity.indexBytes)}</dd>
+                    <dd className="tabular-nums">{formatBytesDecimal(detail.entity.indexBytes, locale)}</dd>
                   </div>
                 </dl>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -175,7 +176,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                   ) : null}
                   <span>
                     {t('database_usage.detail.snapshotAt', 'Snapshot: {timestamp}', {
-                      timestamp: formatSnapshotTimestamp(detail.collectedAt),
+                      timestamp: formatSnapshotTimestamp(detail.collectedAt, locale),
                     })}
                   </span>
                 </div>

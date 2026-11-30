@@ -6,7 +6,7 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
@@ -44,6 +44,7 @@ export function UsageRankingTable({
   onClearFilters,
 }: UsageRankingTableProps) {
   const t = useT()
+  const locale = useLocale()
 
   const columns = React.useMemo<ColumnDef<DatabaseUsageEntityRow>[]>(
     () => [
@@ -102,7 +103,7 @@ export function UsageRankingTable({
           <span className="tabular-nums font-medium">
             {row.original.missingRelation
               ? t('database_usage.table.missingRelation', 'Missing')
-              : formatBytesDecimal(row.original.totalBytes)}
+              : formatBytesDecimal(row.original.totalBytes, locale)}
           </span>
         ),
       },
@@ -123,7 +124,7 @@ export function UsageRankingTable({
               <span>
                 {unknown
                   ? t('database_usage.table.unknownEstimate', 'Unknown')
-                  : formatEstimatedRowsDecimal(item.estimatedRows)}
+                  : formatEstimatedRowsDecimal(item.estimatedRows, locale)}
               </span>
               {item.estimateQuality === 'partial' || item.estimateQuality === 'catalog_fallback' ? (
                 <Badge variant="outline">
@@ -143,12 +144,12 @@ export function UsageRankingTable({
         header: t('database_usage.table.share', 'Share'),
         cell: ({ row }) => (
           <span className="tabular-nums text-muted-foreground">
-            {formatSharePercent(row.original.sharePercent)}
+            {formatSharePercent(row.original.sharePercent, locale)}
           </span>
         ),
       },
     ],
-    [metric, onSelectEntity, onSelectModule, t],
+    [locale, metric, onSelectEntity, onSelectModule, t],
   )
 
   return (

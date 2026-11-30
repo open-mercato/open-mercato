@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
@@ -110,6 +110,7 @@ export default function UsageTreemap({
   onInspectOther,
 }: UsageTreemapProps) {
   const t = useT()
+  const locale = useLocale()
   const containerRef = React.useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = React.useState(800)
 
@@ -153,9 +154,9 @@ export default function UsageTreemap({
   const formatMetric = React.useCallback(
     (tile: DatabaseUsageTreemapTileDto) =>
       metric === 'size'
-        ? formatBytesDecimal(tile.totalBytes)
-        : formatEstimatedRowsDecimal(tile.estimatedRows),
-    [metric],
+        ? formatBytesDecimal(tile.totalBytes, locale)
+        : formatEstimatedRowsDecimal(tile.estimatedRows, locale),
+    [locale, metric],
   )
 
   if (clusters.length === 0) {
@@ -221,7 +222,7 @@ export default function UsageTreemap({
                     gapClass="gap-0.5"
                     renderLeaf={(tile) => {
                       const metricText = formatMetric(tile)
-                      const shareText = formatSharePercent(tile.sharePercent)
+                      const shareText = formatSharePercent(tile.sharePercent, locale)
                       const isTiny = tile.sharePercent < 3
                       const label = tile.isOther
                         ? t('database_usage.treemap.otherTile', 'Other ({count})', {

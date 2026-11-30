@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { KpiCard } from '@open-mercato/ui/backend/charts'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatBytesDecimal, formatEstimatedRowsDecimal } from './formatters'
 import type { DatabaseUsageOverviewDto } from './types'
 
@@ -12,13 +12,14 @@ export interface UsageKpiSummaryProps {
 
 export function UsageKpiSummary({ overview }: UsageKpiSummaryProps) {
   const t = useT()
+  const locale = useLocale()
 
   return (
     <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
       <KpiCard
         title={t('database_usage.kpi.databaseSizeTitle', 'PostgreSQL database size')}
         value={1}
-        formatValue={() => formatBytesDecimal(overview.databaseBytes)}
+        formatValue={() => formatBytesDecimal(overview.databaseBytes, locale)}
         footer={
           <span className="text-xs text-muted-foreground">
             {t(
@@ -31,7 +32,7 @@ export function UsageKpiSummary({ overview }: UsageKpiSummaryProps) {
       <KpiCard
         title={t('database_usage.kpi.trackedBytesTitle', 'Tracked module bytes')}
         value={1}
-        formatValue={() => formatBytesDecimal(overview.trackedBytes)}
+        formatValue={() => formatBytesDecimal(overview.trackedBytes, locale)}
         footer={
           <span className="text-xs text-muted-foreground">
             {t(
@@ -48,7 +49,7 @@ export function UsageKpiSummary({ overview }: UsageKpiSummaryProps) {
       <KpiCard
         title={t('database_usage.kpi.trackedRowsTitle', 'Tracked estimated records')}
         value={overview.trackedEstimatedRows !== null ? 1 : null}
-        formatValue={() => formatEstimatedRowsDecimal(overview.trackedEstimatedRows)}
+        formatValue={() => formatEstimatedRowsDecimal(overview.trackedEstimatedRows, locale)}
         footer={
           <span className="text-xs text-muted-foreground">
             {t(

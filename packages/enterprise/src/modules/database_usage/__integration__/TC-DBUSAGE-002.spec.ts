@@ -6,6 +6,7 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
  */
 test.describe('TC-DBUSAGE-002: Database Usage browser UI', () => {
   test.describe.configure({ timeout: 90_000 })
+  test.use({ locale: 'en-US' })
 
   test('renders treemap and table, switches metric, filters, drills down, and restores focus on drawer close', async ({
     page,
@@ -55,5 +56,14 @@ test.describe('TC-DBUSAGE-002: Database Usage browser UI', () => {
     await login(page, 'admin')
     await page.goto('/backend/config/database-usage', { waitUntil: 'domcontentloaded' })
     await expect(page.getByText('PostgreSQL database size')).toHaveCount(0)
+  })
+
+  test('formats percentages using the selected application locale', async ({ page, baseURL }) => {
+    await login(page, 'superadmin')
+    await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL('/', baseURL).href }])
+    await page.goto('/backend/config/database-usage', { waitUntil: 'domcontentloaded' })
+
+    await expect(page.getByText('Rozmiar bazy PostgreSQL')).toBeVisible()
+    await expect(page.getByRole('table').getByText(/^\d+,\d{1,2}%$/).first()).toBeVisible()
   })
 })
