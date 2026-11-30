@@ -135,6 +135,10 @@ export function getEnabledModuleIds(): string[] {
   return registry ? [...registry.enabledModuleIds] : []
 }
 
+export function isModuleEnabled(moduleId: string): boolean {
+  return getRegistry()?.enabledModuleSet.has(moduleId) ?? false
+}
+
 /** @internal Infrastructure input for concrete feature-policy projection. */
 export function getConcreteFeatureIds(): string[] {
   const registry = getRegistry()

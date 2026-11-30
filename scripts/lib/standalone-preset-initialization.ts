@@ -5,10 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
+import { generateModulesTs, resolvePreset } from '../../packages/create-app/src/lib/apply-starter-preset'
+import { assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
-export async function runStandalonePresetInitialization(rootDir: string): Promise<void> {
+export async function runStandalonePresetInitialization(
+  rootDir: string,
+  { kernelOnly = false, registryUrl = VERDACCIO_URL }: { kernelOnly?: boolean; registryUrl?: string } = {},
+): Promise<void> {
   const dockerConfig = await resolveDockerHostFromContext('preset-init')
   if (dockerConfig) {
     process.env.DOCKER_HOST = dockerConfig.dockerHost
@@ -32,12 +37,18 @@ export async function runStandalonePresetInitialization(rootDir: string): Promis
     const installEnv = createStandaloneInstallEnv(tempRoot)
     const failures: Error[] = []
 
-    for (const [index, preset] of VALID_PRESET_IDS.entries()) {
+    const presets = kernelOnly ? ['empty'] : VALID_PRESET_IDS
+    for (const [index, preset] of presets.entries()) {
       console.log(`\nChecking standalone preset: ${preset}`)
       try {
         const appDir = path.join(tempRoot, preset)
         runCommand(process.execPath, [createAppBin(rootDir), appDir, '--preset', preset,
-          '--registry', VERDACCIO_URL, '--skip-agentic-setup', '--no-init-git'], { cwd: rootDir })
+          '--registry', registryUrl, '--skip-agentic-setup', '--no-init-git'], { cwd: rootDir })
+
+        // Dashboards is still enabled by the stock Empty starter, but is in the extraction plan.
+        // Keep that starter's shipped scope intact and reduce only the disposable smoke app.
+        const kernelModules = kernelOnly ? resolvePreset('empty').modules.filter((module) => module.id !== 'dashboards') : []
+        if (kernelOnly) fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs(kernelModules))
 
         const databaseName = `preset_${index}`
         const created = await database.exec(['createdb', '-U', dbUser, databaseName])
@@ -60,6 +71,16 @@ export async function runStandalonePresetInitialization(rootDir: string): Promis
           REDIS_URL: '',
           OM_DISABLE_EMAIL_DELIVERY: '1',
           OM_ENABLE_ENTERPRISE_MODULES: 'false',
+          ...(kernelOnly ? {
+            AUTH_SECRET: randomBytes(32).toString('hex'),
+            JWT_SECRET: randomBytes(32).toString('hex'),
+            OM_ENABLE_ENTERPRISE_MODULES_SSO: 'false',
+            OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'false',
+            OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'false',
+            OM_TENANT_RLS: 'off',
+            AUTO_SPAWN_WORKERS: 'false',
+            AUTO_SPAWN_SCHEDULER: 'false',
+          } : {}),
           OM_INIT_SUPERADMIN_EMAIL: 'preset-admin@example.invalid',
           OM_INIT_SUPERADMIN_PASSWORD: 'PresetSmokeTest-Only-1!',
           OM_INIT_ADMIN_PASSWORD: 'PresetSmokeTest-Only-2!',
@@ -75,6 +96,12 @@ export async function runStandalonePresetInitialization(rootDir: string): Promis
           throw new Error('Initialization did not create an active user')
         }
         console.log(`Preset ${preset} initialized successfully`)
+        if (kernelOnly) {
+          await assertKernelRegistration(appDir, kernelModules.map((module) => module.id))
+          runCommand('yarn', ['typecheck'], { cwd: appDir, env })
+          runCommand('yarn', ['build'], { cwd: appDir, env: { ...env, NODE_OPTIONS: '--max-old-space-size=8192' } })
+          await probePackedKernelApp(appDir, env)
+        }
       } catch (error) {
         failures.push(new Error(`Preset ${preset} failed: ${error instanceof Error ? error.message : String(error)}`))
       }

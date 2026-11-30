@@ -4,6 +4,7 @@ import {
   filterGrantsByEnabledModules,
   getEnabledModuleIds,
   getOwningModuleId,
+  isModuleEnabled,
 } from '../enabledModulesRegistry'
 
 jest.mock('../../lib/modules/registry', () => ({
@@ -46,6 +47,14 @@ describe('enabledModulesRegistry', () => {
     ])
 
     expect(getEnabledModuleIds()).toEqual(['auth', 'customer_accounts'])
+  })
+
+  it('guards optional modules when the module is disabled or the registry is unavailable', () => {
+    mockGetModules.mockReturnValue([{ id: 'auth' } as Module])
+    expect(isModuleEnabled('auth')).toBe(true)
+    expect(isModuleEnabled('customers')).toBe(false)
+    mockGetModules.mockImplementation(() => { throw new Error('registry unavailable') })
+    expect(isModuleEnabled('auth')).toBe(false)
   })
 
   it('keeps nested wildcard grants in their enabled owning module', () => {

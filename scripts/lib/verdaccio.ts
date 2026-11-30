@@ -48,8 +48,8 @@ export function runCommand(command: string, args: string[], options: RunOptions)
   return `${result.stdout ?? ''}${result.stderr ?? ''}`
 }
 
-export async function ensureVerdaccioPublished(rootDir: string): Promise<void> {
-  runCommand('yarn', ['registry:publish'], { cwd: rootDir })
+export async function ensureVerdaccioPublished(rootDir: string, env?: NodeJS.ProcessEnv): Promise<void> {
+  runCommand('yarn', ['registry:publish'], { cwd: rootDir, env })
 }
 
 export function createAppBin(rootDir: string): string {

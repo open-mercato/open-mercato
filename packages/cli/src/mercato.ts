@@ -1577,8 +1577,15 @@ export async function run(argv = process.argv) {
         console.log('  yarn mercato module eject <moduleId>')
         console.log('  yarn mercato module search [<query>] [--category <id>] [--kind <kind>] [--all-lines] [--limit <n>] [--json]')
         console.log('  yarn mercato module info <package-or-module-id> [--json]')
+        console.log('  yarn mercato module list [--all] [--json]')
+        console.log('  yarn mercato module doctor [--strict] [--json]')
         console.log('  yarn mercato module scaffold <moduleId> --entity <entity> --fields "<fields>" [--with-ui] [--target app|packages/core] [--features-prefix <prefix>] [--dry-run]')
         return 0
+      }
+
+      if (subcommand === 'list' || subcommand === 'doctor') {
+        const { runModuleDiagnostics } = await import('./lib/module-diagnostics')
+        return runModuleDiagnostics(subcommand, commandArgs)
       }
 
       if (subcommand === 'search' || subcommand === 'info') {
@@ -2105,7 +2112,16 @@ export async function run(argv = process.argv) {
             watchRequest?.logCascade
               ? (reason) => console.log(`[generate:watch] Cascading; groups=openapi; reason=${reason}`)
               : undefined)
-          if (!quiet) console.log('All generators completed.')
+          if (!quiet) {
+            try {
+              const { buildModuleIndex, inactiveModuleDependencies } = await import('./lib/module-index')
+              const inactive = inactiveModuleDependencies(buildModuleIndex(undefined, false)).length
+              if (inactive > 0) console.log(`[generate] ${inactive} inactive optional module capabilities. Run yarn mercato module doctor.`)
+            } catch {
+              // Module diagnostics are informational and must not make generate fail.
+            }
+            console.log('All generators completed.')
+          }
         },
       },
       {

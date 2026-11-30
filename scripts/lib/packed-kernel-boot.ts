@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { createServer, type AddressInfo } from 'node:net'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
+import { ensureVerdaccioPublished } from './verdaccio'
+
+async function freePort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject).listen(0, '127.0.0.1', resolve)
+  })
+  const { port } = server.address() as AddressInfo
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  return port
+}
+
+export async function withPackedKernelRegistry(rootDir: string, callback: (registryUrl: string) => Promise<void>): Promise<void> {
+  const port = await freePort()
+  const registryUrl = `http://127.0.0.1:${port}`
+  const stack = `om-kernel-smoke-${randomBytes(5).toString('hex')}`
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    COMPOSE_PROJECT_NAME: stack,
+    MERCATO_STACK: stack,
+    VERDACCIO_HOST: '127.0.0.1',
+    VERDACCIO_PORT: String(port),
+    VERDACCIO_URL: registryUrl,
+    OM_VERDACCIO_PUBLIC_URL: registryUrl,
+    OM_SKIP_VERDACCIO_BOOTSTRAP: '0',
+    VERDACCIO_TOKEN: '',
+  }
+  try {
+    await ensureVerdaccioPublished(rootDir, env)
+    await callback(registryUrl)
+  } finally {
+    const cleanup = spawnSync('docker', ['compose', '--profile', 'registry', 'down', '--volumes'], {
+      cwd: rootDir,
+      env,
+      stdio: 'inherit',
+    })
+    if (cleanup.error || cleanup.status !== 0) console.error(`Could not remove the isolated registry stack '${stack}'.`)
+  }
+}
+
+export async function assertKernelRegistration(appDir: string, expected: string[]): Promise<void> {
+  const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
+  const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
+  assert.deepEqual([...enabledModuleIds].sort(), [...expected].sort(), 'Generated registry must contain exactly the kernel smoke modules')
+}
+
+export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const port = await freePort()
+  const baseUrl = `http://127.0.0.1:${port}`
+  const child = spawn('yarn', ['start'], {
+    cwd: appDir,
+    env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1', APP_URL: baseUrl, NEXT_PUBLIC_APP_URL: baseUrl },
+    detached: process.platform !== 'win32',
+    stdio: ['ignore', 'inherit', 'inherit'],
+  })
+  let startError: Error | undefined
+  child.once('error', (error) => { startError = error })
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  try {
+    const deadline = Date.now() + 180_000
+    let ready = false
+    while (Date.now() < deadline) {
+      if (startError) throw startError
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Packed kernel app exited before readiness.')
+      const response = await fetch(`${baseUrl}/login`, { signal: AbortSignal.timeout(5_000) }).catch(() => null)
+      if (response?.ok) {
+        ready = true
+        break
+      }
+      await delay(500)
+    }
+    if (!ready) throw new Error('Packed kernel app did not become ready within 180 seconds.')
+
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10_000),
+      body: new URLSearchParams({
+        email: env.OM_INIT_SUPERADMIN_EMAIL ?? '',
+        password: env.OM_INIT_SUPERADMIN_PASSWORD ?? '',
+      }),
+    })
+    assert.equal(login.status, 200, 'Kernel auth login must succeed')
+    const data: { token?: unknown } = await login.json()
+    assert.ok(typeof data.token === 'string' && data.token.length > 0, 'Login must return a token')
+    const profile = await fetch(`${baseUrl}/api/auth/profile`, {
+      headers: { Authorization: `Bearer ${data.token}` },
+      signal: AbortSignal.timeout(10_000),
+    })
+    assert.equal(profile.status, 200, 'Kernel auth profile must serve authenticated requests')
+    console.log('Packed kernel app built and started, and authenticated profile returned 200.')
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const pid = process.platform === 'win32' ? child.pid : -child.pid
+      try { process.kill(pid, 'SIGTERM') } catch { /* Process already exited. */ }
+      const terminated = await Promise.race([closed.then(() => true), delay(5_000).then(() => false)])
+      if (!terminated) {
+        try { process.kill(pid, 'SIGKILL') } catch { /* Process already exited. */ }
+        await closed
+      }
+    }
+  }
+}
