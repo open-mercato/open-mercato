@@ -10,6 +10,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
+import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -64,7 +65,13 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-      let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+      const mergePayload = (payload: Record<string, unknown>) => {
+        const merged = { ...action.payload as Record<string, unknown>, ...payload }
+        return action.actionType === 'create_contact' || action.actionType === 'link_contact'
+          ? normalizeContactTypeFields(merged)
+          : merged
+      }
+      let mergedPayload = mergePayload(parsed.data.payload)
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
       const validatePayload = (payload: Record<string, unknown>) => {
@@ -95,7 +102,7 @@ export async function PATCH(req: Request) {
       if (guardResult.modifiedPayload) {
         const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
         if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
+        mergedPayload = mergePayload(updated.data.payload)
         payloadError = validatePayload(mergedPayload)
         if (payloadError) return payloadError
       }
