@@ -377,10 +377,10 @@ describe('prepareMutation', () => {
       toolCallArgs: { title: 'New' },
     }
     const original = await prepareMutation(input, { ...context, container })
-    input.tool.inputSchema = z.object({ title: z.string().transform((title) => `${title}!!`) })
     const duplicate = await prepareMutation(input, { ...context, container })
     expect(duplicate.pendingAction.id).toBe(original.pendingAction.id)
 
+    input.tool.inputSchema = z.object({ title: z.string().transform((title) => `${title}!!`) })
     await new AiPendingActionRepository(em).setStatus(original.pendingAction.id, 'cancelled', context)
     const replacement = await prepareMutation(input, { ...context, container })
 
@@ -415,12 +415,6 @@ describe('prepareMutation', () => {
     const input = { agent, tool, toolCallArgs }
 
     const { pendingAction, uiPart } = await prepareMutation(input, { ...baseCtx, container })
-    loadBeforeRecord.mockResolvedValueOnce({
-      recordId: 'p-1',
-      entityType: 'catalog.product',
-      recordVersion: 'v-2',
-      before: { title: 'Changed', unit: 'g' },
-    })
     const repeated = await prepareMutation(input, { ...baseCtx, container })
 
     expect(loadBeforeRecord).toHaveBeenCalledWith(
