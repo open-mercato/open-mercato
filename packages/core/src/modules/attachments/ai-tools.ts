@@ -4,7 +4,7 @@ import type {
   AiToolDefinition,
   McpToolContext,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
-import { emitCitations } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/citations'
+import { emitCitations } from '@open-mercato/shared/lib/ai/citations'
 import { buildDocumentSectionHref } from './lib/documentStructure/sectionLink'
 import {
   ATTACHMENT_DOCUMENT_STRUCTURE_SERVICE_DI_KEY,

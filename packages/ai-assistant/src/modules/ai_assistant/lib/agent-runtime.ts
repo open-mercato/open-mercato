@@ -576,6 +576,27 @@ function assertLoopRuntimeOverrideAllowed(
 }
 
 /**
+ * Guards per-call model `callSettings` against agents that have opted out of
+ * runtime overrides by setting `allowRuntimeOverride: false` (or the
+ * deprecated `allowRuntimeModelOverride: false`). The agent's own
+ * `modelSettings` are unaffected.
+ *
+ * Throws `AgentPolicyError` with code `runtime_override_disabled` when the
+ * agent has opted out and the caller supplied at least one call setting.
+ */
+function assertCallSettingsOverrideAllowed(
+  agent: AiAgentDefinition,
+  callSettings: AiAgentCallSettings | undefined,
+): void {
+  if (Object.keys(mergeCallSettings(undefined, callSettings)).length === 0) return
+  if (resolveAllowRuntimeOverride(agent)) return
+  throw new AgentPolicyError(
+    'runtime_override_disabled',
+    `Agent "${agent.id}" has runtime override disabled (allowRuntimeOverride: false). Remove callSettings to proceed.`,
+  )
+}
+
+/**
  * Reads `<MODULE>_AI_LOOP_*` env shorthands for the given module id.
  * Returns a partial `AiAgentLoopConfig` containing only the axes that are
  * explicitly set in the environment. Missing or malformed values are silently
@@ -1397,7 +1418,7 @@ async function resolveTenantAllowlistSnapshot(
 /**
  * Composes the effective system prompt for a run. When the agent declares a
  * `resolvePageContext` callback AND the incoming request carries both
- * `entityType` and `recordId`, the callback is invoked and its return value
+ * `entityType` (or its `recordType` alias) and `recordId`, the callback is invoked and its return value
  * is appended to `agent.systemPrompt`. Throwing callbacks are caught and
  * logged without failing the request — the spec allows hydration to be
  * best-effort until Step 5.2 wires a stricter contract.
@@ -1482,7 +1503,10 @@ export async function composeSystemPromptWithMeta(
   }
   const resolve = agent.resolvePageContext
   if (!resolve) return unhydrated
-  const entityType = pageContext?.entityType
+  const canonicalEntityType = pageContext?.entityType
+  const recordType = pageContext?.recordType
+  const alias = typeof recordType === 'string' && recordType.trim().length > 0 ? recordType : null
+  const entityType = canonicalEntityType || alias
   const recordId = pageContext?.recordId
   if (typeof entityType !== 'string' || entityType.length === 0) return unhydrated
   if (typeof recordId !== 'string' || recordId.length === 0) return unhydrated
@@ -1942,6 +1966,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     container: input.container,
     conversationId: effectiveSessionId,
   })
+  assertCallSettingsOverrideAllowed(agent, input.callSettings)
 
   const resolvedAttachments = await resolveAttachmentPartsForAgent({
     agent,
@@ -2621,6 +2646,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     apiKeyId: input.apiKeyId,
     correlationId: input.correlationId,
   })
+  assertCallSettingsOverrideAllowed(agent, input.callSettings)
   const runMutationPolicyOverride = resolveAgentRunMutationPolicyOverride({
     channel: input.channel,
     mutationMode: input.mutationMode,

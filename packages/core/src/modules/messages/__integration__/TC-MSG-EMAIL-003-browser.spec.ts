@@ -11,6 +11,8 @@ import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/qu
 import { createEmailBudgetFixture, deleteEmailBudgetSystemChannel, readEmailBudgetLedger } from './emailBudgetFixture'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 
+export const integrationMeta = { dependsOnModules: ['attachments', 'communication_channels'] }
+
 const copyByLocale = {
   en: {
     public: 'Public',
