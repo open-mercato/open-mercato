@@ -6,6 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import * as customerAccountsEntities from '@open-mercato/core/modules/customer_accounts/data/entities'
 import * as customersEntities from '@open-mercato/core/modules/customers/data/entities'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
 import { createStoreContextService, type ResolveForBuyerInput } from '../storeContextService'
 import { StorefrontResolutionError } from '../storeContext'
@@ -56,7 +57,12 @@ describeWithPostgres('storeContextService.resolveForBuyer buyer checks against r
       }),
       resolveAssortmentScope: async () => ({ scope: null, sourceGroupIds: [], sourceCustomerOverrideId: null }),
     }
-    const services: Record<string, unknown> = { em: rootEm(), customerGroupsService }
+    const em = rootEm()
+    const services: Record<string, unknown> = {
+      em,
+      customerGroupsService,
+      customerUserService: new CustomerUserService(em),
+    }
     const service = createStoreContextService({ resolve: (name: string) => services[name] } as never)
     if (!service.resolveForBuyer) throw new Error('[internal] resolveForBuyer missing')
     return service.resolveForBuyer(input)
