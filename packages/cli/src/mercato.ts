@@ -8,6 +8,7 @@ import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
+import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
@@ -2212,8 +2213,12 @@ export async function run(argv = process.argv) {
       },
       {
         command: 'migrate',
-        help: 'Applies every pending migration to the database DATABASE_URL points at.\nThis mutates the database — check .env before running it.',
+        databaseAccess: 'maintenance',
+        help: 'Applies every pending migration using the configured database connection.\nTenant boundaries use the maintenance login. This mutates the database — check .env before running it.',
         run: async () => {
+          if (requiresDatabaseRuntimeForMigration() && !isDatabaseRuntimeEnabled()) {
+            throw new Error('[internal] Tenant boundaries were requested but are not registered. Enable the tenant_boundaries module and run yarn generate before migrating.')
+          }
           const { createResolver } = await import('./lib/resolver')
           const { dbMigrate } = await import('./lib/db')
           const resolver = createResolver()

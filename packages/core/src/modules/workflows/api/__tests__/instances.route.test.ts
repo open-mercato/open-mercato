@@ -86,6 +86,7 @@ describe('Workflow Instances API', () => {
     }
 
     mockContainer = {
+      dispose: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'authContext') return mockAuthContext

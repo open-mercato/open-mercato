@@ -14,13 +14,16 @@ const queue = { enqueue }
 const containers: object[] = []
 const lockScopes: string[] = []
 const tenantIds = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
-const schedules = tenantIds.map((tenantId, index) => ({
-  id: `33333333-3333-4333-8333-33333333333${index}`,
+const scheduleIds = ['33333333-3333-4333-8333-333333333330', '2d90d213-73f7-a69d-7eb1-661dd8e935c0']
+const scheduleFixtures = tenantIds.map((tenantId, index) => ({
+  id: scheduleIds[index],
   name: 'scoped', scopeType: 'tenant', tenantId, organizationId: null,
   targetType: 'queue', targetQueue: 'target', targetPayload: {},
   sourceType: 'module', sourceModule: 'owner',
   scheduleType: 'interval', scheduleValue: '1h', timezone: 'UTC', isEnabled: true,
+  lastRunAt: new Date(0), nextRunAt: new Date(0),
 }))
+let schedules: typeof scheduleFixtures
 
 function currentTenant(): string {
   const invocation = storage.getStore()
@@ -79,6 +82,7 @@ import { BullMQSchedulerService } from '../bullmqSchedulerService'
 
 beforeEach(() => {
   jest.clearAllMocks(); scopes.length = 0; containers.length = 0; lockScopes.length = 0
+  schedules = scheduleFixtures.map((fixture) => ({ ...fixture }))
   discovered.mockResolvedValue(schedules)
   runtimeFind.mockImplementation(async () => schedules.find((schedule) => schedule.tenantId === currentTenant()))
   enqueue.mockImplementation(async (payload: { tenantId: string }) => { expect(payload.tenantId).toBe(currentTenant()); return 'job' })
@@ -87,7 +91,7 @@ beforeEach(() => {
 const unavailable = (): never => { throw new Error('startup dependency escaped') }
 const controller = () => new LocalSchedulerService(unavailable, unavailable, { tenantHasFeature: unavailable, userHasAllFeatures: unavailable }, { pollIntervalMs: 100000 })
 
-test('local polling separates maintenance discovery from each tenant container, lock and dispatch', async () => {
+test('local polling dispatches standard and legacy schedule IDs in separate tenant scopes', async () => {
   const service = controller()
   try { await service.start() } finally { await service.stop() }
   expect(scopes.map((scope) => scope.context.kind)).toEqual(['maintenance', 'tenant', 'tenant'])
@@ -96,6 +100,11 @@ test('local polling separates maintenance discovery from each tenant container, 
   expect(containers).toHaveLength(2)
   expect(lockScopes).toEqual(tenantIds)
   expect(enqueue).toHaveBeenCalledTimes(2)
+  expect(runtimeFlush).toHaveBeenCalledTimes(2)
+  for (const schedule of schedules) {
+    expect(schedule.lastRunAt.getTime()).toBeGreaterThan(scheduleFixtures[0].lastRunAt.getTime())
+    expect(schedule.nextRunAt.getTime()).toBeGreaterThan(schedule.lastRunAt.getTime())
+  }
   expect(maintenanceClear).toHaveBeenCalledTimes(1)
   expect(runtimeClear).toHaveBeenCalledTimes(2)
   expect(dispose).toHaveBeenCalledTimes(2)

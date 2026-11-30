@@ -26,6 +26,7 @@
   },
   "include": [
     "worker.run.ts",
-    "../../../scheduler/src/modules/scheduler/data/entities.ts"
+    "../../../scheduler/src/modules/scheduler/data/entities.ts",
+    "../../../shared/src/lib/crud/form-sections/outbox-columns.ts"
   ]
 }

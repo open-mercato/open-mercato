@@ -47,6 +47,7 @@ test('exposes the discovery declaration while preserving existing exports', () =
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const scheduleId = '22222222-2222-4222-8222-222222222222'
+const legacyScheduleId = '2d90d213-73f7-a69d-7eb1-661dd8e935c0'
 const schedule = (overrides: Partial<ScheduledJob> = {}): ScheduledJob => ({
   id: scheduleId, scopeType: 'tenant', tenantId, organizationId: null,
   targetPayload: { tenantId: 'untrusted' }, ...overrides,
@@ -77,6 +78,7 @@ test.each([
   { ...envelope, tenantId: '33333333-3333-4333-8333-333333333333' },
   { ...envelope, scopeType: 'system' },
   { ...envelope, organizationId: tenantId },
+  { ...envelope, scheduleId: legacyScheduleId },
   { ...envelope, scheduleId: 'not-a-uuid' },
 ])('rejects forged or malformed envelope before execution: %j', async (payload) => {
   await expect(resolvePersistedScheduleDatabaseContext(payload)).rejects.toThrow()
@@ -91,8 +93,10 @@ test('missing persisted schedules reject instead of trusting queue tenant fields
 test.each([
   { scopeType: 'tenant', tenantId: null },
   { scopeType: 'tenant', tenantId: 'bad' },
+  { scopeType: 'tenant', tenantId: legacyScheduleId },
   { scopeType: 'tenant', organizationId: tenantId },
   { scopeType: 'organization', organizationId: null },
+  { scopeType: 'organization', organizationId: legacyScheduleId },
   { scopeType: 'system', tenantId },
 ])('rejects inconsistent persisted scope: %j', async (overrides) => {
   await expect(resolveScheduleDatabaseContext(schedule(overrides as Partial<ScheduledJob>))).rejects.toThrow()
@@ -125,7 +129,9 @@ import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
 
 
-test('actual queue dispatcher resolves scheduler ownership before fresh per-attempt containers and cleanup', async () => {
+test.each([scheduleId, legacyScheduleId])('queue dispatcher resolves persisted schedule %s before fresh per-attempt containers', async (persistedId) => {
+  findOne.mockResolvedValue(schedule({ id: persistedId }))
+  const persistedEnvelope = { ...envelope, scheduleId: persistedId }
   registerDatabaseModuleDeclarations([{ moduleId: 'scheduler', declarations: database }, { moduleId: 'fixture-binding', declarations: { bindingValidators: [async () => true] } }])
   const executionScopes: NonNullable<ReturnType<typeof scopes.getStore>>[] = []
   const cleanupScopes: NonNullable<ReturnType<typeof scopes.getStore>>[] = []
@@ -142,15 +148,16 @@ test('actual queue dispatcher resolves scheduler ownership before fresh per-atte
     id: 'scheduler:execute-schedule', queue: 'scheduler-execution', moduleId: 'scheduler',
     handler: async () => { if (fail) throw new Error('retry') },
   }], createContainer)
-  const job = { id: 'execution', payload: envelope, createdAt: new Date() } as QueuedJob
+  const job = { id: 'execution', payload: persistedEnvelope, createdAt: new Date() } as QueuedJob
   const context = { queueName: 'scheduler-execution', jobId: 'execution', attemptNumber: 1 } as JobContext
   await expect(handler(job, context)).rejects.toThrow('retry')
   fail = false
   await handler(job, { ...context, attemptNumber: 2 })
+  expect(findOne).toHaveBeenCalledWith(expect.any(Function), { id: persistedId, deletedAt: null })
   expect(createContainer).toHaveBeenCalledTimes(2)
   expect(executionScopes[0].token).not.toBe(executionScopes[1].token)
   expect(cleanupScopes).toEqual(executionScopes)
   expect(invocations.every((invocation) => !invocation.active)).toBe(true)
-  await expect(handler({ ...job, payload: { ...envelope, tenantId: scheduleId } }, context)).rejects.toThrow('persisted scope')
+  await expect(handler({ ...job, payload: { ...persistedEnvelope, tenantId: scheduleId } }, context)).rejects.toThrow('persisted scope')
   expect(createContainer).toHaveBeenCalledTimes(2)
 })

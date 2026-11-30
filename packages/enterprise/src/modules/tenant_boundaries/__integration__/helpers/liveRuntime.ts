@@ -40,7 +40,7 @@ function principal(suffix: string): RlsPrincipal {
   return { tenantId: randomUUID(), orgId: randomUUID(), userId: randomUUID(), sessionId: randomUUID(), customerId: randomUUID(), slug: `rls-${suffix}`, token: '' }
 }
 
-export async function startRlsLiveRuntime(options: { poolMax?: number; baselineAppRoot?: string } = {}): Promise<RlsLiveRuntime> {
+export async function startRlsLiveRuntime(options: { poolMax?: number; baselineAppRoot?: string; localScheduler?: boolean } = {}): Promise<RlsLiveRuntime> {
   const poolMax = options.poolMax ?? 1
   if (!Number.isInteger(poolMax) || poolMax < 1 || poolMax > 100) throw new Error('[internal] Invalid live fixture pool size')
   const appRoot = options.baselineAppRoot ? path.resolve(options.baselineAppRoot) : resolveAppRoot()
@@ -52,6 +52,8 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
   const suffix = randomUUID().replaceAll('-', '')
   const role = `rls_live_${suffix}`
   const password = randomUUID()
+  const maintenanceRole = `rls_maint_${suffix}`
+  const maintenancePassword = randomUUID()
   const directory = await mkdtemp(path.join(tmpdir(), 'om-rls-live-'))
   const evidenceFile = path.join(directory, 'render-evidence.jsonl')
   const logFile = path.join(directory, 'server.log')
@@ -64,23 +66,29 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
   const customerSessionId = randomUUID()
   const manifest = await loadTenantTableManifest({ schema: 'public' })
   let application: ChildProcess | undefined
+  let scheduler: ChildProcess | undefined
   let roleCreated = false
+  let maintenanceCreated = false
   let policiesInstalled = false
   let restorePublicTemp = false
   let database = ''
   let stopped = false
 
-  const serverLog = async () => (await readFile(logFile, 'utf8')).replaceAll(password, '[test credential]').replace(/postgres(?:ql)?:\/\/\S+/g, '[test database URL]')
+  const serverLog = async () => (await readFile(logFile, 'utf8'))
+    .replaceAll(password, '[test credential]')
+    .replaceAll(maintenancePassword, '[test credential]')
+    .replace(/postgres(?:ql)?:\/\/\S+/g, '[test database URL]')
   const stop = async () => {
     if (stopped) return
     stopped = true
     const failures: unknown[] = []
-    if (application?.pid) {
-      const pid = application.pid
+    for (const child of [scheduler, application]) {
+      if (!child?.pid || child.exitCode !== null || child.signalCode !== null) continue
+      const pid = child.pid
       try { process.kill(-pid, 'SIGTERM') } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failures.push(error) }
       const deadline = Date.now() + 5_000
-      while (application.exitCode === null && application.signalCode === null && Date.now() < deadline) await delay(50)
-      if (application.exitCode === null && application.signalCode === null) {
+      while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) await delay(50)
+      if (child.exitCode === null && child.signalCode === null) {
         try { process.kill(-pid, 'SIGKILL') } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failures.push(error) }
       }
     }
@@ -102,6 +110,10 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
       if (roleCreated) {
         await admin.query(`drop owned by ${quoteBoundaryIdentifier(role)}`)
         await admin.query(`drop role ${quoteBoundaryIdentifier(role)}`)
+      }
+      if (maintenanceCreated) {
+        await admin.query(`drop owned by ${quoteBoundaryIdentifier(maintenanceRole)}`)
+        await admin.query(`drop role ${quoteBoundaryIdentifier(maintenanceRole)}`)
       }
       if (restorePublicTemp) await admin.query(`grant temporary on database ${quoteBoundaryIdentifier(database)} to public`)
     } catch (error) { failures.push(error) } finally { await admin.end(); await log.close() }
@@ -152,7 +164,21 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
       AUTO_SPAWN_WORKERS: 'false', CACHE_STRATEGY: 'memory', QUEUE_BASE_DIR: path.join(directory, 'queue'), DB_POOL_MAX: String(poolMax),
       PLATFORM_DOMAINS: 'localhost,127.0.0.1', BASE_URL: baseUrl, APP_URL: baseUrl, NEXT_PUBLIC_APP_URL: baseUrl,
     }
-    delete (runtimeEnvironment as NodeJS.ProcessEnv).OM_TENANT_RLS_MAINTENANCE_DATABASE_URL
+    const environment: NodeJS.ProcessEnv = runtimeEnvironment
+    delete environment.OM_TENANT_RLS_MAINTENANCE_DATABASE_URL
+    if (options.localScheduler) {
+      const identifier = quoteBoundaryIdentifier(maintenanceRole)
+      await admin.query(`create role ${identifier} login password '${maintenancePassword}' nosuperuser bypassrls nocreaterole nocreatedb noreplication noinherit`)
+      maintenanceCreated = true
+      await admin.query(`grant usage on schema public to ${identifier}`)
+      await admin.query(`grant select,insert,update,delete on all tables in schema public to ${identifier}`)
+      await admin.query(`grant usage,select on all sequences in schema public to ${identifier}`)
+      const maintenanceUrl = new URL(runtimeUrl)
+      maintenanceUrl.username = maintenanceRole
+      maintenanceUrl.password = maintenancePassword
+      environment.OM_TENANT_RLS_MAINTENANCE_DATABASE_URL = maintenanceUrl.toString()
+      environment.QUEUE_STRATEGY = 'local'
+    }
     const nextExecutable = createRequire(path.join(appRoot, 'package.json')).resolve('next/dist/bin/next')
     application = spawn(process.execPath, [nextExecutable, 'start', '--port', String(port), '--hostname', '127.0.0.1'], {
       cwd: appRoot, env: runtimeEnvironment, detached: true, stdio: ['ignore', log.fd, log.fd], timeout: 300_000,
@@ -167,6 +193,12 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
       await delay(100)
     }
     if (!ready) throw new Error('[internal] Restricted RLS app did not become ready: ' + await serverLog())
+    if (options.localScheduler) {
+      scheduler = spawn(process.execPath, [path.join(appRoot, 'scripts/mercato-cli.mjs'), 'scheduler', 'start'], {
+        cwd: appRoot, env: { ...environment, SCHEDULER_POLL_INTERVAL_MS: '1000' },
+        detached: true, stdio: ['ignore', log.fd, log.fd], timeout: 300_000,
+      })
+    }
     return { configuration: { poolMax, rlsEnabled, revision }, backendConnections: async () => {
       const result = await admin.query('select count(*)::integer as count from pg_stat_activity where usename=$1', [role])
       return result.rows[0].count

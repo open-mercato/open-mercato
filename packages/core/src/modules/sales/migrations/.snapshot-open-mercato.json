@@ -2272,6 +2272,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "uses_counter": {
+          "name": "uses_counter",
+          "type": "boolean",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "false",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "boolean"
         }
       },
       "indexes": [

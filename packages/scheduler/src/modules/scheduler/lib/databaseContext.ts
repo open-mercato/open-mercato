@@ -7,6 +7,8 @@ import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { ScheduledJob } from '../data/entities.js'
 import { canDispatchScheduleQueueTarget, sanitizeSchedulerTargetPayload } from './safeQueueTargets.js'
 
+const scheduleIdSchema = z.guid()
+
 const scheduleScopeSchema = z.discriminatedUnion('scopeType', [
   z.object({ scopeType: z.literal('tenant'), tenantId: z.string().uuid(), organizationId: z.nullish(z.never()) }),
   z.object({ scopeType: z.literal('organization'), tenantId: z.string().uuid(), organizationId: z.string().uuid() }),
@@ -54,7 +56,7 @@ export async function resolveScheduleDatabaseContext(schedule: ScheduleDatabaseI
 
 export function assertScheduleEnvelope(schedule: ScheduledJob, payload: unknown): void {
   const envelope = z.object({
-    scheduleId: z.string().uuid(),
+    scheduleId: scheduleIdSchema,
     scopeType: z.enum(['system', 'organization', 'tenant']),
     tenantId: z.string().uuid().nullish(),
     organizationId: z.string().uuid().nullish(),
@@ -66,7 +68,7 @@ export function assertScheduleEnvelope(schedule: ScheduledJob, payload: unknown)
 }
 
 export async function resolvePersistedScheduleDatabaseContext(payload: unknown): Promise<DatabaseExecutionContext> {
-  const { scheduleId } = z.object({ scheduleId: z.string().uuid() }).parse(payload)
+  const { scheduleId } = z.object({ scheduleId: scheduleIdSchema }).parse(payload)
   return withSchedulerMaintenance('scheduler.execution-discovery', async (em) => {
     const schedule = await em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
     if (!schedule) throw new Error('[internal] Schedule execution references a missing schedule')

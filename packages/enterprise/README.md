@@ -246,6 +246,13 @@ restarting all consumers. Runtime pgvector readiness is SELECT-only; provision
 storage through the maintenance migration lifecycle. Extension visibility and the
 application schema/search path must agree.
 
+Sales document series created while the restricted runtime is active use scoped
+counters. Existing series backed by PostgreSQL sequences keep those sequences and
+their numbering. Turning RLS off preserves both types of numbering. An older
+workspace stranded by a failed verification may need operator repair. Before
+repairing any missing legacy sequence, reconcile its last issued number against
+the workspace's existing documents.
+
 ### Rollback
 
 Stop new protected work and drain requests, subscribers, jobs and transactions.

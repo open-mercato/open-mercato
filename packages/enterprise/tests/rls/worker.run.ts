@@ -203,7 +203,7 @@ try {
   })
   await target.process((job, context) => observe(targetHandler, job, context))
   const schedule = Object.assign(new ScheduledJob(), {
-    id: randomUUID(), name: 'live regression', tenantId: tenantA, organizationId: null, scopeType: 'tenant',
+    id: '2d90d213-73f7-a69d-7eb1-661dd8e935c0', name: 'live legacy schedule', tenantId: tenantA, organizationId: null, scopeType: 'tenant',
     sourceType: 'module', sourceModule: 'fixture', targetType: 'queue', targetQueue: 'fixture-target',
     targetPayload: { tenantId: tenantB, organizationId: randomUUID(), scope: { tenantId: tenantB }, _idempotencyKey: 'forged', _jobOrigin: 'forged' },
     scheduleType: 'interval', scheduleValue: '1h', timezone: 'UTC', isEnabled: true,

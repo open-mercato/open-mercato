@@ -281,6 +281,7 @@ Register both DI and default/custom pgvector pools. Inventory vector_search, its
 - Actual dispatcher: concurrent tenants; absent/invalid scope; selected-tenant superadmin; unauthorized cross-tenant IDs and denied writes; canary list/detail/create/update/delete with encryption, mutation guards, command side effects, custom fields and optimistic conflicts retained.
 - Actual jobs/CLI: context before container creation, nested persistent-event dispatch, retries, scheduler discovery and distinct privileged maintenance.
 - Browser: people create/read/edit/delete under restricted runtime role with canary enforcement enabled, tenant switching and conflict/error states; publish screenshots from the working app (verification-report screenshots do not substitute).
+- QA repairs: exercise `yarn db:migrate` before and after an opt-in with no pending migrations. Under the same restricted-role requirements, cover an order approval workflow, audit read log and index coverage (TC-RLS-006), a legacy deterministic schedule ID in local and queued dispatch (TC-RLS-007 and the worker harness), and verification and sales numbering for a fresh self-service workspace (TC-RLS-008). Auth-link worker tests hold the lifecycle event open until its accepted invocation finishes.
 - Benchmark the same workload with adapter off/on, recording checkout count, pool wait/peak, p50/p95 and connection settings. Run all configured gates plus full integration suite and template integration for synced app changes. Independent security/code review must have no unresolved blocking findings before completion.
 
 ## Final Compliance Report
@@ -291,6 +292,8 @@ Full acceptance is tracked in the PR-loop Tasks table. Historical proof and earl
 Enterprise enforcement stays in the commercial package. Neutral additive contracts integrate existing entry points; domain modules own their declarations. No production dependency was added. The explicit reversible canary lifecycle preserves existing schema columns, application filtering, encryption, RBAC, command side effects and optimistic locking. Transaction-pooling proxies are rejected. Production deployment and user-database migration are excluded. Final code/security review and repository/application gates remain required before declaring completion.
 
 ## Changelog
+
+- 2026-11-30: Wired the opt-in root migration command to generated database registrations, accepted PostgreSQL GUIDs for persisted schedule keys, and kept accepted background work in live tenant and DI scopes. New sales number series use tenant-scoped counters while restricted runtime is active. Existing database sequences retain their current numbering, and down migration transfers active counters back to PostgreSQL sequences.
 
 - 2026-11-13: Replaced obsolete prototype operator instructions with the implemented owner-local runtime, trusted invocation, pool and maintenance architecture. Actual PostgreSQL 17 worker/CLI regressions pass 16 runtime plus 27 catalog checks; restricted pgvector regression passes six checks. Final full acceptance remains tracked separately.
 
