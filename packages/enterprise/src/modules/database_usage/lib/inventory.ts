@@ -284,7 +284,7 @@ export function buildDatabaseUsageInventory(deps: BuildInventoryDependencies): D
   })
 
   const fingerprintInput = JSON.stringify({
-    enabledModules: Array.from(enabledModuleIds).sort(),
+    enabledModules: Array.from(enabledModuleIds).sort((a, b) => a.localeCompare(b)),
     rollingOwnershipFallback: rollingOwnershipFallback && missingProvenanceFallback,
     relations: relations.map((rel) => ({
       id: rel.id,
