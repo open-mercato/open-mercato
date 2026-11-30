@@ -182,7 +182,7 @@ test.describe('TC-LOCK-OSS-031: auth role edit + delete + ACL clobber optimistic
       const openForm = async () => {
         await page.goto(editPath)
         await expect(nameInput).toBeVisible()
-        await expect(page.getByRole('checkbox', { name: /super admin/i })).toBeVisible()
+        await expect(page.getByRole('checkbox', { name: 'Super Admin (all features)', exact: true })).toBeVisible()
       }
       const submit = async (name: string) => {
         await fillControlledInput(nameInput, name)
