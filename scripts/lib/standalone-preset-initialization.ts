@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
 import { generateModulesTs, resolvePreset } from '../../packages/create-app/src/lib/apply-starter-preset'
-import { assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
+import { PACKED_KERNEL_MODULE_IDS, assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
@@ -46,10 +46,12 @@ export async function runStandalonePresetInitialization(
         runCommand(process.execPath, [createAppBin(rootDir), appDir, '--preset', preset,
           '--registry', registryUrl, '--skip-agentic-setup', '--no-init-git'], { cwd: rootDir })
 
-        // Dashboards is still enabled by the stock Empty starter, but is in the extraction plan.
-        // Keep that starter's shipped scope intact and reduce only the disposable smoke app.
-        const kernelModules = kernelOnly ? resolvePreset('empty').modules.filter((module) => module.id !== 'dashboards') : []
-        if (kernelOnly) fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs(kernelModules))
+        if (kernelOnly) {
+          const kernelModules = resolvePreset('empty').modules.filter((module) =>
+            PACKED_KERNEL_MODULE_IDS.includes(module.id),
+          )
+          fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs(kernelModules))
+        }
 
         const databaseName = `preset_${index}`
         const created = await database.exec(['createdb', '-U', dbUser, databaseName])
@@ -100,7 +102,7 @@ export async function runStandalonePresetInitialization(
         console.log(`Preset ${preset} initialized successfully`)
         if (kernelOnly) {
           assertKernelPackages(appDir)
-          await assertKernelRegistration(appDir, kernelModules.map((module) => module.id))
+          await assertKernelRegistration(appDir, PACKED_KERNEL_MODULE_IDS)
           runCommand('yarn', ['typecheck'], { cwd: appDir, env })
           runCommand('yarn', ['build'], { cwd: appDir, env: { ...env, NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192' } })
           await probePackedKernelApp(appDir, env)

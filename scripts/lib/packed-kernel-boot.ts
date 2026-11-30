@@ -8,6 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { ensureVerdaccioPublished } from './verdaccio'
 
+export const PACKED_KERNEL_MODULE_IDS = [
+  'api_docs', 'api_keys', 'attachments', 'audit_logs', 'auth', 'configs',
+  'directory', 'entities', 'events', 'notifications', 'query_index', 'search',
+]
+
 async function freePort(): Promise<number> {
   const server = createServer()
   await new Promise<void>((resolve, reject) => {
