@@ -18,14 +18,14 @@ const commandBus = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return commandBus
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -45,11 +45,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     selectedId: organizationId,
     filterIds: [organizationId],
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -95,8 +90,8 @@ describe('customer person company link routes', () => {
       .mockResolvedValueOnce({ id: personId, tenantId, organizationId, kind: 'person' })
       .mockResolvedValueOnce({ entity: personId, company: null })
     em.flush.mockResolvedValue(undefined)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
 
   it('requires manage access for all write methods', () => {
@@ -125,8 +120,7 @@ describe('customer person company link routes', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -136,8 +130,7 @@ describe('customer person company link routes', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -188,25 +181,23 @@ describe('customer person company link routes', () => {
 
     expect(patchResponse.status).toBe(200)
     expect(deleteResponse.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenNthCalledWith(
+    expect(mutationGuard.validateMutation).toHaveBeenNthCalledWith(
       1,
-      container,
       expect.objectContaining({
         resourceKind: 'customers.person',
         resourceId: personId,
         operation: 'custom',
       }),
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenNthCalledWith(
+    expect(mutationGuard.validateMutation).toHaveBeenNthCalledWith(
       2,
-      container,
       expect.objectContaining({
         resourceKind: 'customers.person',
         resourceId: personId,
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledTimes(2)
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledTimes(2)
   })
 
   it('resolves a DELETE call using the company id as the last path segment', async () => {
@@ -290,8 +281,7 @@ describe('customer person company link routes', () => {
     })
     expect(removePersonCompanyLinkMock).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'customers.person',
         resourceId: personId,
