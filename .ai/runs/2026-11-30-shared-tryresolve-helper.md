@@ -39,6 +39,8 @@ Two families on main: 9 copies swallow every error (incl. construction errors); 
 
 ## Progress
 
+PR: #11312
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared helper
