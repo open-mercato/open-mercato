@@ -78,6 +78,14 @@ describe('resolveDeclaredFacts', () => {
       { label: 'Amount', value: (14500).toLocaleString() },
     ])
   })
+
+  it('resolves payload facts from an encrypted payload delivered as a decrypted JSON string', () => {
+    const resolved = resolveDeclaredFacts(
+      [{ label: 'Amount', source: 'payload', path: 'actions.0.payload.amount', format: 'number' }],
+      { input: null, payload: JSON.stringify(decisionPayload), output: null },
+    )
+    expect(resolved).toEqual([{ label: 'Amount', value: (14500).toLocaleString() }])
+  })
 })
 
 describe('deriveFactsFromInput', () => {
@@ -108,6 +116,42 @@ describe('deriveProposedFields', () => {
   it('returns nothing when the payload is not proposal-shaped', () => {
     expect(deriveProposedFields({ note: 'plain' })).toEqual([])
     expect(deriveProposedFields(null)).toEqual([])
+  })
+
+  describe('encrypted payload delivered as a decrypted JSON string', () => {
+    const envelope = {
+      options: [
+        {
+          id: 'primary',
+          label: 'deals.health_check',
+          confidence: 0.6,
+          actions: [{ type: 'set_stage', payload: { stage: 'Discovery' } }],
+        },
+        {
+          id: 'alternative',
+          label: 'deals.health_check',
+          confidence: 0.3,
+          actions: [{ type: 'set_stage', payload: { stage: 'Qualification' } }],
+        },
+      ],
+      rationale: 'Deal is stalled.',
+    }
+
+    it('reads the same fields as the object form', () => {
+      expect(deriveProposedFields(JSON.stringify(envelope))).toEqual([{ label: 'Stage', value: 'Discovery' }])
+      expect(deriveProposedFields(JSON.stringify(envelope))).toEqual(deriveProposedFields(envelope))
+    })
+
+    it('reads the chosen option from a string payload', () => {
+      expect(deriveProposedFields(JSON.stringify(envelope), undefined, 'alternative')).toEqual([
+        { label: 'Stage', value: 'Qualification' },
+      ])
+    })
+
+    it('returns nothing for ciphertext or an empty string', () => {
+      expect(deriveProposedFields('iUn482BgBEpZL6O4:qTVwfcZ3Wcu8if89:v1')).toEqual([])
+      expect(deriveProposedFields('')).toEqual([])
+    })
   })
 })
 

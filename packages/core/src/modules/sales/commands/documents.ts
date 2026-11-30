@@ -80,12 +80,14 @@ import {
   RETURN_ADJUSTMENT_EXCEEDS_REMAINING_NET_MESSAGE,
   quoteCreateSchema,
   quoteLineCreateSchema,
+  quoteLineUpdateSchema,
   quoteAdjustmentCreateSchema,
   orderCreateSchema,
   ORDER_PAYMENT_LEDGER_WARNING_CODE,
   resolveSuppliedOrderPaymentLedgerFields,
   amountsModeSchema,
   orderLineCreateSchema,
+  orderLineUpdateSchema,
   orderLineBulkUpsertSchema,
   orderHeaderTotalsSchema,
   orderAdjustmentCreateSchema,
@@ -7904,6 +7906,19 @@ const orderLineUpsertSchema = orderLineCreateSchema.extend({
   orderTotals: orderHeaderTotalsSchema.optional(),
 });
 
+const orderLinePartialUpdateSchema = orderLineUpdateSchema.extend({
+  orderId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  orderTotals: orderHeaderTotalsSchema.optional(),
+});
+
+function parseOrderLineUpsert(rawBody: Record<string, unknown>) {
+  return rawBody.id === undefined
+    ? orderLineUpsertSchema.parse(rawBody)
+    : orderLinePartialUpdateSchema.parse(rawBody);
+}
+
 const orderLineDeleteSchema = z.object({
   id: z.string().uuid(),
   orderId: z.string().uuid(),
@@ -7913,6 +7928,18 @@ const orderLineDeleteSchema = z.object({
 const quoteLineUpsertSchema = quoteLineCreateSchema.extend({
   id: z.string().uuid().optional(),
 });
+
+const quoteLinePartialUpdateSchema = quoteLineUpdateSchema.extend({
+  quoteId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+});
+
+function parseQuoteLineUpsert(rawBody: Record<string, unknown>) {
+  return rawBody.id === undefined
+    ? quoteLineUpsertSchema.parse(rawBody)
+    : quoteLinePartialUpdateSchema.parse(rawBody);
+}
 
 const quoteLineDeleteSchema = z.object({
   id: z.string().uuid(),
@@ -8316,10 +8343,11 @@ async function assertOrderAcceptsNewLine(
   });
 }
 
-type OrderLineUpsertInput = Omit<
-  z.infer<typeof orderLineUpsertSchema>,
-  "orderId"
-> & { orderId?: string };
+type OrderLineUpsertInput =
+  | (Omit<z.infer<typeof orderLineUpsertSchema>, "orderId"> & {
+      orderId?: string;
+    })
+  | z.infer<typeof orderLinePartialUpdateSchema>;
 
 type OrderLineUpsertDependencies = {
   em: EntityManager;
@@ -8645,7 +8673,7 @@ const orderLineUpsertCommand: CommandHandler<
   async execute(input, ctx) {
     const rawBody = (input?.body as Record<string, unknown> | undefined) ?? {};
     const parsed = withExactAmounts(
-      orderLineUpsertSchema.parse(rawBody),
+      parseOrderLineUpsert(rawBody),
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
@@ -8662,6 +8690,7 @@ const orderLineUpsertCommand: CommandHandler<
       const existingSnapshot = parsed.id
         ? (lineSnapshots.find((line) => line.id === parsed.id) ?? null)
         : null;
+      if (parsed.id && !existingSnapshot) orderLineUpsertSchema.parse(rawBody);
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, [parsed]);
       const orderTotals = parsed.orderTotals
@@ -9238,7 +9267,7 @@ const quoteLineUpsertCommand: CommandHandler<
   async execute(input, ctx) {
     const rawBody = (input?.body as Record<string, unknown> | undefined) ?? {};
     const parsed = withExactAmounts(
-      quoteLineUpsertSchema.parse(rawBody),
+      parseQuoteLineUpsert(rawBody),
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
@@ -9256,6 +9285,7 @@ const quoteLineUpsertCommand: CommandHandler<
       const existingSnapshot = parsed.id
         ? (lineSnapshots.find((line) => line.id === parsed.id) ?? null)
         : null;
+      if (parsed.id && !existingSnapshot) quoteLineUpsertSchema.parse(rawBody);
       const priceMode =
         parsed.priceMode === "gross"
           ? "gross"
