@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import {
@@ -79,8 +79,10 @@ async function openDealWithDetailsPanel(
   dealId: string,
   firstStageLabel: string,
   title: string,
+  locale = 'en',
 ): Promise<{ stageTrigger: Locator; titleInput: Locator }> {
   await login(page, 'admin');
+  await page.context().addCookies([{ name: 'locale', value: locale, url: new URL(page.url()).origin }]);
   await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' });
 
   const stageTrigger = page.locator('button[aria-haspopup="dialog"]').filter({ hasText: firstStageLabel });
@@ -94,7 +96,7 @@ async function openDealWithDetailsPanel(
       { timeout: 20_000 },
     )
     .catch(() => null);
-  await page.getByRole('button', { name: 'Expand form panel' }).click();
+  await page.getByRole('button', { name: locale === 'pl' ? 'Rozwiń panel formularza' : 'Expand form panel' }).click();
   const titleInput = page.locator('[data-crud-field-id="title"] input').first();
   await expect(titleInput).toHaveValue(title, { timeout: 60_000 });
   await formLockAcquired;
@@ -184,6 +186,74 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
       }
     }
   });
+
+  for (const locale of ['en', 'pl'] as const) {
+    test(`validation outages preserve the draft and allow retry (${locale})`, async ({ page, request }) => {
+      const superadminToken = await getAuthToken(request, 'superadmin');
+      const adminToken = await getAuthToken(request, 'admin');
+      const previousSettings = await getRecordLockSettings(request, superadminToken);
+      const fixture: DealFixture = { pipelineId: null, firstStageId: null, secondStageId: null, dealId: null };
+      const title = `QA lock validation outage ${locale} ${Date.now()}`;
+      const draft = `${title} edited`;
+      const firstStage = `${title} first stage`;
+      const message = locale === 'pl'
+        ? 'Weryfikacja blokady jest chwilowo niedostępna. Spróbuj zapisać ponownie za chwilę.'
+        : 'Lock validation is temporarily unavailable. Try saving again in a moment.';
+      const validationPath = '**/api/record_locks/validate';
+      const isDealWrite = (outgoing: Request) =>
+        outgoing.method() === 'PUT' && new URL(outgoing.url()).pathname === '/api/customers/deals';
+      let writes = 0;
+      page.on('request', (outgoing) => {
+        if (isDealWrite(outgoing)) writes += 1;
+      });
+
+      try {
+        await saveRecordLockSettings(request, superadminToken, {
+          ...previousSettings,
+          enabled: true,
+          strategy: 'optimistic',
+          enabledResources: ['customers.deal'],
+        });
+        await createDealWithTwoStages(request, adminToken, fixture, {
+          pipeline: `${title} pipeline`, firstStage, secondStage: `${title} second stage`, title,
+        });
+        const dealId = fixture.dealId as string;
+        const { titleInput } = await openDealWithDetailsPanel(page, dealId, firstStage, title, locale);
+        await page.getByRole('button', { name: locale === 'pl' ? 'Zwiń panel formularza' : 'Collapse form panel' }).click();
+        await page.getByRole('button', { name: locale === 'pl' ? 'Rozwiń panel formularza' : 'Expand form panel' }).click();
+        await titleInput.fill(draft);
+        const save = page.getByRole('button', { name: locale === 'pl' ? 'Zapisz' : 'Save', exact: true });
+
+        for (const status of [500, 503, null]) {
+          await page.route(validationPath, (route) => {
+            if (status === null) return route.abort('failed');
+            if (status === 503) return route.fulfill({ status });
+            return route.fulfill({ status, json: { error: 'Unavailable' } });
+          });
+          const failure = page.waitForEvent(status === null ? 'requestfailed' : 'requestfinished', {
+            predicate: (outgoing) => new URL(outgoing.url()).pathname === '/api/record_locks/validate',
+          });
+          await save.click();
+          await failure;
+          await expect(page.getByText(message, { exact: true }).first()).toBeVisible();
+          await expect(page.getByTestId(CONFLICT_DIALOG_TESTID)).toHaveCount(0);
+          await expect(titleInput).toHaveValue(draft);
+          expect(writes).toBe(0);
+          expect(await getDealTitle(request, adminToken, dealId)).toBe(title);
+          await page.unroute(validationPath);
+        }
+
+        const saved = page.waitForResponse((response) => isDealWrite(response.request()));
+        await save.click();
+        expect((await saved).ok()).toBe(true);
+        expect(writes).toBe(1);
+        await expect.poll(() => getDealTitle(request, adminToken, dealId)).toBe(draft);
+      } finally {
+        await cleanupDealWithStages(request, adminToken, fixture);
+        await saveRecordLockSettings(request, superadminToken, previousSettings);
+      }
+    });
+  }
 
   test('Keep my changes after a conflicting header stage change retries the stage change', async ({ page, request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin');
