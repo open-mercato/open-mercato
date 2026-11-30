@@ -4,19 +4,20 @@ import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
-import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
 import { PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
 import '../../../commands/people'
+import { GET } from '../[id]/route'
 import { POST, PUT } from '../route'
 import { startFakeVault, type FakeVault } from './fake-vault'
 
@@ -83,7 +84,7 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap],
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'fallback_test',
@@ -134,7 +135,12 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
             case 'tenantEncryptionService': return encryption
             case 'eventBus': return { emitEvent: async () => undefined }
             case 'crudMutationGuardService': return null
-            case 'rbacService': return { userHasAllFeatures: async () => true }
+            case 'rbacService': return {
+              userHasAllFeatures: async () => true,
+              getGrantedFeatures: async () => ['customers.people.view'],
+            }
+            case 'featureTogglesService': return null
+            case 'cache': return null
             case 'commandBus': return commandBus
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
@@ -148,25 +154,19 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
 
   type AppProcess = Awaited<ReturnType<typeof startAppProcess>>
 
-  async function readPersonDetail({ orm }: AppProcess, id: string) {
-    const em = orm.em.fork()
-    const person = await findOneWithDecryption(em, customerEntities.CustomerEntity, { id, ...scope }, {}, scope)
-    if (!person) throw new Error('[internal] person missing')
-    const profile = await findOneWithDecryption(em, customerEntities.CustomerPersonProfile, { entity: person }, {}, scope)
-    if (!profile) throw new Error('[internal] person profile missing')
-    const customValues = await loadCustomFieldValues({
-      em,
-      entityId: PERSON_ENTITY_ID,
-      recordIds: [profile.id],
-      tenantIdByRecord: { [profile.id]: scope.tenantId },
-      organizationIdByRecord: { [profile.id]: scope.organizationId },
-      tenantFallbacks: [scope.tenantId],
-    })
+  async function readPersonDetail(id: string) {
+    const response = await GET(new Request(`http://localhost/api/customers/people/${id}`), { params: { id } })
+    expect(response.status).toBe(200)
+    const { person, profile, customFields } = await response.json() as {
+      person: { displayName: string; primaryEmail: string }
+      profile: { firstName: string }
+      customFields: { protected?: string }
+    }
     return {
       displayName: person.displayName,
       primaryEmail: person.primaryEmail,
       firstName: profile.firstName,
-      protected: customValues[profile.id]?.cf_protected,
+      protected: customFields.protected,
     }
   }
 
@@ -226,30 +226,30 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
       displayName: 'derived', primaryEmail: 'derived', firstName: 'derived', protected: 'derived',
     })
 
-    const restartedDuringOutage = await startAppProcess()
+    await startAppProcess()
     const requestsBeforeReads = vault?.requestCount() ?? 0
     for (let read = 0; read < 6; read += 1) {
-      expect(await readPersonDetail(restartedDuringOutage, outageId)).toEqual({
+      expect(await readPersonDetail(outageId)).toEqual({
         displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
       })
-      const control = await readPersonDetail(restartedDuringOutage, controlId)
+      const control = await readPersonDetail(controlId)
       expect([control.displayName, control.primaryEmail, control.firstName].map(sealedUnder)).toEqual(['vault', 'vault', 'vault'])
     }
     expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
 
     vault?.setMode('up')
     const afterRecovery = await startAppProcess()
-    expect(await readPersonDetail(afterRecovery, outageId)).toEqual({
+    expect(await readPersonDetail(outageId)).toEqual({
       displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
     })
-    expect(await readPersonDetail(afterRecovery, controlId)).toEqual({
+    expect(await readPersonDetail(controlId)).toEqual({
       displayName: 'Vera Control', primaryEmail: 'vera@example.com', firstName: 'Vera', protected: 'control secret',
     })
 
     const updated = await PUT(request('PUT', { id: outageId, source: 'referral' }))
     expect(updated.status).toBe(200)
     expect(await storedSealing(afterRecovery, outageId)).toMatchObject({ displayName: 'vault', primaryEmail: 'vault' })
-    expect(await readPersonDetail(afterRecovery, outageId)).toEqual({
+    expect(await readPersonDetail(outageId)).toEqual({
       displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
     })
   }, 60_000)
