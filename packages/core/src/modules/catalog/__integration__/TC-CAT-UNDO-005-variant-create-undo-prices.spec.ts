@@ -73,7 +73,12 @@ async function cleanupFixtures(
   }
 }
 
-async function listPrices(request: APIRequestContext, token: string, productId: string): Promise<Item[]> {
+async function listPrices(
+  request: APIRequestContext,
+  token: string,
+  productId: string,
+  expectCacheHit = false,
+): Promise<Item[]> {
   const response = await apiRequest(
     request,
     'GET',
@@ -81,6 +86,7 @@ async function listPrices(request: APIRequestContext, token: string, productId: 
     { token },
   )
   expect(response.ok(), `GET prices failed: ${response.status()}`).toBeTruthy()
+  if (expectCacheHit) expect(response.headers()['x-om-cache']).toBe('hit')
   const items = (await readJsonSafe<{ items?: Item[] }>(response))?.items ?? []
   return items
     .map((item) => ({ id: item.id, variantId: item.variant_id ?? item.variantId ?? null }))
@@ -381,10 +387,13 @@ test.describe('catalog price removal maintains the list and index', () => {
       expect((await listPrices(request, token, productId)).map((price) => price.id)).toEqual(
         [productPrice.id, variantPrice.id].sort(),
       )
+      const cacheEnabled = process.env.ENABLE_CRUD_API_CACHE === 'true'
+      if (cacheEnabled) await listPrices(request, token, productId, true)
 
       await undoOk(request, token, priceCreate.undoToken, 'catalog.prices.create undo')
       expect(await isPriceIndexed(productPrice.id)).toBe(false)
       expect(await listPrices(request, token, productId)).toEqual([{ id: variantPrice.id, variantId: variant.id }])
+      if (cacheEnabled) await listPrices(request, token, productId, true)
 
       const response = await apiRequest(request, 'DELETE', `/api/catalog/variants?id=${variant.id}`, { token })
       expect(response.ok()).toBeTruthy()
@@ -395,6 +404,7 @@ test.describe('catalog price removal maintains the list and index', () => {
       await undoOk(request, token, variantDelete.undoToken, 'catalog.variants.delete undo')
       expect(await isPriceIndexed(variantPrice.id)).toBe(true)
       expect(await listPrices(request, token, productId)).toEqual([{ id: variantPrice.id, variantId: variant.id }])
+      if (cacheEnabled) await listPrices(request, token, productId, true)
 
       const productDelete = await apiRequest(request, 'DELETE', `/api/catalog/products?id=${productId}`, { token })
       expect(productDelete.ok()).toBeTruthy()

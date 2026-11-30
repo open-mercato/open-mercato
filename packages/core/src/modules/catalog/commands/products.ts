@@ -1151,21 +1151,19 @@ async function collectProductVariantCleanup(
 
 async function loadProductPricesForHistory(
   em: EntityManager,
-  product: CatalogProduct,
-  variants: CatalogProductVariant[],
+  where: FilterQuery<CatalogProductPrice>,
+  scope: { tenantId: string; organizationId: string },
 ): Promise<PriceHistoryPriceInput[]> {
-  const scope = {
-    tenantId: product.tenantId,
-    organizationId: product.organizationId,
-  };
-  const variantIds = variants.map((variant) => variant.id);
-  const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: product.id }];
-  if (variantIds.length) ownership.push({ variant: { $in: variantIds } });
   const prices = await findWithDecryption(
     em.fork({ keepTransactionContext: true }),
     CatalogProductPrice,
-    { ...scope, $or: ownership },
-    { populate: ["priceKind", "variant"] },
+    where,
+    {
+      populate: ["priceKind", "variant"],
+      strategy: "select-in",
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      orderBy: { id: "asc" },
+    },
     scope,
   );
   return prices.map((price) => priceHistoryInputFromRecord(price));
@@ -2372,16 +2370,17 @@ const deleteProductCommand: CommandHandler<
 > = {
   id: "catalog.products.delete",
   outputSchema: productIdOutputSchema,
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadProductSnapshot(em, id, commandScopeWhere(ctx));
     if (!snapshot) return {};
     ensureTenantScope(ctx, snapshot.tenantId);
     ensureOrganizationScope(ctx, snapshot.organizationId);
     const snapshots: ProductDeleteSnapshots = {
       before: snapshot,
-      children: await captureProductDeleteChildren(em.fork(), snapshot),
+      children: await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot),
     };
     return snapshots;
   },
@@ -2430,10 +2429,16 @@ const deleteProductCommand: CommandHandler<
           }
           const cleanup = await collectProductVariantCleanup(em, locked);
           cleanupEntries = cleanup.cleanupEntries;
-          deletedPrices = await loadProductPricesForHistory(em, locked, cleanup.variants);
+          const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: id }];
+          if (cleanup.variants.length) {
+            ownership.push({ variant: { $in: cleanup.variants.map((variant) => variant.id) } });
+          }
+          const priceWhere = { ...scope, $or: ownership };
+          deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
+          await ctx.beforeTransactionalWrite?.(em, input);
           if (deletedPrices.length) {
             await em.nativeDelete(CatalogProductPrice, {
-              ...scope,
+              ...priceWhere,
               id: { $in: deletedPrices.map((price) => price.id) },
             });
           }
@@ -2453,7 +2458,7 @@ const deleteProductCommand: CommandHandler<
           em.remove(record);
         },
       ],
-      { transaction: true },
+      { transaction: true, label: "catalog.products.delete" },
     );
     await capturePriceHistoryEntries(em, deletedPrices, "delete", {
       cache: resolveOmnibusCache(ctx.container),

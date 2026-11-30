@@ -2,6 +2,7 @@ export {}
 
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { LockMode } from '@mikro-orm/core'
 
 const registerCommand = jest.fn()
 
@@ -222,6 +223,8 @@ function buildHarness(options: { variantExists?: boolean; historyFlushError?: un
 }
 
 type DeleteCommand = {
+  prepareSnapshotInsideTransaction?: boolean
+  prepare: (input: Row, ctx: unknown) => Promise<{ before?: Row }>
   execute: (input: Row, ctx: unknown) => Promise<{ variantId: string }>
   buildLog: (args: { snapshots: Row }) => Promise<Row>
   undo: (args: { logEntry: Row; ctx: unknown }) => Promise<void>
@@ -307,6 +310,32 @@ describe('catalog.variants.delete records omnibus price history', () => {
   it('includes the price collection in command-bus cache invalidation', async () => {
     await expect(deleteCommand.buildLog({ snapshots: { before: { ...VARIANT_RECORD, productId: PRODUCT_ID } } }))
       .resolves.toMatchObject({ context: { cacheAliases: ['catalog.price'] } })
+  })
+
+  it('captures the undo prices after acquiring their write locks', async () => {
+    const harness = buildHarness({ variantExists: true })
+    const input = { id: VARIANT_ID }
+    const beforeTransactionalWrite = jest.fn((transactionalEm: unknown) =>
+      deleteCommand.prepare(input, { ...harness.ctx, transactionalEm }),
+    )
+    await deleteCommand.execute(input, { ...harness.ctx, beforeTransactionalWrite })
+
+    expect(deleteCommand.prepareSnapshotInsideTransaction).toBe(true)
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      1,
+      harness.em,
+      expect.anything(),
+      { variant: VARIANT_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, strategy: 'select-in' }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    await expect(beforeTransactionalWrite.mock.results[0]?.value).resolves.toMatchObject({
+      before: { prices: [expect.objectContaining({ id: FIRST_PRICE_ID }), expect.objectContaining({ id: SECOND_PRICE_ID })] },
+    })
+    expect(beforeTransactionalWrite.mock.invocationCallOrder[0])
+      .toBeGreaterThan(findWithDecryption.mock.invocationCallOrder[0])
+    expect(beforeTransactionalWrite.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.em.nativeDelete.mock.invocationCallOrder[0])
   })
 
   it('does not delete or invalidate prices when no scoped prices were found', async () => {

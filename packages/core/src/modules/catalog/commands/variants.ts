@@ -288,13 +288,17 @@ type VariantPriceSnapshot = {
 async function loadVariantPriceSnapshots(
   em: EntityManager,
   variantId: string,
-  scope: { tenantId: string; organizationId: string }
+  scope: { tenantId: string; organizationId: string },
+  lockPrices = false,
 ): Promise<VariantPriceSnapshot[]> {
   const prices = await findWithDecryption(
     em,
     CatalogProductPrice,
     { variant: variantId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { populate: ['priceKind', 'product', 'offer'] },
+    {
+      populate: ['priceKind', 'product', 'offer'],
+      ...(lockPrices ? { strategy: 'select-in', lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } } : {}),
+    },
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   const snapshots: VariantPriceSnapshot[] = []
@@ -1124,9 +1128,10 @@ const deleteVariantCommand: CommandHandler<
   { variantId: string }
 > = {
   id: 'catalog.variants.delete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Variant id is required')
-    const em = (ctx.container.resolve('em') as EntityManager)
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadVariantSnapshot(em, id, {
       includePrices: true,
       scopeWhere: commandScopeWhere(ctx),
@@ -1162,7 +1167,8 @@ const deleteVariantCommand: CommandHandler<
           variantScope,
         )
         if (!locked) throw new CrudHttpError(404, { error: 'Catalog variant not found' })
-        priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope)
+        priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope, true)
+        await ctx.beforeTransactionalWrite?.(em, input)
         if (priceSnapshots.length) {
           await em.nativeDelete(CatalogProductPrice, {
             ...variantScope,
@@ -1172,7 +1178,7 @@ const deleteVariantCommand: CommandHandler<
         }
         em.remove(locked)
       },
-    ], { transaction: true })
+    ], { transaction: true, label: 'catalog.variants.delete' })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await capturePriceHistoryEntries(em, priceSnapshots, 'delete', { cache: resolveOmnibusCache(ctx.container) })

@@ -85,42 +85,41 @@ export async function deleteCatalogProductsWithProgress(params: {
   // per-row expected `updated_at` to compare against — mirroring the customers
   // bulk pattern from Phase 2. Single-product delete on the detail screen still
   // rides the CRUD mutation-guard decorator with the version header.
-  for (const [index, id] of ids.entries()) {
-    await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
-      input: { body: { id } },
-      ctx: commandContext,
-      skipCacheInvalidation: true,
-    })
-    affectedCount += 1
-    deletedIds.add(id)
+  try {
+    for (const [index, id] of ids.entries()) {
+      await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
+        input: { body: { id } },
+        ctx: commandContext,
+        skipCacheInvalidation: true,
+      })
+      affectedCount += 1
+      deletedIds.add(id)
 
-    await progressService.updateProgress(
-      progressJobId,
-      {
-        totalCount: ids.length,
-        processedCount: index + 1,
-      },
-      progressContext,
-    )
+      await progressService.updateProgress(
+        progressJobId,
+        {
+          totalCount: ids.length,
+          processedCount: index + 1,
+        },
+        progressContext,
+      )
+    }
+  } finally {
+    await runWithCacheTenant(scope.tenantId, async () => {
+      for (const id of deletedIds) {
+        await invalidateCrudCache(
+          container,
+          'catalog.product',
+          { id, organizationId: scope.organizationId, tenantId: scope.tenantId },
+          scope.tenantId,
+          'bulk-delete:catalog.products',
+          BULK_DELETE_CACHE_ALIASES,
+        )
+      }
+    })
   }
 
   const summary: CatalogProductBulkDeleteSummary = { affectedCount }
-  await runWithCacheTenant(scope.tenantId, async () => {
-    for (const id of deletedIds) {
-      await invalidateCrudCache(
-        container,
-        'catalog.product',
-        {
-          id,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-        },
-        scope.tenantId,
-        'bulk-delete:catalog.products',
-        BULK_DELETE_CACHE_ALIASES,
-      )
-    }
-  })
   await progressService.completeJob(progressJobId, { resultSummary: summary }, progressContext)
 
   return summary
