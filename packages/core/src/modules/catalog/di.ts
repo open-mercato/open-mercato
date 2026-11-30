@@ -13,6 +13,7 @@ import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './da
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
 import type { CatalogDecisionModelPort } from './lib/aiCategorization/decisionModelPort'
+import { catalogReferenceReader } from './services/catalogReferenceReader'
 
 type AppCradle = AppContainer['cradle'] & {
   eventBus?: EventBus | null
@@ -67,6 +68,7 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     })
       .scoped()
       .proxy(),
+    catalogReferenceReader: asValue(catalogReferenceReader),
     CatalogProduct: asValue(CatalogProduct),
     CatalogProductPrice: asValue(CatalogProductPrice),
     CatalogProductVariant: asValue(CatalogProductVariant),
