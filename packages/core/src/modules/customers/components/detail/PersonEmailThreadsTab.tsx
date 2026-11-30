@@ -175,7 +175,7 @@ export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmai
     } catch {
       setChannels([])
     }
-  }, [channelsEnabled]
+  }, [channelsEnabled])
 
   // Poll every connected mailbox now (fetches new mail server-side). Inbound
   // ingest + CRM linking happen on workers, so callers should burst-poll after.
