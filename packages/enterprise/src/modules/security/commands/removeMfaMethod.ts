@@ -68,6 +68,7 @@ function readUndoPayload(logEntry: unknown): RemoveMfaMethodUndoPayload | null {
 
 registerCommand({
   id: commandId,
+  requiredFeatures: ['security.mfa.manage'],
   isUndoable: true,
   async prepare(rawInput, ctx) {
     const parsed = removeMfaMethodSchema.safeParse(rawInput)

@@ -256,6 +256,7 @@ const createProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.create",
+  requiredFeatures: ['catalog.products.manage'],
   async execute(rawInput, ctx) {
     const parsed = productUnitConversionCreateSchema.parse(rawInput);
     ensureTenantScope(ctx, parsed.tenantId);
@@ -380,6 +381,7 @@ const updateProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.update",
+  requiredFeatures: ['catalog.products.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, "Product unit conversion id is required");
     const em = ctx.container.resolve("em") as EntityManager;
@@ -551,6 +553,7 @@ const deleteProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.delete",
+  requiredFeatures: ['catalog.products.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, "Product unit conversion id is required");
     const em = ctx.container.resolve("em") as EntityManager;

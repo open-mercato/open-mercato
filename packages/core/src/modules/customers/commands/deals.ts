@@ -587,6 +587,7 @@ async function syncDealCompanies(
 
 const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
   id: 'customers.deals.create',
+  requiredFeatures: ['customers.deals.manage'],
   outputSchema: dealCommandOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(dealCreateSchema, rawInput)
@@ -812,6 +813,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
 
 const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
   id: 'customers.deals.update',
+  requiredFeatures: ['customers.deals.manage'],
   outputSchema: dealCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(dealUpdateSchema, rawInput)
@@ -1200,6 +1202,7 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
 const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { dealId: string }> =
   {
     id: 'customers.deals.delete',
+    requiredFeatures: ['customers.deals.manage'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Deal id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()

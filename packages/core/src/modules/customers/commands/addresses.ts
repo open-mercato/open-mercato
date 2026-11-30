@@ -187,6 +187,7 @@ async function restoreDemotedPrimaryAddresses(
 
 const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandResult> = {
   id: 'customers.addresses.create',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = addressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -393,6 +394,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
 
 const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandResult> = {
   id: 'customers.addresses.update',
+  requiredFeatures: ['customers.activities.manage'],
   async prepare(rawInput, ctx) {
     const parsed = addressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -606,6 +608,7 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
 const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { addressId: string }> =
   {
     id: 'customers.addresses.delete',
+    requiredFeatures: ['customers.activities.manage'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager)

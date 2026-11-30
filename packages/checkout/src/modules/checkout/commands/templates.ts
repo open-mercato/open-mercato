@@ -107,6 +107,7 @@ async function syncLinkedLinksWithTemplateSnapshot(params: {
 
 const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: string }> = {
   id: 'checkout.template.create',
+  requiredFeatures: ['checkout.create'],
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, createTemplateSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -231,6 +232,7 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
 
 const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true }> = {
   id: 'checkout.template.update',
+  requiredFeatures: ['checkout.edit'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateTemplateSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -410,6 +412,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true 
 
 const deleteTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true }> = {
   id: 'checkout.template.delete',
+  requiredFeatures: ['checkout.delete'],
   async prepare(rawInput, ctx) {
     const templateId = readCommandId(rawInput, 'Template id is required')
     const scope = resolveCommandScope(ctx)

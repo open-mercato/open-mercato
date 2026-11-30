@@ -156,6 +156,7 @@ async function refreshTagMemberships(
 
 const createTagCommand: CommandHandler<TagCreateInput, { tagId: string }> = {
   id: 'customers.tags.create',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = tagCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -237,6 +238,7 @@ const createTagCommand: CommandHandler<TagCreateInput, { tagId: string }> = {
 
 const updateTagCommand: CommandHandler<TagUpdateInput, { tagId: string }> = {
   id: 'customers.tags.update',
+  requiredFeatures: ['customers.activities.manage'],
   async prepare(rawInput, ctx) {
     const parsed = tagUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -356,6 +358,7 @@ const updateTagCommand: CommandHandler<TagUpdateInput, { tagId: string }> = {
 
 const deleteTagCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { tagId: string }> = {
   id: 'customers.tags.delete',
+  requiredFeatures: ['customers.activities.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Tag id required')
@@ -503,6 +506,7 @@ const deleteTagCommand: CommandHandler<{ body?: Record<string, unknown>; query?:
 
 const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: string }> = {
   id: 'customers.tags.assign',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = tagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -649,6 +653,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
 
 const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: string | null }> = {
   id: 'customers.tags.unassign',
+  requiredFeatures: ['customers.activities.manage'],
   async execute(rawInput, ctx) {
     const parsed = tagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

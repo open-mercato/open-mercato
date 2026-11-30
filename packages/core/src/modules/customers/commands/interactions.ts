@@ -578,6 +578,7 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
 
 const createInteractionCommand: CommandHandler<InteractionCreateInput, { interactionId: string; entityId: string }> = {
   id: 'customers.interactions.create',
+  requiredFeatures: ['customers.interactions.manage'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(interactionCreateSchema, rawInput)
 
@@ -879,6 +880,7 @@ async function prepareUpdateInteractionSnapshot(rawInput: InteractionUpdateInput
 
 const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interactionId: string }> = {
   id: 'customers.interactions.update',
+  requiredFeatures: ['customers.interactions.manage'],
   prepare: prepareUpdateInteractionSnapshot,
   prepareSnapshotInsideTransaction: true,
   async execute(rawInput, ctx) {
@@ -1259,6 +1261,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
 
 const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { interactionId: string }> = {
   id: 'customers.interactions.complete',
+  requiredFeatures: ['customers.interactions.manage'],
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1401,6 +1404,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
 
 const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interactionId: string }> = {
   id: 'customers.interactions.cancel',
+  requiredFeatures: ['customers.interactions.manage'],
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1541,6 +1545,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
 const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { interactionId: string }> =
   {
     id: 'customers.interactions.delete',
+    requiredFeatures: ['customers.interactions.manage'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()

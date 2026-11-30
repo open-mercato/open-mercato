@@ -484,6 +484,7 @@ function mergeAddressSnapshot(
 
 const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: string }> = {
   id: 'sales.shipments.create',
+  requiredFeatures: ['sales.shipments.manage'],
   async execute(rawInput, ctx) {
     const input = withExactAmounts(shipmentCreateSchema.parse(rawInput ?? {}), rawInput, SHIPMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
@@ -717,6 +718,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
 
 const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: string }> = {
   id: 'sales.shipments.update',
+  requiredFeatures: ['sales.shipments.manage'],
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
@@ -999,6 +1001,7 @@ const deleteShipmentCommand: CommandHandler<
   { shipmentId: string }
 > = {
   id: 'sales.shipments.delete',
+  requiredFeatures: ['sales.shipments.manage'],
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}

@@ -9,11 +9,15 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import type { CommandInterceptor, CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { bindMatchedApiRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
+import { registerApiRouteManifests } from '@open-mercato/shared/modules/registry'
+import { recordAuthorizedApiRouteFeatures } from '@open-mercato/shared/lib/modules/api-route-metadata'
 
 describe('CommandBus', () => {
   afterEach(() => {
     commandRegistry.clear()
     registerCommandInterceptors([])
+    registerApiRouteManifests([])
   })
 
   it('executes registered command and logs action metadata', async () => {
@@ -93,6 +97,252 @@ describe('CommandBus', () => {
     expect(claimForUndo).not.toHaveBeenCalled()
     expect(undo).not.toHaveBeenCalled()
     expect(markUndone).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the command feature before claiming an undo log', async () => {
+    const undo = jest.fn(async () => undefined)
+    const claimForUndo = jest.fn(async () => true)
+    const logEntry = {
+      id: 'log-feature-guarded',
+      commandId: 'test.command.feature-guarded',
+      commandPayload: { __redoInput: { id: 'record-1' } },
+      contextJson: { requiredFeatures: ['customers.people.manage'], requiredFeaturesResolved: true },
+      tenantId: 'tenant-1',
+      organizationId: null,
+    }
+    registerCommand({ id: 'test.command.feature-guarded', execute: jest.fn(), undo })
+    const userHasAllFeatures = jest.fn(async () => false)
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      actionLogService: asValue({
+        findByUndoToken: jest.fn(async () => logEntry),
+        claimForUndo,
+        markUndone: jest.fn(),
+      }),
+      rbacService: asValue({ userHasAllFeatures }),
+    })
+    const ctx = {
+      container,
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    await expect(new CommandBus().undo('undo-token', ctx)).rejects.toMatchObject({ status: 403 })
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['customers.people.manage'],
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+    expect(claimForUndo).not.toHaveBeenCalled()
+    expect(undo).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the command feature before claiming or executing a redo', async () => {
+    const execute = jest.fn(async () => ({ ok: true }))
+    const claimForRedo = jest.fn(async () => true)
+    registerCommand({
+      id: 'test.command.redo-feature-guarded',
+      requiredFeatures: ['customers.people.manage'],
+      execute,
+      undo: jest.fn(),
+    })
+    const userHasAllFeatures = jest.fn(async () => false)
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      actionLogService: asValue({ claimForRedo, log: jest.fn() }),
+      rbacService: asValue({ userHasAllFeatures }),
+    })
+    const ctx = {
+      container,
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    await expect(new CommandBus().execute('test.command.redo-feature-guarded', {
+      input: { id: 'record-1' },
+      ctx,
+      redoLogEntry: {
+        id: 'source-log',
+        commandId: 'test.command.redo-feature-guarded',
+        contextJson: { requiredFeatures: ['customers.people.manage'] },
+        tenantId: 'tenant-1',
+        organizationId: null,
+      },
+    })).rejects.toMatchObject({ status: 403 })
+
+    expect(claimForRedo).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('declines replay of a legacy action log with no established feature requirements', async () => {
+    const claimForUndo = jest.fn(async () => true)
+    const undo = jest.fn(async () => undefined)
+    const logEntry = {
+      id: 'legacy-log',
+      commandId: 'test.command.legacy-feature-unknown',
+      commandPayload: { __redoInput: { id: 'record-1' } },
+      contextJson: null,
+      tenantId: 'tenant-1',
+      organizationId: null,
+    }
+    registerCommand({ id: 'test.command.legacy-feature-unknown', execute: jest.fn(), undo })
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      actionLogService: asValue({
+        findByUndoToken: jest.fn(async () => logEntry),
+        claimForUndo,
+        markUndone: jest.fn(),
+      }),
+    })
+    const ctx = {
+      container,
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    await expect(new CommandBus().undo('legacy-token', ctx)).rejects.toMatchObject({ status: 403 })
+
+    expect(claimForUndo).not.toHaveBeenCalled()
+    expect(undo).not.toHaveBeenCalled()
+  })
+
+  it.each(['hook', 'declaration'] as const)(
+    'replays a historical action through its trusted %s and denies revoked access',
+    async (source) => {
+      const undo = jest.fn(async () => undefined)
+      const execute = jest.fn(async () => ({ ok: true }))
+      const claimForUndo = jest.fn(async () => true)
+      const claimForRedo = jest.fn(async () => true)
+      let allowed = true
+      const authorizeReplay = jest.fn(async () => {
+        if (!allowed) throw new Error('replay denied')
+      })
+      const userHasAllFeatures = jest.fn(async () => allowed)
+      registerCommand({
+        id: 'test.command.historical',
+        ...(source === 'hook' ? { authorizeReplay } : { requiredFeatures: ['test.records.manage'] }),
+        execute,
+        undo,
+      })
+      const logEntry = {
+        id: 'historical-log',
+        commandId: 'test.command.historical',
+        commandPayload: { __redoInput: { id: 'record-1' } },
+        contextJson: null,
+        tenantId: 'tenant-1',
+        organizationId: null,
+      }
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      container.register({
+        actionLogService: asValue({
+          findByUndoToken: jest.fn(async () => logEntry),
+          claimForUndo,
+          claimForRedo,
+          releaseRedoClaim: jest.fn(async () => true),
+          markUndone: jest.fn(),
+          log: jest.fn(),
+        }),
+        rbacService: asValue({ userHasAllFeatures }),
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+      const bus = new CommandBus()
+      await bus.undo('historical-token', ctx)
+      await bus.execute('test.command.historical', { input: {}, ctx, redoLogEntry: logEntry })
+      expect(undo).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(claimForUndo).toHaveBeenCalledTimes(1)
+      expect(claimForRedo).toHaveBeenCalledTimes(1)
+
+      allowed = false
+      await expect(bus.undo('historical-token', ctx)).rejects.toThrow()
+      await expect(bus.execute('test.command.historical', {
+        input: {}, ctx, redoLogEntry: logEntry,
+      })).rejects.toThrow()
+      expect(undo).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(claimForUndo).toHaveBeenCalledTimes(1)
+      expect(claimForRedo).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('snapshots declared requirements for a command executed without an API request', async () => {
+    const log = jest.fn(async () => ({ id: 'non-http-log' }))
+    registerCommand({
+      id: 'test.command.non-http',
+      isUndoable: true,
+      requiredFeatures: ['test.records.manage'],
+      execute: jest.fn(async () => ({ ok: true })),
+      buildLog: jest.fn(() => ({ resourceKind: 'test', resourceId: 'record-1' })),
+    })
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ actionLogService: asValue({ log }) })
+    await new CommandBus().execute('test.command.non-http', {
+      input: {},
+      ctx: {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      },
+    })
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({
+      context: { requiredFeatures: ['test.records.manage'], requiredFeaturesResolved: true },
+    }))
+  })
+
+  it('snapshots only route feature requirements recorded by the dispatcher', async () => {
+    const log = jest.fn(async () => ({ id: 'route-log' }))
+    registerCommand({
+      id: 'test.command.dispatched-route-feature',
+      isUndoable: true,
+      execute: jest.fn(async () => ({ ok: true })),
+      buildLog: jest.fn(() => ({ resourceKind: 'test.route', resourceId: 'record-1' })),
+    })
+    registerApiRouteManifests([{
+      moduleId: 'test',
+      kind: 'legacy',
+      path: '/test/flat-feature-route',
+      method: 'POST',
+      methods: ['POST'],
+      load: async () => ({ metadata: { requireFeatures: ['test.records.manage'] } }),
+    }])
+    const request = new Request('http://localhost/api/test/flat-feature-route', { method: 'POST' })
+    expect(bindMatchedApiRoutePath(request, '/test/flat-feature-route', {})).toBe(true)
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ actionLogService: asValue({ log }) })
+    const ctx = {
+      container,
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+      request,
+    }
+
+    await new CommandBus().execute('test.command.dispatched-route-feature', { input: {}, ctx })
+
+    expect(log.mock.calls[0]?.[0].context).toBeUndefined()
+
+    recordAuthorizedApiRouteFeatures(request, ['test.records.manage'])
+    await new CommandBus().execute('test.command.dispatched-route-feature', { input: {}, ctx })
+
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({
+      context: { requiredFeatures: ['test.records.manage'], requiredFeaturesResolved: true },
+    }))
   })
 
   it('authorizes redo before snapshots, mutations, or log writes', async () => {

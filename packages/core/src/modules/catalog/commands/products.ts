@@ -1568,6 +1568,7 @@ const createProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.create",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productIdOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(
@@ -1845,6 +1846,7 @@ const updateProductCommand: CommandHandler<
   { productId: string; updatedAt: string }
 > = {
   id: "catalog.products.update",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productUpdateOutputSchema,
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
@@ -2380,6 +2382,7 @@ const deleteProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.delete",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productIdOutputSchema,
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");

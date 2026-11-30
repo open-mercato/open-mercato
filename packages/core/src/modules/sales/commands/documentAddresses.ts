@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { authorizeDocumentReplay } from './replay-authorization'
 
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -171,6 +172,10 @@ async function assertAddressEditable(
 
 const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: string }> = {
   id: 'sales.document-addresses.create',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async execute(rawInput, ctx) {
     const input = documentAddressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
@@ -246,6 +251,10 @@ const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: st
 
 const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: string }> = {
   id: 'sales.document-addresses.update',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async prepare(rawInput, ctx) {
     const parsed = documentAddressUpdateSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -335,6 +344,10 @@ const deleteDocumentAddress: CommandHandler<
   { ok: true; id: string }
 > = {
   id: 'sales.document-addresses.delete',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async prepare(rawInput, ctx) {
     const parsed = documentAddressDeleteSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
