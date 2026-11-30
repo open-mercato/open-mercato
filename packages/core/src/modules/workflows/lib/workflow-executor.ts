@@ -14,6 +14,7 @@ import { EntityManager, LockMode } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import {
   UserTask,
   WorkflowDefinition,
@@ -93,12 +94,16 @@ export interface StartWorkflowOptions {
    * options object would stop protecting the run the moment it suspended.
    */
   isDryRun?: boolean
+  /** @internal Defer lifecycle publication when the caller also writes its projection in this transaction. */
+  deferLifecycleEventsUntilCommit?: boolean
   tenantId: string
   organizationId: string
 }
 
 export interface ExecutionContext {
   userId?: string
+  /** @internal Only advance a fresh instance during a replayable initial kickoff. */
+  initialExecutionOnly?: boolean
   /**
    * @deprecated Never read, and never was. Dry-run state lives on
    * `WorkflowInstance.isDryRun` (spec section 8.2) because a per-execution flag
@@ -344,8 +349,15 @@ export async function startWorkflow(
     })
   }
 
-  await emitInstanceLifecycleEvent(instance, 'workflows.instance.created')
-  await emitInstanceLifecycleEvent(instance, 'workflows.instance.started')
+  const emitStart = async () => {
+    await emitInstanceLifecycleEvent(instance, 'workflows.instance.created')
+    await emitInstanceLifecycleEvent(instance, 'workflows.instance.started')
+  }
+  if (options.deferLifecycleEventsUntilCommit) {
+    await deferAfterTransactionCommit(em as PostgreSqlEntityManager, emitStart)
+  } else {
+    await emitStart()
+  }
 
   return instance
 }
@@ -392,6 +404,17 @@ export async function executeWorkflow(
         )
       }
 
+      const skipInitialExecution = () => ({
+        status: instance.status,
+        currentStep: instance.currentStepId,
+        context: instance.context,
+        events,
+        executionTime: Date.now() - startTime,
+      })
+      if (context?.initialExecutionOnly && (instance.status !== 'RUNNING' || instance.metadata?.initialExecutionStarted)) {
+        return skipInitialExecution()
+      }
+
       if (instance.status === 'COMPLETED') {
         return {
           status: 'COMPLETED',
@@ -420,6 +443,13 @@ export async function executeWorkflow(
           'DEFINITION_NOT_FOUND',
           { definitionId: instance.definitionId }
         )
+      }
+
+      if (context?.initialExecutionOnly) {
+        const startStep = definition.definition.steps.find((step) => step.stepType === 'START')
+        if (!startStep || instance.currentStepId !== startStep.stepId) return skipInitialExecution()
+        instance.metadata = { ...instance.metadata, initialExecutionStarted: true }
+        await trx.flush()
       }
 
       const maxIterations = 100
