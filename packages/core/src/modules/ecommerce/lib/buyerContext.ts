@@ -9,6 +9,7 @@ import {
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import type { CustomerGroupsService } from '@open-mercato/core/modules/customer_groups/services/customerGroupsService'
@@ -136,31 +137,31 @@ export function buyerIdentityFromCustomerUser(user: {
   }
 }
 
-type StorefrontCustomerUser = Parameters<typeof buyerIdentityFromCustomerUser>[0] & {
-  isActive: boolean
-  displayName?: string | null
-}
-
-type CustomerUserReader = {
-  findById(id: string, tenantId: string, organizationId: string): Promise<StorefrontCustomerUser | null>
-}
-
-export async function loadStorefrontCustomerUser(
-  container: BuyerContextContainer,
-  customerUserId: string,
-  scope: { tenantId: string; organizationId: string },
-): Promise<StorefrontCustomerUser | null> {
-  const users = tryResolve<CustomerUserReader>(container, 'customerUserService')
-  return users?.findById(customerUserId, scope.tenantId, scope.organizationId) ?? null
-}
-
-async function loadBuyerIdentity(container: BuyerContextContainer, customerUserId: string, store: ResolvedStore): Promise<BuyerIdentity> {
-  const user = await loadStorefrontCustomerUser(container, customerUserId, store)
-  if (!user?.isActive) {
+async function loadBuyerIdentity(em: EntityManager, customerUserId: string, store: ResolvedStore): Promise<BuyerIdentity> {
+  const scope = { tenantId: store.tenantId, organizationId: store.organizationId }
+  const user = await findScopedStorefrontCustomerUser(em, customerUserId, scope)
+  if (!user) {
     logger.debug('Portal session points at a missing or inactive customer user', { storeId: store.store.id })
     throw new StorefrontResolutionError(401, 'portal_session_invalid')
   }
   return buyerIdentityFromCustomerUser(user)
+}
+
+export async function findScopedStorefrontCustomerUser(
+  em: EntityManager,
+  customerUserId: string,
+  scope: TenantOrganizationScope,
+  activeOnly = true,
+) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
+  const { CustomerUser } = await import('@open-mercato/core/modules/customer_accounts/data/entities')
+  return findOneWithDecryption(
+    em,
+    CustomerUser,
+    { id: customerUserId, ...scope, deletedAt: null, ...(activeOnly ? { isActive: true } : {}) },
+    undefined,
+    scope,
+  )
 }
 
 export function taxModeFromPriceKindDisplayMode(displayMode: string | null | undefined): EcommercePriceDisplayMode | null {
@@ -410,8 +411,8 @@ async function buildBuyerContext(
   }
 }
 
-async function readPortalSession(container: BuyerContextContainer, request: Request) {
-  if (container.hasRegistration?.('customerSessionService') === false) return null
+async function readPortalSession(request: Request) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
   const { getCustomerAuthFromRequest } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
   return getCustomerAuthFromRequest(request)
 }
@@ -427,7 +428,7 @@ export async function resolveBuyerContext(
   request: Request | null,
   opts: ResolveBuyerContextOptions = {},
 ): Promise<BuyerContext> {
-  const auth = request ? await readPortalSession(container, request) : null
+  const auth = request ? await readPortalSession(request) : null
   if (auth && (auth.tenantId !== store.tenantId || auth.orgId !== store.organizationId)) {
     logger.debug('Portal session scope does not match the resolved store', { storeId: store.store.id })
     throw new StorefrontResolutionError(401, 'portal_session_scope_mismatch')
@@ -439,7 +440,7 @@ export async function resolveBuyerContext(
     if (cached && cached.customerUserId === customerUserId) return cached
   }
   const identity = customerUserId
-    ? await loadBuyerIdentity(container, customerUserId, store)
+    ? await loadBuyerIdentity(requireService<EntityManager>(container, 'em'), customerUserId, store)
     : ANONYMOUS_IDENTITY
   const buyer = await buildBuyerContext(container, store, identity)
   await cache.set(buyer)
@@ -577,8 +578,8 @@ export async function resolveTrustedBuyerIdentity(
   const scope = { tenantId, organizationId }
   const em = requireService<EntityManager>(container, 'em')
   if (customerUserId) {
-    const user = await loadStorefrontCustomerUser(container, customerUserId, scope)
-    if (!user?.isActive) throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
+    const user = await findScopedStorefrontCustomerUser(em, customerUserId, scope)
+    if (!user) throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
     const identity = buyerIdentityFromCustomerUser(user)
     if (customerId && !identity.customerIds.includes(customerId)) {
       throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
@@ -632,17 +633,17 @@ export async function composeTrustedBuyer(
   const em = requireService<EntityManager>(container, 'em')
   const scope = { tenantId, organizationId }
 
+  const groupsService = resolveCustomerGroupsService(container)
   let customerGroupIds: string[] = []
   let priceKindId: string | null = channel?.priceKindId ?? null
-  if (identity.isAuthenticated) {
-    const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-    const groups = await service.resolveGroups({
+  if (identity.isAuthenticated && groupsService) {
+    const groups = await groupsService.resolveGroups({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
     })
     customerGroupIds = groups.groupIds
-    const terms = await service.resolveTerms({
+    const terms = await groupsService.resolveTerms({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
@@ -659,9 +660,10 @@ export async function composeTrustedBuyer(
     const closed = !!channel?.requireAuthentication && !identity.isAuthenticated
     if (closed) {
       assortmentScope = []
+    } else if (groupsService) {
+      assortmentScope = await resolveEffectiveAssortment(groupsService, tenantId, channel?.assortmentScope ?? null, identity)
     } else {
-      const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-      assortmentScope = await resolveEffectiveAssortment(service, tenantId, channel?.assortmentScope ?? null, identity)
+      assortmentScope = intersectScopes(channel?.assortmentScope ?? null, null)
     }
     assortmentScopeHash = hashEffectiveScope(assortmentScope)
   }

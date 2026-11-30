@@ -178,11 +178,7 @@ function createHarness(options: HarnessOptions = {}) {
     deleteByTags: jest.fn(async () => 0),
   } as unknown as CacheStrategy
 
-  const customerUserService = {
-    findById: (id: string, tenantId: string, organizationId: string) =>
-      findOne(CustomerUser, { id, tenantId, organizationId, deletedAt: null }),
-  }
-  const services: Record<string, unknown> = { em, cache, customerGroupsService, customerUserService }
+  const services: Record<string, unknown> = { em, cache, customerGroupsService }
   const container = {
     resolve: (name: string) => {
       if (!(name in services)) throw new Error(`[internal] unregistered ${name}`)

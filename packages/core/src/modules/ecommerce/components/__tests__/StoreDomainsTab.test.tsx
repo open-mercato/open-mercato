@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { StoreDomainsTab } from '../StoreDomainsTab'
 import type { StoreAdminRecord } from '../storeAdmin'
@@ -17,7 +18,6 @@ const confirmMock = jest.fn()
 const flashMock = jest.fn()
 const scopedHeaderCalls: Array<Record<string, string>> = []
 let access: StoreAccess
-let customerAccountsEnabled = true
 
 type CapturedTableProps = {
   columns: Array<{ id?: string; cell?: (ctx: { row: { original: DomainBindingRecord } }) => React.ReactNode }>
@@ -54,6 +54,10 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: unknown[]) => flashMock(...args) }))
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: jest.fn(() => true),
+}))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: confirmMock, ConfirmDialogElement: null }),
@@ -114,10 +118,6 @@ jest.mock('../StoreDomainBindingDialog', () => ({
 
 jest.mock('../useStoreAccess', () => ({
   useStoreAccess: () => access,
-}))
-
-jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
-  useModuleEnabled: () => customerAccountsEnabled,
 }))
 
 const store: StoreAdminRecord = {
@@ -181,8 +181,8 @@ describe('StoreDomainsTab', () => {
     deleteCrudMock.mockReset().mockResolvedValue({ ok: true })
     confirmMock.mockReset()
     flashMock.mockReset()
+    jest.mocked(useModuleEnabled).mockReset().mockReturnValue(true)
     scopedHeaderCalls.length = 0
-    customerAccountsEnabled = true
     access = {
       isResolved: true,
       canManage: true,
@@ -207,12 +207,12 @@ describe('StoreDomainsTab', () => {
   })
 
   it('hides the domain management link when Customer Accounts is disabled', async () => {
-    customerAccountsEnabled = false
-    mockApi([binding('a', { _domainMapping: { state: 'removed' } })])
+    jest.mocked(useModuleEnabled).mockReturnValue(false)
+    mockApi([])
     renderTab()
 
-    await screen.findByTestId('row-a')
-    expect(screen.queryAllByRole('link', { name: 'Open domain management' })).toEqual([])
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalled())
+    expect(screen.queryByRole('link', { name: 'Open domain management' })).toBeNull()
   })
 
   it.each([

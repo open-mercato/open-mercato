@@ -8,6 +8,7 @@ import {
 } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { AssortmentScope, EffectiveAssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
@@ -15,6 +16,7 @@ import { ecommerceStoreSettingsSchema, type EcommercePriceDisplayMode } from '..
 import { emitEcommerceEvent } from '../../events'
 import {
   composeStoreContext,
+  composeTrustedBuyer,
   resolveAnonymousAssortmentScope,
   resolveBuyerContext,
   type BuyerContextContainer,
@@ -28,6 +30,11 @@ jest.mock('../../events', () => ({
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn(async () => null),
+}))
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: jest.fn(),
+  isModuleEnabled: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -52,7 +59,6 @@ type UserRow = {
   organizationId: string
   personEntityId: string | null
   customerEntityId: string | null
-  isActive: boolean
 }
 
 type GroupFixture = {
@@ -70,7 +76,6 @@ type HarnessOptions = {
   defaultGroup?: GroupFixture
   overlayCustomerIds?: string[]
   withoutCustomerGroups?: boolean
-  withoutCustomerAccounts?: boolean
   customerGroupsResolutionError?: Error
 }
 
@@ -165,12 +170,6 @@ function createHarness(options: HarnessOptions = {}) {
   const services: Record<string, unknown> = options.withoutCustomerGroups
     ? { em, cache }
     : { em, cache, customerGroupsService }
-  if (!options.withoutCustomerAccounts) {
-    services.customerSessionService = {}
-    services.customerUserService = {
-      findById: (id: string, tenantId: string, organizationId: string) => findOne(CustomerUser, { id, tenantId, organizationId }),
-    }
-  }
   const container: BuyerContextContainer = {
     hasRegistration: (name: string) => Object.hasOwn(services, name),
     resolve: (name: string) => {
@@ -244,7 +243,7 @@ function sessionFor(sub: string, overrides: Record<string, unknown> = {}) {
 }
 
 function user(id: string, personEntityId: string | null, customerEntityId: string | null): UserRow {
-  return { id, tenantId: TENANT_ID, organizationId: ORG_ID, personEntityId, customerEntityId, isActive: true }
+  return { id, tenantId: TENANT_ID, organizationId: ORG_ID, personEntityId, customerEntityId }
 }
 
 const request = () => new Request('https://shop.example.com/', { headers: { host: 'shop.example.com' } })
@@ -263,13 +262,17 @@ describe('resolveBuyerContext', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAuth.mockResolvedValue(null)
+    jest.mocked(hasEnabledModulesRegistry).mockReturnValue(true)
+    jest.mocked(isModuleEnabled).mockReturnValue(true)
   })
 
-  it('serves a guest without consulting portal authentication when Customer Accounts is absent', async () => {
-    const harness = createHarness({ withoutCustomerAccounts: true })
+  it('resolves an anonymous buyer without reading a portal session when Customer Accounts is disabled', async () => {
+    jest.mocked(isModuleEnabled).mockReturnValue(false)
+    const harness = createHarness()
+
     const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
 
-    expect(buyer).toMatchObject({ isAuthenticated: false, customerUserId: null })
+    expect(buyer).toMatchObject({ customerUserId: null, isAuthenticated: false })
     expect(mockedAuth).not.toHaveBeenCalled()
   })
 
@@ -676,6 +679,34 @@ describe('resolveBuyerContext', () => {
         approvalRequiredAbove: null,
         assortmentScope: null,
       })
+    })
+  })
+})
+
+describe('composeTrustedBuyer', () => {
+  it('composes an authenticated buyer from the channel terms when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true, priceKinds: { 'kind-retail': 'excluding-tax' } })
+
+    const composed = await composeTrustedBuyer(harness.container, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      storeId: STORE_ID,
+      identity: {
+        customerUserId: 'cu-1',
+        customerId: 'person-1',
+        companyId: null,
+        customerIds: ['person-1'],
+        isAuthenticated: true,
+      },
+      channel: { priceKindId: 'kind-retail', assortmentScope: { categoryIds: ['cat-1'] }, requireAuthentication: false },
+      priceDisplayModeDefault: 'gross',
+    })
+
+    expect(composed).toMatchObject({
+      customerGroupIds: [],
+      priceKindId: 'kind-retail',
+      taxMode: 'net',
+      assortmentScope: [{ categoryIds: ['cat-1'] }],
     })
   })
 })

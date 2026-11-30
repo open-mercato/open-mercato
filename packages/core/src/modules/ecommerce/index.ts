@@ -9,7 +9,7 @@ export const metadata: ModuleInfo = {
   license: 'MIT',
   ejectable: true,
   requires: ['catalog', 'sales'],
-  optionalRequires: ['customer_accounts'],
+  optionalRequires: ['customer_accounts', 'customer_groups'],
 }
 
 export { features } from './acl'

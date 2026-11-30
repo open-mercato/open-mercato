@@ -26,10 +26,6 @@ The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODU
 
 Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
 
-## Shared constant-time secret comparison
-
-Use `@open-mercato/shared/lib/security/secretCompare` for Node-side secret comparison. The previous Customer Accounts import stays available as a deprecated alias during the compatibility window.
-
 ## Upgrade actions move to an optional module (#2071)
 
 Apps that use upgrade actions now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:

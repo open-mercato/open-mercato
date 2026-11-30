@@ -1,8 +1,6 @@
 const limiterHolder: { limiter: unknown } = { limiter: null }
 const resolveMock = jest.fn()
 const findOneMock = jest.fn()
-const findCustomerUserMock = jest.fn()
-let customerAccountsEnabled = true
 const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -10,7 +8,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (name: string) => {
       if (name === 'storeContextService') return { resolve: resolveMock }
       if (name === 'em') return { findOne: findOneMock }
-      if (name === 'customerUserService' && customerAccountsEnabled) return { findById: findCustomerUserMock }
       if (name === 'rateLimiterService') return limiterHolder.limiter
       throw new Error(`[internal] ${name} is not registered`)
     },
@@ -27,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
 }))
 
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { ecommerceStoreSettingsSchema } from '../../../../data/validators'
 import { StorefrontResolutionError, type StorefrontResolutionStatus, type StorefrontResolutionErrorCode } from '../../../../lib/storeContext'
@@ -120,8 +118,6 @@ describe('GET /api/ecommerce/storefront/context', () => {
   beforeEach(() => {
     resolveMock.mockReset()
     findOneMock.mockReset()
-    findCustomerUserMock.mockReset()
-    customerAccountsEnabled = true
     reportErrorMock.mockReset()
     limiterHolder.limiter = null
   })
@@ -180,13 +176,15 @@ describe('GET /api/ecommerce/storefront/context', () => {
     expect(body.effectiveLocale).toBe('de')
     expect(body.supportedLocales).toEqual(['en', 'de'])
     expect(findOneMock).not.toHaveBeenCalled()
-    expect(findCustomerUserMock).not.toHaveBeenCalled()
   })
 
   it('serves authenticated buyers privately with display and company names read in scope', async () => {
     resolveMock.mockResolvedValue(makeContext(authenticatedBuyer))
-    findCustomerUserMock.mockResolvedValue({ id: CUSTOMER_USER_ID, displayName: 'Jane Buyer' })
-    findOneMock.mockResolvedValue({ id: COMPANY_ID, displayName: 'Acme Ltd' })
+    findOneMock.mockImplementation(async (entity: unknown) => {
+      if (entity === CustomerUser) return { id: CUSTOMER_USER_ID, displayName: 'Jane Buyer' }
+      if (entity === CustomerEntity) return { id: COMPANY_ID, displayName: 'Acme Ltd' }
+      return null
+    })
     const response = await GET(request())
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('private, no-store')
@@ -194,7 +192,10 @@ describe('GET /api/ecommerce/storefront/context', () => {
     const body = await response.json()
     expect(body.buyer.displayName).toBe('Jane Buyer')
     expect(body.buyer.companyName).toBe('Acme Ltd')
-    expect(findCustomerUserMock).toHaveBeenCalledWith(CUSTOMER_USER_ID, TENANT_ID, ORG_ID)
+    expect(findOneMock).toHaveBeenCalledWith(
+      CustomerUser,
+      expect.objectContaining({ id: CUSTOMER_USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+    )
     expect(findOneMock).toHaveBeenCalledWith(
       CustomerEntity,
       expect.objectContaining({ id: COMPANY_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
@@ -203,24 +204,11 @@ describe('GET /api/ecommerce/storefront/context', () => {
 
   it('answers a null company name when the buyer has no company', async () => {
     resolveMock.mockResolvedValue(makeContext({ ...authenticatedBuyer, companyId: null, customerIds: [PERSON_ID] }))
-    findCustomerUserMock.mockResolvedValue({ id: CUSTOMER_USER_ID, displayName: 'Jane Buyer' })
+    findOneMock.mockResolvedValue({ id: CUSTOMER_USER_ID, displayName: 'Jane Buyer' })
     const response = await GET(request())
     const body = await response.json()
     expect(body.buyer.companyName).toBeNull()
-    expect(findCustomerUserMock).toHaveBeenCalledTimes(1)
-    expect(findOneMock).not.toHaveBeenCalled()
-  })
-
-  it('omits the buyer display name when the optional customer user service is absent', async () => {
-    customerAccountsEnabled = false
-    resolveMock.mockResolvedValue(makeContext(authenticatedBuyer))
-    findOneMock.mockResolvedValue({ id: COMPANY_ID, displayName: 'Acme Ltd' })
-
-    const response = await GET(request())
-    expect(response.status).toBe(200)
-    expect(response.headers.get('cache-control')).toBe('private, no-store')
-    expect(await response.json()).toMatchObject({ buyer: { displayName: null, companyName: 'Acme Ltd' } })
-    expect(findCustomerUserMock).not.toHaveBeenCalled()
+    expect(findOneMock).toHaveBeenCalledTimes(1)
   })
 
   it('rejects unknown, repeated and malformed query parameters with 400 and the offending fields before resolving', async () => {
