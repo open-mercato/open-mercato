@@ -94,7 +94,9 @@ export async function runStandalonePresetInitialization(
           } : {}),
           OM_INIT_SUPERADMIN_EMAIL: 'preset-admin@example.invalid',
           OM_INIT_SUPERADMIN_PASSWORD: 'PresetSmokeTest-Only-1!',
+          OM_INIT_ADMIN_EMAIL: 'admin@example.invalid',
           OM_INIT_ADMIN_PASSWORD: 'PresetSmokeTest-Only-2!',
+          OM_INIT_EMPLOYEE_EMAIL: 'employee@example.invalid',
           OM_INIT_EMPLOYEE_PASSWORD: 'PresetSmokeTest-Only-3!',
         }
         for (const command of ['install', 'generate', 'db:migrate', 'initialize']) {

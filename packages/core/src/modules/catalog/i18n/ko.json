@@ -260,6 +260,7 @@
   "catalog.omnibus.settings.readOnly": "이 설정을 볼 수는 있지만 변경할 수는 없습니다.",
   "catalog.omnibus.settings.removeCountry": "{{code}} 삭제",
   "catalog.omnibus.settings.title": "Omnibus 가격 추적",
+  "catalog.optionalRequires.inbox_ops": "받은 편지함 제안에서 제품 생성",
   "catalog.options.list.title": "옵션",
   "catalog.priceKinds.actions.add": "가격 종류 추가",
   "catalog.priceKinds.actions.cancel": "취소",

@@ -13,6 +13,7 @@ import { DefaultCatalogScopedProductService } from './services/catalogScopedProd
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './data/entities'
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
+import { DECISION_MODEL_SERVICE } from '@open-mercato/shared/lib/ai/decision-model'
 import type { CatalogDecisionModelPort } from './lib/aiCategorization/decisionModelPort'
 import { catalogReferenceReader } from './services/catalogReferenceReader'
 import { catalogAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -66,7 +67,7 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       if (!configService) {
         throw new Error('[internal] catalogCategorizationService requires moduleConfigService to be registered')
       }
-      const decisionModelPort = softCradle<CatalogDecisionModelPort>(cradle, 'decisionModelService')
+      const decisionModelPort = softCradle<CatalogDecisionModelPort>(cradle, DECISION_MODEL_SERVICE)
       return createCatalogCategorizationService({ configService, decisionModelPort })
     })
       .scoped()
