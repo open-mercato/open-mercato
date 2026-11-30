@@ -45,11 +45,11 @@ PR: #11302
 
 ### Phase 1: Establish evidence
 
-- [x] 1.1 Open a watchable draft PR and independently investigate recent main CI failures.
+- [x] 1.1 Open a watchable draft PR and independently investigate recent main CI failures. — 6dd587f05f
 
 ### Phase 2: Repair and validate
 
-- [ ] 2.1 Repair demonstrated root causes with regression coverage and run targeted checks.
+- [x] 2.1 Repair demonstrated root causes with regression coverage and run targeted checks. — 424ca989c3
 - [ ] 2.2 Run the configured validation gate and complete the current-head 15-shard PR CI suite, fixing failures until green.
 
 ### Phase 3: Review and finalize
@@ -63,3 +63,5 @@ PR: #11302
 - Local install completed with warnings; package bootstrap build passed all 48 tasks. Set `TMPDIR=/tmp` for local commands because the cockpit temporary path exceeds the Unix socket limit used by tsx.
 - Coupling repair: zero new blocking pairs, zero stale baseline pairs, zero preset-breaking pairs without baseline changes. Focused tests: shared secret comparison 11, storefront/legacy import 29, maintenance gates/runtime 18, all passed.
 - Existing CI routing tests exposed a second regression: maintenance was absent from the enterprise area. Added its mapping and an explicit selection regression test.
+
+- CI scope/routing regression checks passed: 227 tests, zero failures or skips. The full configured build/generate/build/i18n/type/unit/app gate is running with enterprise flags matching CI.
