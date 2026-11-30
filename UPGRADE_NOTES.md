@@ -1,5 +1,27 @@
 # Upgrade Notes
 
+## Enterprise maintenance mode and protected key rotation
+
+The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODULES=true` ([guide](apps/docs/docs/enterprise/maintenance-mode.mdx), [specification](.ai/specs/enterprise/2026-11-13-maintenance-mode.md)). There is no database migration.
+
+- **OSS seams (additive, no-op without a registered gate).**
+  - `@open-mercato/shared/lib/runtime/request-gate`: evaluated by the API dispatcher, `api/auth/login` and `proxy.ts`.
+  - `@open-mercato/shared/lib/runtime/worker-gate`: consulted by `runWorker` and the local scheduler tick.
+  - `@open-mercato/shared/lib/maintenance/types`: the `maintenanceCoordinator` DI contract, plus `withMaintenanceHold` / `runEncryptionMaintenance`.
+  - **Standalone apps:** pick up the `instrumentation.ts`, `proxy.ts` and API route changes from the create-app template. Regenerate after enabling Enterprise so Node startup registers the maintenance gate before the first page request.
+- **Behavior change on Enterprise installs.** These commands now refuse to write unless they hold a drained maintenance window:
+  - `entities rotate-encryption-key`
+  - `auth rotate-encryption-key`
+  - `entities decrypt-database`
+  - `entities backfill-system-encryption`
+
+  Without a window they exit 7 with no writes. **Action:**
+  1. Set `OM_MAINTENANCE_EXPECTED_PROCESSES`.
+  2. Run `mercato maintenance on --wait-drain` before rotating, or add `--enter-maintenance` to the command.
+  3. Afterwards run `mercato maintenance off`, or pass `--exit-maintenance`.
+
+  Dry runs and OSS installs are unchanged. Unattended rotation scripts fail closed until they are updated.
+
 ## IMAP and Gmail declare their host dependencies (#8784)
 
 Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
@@ -362,6 +384,18 @@ Server callers of `resolveAssignmentEnrichments` that want automatic enrichment 
 Full-app Compose publishes LocalStack on loopback. Recreate the container to apply the binding, and use the internal service endpoint for Compose consumers. Set one strong random `OPENCODE_PASSWORD` for the OpenCode service and its callers, then rebuild and recreate both sides. The hybrid starter provisions this local credential automatically.
 
 Production installs seed sample portal accounts only when provided a private `OM_INIT_PORTAL_DEMO_PASSWORD`. Deactivate or reset older sample identities and revoke their active portal sessions. Restrict access to shared development registries and reprovision any registry that previously accepted anonymous writes. Existing external Verdaccio publishers should use a token issued for the provisioned publisher account. The bundled Traefik HTTPS routers now send a host-scoped HSTS policy. See the [deployment migration instructions](docker/README.md#updating-existing-deployments) and [registry authentication notes](config/verdaccio/README.md).
+
+## `ecommerce` treats `customer_groups` and `customer_accounts` as optional peers (#9196)
+
+`ecommerce` now declares `requires: ['catalog', 'sales']`. With `customer_groups` disabled,
+storefront buyer context falls back to channel-only pricing and assortment (no group terms,
+no purchase on account, no approval threshold). With `customer_accounts` disabled, hostname
+routing returns 404, and slug-based storefront requests require `OM_ECOMMERCE_DEV_STORE_SLUG=true`.
+A store domain binding that sets `domainMappingId` still returns a 400 validation error in this
+configuration. Behavior is unchanged when both optional modules are enabled. Previously,
+`yarn generate` required both modules in the enabled module list. Keep them enabled in
+`src/modules.ts` if your app uses their features. See
+[module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
 
 ## Fullapp development agent authentication (#9116)
 
