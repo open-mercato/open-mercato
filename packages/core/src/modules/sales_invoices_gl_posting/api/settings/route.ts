@@ -1,29 +1,17 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
-import {
-  resolveOrganizationScopeForRequest,
-  type OrganizationScope,
-} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { settingsUpdateSchema } from '../../data/validators'
 import {
   SETTINGS_RESOURCE_KIND,
   readSettingsSnapshot,
   saveSettings,
   type SalesInvoiceGlPostingSettings,
-  type SettingsScope,
 } from '../../lib/moduleConfig'
-
-const logger = createLogger('sales_invoices_gl_posting')
+import { resolveScopedRouteContext, routeErrorResponse, type ScopedRouteContext } from '../../lib/routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['sales_invoices_gl_posting.settings.manage'] },
@@ -38,56 +26,16 @@ const settingsResponseSchema = z.object({
   updatedAt: z.string().nullable(),
 })
 
-type Translate = (key: string, fallback: string) => string
-
-type SettingsContext = {
-  container: Awaited<ReturnType<typeof createRequestContainer>>
-  scope: SettingsScope
-  organizationScope: OrganizationScope | null
-  actorId: string
-  translate: Translate
+const SETTINGS_BUSY = {
+  key: 'sales_invoices_gl_posting.errors.settingsBusy',
+  fallback: 'The settings are being saved by someone else. Try again.',
 }
 
-function tryResolveConfigService(container: SettingsContext['container']): ModuleConfigService | null {
+function tryResolveConfigService(container: ScopedRouteContext['container']): ModuleConfigService | null {
   try {
     return container.resolve('moduleConfigService') as ModuleConfigService
   } catch {
     return null
-  }
-}
-
-async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
-  const { translate } = await resolveTranslations()
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId) {
-    throw new CrudHttpError(401, { error: translate('sales_invoices_gl_posting.errors.unauthorized', 'Unauthorized') })
-  }
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(422, {
-      error: translate(
-        'sales_invoices_gl_posting.errors.organizationRequired',
-        'Select an organization to manage its sales invoice posting settings.',
-      ),
-      code: 'ORGANIZATION_REQUIRED',
-    })
-  }
-  const allowed = organizationScope?.filterIds
-  if (Array.isArray(allowed) && !allowed.includes(organizationId)) {
-    throw new CrudHttpError(403, { error: translate('sales_invoices_gl_posting.errors.forbidden', 'Forbidden') })
-  }
-  const actorId =
-    (typeof auth.sub === 'string' && auth.sub.trim().length > 0 && auth.sub) ||
-    (typeof auth.keyId === 'string' && auth.keyId.trim().length > 0 && auth.keyId) ||
-    'system'
-  return {
-    container,
-    scope: { tenantId: auth.tenantId, organizationId },
-    organizationScope: organizationScope ?? null,
-    actorId,
-    translate,
   }
 }
 
@@ -101,35 +49,13 @@ function serialize(settings: SalesInvoiceGlPostingSettings) {
   }
 }
 
-async function errorResponse(err: unknown, method: string) {
-  if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
-  }
-  if (err instanceof z.ZodError) {
-    return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
-  }
-  const { translate } = await resolveTranslations()
-  if (err instanceof AdvisoryLockUnavailableError) {
-    return NextResponse.json(
-      {
-        error: translate(
-          'sales_invoices_gl_posting.errors.settingsBusy',
-          'The settings are being saved by someone else. Try again.',
-        ),
-      },
-      { status: 503 },
-    )
-  }
-  logger.error(`sales_invoices_gl_posting.settings.${method} Unexpected error`, { err })
-  return NextResponse.json(
-    { error: translate('sales_invoices_gl_posting.errors.unexpected', 'Internal server error') },
-    { status: 500 },
-  )
+function errorResponse(err: unknown, method: string) {
+  return routeErrorResponse(err, `sales_invoices_gl_posting.settings.${method}`, SETTINGS_BUSY)
 }
 
 async function GET(req: Request) {
   try {
-    const context = await resolveSettingsContext(req)
+    const context = await resolveScopedRouteContext(req)
     const em = context.container.resolve('em') as EntityManager
     const settings = await readSettingsSnapshot(em, context.scope)
     return NextResponse.json(serialize(settings))
@@ -140,7 +66,7 @@ async function GET(req: Request) {
 
 async function PUT(req: Request) {
   try {
-    const context = await resolveSettingsContext(req)
+    const context = await resolveScopedRouteContext(req)
     const body = settingsUpdateSchema.parse(await req.json())
     const { updatedAt, ...requested } = body
     const guarded = await runRouteMutationGuards({
