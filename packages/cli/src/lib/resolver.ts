@@ -5,6 +5,7 @@ import ts from 'typescript-js'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveInstalledPackageRootWithRequire } from './module-package'
 import { assertModuleNotGatedOff, ModuleGatedOffError } from './modules-config'
+import { inferLegacyWmsIntegrations } from './legacy-wms-integrations'
 
 /**
  * Resolved execution environment for the CLI.
@@ -600,11 +601,6 @@ function loadEnabledModulesFromConfig(appDir: string): ModuleEntry[] {
   return scannedModules
 }
 
-const LEGACY_WMS_INTEGRATIONS = [
-  { id: 'wms_sales', peer: 'sales' },
-  { id: 'wms_customers', peer: 'customers' },
-] as const
-
 const reportedLegacyWmsIntegrations = new Set<string>()
 
 function resolveLegacyWmsIntegrations(
@@ -612,45 +608,29 @@ function resolveLegacyWmsIntegrations(
   appDir: string,
   coreModulesDir: string,
 ): ModuleEntry[] {
-  const corePackage = '@open-mercato/core'
-  const coreIds = new Set(enabled.filter((entry) => (
-    entry.from === undefined || entry.from === corePackage
-  )).map((entry) => entry.id))
-  if (!coreIds.has('wms')) return []
-
   const configPath = path.join(appDir, 'src', 'modules.ts')
-  const integrationEntries: ModuleEntry[] = []
-  for (const { id, peer } of LEGACY_WMS_INTEGRATIONS) {
-    const ejectsCorePeer = enabled.some((entry) => entry.id === peer && entry.from === '@app'
-      && entry.locator === `npm:${corePackage}` && entry.packageName === corePackage)
-    if ((!coreIds.has(peer) && !ejectsCorePeer) || enabled.some((entry) => entry.id === id)) continue
-    if (!['index.ts', 'index.js'].some((file) => fs.existsSync(path.join(coreModulesDir, id, file)))) continue
-
-    try {
-      assertModuleNotGatedOff(configPath, id)
-    } catch (error) {
-      if (error instanceof ModuleGatedOffError) continue
-      throw error
-    }
-
-    integrationEntries.push({ id, from: corePackage })
+  const integrationEntries = inferLegacyWmsIntegrations(
+    enabled,
+    (id) => {
+      try {
+        assertModuleNotGatedOff(configPath, id)
+        return false
+      } catch (error) {
+        if (error instanceof ModuleGatedOffError) return true
+        throw error
+      }
+    },
+    (id) => ['index.ts', 'index.js'].some((file) => fs.existsSync(path.join(coreModulesDir, id, file))),
+  )
+  for (const { id, from } of integrationEntries) {
     const warningKey = `${configPath}:${id}`
     if (!reportedLegacyWmsIntegrations.has(warningKey)) {
       reportedLegacyWmsIntegrations.add(warningKey)
-      console.warn(`[resolver] Enabled ${id} for a legacy WMS configuration. Add { id: '${id}', from: '${corePackage}' } to src/modules.ts before the compatibility bridge is retired.`)
+      console.warn(`[resolver] Enabled ${id} for a legacy WMS configuration. Add { id: '${id}', from: '${from}' } to src/modules.ts before the compatibility bridge is retired.`)
     }
   }
 
   return integrationEntries
-}
-
-export function readLegacyWmsIntegrations(appDir: string): ModuleEntry[] {
-  const resolver = createResolver(appDir)
-  if (path.resolve(resolver.getAppDir()) !== path.resolve(appDir)) return []
-  const configPath = resolver.getModulesConfigPath()
-  if (!fs.existsSync(configPath)) return []
-  const coreModulesDir = path.dirname(resolver.getModulePaths({ id: 'wms', from: '@open-mercato/core' }).pkgBase)
-  return resolveLegacyWmsIntegrations(readEnabledModulesFromConfig(configPath), appDir, coreModulesDir)
 }
 
 function discoverPackagesInMonorepo(rootDir: string): PackageInfo[] {
