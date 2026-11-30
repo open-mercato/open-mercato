@@ -71,7 +71,7 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     return fixture
   }
 
-  function createUnlink(fixture: Fixture) {
+  function createUnlink(fixture: Fixture, profileOnly = false) {
     const bus = new CommandBus()
     let savedLog: (ActionLogCreateInput & { id: string }) | null = null
     const actionLogService = {
@@ -96,10 +96,17 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     } as unknown as CommandRuntimeContext
     return {
       execute: () => bus.execute('customers.personCompanyLinks.delete', {
-        input: { tenantId: fixture.tenantId, organizationId: fixture.organizationId, linkId: fixture.linkIds[1] },
+        input: {
+          tenantId: fixture.tenantId,
+          organizationId: fixture.organizationId,
+          ...(profileOnly
+            ? { personEntityId: fixture.personId, companyEntityId: fixture.companyIds[1] }
+            : { linkId: fixture.linkIds[1] }),
+        },
         ctx: context,
       }),
       undo: (token: string) => bus.undo(token, context),
+      savedLog: () => savedLog,
     }
   }
 
@@ -179,6 +186,47 @@ describeWithPostgres('person-company unlink observes the state committed by a co
     expect(result.status).toBe('rejected')
     if (result.status === 'rejected') expect(result.reason).toMatchObject({ status: 404 })
     await expect(unlink.execute()).rejects.toMatchObject({ status: 404 })
+    const profile = await orm.em.fork().findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
+    expect(profile.company?.id).toBe(fixture.companyIds[0])
+  }, 30_000)
+
+  it('rejects a stale profile-only target when the lock holder creates a backing link', async () => {
+    const fixture = await createFixture()
+    const setup = orm.em.fork()
+    await setup.nativeDelete(CustomerPersonCompanyLink, { person: fixture.personId })
+    await setup.execute('update customer_people set company_entity_id = ? where entity_id = ?', [fixture.companyIds[1], fixture.personId])
+    const unlink = createUnlink(fixture, true)
+    const result = await withConcurrentWrite(fixture, unlink.execute, async (blocker) => {
+      blocker.create(CustomerPersonCompanyLink, {
+        id: fixture.linkIds[1], tenantId: fixture.tenantId, organizationId: fixture.organizationId,
+        person: blocker.getReference(CustomerEntity, fixture.personId),
+        company: blocker.getReference(CustomerEntity, fixture.companyIds[1]), isPrimary: true,
+      })
+      await blocker.flush()
+    })
+    expect(result.status).toBe('rejected')
+    if (result.status === 'rejected') expect(result.reason).toMatchObject({ status: 409 })
+    expect(unlink.savedLog()).toBeNull()
+    const em = orm.em.fork()
+    const link = await em.findOneOrFail(CustomerPersonCompanyLink, { id: fixture.linkIds[1] })
+    expect(link.deletedAt).toBeNull()
+    expect(link.isPrimary).toBe(true)
+    const profile = await em.findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
+    expect(profile.company?.id).toBe(fixture.companyIds[1])
+    await expect(unlink.execute()).rejects.toMatchObject({ status: 409 })
+  }, 30_000)
+
+  it('checks the profile assignment after the person lock holder commits', async () => {
+    const fixture = await createFixture()
+    const setup = orm.em.fork()
+    await setup.nativeDelete(CustomerPersonCompanyLink, { person: fixture.personId })
+    await setup.execute('update customer_people set company_entity_id = ? where entity_id = ?', [fixture.companyIds[1], fixture.personId])
+    const unlink = createUnlink(fixture, true)
+    const result = await withConcurrentWrite(fixture, unlink.execute, async (blocker) => {
+      await blocker.execute('update customer_people set company_entity_id = ? where entity_id = ?', [fixture.companyIds[0], fixture.personId])
+    })
+    expect(result.status).toBe('rejected')
+    if (result.status === 'rejected') expect(result.reason).toMatchObject({ status: 404 })
     const profile = await orm.em.fork().findOneOrFail(CustomerPersonProfile, { entity: fixture.personId }, { populate: ['company'] })
     expect(profile.company?.id).toBe(fixture.companyIds[0])
   }, 30_000)

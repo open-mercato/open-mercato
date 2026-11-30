@@ -2,7 +2,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -25,7 +25,6 @@ import {
   findDeletedPersonCompanyLink,
   loadPersonCompanyLinks,
   promoteFallbackPrimaryLink,
-  removePersonCompanyLink,
 } from '../lib/personCompanies'
 import {
   emitQueryIndexUpsertEvents,
@@ -897,18 +896,30 @@ async function detachProfileOnlyCompany(
   parsed: PersonCompanyLinkDeleteInput,
   target: { personEntityId: string; companyEntityId: string },
 ): Promise<PersonCompanyLinkDeleteResult> {
-  const person = await requirePersonEntity(em, target.personEntityId, parsed.tenantId, parsed.organizationId)
-  const profile = await requirePersonProfile(em, person)
-  const assignedCompany = profile.company
-  const assignedCompanyId = typeof assignedCompany === 'string' ? assignedCompany : assignedCompany?.id ?? null
-  if (assignedCompanyId !== target.companyEntityId) {
-    throw notFound('Company link not found')
-  }
+  const { translate } = await resolveTranslations()
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+  let person!: CustomerEntity
+  let profile!: CustomerPersonProfile
 
   await withAtomicFlush(em, [
     async () => {
+      if (!await lockPersonForCompanyLinkUpdate(em, target.personEntityId, scope)) {
+        throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+      }
+      person = await requirePersonEntity(em, target.personEntityId, parsed.tenantId, parsed.organizationId)
+      profile = await requirePersonProfile(em, person)
+      const assignedCompany = profile.company
+      const assignedCompanyId = typeof assignedCompany === 'string' ? assignedCompany : assignedCompany?.id ?? null
+      if (assignedCompanyId !== target.companyEntityId) {
+        throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+      }
+      const links = await loadPersonCompanyLinks(em, person)
+      if (links.some((link) => (typeof link.company === 'string' ? link.company : link.company.id) === target.companyEntityId)) {
+        throw conflict(translate('ui.forms.conflict.title'))
+      }
       await ctx.beforeTransactionalWrite?.(em, parsed)
-      await removePersonCompanyLink(em, person, profile, target.companyEntityId)
+      const primary = links.find((link) => link.isPrimary)
+      profile.company = primary && typeof primary.company !== 'string' ? primary.company : null
     },
   ], { transaction: true })
 
