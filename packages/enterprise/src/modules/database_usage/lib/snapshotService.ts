@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import type { AsyncLocalStorage } from 'node:async_hooks'
+import { describeCacheSelection, runWithCacheTenant } from '@open-mercato/cache'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -28,7 +28,6 @@ import {
 
 const logger = createLogger('database_usage').child({ component: 'snapshot-service' })
 
-const TENANT_STORAGE_KEY = Symbol.for('@open-mercato/cache/tenant-context')
 const IN_FLIGHT_KEY = Symbol.for('@open-mercato/enterprise/database-usage-in-flight')
 const LOCAL_COOLDOWN_KEY = Symbol.for('@open-mercato/enterprise/database-usage-local-cooldown')
 
@@ -36,6 +35,7 @@ export interface DatabaseUsageCacheLike {
   get<T = unknown>(key: string): Promise<T | null | undefined>
   set<T = unknown>(key: string, value: T, options?: { ttl?: number; tags?: string[] }): Promise<void>
   delete?(key: string): Promise<void>
+  healthcheck?(): Promise<void>
 }
 
 interface CooldownRecord {
@@ -100,15 +100,6 @@ export function isDatabaseUsageUnavailableError(
   )
 }
 
-function runInGlobalCacheScope<T>(fn: () => Promise<T>): Promise<T> {
-  const scope = globalThis as Record<symbol, unknown>
-  const storage = scope[TENANT_STORAGE_KEY] as AsyncLocalStorage<string | null> | undefined
-  if (storage && typeof storage.run === 'function') {
-    return storage.run(null, fn)
-  }
-  return fn()
-}
-
 function getInFlightMap(): Map<string, Promise<DatabaseUsageSnapshot>> {
   const scope = globalThis as Record<symbol, unknown>
   let map = scope[IN_FLIGHT_KEY] as Map<string, Promise<DatabaseUsageSnapshot>> | undefined
@@ -143,13 +134,13 @@ export function deriveDeploymentCacheId(em: EntityManager, env: NodeJS.ProcessEn
   return crypto.createHash('sha256').update(`db:${rawUrl}`).digest('hex').slice(0, 20)
 }
 
-export function isUncoordinatedMultiReplica(env: NodeJS.ProcessEnv = process.env): boolean {
-  const multiReplica =
-    parseBooleanWithDefault(env.OM_MULTI_REPLICA, false)
+function isMultiReplica(env: NodeJS.ProcessEnv): boolean {
+  return parseBooleanWithDefault(env.OM_MULTI_REPLICA, false)
     || parseBooleanWithDefault(env.DATABASE_USAGE_MULTI_REPLICA, false)
-  if (!multiReplica) return false
-  const strategy = (env.CACHE_STRATEGY || 'memory').trim().toLowerCase()
-  return strategy === 'memory'
+}
+
+export function isUncoordinatedMultiReplica(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isMultiReplica(env) && describeCacheSelection().placement !== 'shared'
 }
 
 export interface DatabaseUsageServiceOptions {
@@ -270,7 +261,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
   } | null> {
     if (!cache) return null
     try {
-      const raw = await runInGlobalCacheScope(() => cache.get<unknown>(snapshotCacheKey(fingerprint)))
+      const raw = await runWithCacheTenant(null, () => cache.get<unknown>(snapshotCacheKey(fingerprint)))
       if (!isValidSnapshot(raw, fingerprint)) return null
       const collectedMs = Date.parse(raw.collectedAt)
       if (!Number.isFinite(collectedMs)) return null
@@ -288,7 +279,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
   async function writeCachedSnapshot(snapshot: DatabaseUsageSnapshot): Promise<void> {
     if (!cache) return
     try {
-      await runInGlobalCacheScope(() =>
+      await runWithCacheTenant(null, () =>
         cache.set(snapshotCacheKey(snapshot.inventoryFingerprint), snapshot, {
           ttl: staleMaxAgeMs,
           tags: ['database_usage:snapshot'],
@@ -306,7 +297,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
     let sharedMs: number | null = null
     if (cache) {
       try {
-        const record = await runInGlobalCacheScope(() => cache.get<CooldownRecord>(cooldownCacheKey))
+        const record = await runWithCacheTenant(null, () => cache.get<CooldownRecord>(cooldownCacheKey))
         if (record && typeof record.lastRefreshAtMs === 'number' && Number.isFinite(record.lastRefreshAtMs)) {
           sharedMs = record.lastRefreshAtMs
         }
@@ -322,7 +313,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
     getLocalCooldownMap().set(deploymentCacheId, timestampMs)
     if (!cache) return
     try {
-      await runInGlobalCacheScope(() =>
+      await runWithCacheTenant(null, () =>
         cache.set<CooldownRecord>(
           cooldownCacheKey,
           { lastRefreshAtMs: timestampMs },
@@ -420,6 +411,52 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
     }
   }
 
+  function enforceCooldown(lastRefreshMs: number | null): void {
+    if (lastRefreshMs === null) return
+    const elapsedMs = Math.max(0, now() - lastRefreshMs)
+    if (elapsedMs < cooldownMs) {
+      throw new DatabaseUsageCooldownError((cooldownMs - elapsedMs) / 1000)
+    }
+  }
+
+  function refreshDisabled(): DatabaseUsageRefreshDisabledError {
+    return new DatabaseUsageRefreshDisabledError(freshTtlMs / 1000)
+  }
+
+  async function executeSharedRefresh(inventory: DatabaseUsageInventory): Promise<DatabaseUsageSnapshot> {
+    if (!cache?.healthcheck || !useAdvisoryLock) throw refreshDisabled()
+    try {
+      if (isUncoordinatedMultiReplica(env)) throw refreshDisabled()
+      await cache.healthcheck()
+    } catch {
+      throw refreshDisabled()
+    }
+
+    const writeSharedCooldown = async () => {
+      try {
+        await runWithCacheTenant(null, () => cache.set<CooldownRecord>(
+          cooldownCacheKey,
+          { lastRefreshAtMs: now() },
+          { ttl: cooldownMs, tags: ['database_usage:cooldown'] },
+        ))
+      } catch {
+        throw refreshDisabled()
+      }
+    }
+
+    return withAdvisoryXactLock(em, lockKey, async (txEm) => {
+      const previous = await runWithCacheTenant(null, () => cache.get<CooldownRecord>(cooldownCacheKey))
+        .catch(() => { throw refreshDisabled() })
+      enforceCooldown(previous?.lastRefreshAtMs ?? null)
+      await writeSharedCooldown()
+
+      const snapshot = await collectSnapshot({ em: txEm, inventory, inExistingTransaction: true })
+      await writeSharedCooldown()
+      await writeCachedSnapshot(snapshot)
+      return snapshot
+    }, { waitDeadlineMs: 2500, maxConcurrentHolders: 1 })
+  }
+
   async function resolveUsableSnapshot(): Promise<{
     snapshot: DatabaseUsageSnapshot
     freshness: DatabaseUsageSnapshotFreshness
@@ -497,28 +534,17 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
     },
 
     async refresh() {
-      if (isUncoordinatedMultiReplica(env)) {
-        throw new DatabaseUsageRefreshDisabledError(Math.ceil(freshTtlMs / 1000))
-      }
-
-      const currentMs = now()
-      const lastRefreshMs = await readLastRefreshMs()
-      if (lastRefreshMs !== null) {
-        const elapsedMs = currentMs - lastRefreshMs
-        if (elapsedMs >= 0 && elapsedMs < cooldownMs) {
-          const remainingSeconds = Math.ceil((cooldownMs - elapsedMs) / 1000)
-          throw new DatabaseUsageCooldownError(remainingSeconds)
-        }
-      }
+      const multiReplica = isMultiReplica(env)
+      if (!multiReplica) enforceCooldown(await readLastRefreshMs())
 
       const inventory = buildInventory()
       const previousCached = await readCachedSnapshot(inventory.fingerprint)
 
       try {
-        const { snapshot, coalesced } = await executeCoalescedCollection(inventory, {
-          allowPreexistingFresh: false,
-        })
-        await writeLastRefreshMs(now())
+        const { snapshot, coalesced } = multiReplica
+          ? { snapshot: await executeSharedRefresh(inventory), coalesced: false }
+          : await executeCoalescedCollection(inventory, { allowPreexistingFresh: false })
+        if (!multiReplica) await writeLastRefreshMs(now())
         const ageMs = Math.max(0, now() - Date.parse(snapshot.collectedAt))
         return {
           collectedAt: snapshot.collectedAt,
@@ -532,6 +558,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
           cooldownSeconds: Math.ceil(cooldownMs / 1000),
         }
       } catch (error) {
+        if (isDatabaseUsageCooldownError(error) || isDatabaseUsageRefreshDisabledError(error)) throw error
         if (previousCached && previousCached.ageMs <= staleMaxAgeMs) {
           return {
             collectedAt: previousCached.snapshot.collectedAt,

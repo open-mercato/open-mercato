@@ -1,3 +1,5 @@
+import { describeCacheSelection, getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DatabaseUsageInventory } from '../inventory'
 import {
@@ -9,6 +11,12 @@ import {
   type DatabaseUsageCacheLike,
 } from '../snapshotService'
 import type { DatabaseUsageSnapshot } from '../types'
+
+jest.mock('@open-mercato/cache', () => ({
+  ...jest.requireActual('@open-mercato/cache'),
+  describeCacheSelection: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/db/advisoryLock')
 
 function createMemoryCache(): DatabaseUsageCacheLike {
   const store = new Map<string, unknown>()
@@ -207,17 +215,92 @@ describe('createDatabaseUsageService', () => {
     await expect(service.refresh()).rejects.toBeInstanceOf(DatabaseUsageCooldownError)
   })
 
-  it('disables forced refresh in uncoordinated multi-replica mode', async () => {
+  it.each([
+    { kind: 'stock', strategy: 'sqlite', placement: 'local' },
+    { kind: 'provider', id: 'example/local-cache', placement: 'local' },
+  ] as const)('disables forced refresh for a local cache in a multi-replica deployment (%j)', async (selection) => {
+    jest.mocked(describeCacheSelection).mockReturnValue(selection)
+    const collectSnapshot = jest.fn()
     const service = createDatabaseUsageService({
       em: mockEm,
-      cache: createMemoryCache(),
-      env: { OM_MULTI_REPLICA: 'true', CACHE_STRATEGY: 'memory' },
-      useAdvisoryLock: false,
+      cache: { ...createMemoryCache(), healthcheck: jest.fn() },
+      env: { OM_MULTI_REPLICA: 'true' },
       buildInventory: () => makeInventory('fp-mr'),
-      collectSnapshot: async () => makeSnapshot(Date.now(), 'fp-mr'),
+      collectSnapshot,
     })
 
     await expect(service.refresh()).rejects.toBeInstanceOf(DatabaseUsageRefreshDisabledError)
+    expect(collectSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('enforces a shared cooldown across two services and tenant cache scopes', async () => {
+    jest.mocked(describeCacheSelection).mockReturnValue({ kind: 'provider', id: 'example/shared-cache', placement: 'shared' })
+    let lockQueue: Promise<unknown> = Promise.resolve()
+    jest.mocked(withAdvisoryXactLock).mockImplementation((_em, _key, collect) => {
+      const result = lockQueue.then(() => collect(mockEm))
+      lockQueue = result.catch(() => {})
+      return result
+    })
+
+    const sharedCache = { ...createMemoryCache(), healthcheck: jest.fn(async () => {}) }
+    const cache = {
+      ...sharedCache,
+      get<T>(key: string) {
+        expect(getCurrentCacheTenant()).toBeNull()
+        return sharedCache.get<T>(key)
+      },
+      set<T>(key: string, value: T, options?: { ttl?: number; tags?: string[] }) {
+        expect(getCurrentCacheTenant()).toBeNull()
+        return sharedCache.set(key, value, options)
+      },
+    }
+    let nowMs = 1_700_000_000_000
+    const collectSnapshot = jest.fn(async () => {
+      nowMs += 2000
+      return makeSnapshot(nowMs, 'fp-shared')
+    })
+    const options = {
+      em: mockEm,
+      cache,
+      env: { OM_MULTI_REPLICA: 'true' },
+      now: () => nowMs,
+      buildInventory: () => makeInventory('fp-shared'),
+      collectSnapshot,
+    }
+    const first = createDatabaseUsageService(options)
+    const second = createDatabaseUsageService(options)
+
+    const results = await Promise.allSettled([
+      runWithCacheTenant('tenant-one', () => first.refresh()),
+      runWithCacheTenant('tenant-two', () => second.refresh()),
+    ])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results).toContainEqual({ status: 'rejected', reason: expect.any(DatabaseUsageCooldownError) })
+    expect(collectSnapshot).toHaveBeenCalledTimes(1)
+    resetDatabaseUsageRuntimeStateForTests()
+    nowMs += 59_000
+    await expect(second.refresh()).rejects.toBeInstanceOf(DatabaseUsageCooldownError)
+    expect(collectSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not collect if the shared cooldown marker cannot be stored', async () => {
+    jest.mocked(describeCacheSelection).mockReturnValue({ kind: 'stock', strategy: 'redis', placement: 'shared' })
+    jest.mocked(withAdvisoryXactLock).mockImplementation((em, _key, collect) => collect(em))
+    const collectSnapshot = jest.fn()
+    const service = createDatabaseUsageService({
+      em: mockEm,
+      cache: {
+        ...createMemoryCache(),
+        healthcheck: jest.fn(async () => {}),
+        set: jest.fn().mockRejectedValue(new Error('Cache unavailable')),
+      },
+      env: { OM_MULTI_REPLICA: 'true' },
+      buildInventory: () => makeInventory('fp-shared'),
+      collectSnapshot,
+    })
+
+    await expect(service.refresh()).rejects.toBeInstanceOf(DatabaseUsageRefreshDisabledError)
+    expect(collectSnapshot).not.toHaveBeenCalled()
   })
 
   it('returns null for unknown entity IDs and resolves valid IDs from snapshot', async () => {

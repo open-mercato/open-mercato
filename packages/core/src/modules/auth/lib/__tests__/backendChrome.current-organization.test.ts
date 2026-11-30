@@ -76,6 +76,11 @@ jest.mock('@open-mercato/core/modules/auth/services/sidebarPreferencesService', 
   findSidebarPreference: jest.fn(async () => null),
 }))
 
+jest.mock('../installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: jest.fn(async () => true),
+}))
+
+import { isLiveInstallationSuperAdmin } from '../installationSuperAdmin'
 import { resolveBackendChromePayload } from '../backendChrome'
 
 function resolve(selectedOrganizationId: string | null = ORG_ID) {
@@ -266,5 +271,44 @@ describe('resolveBackendChromePayload — currentOrganization', () => {
 
     const [, , where] = mockFindOneWithDecryption.mock.calls[0]
     expect(where).toMatchObject({ id: ORG_ID, tenant: TENANT_ID, deletedAt: null })
+  })
+})
+
+describe('installation superadmin navigation lookup', () => {
+  const dashboardModule = {
+    id: 'database_usage',
+    backendRoutes: [{
+      moduleId: 'database_usage',
+      pattern: '/backend/config/database-usage',
+      load: jest.fn(),
+    }],
+  }
+
+  it.each([
+    { isSuperAdmin: true, modules: [] },
+    { isSuperAdmin: true, modules: [{ id: 'database_usage' }] },
+    { isSuperAdmin: false, modules: [dashboardModule] },
+  ])('skips the live lookup without an eligible dashboard candidate (%j)', async ({ isSuperAdmin, modules }) => {
+    jest.mocked(isLiveInstallationSuperAdmin).mockClear()
+    mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
+    await resolveBackendChromePayload({
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin },
+      locale: 'en',
+      modules,
+      translate: (_key, fallback) => fallback,
+    })
+    expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
+  })
+
+  it('checks a superadmin candidate when the dashboard route is enabled', async () => {
+    jest.mocked(isLiveInstallationSuperAdmin).mockClear()
+    mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
+    await resolveBackendChromePayload({
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin: true },
+      locale: 'en',
+      modules: [dashboardModule],
+      translate: (_key, fallback) => fallback,
+    })
+    expect(isLiveInstallationSuperAdmin).toHaveBeenCalledTimes(1)
   })
 })

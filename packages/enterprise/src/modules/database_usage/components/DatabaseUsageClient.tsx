@@ -49,6 +49,7 @@ export default function DatabaseUsageClient() {
   const [overview, setOverview] = React.useState<DatabaseUsageOverviewDto | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [overviewRevision, setOverviewRevision] = React.useState(0)
   const [refreshing, setRefreshing] = React.useState(false)
   const [refreshNotice, setRefreshNotice] = React.useState<string | null>(null)
   const [refreshError, setRefreshError] = React.useState<string | null>(null)
@@ -67,9 +68,9 @@ export default function DatabaseUsageClient() {
   }, [searchInput])
 
   const loadOverview = React.useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async () => {
       const seq = ++requestSeqRef.current
-      if (!opts?.silent) setLoading(true)
+      setLoading(true)
       setError(null)
       const params = new URLSearchParams({ metric, page: String(page), pageSize: '50' })
       if (moduleFilter) params.set('module', moduleFilter)
@@ -103,7 +104,7 @@ export default function DatabaseUsageClient() {
 
   React.useEffect(() => {
     void loadOverview()
-  }, [loadOverview])
+  }, [loadOverview, overviewRevision])
 
   const handleMetricChange = (nextMetric: DatabaseUsageMetric) => {
     if (nextMetric === metric) return
@@ -185,7 +186,7 @@ export default function DatabaseUsageClient() {
               : t('database_usage.refresh.succeeded', 'Database usage snapshot refreshed.')
           setRefreshNotice(doneMsg)
           setLiveAnnouncement(doneMsg)
-          await loadOverview({ silent: true })
+          setOverviewRevision((revision) => revision + 1)
         },
         context: { action: 'refresh' },
       })

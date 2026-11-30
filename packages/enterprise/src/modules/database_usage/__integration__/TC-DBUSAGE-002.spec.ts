@@ -52,6 +52,36 @@ test.describe('TC-DBUSAGE-002: Database Usage browser UI', () => {
     expect(hasOverflow).toBe(false)
   })
 
+  test('reloads the selected metric when a pending refresh finishes', async ({ page }) => {
+    await login(page, 'superadmin')
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    await page.route('**/api/database_usage/refresh', async (route) => {
+      await refreshGate
+      await route.fulfill({ json: { freshness: 'fresh' } })
+    })
+
+    try {
+      await page.goto('/backend/config/database-usage', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText('Tracked module bytes')).toBeVisible()
+
+      const started = page.waitForRequest('**/api/database_usage/refresh')
+      await page.getByRole('button', { name: 'Refresh snapshot' }).click()
+      await started
+
+      const metricChanged = page.waitForResponse('**/api/database_usage/overview?metric=records&*')
+      await page.getByRole('button', { name: 'Estimated records' }).click()
+      await metricChanged
+
+      const reloaded = page.waitForRequest('**/api/database_usage/overview?*')
+      releaseRefresh()
+      const request = await reloaded
+      expect(new URL(request.url()).searchParams.get('metric')).toBe('records')
+    } finally {
+      releaseRefresh()
+    }
+  })
+
   test('denies tenant admin direct navigation to Database Usage', async ({ page }) => {
     await login(page, 'admin')
     await page.goto('/backend/config/database-usage', { waitUntil: 'domcontentloaded' })
