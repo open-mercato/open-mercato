@@ -122,7 +122,7 @@ describe('line kinds', () => {
 })
 
 describe('no floating-point conversion', () => {
-  it.each(['../postingAmounts.ts'])('%s never converts amounts to a number', (file) => {
+  it.each(['../postingAmounts.ts', '../../commands/postSalesInvoiceToLedger.ts'])('%s never converts amounts to a number', (file) => {
     const source = readFileSync(path.join(__dirname, file), 'utf8')
     expect(source).not.toMatch(/\bNumber\(|parseFloat\(|parseInt\(|decimalToNumber\(/)
   })

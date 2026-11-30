@@ -1,0 +1,398 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
+import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { SalesInvoice, SalesInvoiceLine } from '@open-mercato/core/modules/sales/data/entities'
+import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
+import type { PostJournalEntryInput } from '@open-mercato/core/modules/ledger/data/validators'
+import type { PostJournalEntryResult } from '@open-mercato/core/modules/ledger/commands/postJournalEntry'
+import { emitLedgerEvent, type LedgerJournalEntryPostedPayload } from '@open-mercato/core/modules/ledger/events'
+import { SalesInvoiceGlPosting, SalesInvoiceLineRevenueAccount } from '../data/entities'
+import { postSalesInvoiceToLedgerSchema, type PostSalesInvoiceToLedgerInput } from '../data/validators'
+import { readSettingsSnapshot } from '../lib/moduleConfig'
+import { assertAccountsInScope, type Translate } from '../lib/accounts'
+import { buildInvoiceJournalLines, invoiceTotalsBalance, isPostableLineKind } from '../lib/postingAmounts'
+
+export const POST_SALES_INVOICE_COMMAND_ID = 'sales_invoices_gl_posting.postSalesInvoiceToLedger'
+export const POSTING_DOCUMENT_TYPE = 'external_own'
+export const POSTING_REFERENCE_TYPE = 'sales:sales_invoice'
+export const POSTING_RESOURCE_KIND = 'sales_invoices_gl_posting.posting'
+
+const POSTING_UNIQUE_CONSTRAINT = 'sales_invoice_gl_postings_scope_invoice_unique'
+
+const logger = createLogger('sales_invoices_gl_posting:posting')
+
+export type PostingScope = { tenantId: string; organizationId: string }
+
+export type PostSalesInvoiceResult = {
+  salesInvoiceId: string
+  journalEntryId: string
+  sequenceNumber: number
+  contractorId: string | null
+  postedAt: string
+}
+
+type TransactionOutcome = {
+  posting: SalesInvoiceGlPosting
+  ledgerResult: PostJournalEntryResult
+  event: LedgerJournalEntryPostedPayload
+}
+
+export function postingLockKey(scope: PostingScope, salesInvoiceId: string): string {
+  return `sales_invoices_gl_posting:post:${scope.tenantId}:${scope.organizationId}:${salesInvoiceId}`
+}
+
+function reject(status: number, code: string, message: string): CrudHttpError {
+  return new CrudHttpError(status, { error: message, code })
+}
+
+function resolvePostingScope(ctx: CommandRuntimeContext, translate: Translate): PostingScope {
+  const tenantId = ctx.auth?.tenantId ?? null
+  if (!tenantId) {
+    throw new CrudHttpError(401, { error: translate('sales_invoices_gl_posting.errors.unauthorized', 'Unauthorized') })
+  }
+  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (!organizationId) {
+    throw reject(
+      422,
+      'ORGANIZATION_REQUIRED',
+      translate('sales_invoices_gl_posting.errors.organizationRequired', 'Select an organization to manage its sales invoice posting settings.'),
+    )
+  }
+  return { tenantId, organizationId }
+}
+
+function toIsoDate(value: Date): string {
+  return value.toISOString().slice(0, 10)
+}
+
+async function loadInvoice(em: EntityManager, scope: PostingScope, salesInvoiceId: string, translate: Translate) {
+  const invoice = await findOneWithDecryption(
+    em,
+    SalesInvoice,
+    { id: salesInvoiceId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    scope,
+  )
+  if (!invoice) {
+    throw reject(404, 'INVOICE_NOT_FOUND', translate('sales_invoices_gl_posting.errors.invoiceNotFound', 'Sales invoice not found.'))
+  }
+  const lines = await findWithDecryption(
+    em,
+    SalesInvoiceLine,
+    { invoice: invoice.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { orderBy: { lineNumber: 'asc', id: 'asc' } },
+    scope,
+  )
+  return { invoice, lines }
+}
+
+function assertLineAccounts(
+  lines: SalesInvoiceLine[],
+  input: PostSalesInvoiceToLedgerInput,
+  translate: Translate,
+): Map<string, string> {
+  const lineIds = new Set(lines.map((line) => line.id))
+  const accountByLineId = new Map<string, string>()
+  const invalid = () =>
+    reject(
+      422,
+      'INVALID_LINE_ACCOUNTS',
+      translate('sales_invoices_gl_posting.errors.invalidLineAccounts', 'Assign exactly one revenue account to every invoice line.'),
+    )
+  for (const assignment of input.lineAccounts) {
+    if (!lineIds.has(assignment.salesInvoiceLineId) || accountByLineId.has(assignment.salesInvoiceLineId)) throw invalid()
+    accountByLineId.set(assignment.salesInvoiceLineId, assignment.accountId)
+  }
+  if (lines.length === 0 || accountByLineId.size !== lineIds.size) throw invalid()
+  return accountByLineId
+}
+
+async function resolveBaseCurrencyId(em: EntityManager, scope: PostingScope, currencyCode: string, translate: Translate) {
+  const currency = await findOneWithDecryption(
+    em,
+    Currency,
+    { code: currencyCode, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!currency) {
+    throw reject(
+      422,
+      'CURRENCY_UNRESOLVED',
+      translate('sales_invoices_gl_posting.errors.currencyUnresolved', 'The invoice currency is not configured for this organization.'),
+    )
+  }
+  const base = await findOneWithDecryption(
+    em,
+    Currency,
+    { isBase: true, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!base) {
+    throw reject(
+      422,
+      'BASE_CURRENCY_UNRESOLVED',
+      translate('sales_invoices_gl_posting.errors.baseCurrencyUnresolved', 'This organization has no base currency.'),
+    )
+  }
+  if (base.id !== currency.id) {
+    throw reject(
+      422,
+      'EXCHANGE_RATE_MISSING',
+      translate(
+        'sales_invoices_gl_posting.errors.exchangeRateMissing',
+        'Foreign-currency invoices can be posted once sales stores the invoice exchange rate.',
+      ),
+    )
+  }
+  return currency.id
+}
+
+async function runPosting(
+  txEm: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: PostingScope,
+  input: PostSalesInvoiceToLedgerInput,
+  translate: Translate,
+): Promise<TransactionOutcome> {
+  const settings = await readSettingsSnapshot(txEm, scope)
+  if (!settings.postingEnabled) {
+    throw reject(
+      422,
+      'POSTING_DISABLED',
+      translate('sales_invoices_gl_posting.errors.postingDisabled', 'Sales invoice posting is not enabled for this organization.'),
+    )
+  }
+  if (!settings.receivableAccountId || !settings.vatOutputAccountId) {
+    throw reject(
+      422,
+      'ACCOUNTS_NOT_CONFIGURED',
+      translate(
+        'sales_invoices_gl_posting.errors.accountsNotConfigured',
+        'Set the receivable and output VAT accounts in the sales invoice posting settings first.',
+      ),
+    )
+  }
+  const alreadyPosted = await findOneWithDecryption(
+    txEm,
+    SalesInvoiceGlPosting,
+    { salesInvoiceId: input.salesInvoiceId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    undefined,
+    scope,
+  )
+  if (alreadyPosted) throw alreadyPostedError(translate)
+
+  const { invoice, lines } = await loadInvoice(txEm, scope, input.salesInvoiceId, translate)
+  if (!invoice.issueDate) {
+    throw reject(
+      422,
+      'ISSUE_DATE_MISSING',
+      translate('sales_invoices_gl_posting.errors.issueDateMissing', 'The invoice has no issue date.'),
+    )
+  }
+  if (!invoiceTotalsBalance(invoice, lines)) {
+    throw reject(
+      422,
+      'INVOICE_TOTALS_MISMATCH',
+      translate(
+        'sales_invoices_gl_posting.errors.invoiceTotalsMismatch',
+        'The invoice gross total differs from the sum of its line net totals and taxes.',
+      ),
+    )
+  }
+  if (lines.some((line) => !isPostableLineKind(line.kind))) {
+    throw reject(
+      422,
+      'UNSUPPORTED_LINE_KIND',
+      translate(
+        'sales_invoices_gl_posting.errors.unsupportedLineKind',
+        'Only product, service and shipping lines can be posted.',
+      ),
+    )
+  }
+  const accountByLineId = assertLineAccounts(lines, input, translate)
+  await assertAccountsInScope(
+    txEm,
+    scope,
+    [settings.receivableAccountId, settings.vatOutputAccountId, ...accountByLineId.values()],
+    translate,
+  )
+  const currencyId = await resolveBaseCurrencyId(txEm, scope, invoice.currencyCode, translate)
+  const journal = buildInvoiceJournalLines(invoice, lines, accountByLineId, {
+    receivableAccountId: settings.receivableAccountId,
+    vatOutputAccountId: settings.vatOutputAccountId,
+  })
+  if (!journal.ok) {
+    throw reject(
+      422,
+      'UNPOSTABLE_INVOICE_AMOUNTS',
+      translate(
+        'sales_invoices_gl_posting.errors.unpostableInvoiceAmounts',
+        'The invoice amounts cannot be posted as a journal entry.',
+      ),
+    )
+  }
+  if (input.contractorId) {
+    throw reject(
+      422,
+      'CONTRACTOR_OUT_OF_SCOPE',
+      translate(
+        'sales_invoices_gl_posting.errors.contractorOutOfScope',
+        'The contractor cannot be verified in this organization.',
+      ),
+    )
+  }
+
+  const ledgerInput: PostJournalEntryInput = {
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    operationDate: invoice.issueDate,
+    documentType: POSTING_DOCUMENT_TYPE,
+    documentNumber: invoice.invoiceNumber,
+    documentDate: invoice.issueDate,
+    description: translate('sales_invoices_gl_posting.posting.description', 'Sales invoice {number}', {
+      number: invoice.invoiceNumber,
+    }),
+    type: 'NORMAL',
+    currencyId,
+    referenceType: POSTING_REFERENCE_TYPE,
+    referenceId: invoice.id,
+    lines: journal.lines,
+  }
+  const commandBus = ctx.container.resolve('commandBus') as CommandBus
+  const { result: ledgerResult } = await commandBus.execute<PostJournalEntryInput, PostJournalEntryResult>(
+    'ledger.postJournalEntry',
+    { input: ledgerInput, ctx: { ...ctx, transactionalEm: txEm } },
+  )
+
+  const postedAt = new Date()
+  const posting = txEm.create(SalesInvoiceGlPosting, {
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    salesInvoiceId: invoice.id,
+    journalEntryId: ledgerResult.journalEntryId,
+    contractorId: null,
+    postedAt,
+    createdAt: postedAt,
+  })
+  for (const line of lines) {
+    txEm.create(SalesInvoiceLineRevenueAccount, {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      salesInvoiceLineId: line.id,
+      accountId: accountByLineId.get(line.id) as string,
+      createdAt: postedAt,
+    })
+  }
+  await txEm.flush()
+
+  return {
+    posting,
+    ledgerResult,
+    event: {
+      journalEntryId: ledgerResult.journalEntryId,
+      sequenceNumber: ledgerResult.sequenceNumber,
+      type: 'NORMAL',
+      operationDate: toIsoDate(invoice.issueDate),
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      referenceType: POSTING_REFERENCE_TYPE,
+      referenceId: invoice.id,
+      lines: ledgerResult.lines,
+    },
+  }
+}
+
+function alreadyPostedError(translate: Translate): CrudHttpError {
+  return reject(
+    409,
+    'ALREADY_POSTED',
+    translate('sales_invoices_gl_posting.errors.alreadyPosted', 'This sales invoice has already been posted.'),
+  )
+}
+
+async function publishPostedEvent(event: LedgerJournalEntryPostedPayload): Promise<void> {
+  try {
+    await emitLedgerEvent('ledger.journal_entry.posted', event, { persistent: true })
+  } catch (err) {
+    const attributes = {
+      journalEntryId: event.journalEntryId,
+      tenantId: event.tenantId,
+      organizationId: event.organizationId,
+    }
+    logger.error('Failed to enqueue the posted journal entry event after commit', { err, ...attributes })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'sales_invoices_gl_posting',
+      code: 'sales_invoices_gl_posting.posted_event_enqueue_failed',
+      attributes,
+    })
+  }
+}
+
+/**
+ * Posts one sales invoice to the General Ledger. Everything runs in one
+ * transaction under a per-invoice advisory lock: the settings snapshot, the
+ * invoice and its lines (read `for share`), the validations, the composed
+ * `ledger.postJournalEntry` (which receives the transaction through
+ * `ctx.transactionalEm`) and the append-only posting rows. A failure anywhere
+ * rolls back the journal entry together with the posting rows. The
+ * `ledger.journal_entry.posted` event is published only after the commit,
+ * because the composed ledger call leaves that to its caller.
+ */
+const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerInput, PostSalesInvoiceResult> = {
+  id: POST_SALES_INVOICE_COMMAND_ID,
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const input = postSalesInvoiceToLedgerSchema.parse(rawInput ?? {})
+    const { translate } = await resolveTranslations()
+    const scope = resolvePostingScope(ctx, translate)
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+
+    const em = ctx.container.resolve('em') as EntityManager
+    let outcome: TransactionOutcome
+    try {
+      outcome = await withAdvisoryXactLock(em, postingLockKey(scope, input.salesInvoiceId), (txEm) =>
+        runPosting(txEm, ctx, scope, input, translate),
+      )
+    } catch (err) {
+      if (isUniqueViolation(err, POSTING_UNIQUE_CONSTRAINT)) throw alreadyPostedError(translate)
+      throw err
+    }
+
+    await publishPostedEvent(outcome.event)
+
+    return {
+      salesInvoiceId: outcome.posting.salesInvoiceId,
+      journalEntryId: outcome.posting.journalEntryId,
+      sequenceNumber: outcome.ledgerResult.sequenceNumber,
+      contractorId: outcome.posting.contractorId ?? null,
+      postedAt: outcome.posting.postedAt.toISOString(),
+    }
+  },
+  buildLog: async ({ input, result, ctx }) => {
+    if (!result) return null
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('sales_invoices_gl_posting.audit.post', 'Post sales invoice to the ledger'),
+      resourceKind: POSTING_RESOURCE_KIND,
+      resourceId: result.salesInvoiceId,
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      payload: { journalEntryId: result.journalEntryId, sequenceNumber: result.sequenceNumber, input },
+    }
+  },
+}
+
+registerCommand(postSalesInvoiceToLedgerCommand)
+
+export default postSalesInvoiceToLedgerCommand
