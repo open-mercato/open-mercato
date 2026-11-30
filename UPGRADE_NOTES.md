@@ -39,6 +39,44 @@ Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in t
 Existing API callers can continue using `GET` and `POST` at `/api/configs/upgrade-actions` through Configs for at least one minor release. The operations are deprecated in OpenAPI during the bridge. The URL, permission `configs.manage`, request and response format, and completion history carry forward. API-only installations can enable the optional module ahead of a later transfer of the route to the package. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
 
 The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
+## Sales line validators accept snapshot `null`s; quotes take external references (eCommerce Release 5, SA1)
+
+- **Sales line validators** (`packages/core/src/modules/sales/data/validators.ts`):
+  these shared line fields changed from `.optional()` to `.nullable().optional()`,
+  so their inferred TypeScript types gain `| null`: `quantityUnit`,
+  `discountAmountBasis`, `amountsMode`, `productId`, `productVariantId`, `name`,
+  `description`, `comment`, `configuration`, `promotionCode`, `metadata`,
+  `customFieldSetId` and `customFields` (`normalizedUnit` and `uomSnapshot`
+  already accepted `null`). They used to reject `null` with a 400; `null` now
+  means the same as omitting the field. They live in `linePricingSchema` /
+  `lineSharedSchema`, so the change applies to order and quote lines alike.
+  **Module authors:** code that reads these fields from `z.infer` types and
+  assumed "string or undefined" needs to handle `null` as well.
+- **Numeric line fields are unchanged.** `normalizedQuantity`, `unitPriceNet`,
+  `unitPriceGross`, `discountAmount`, `discountPercent`, `taxRate`, `taxAmount`,
+  `totalNetAmount` and `totalGrossAmount` are coerced numbers, so an explicit
+  `null` keeps meaning `0` on every entry point: document creation
+  (`sales.orders.create` / `sales.quotes.create`), the line routes and the
+  per-line and bulk upserts. In a `SalesLineSnapshot`, a numeric `null` means
+  "no value" instead. Pass each snapshot line through the new
+  `omitNullLineNumerics` (`@open-mercato/core/modules/sales/lib/lineSnapshotInput`)
+  before `sales.orders.create` / `sales.quotes.create` to get that meaning:
+  the helper drops those keys, so the field is computed or inherited as if
+  omitted. On an external-amounts order, a dropped required field such as
+  `taxAmount` is then reported as missing.
+- **`quoteCreateSchema`** gains optional `externalReference` and
+  `customerReference` (trimmed, at most 191 characters), the same pair
+  `orderCreateSchema` already has. `sales.quotes.create` and
+  `POST /api/sales/quotes` now write them to the quote; omitted, both stay
+  `null`. `quoteUpdateSchema` (derived from it) gains them too.
+- **Indexes:** `sales_quotes_external_reference_hash_idx` and
+  `sales_orders_external_reference_hash_idx`, hash indexes on
+  `external_reference` for checkout's equality lookup. Hash rather than B-tree
+  because the column is unbounded `text` and the document update path accepts
+  any length: a hash index stores a 4-byte hash, so no existing or future
+  reference can exceed its entry size. Both migrations build the index
+  `CONCURRENTLY` outside a transaction; run `yarn db:migrate` as usual. On a
+  large `sales_orders` table the build takes a while but does not block writes.
 
 ## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
 
