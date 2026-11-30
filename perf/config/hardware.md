@@ -12,7 +12,7 @@ copy the derived values into `perf/config/sut.local.env` and never tune one run 
 | `vps-8c32g` | Originally recommended SUT (reference only; not the decided machine) | 8 dedicated vCPU | 32 GB | NVMe | Ubuntu 24.04 LTS, Docker Engine + compose plugin | to be confirmed in Phase 0 |
 | `vps-4c8g` | Generator (and a minimal SUT for dry runs) | 4 vCPU | 8 GB | NVMe | Ubuntu 24.04 LTS | **not used**: there is no generator VPS (k6 runs on the tester's laptop) |
 | `vps-6c16g` | Planned SUT (2026-11-26), replaced by `vps-8c16g`; never provisioned | 6 vCPU (dedicated? to confirm) | 16 GB | 80 GB, fixed — cannot be increased (type to confirm) | to confirm | S and M (100k) fit, one at a time; **L cannot run** (see Disk budget) |
-| `vps-8c16g` | **SUT** (provisioned 2026-11-30) | 8 vCPU, AMD EPYC-Genoa, KVM (dedicated or shared: to confirm) | 16 GB (15 GiB visible), no swap | 301 GB, non-rotational (type to confirm) | Ubuntu 26.04.1 LTS, kernel 7.0.0-44, Docker Engine 29.10.1, compose 5.8.1 | S and M (100k) fit; **L cannot run** (see Disk budget) |
+| `vps-8c16g` | **SUT** (provisioned 2026-11-30) | 8 vCPU, AMD EPYC-Genoa, KVM (shared vCPU) | 16 GB (15 GiB visible), no swap | 301 GB, non-rotational (type to confirm) | Ubuntu 26.04.1 LTS, kernel 7.0.0-44, Docker Engine 29.10.1, compose 5.8.1 | S and M (100k) fit; **L cannot run** (see Disk budget) |
 
 Shared-vCPU plans add steal-time noise; if one is used, the report's `CPU steal` row must be read before any comparison.
 
