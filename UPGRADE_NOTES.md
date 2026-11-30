@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Pricing provider failures reach the existing error handlers (#11101)
+
+Storefront requests that need pricing require the registered `catalogPricingService`. If the registration is missing or the service fails to initialize, those requests return the existing generic error. Catalog price writes likewise surface initialization errors from a registered `taxCalculationService`. Catalog installations without Sales still support numeric tax rates and return the existing validation error for a selected tax class.
+
 ## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
 
 - **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)

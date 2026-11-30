@@ -137,10 +137,11 @@ function buildContext({ withSales = true }: { withSales?: boolean } = {}) {
   )
   const ctx = {
     container: {
-      resolve: jest.fn((token: string) => {
+      resolve: jest.fn((token: string, options?: { allowUnregistered?: boolean }) => {
         if (token === 'em') return rootEm
         if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (token === 'taxCalculationService') {
+          if (!withSales && options?.allowUnregistered) return undefined
           if (!withSales) throw new Error("[internal] Could not resolve 'taxCalculationService'")
           return { calculateUnitAmounts }
         }
