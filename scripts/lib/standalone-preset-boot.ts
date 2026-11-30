@@ -3,17 +3,10 @@ import path from 'node:path'
 import { DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR } from '../../packages/cli/src/lib/testing/integration-discovery'
 
 import { withPackedStandaloneApp, withPackedStandaloneRegistry } from './packed-kernel-boot'
+import { assertPresetGoldenPaths, bootPresets, type BootPreset } from './standalone-preset-golden-paths'
 import { runStandalonePresetInitialization } from './standalone-preset-initialization'
 import { runCommand } from './verdaccio'
 
-const bootPresets = ['empty', 'crm', 'wms'] as const
-type BootPreset = typeof bootPresets[number]
-const requiredGoldenPath: Record<BootPreset, string> = {
-  empty: 'TC-AUTH-8784-preset-boot-empty.spec.ts',
-  crm: 'TC-CRM-8784-preset-boot-crm.spec.ts',
-  wms: 'TC-WMS-8784-preset-boot-fulfillment.spec.ts',
-}
-const requiredCrawl = 'TC-CONF-8784-preset-boot-navigation.spec.ts'
 const goldenPathRegressions: Record<BootPreset, string[]> = {
   empty: ['TC-DIR-015'],
   crm: ['TC-CRM-8801', 'TC-CRM-8802', 'TC-DICT-8803', 'TC-CONF-008', 'TC-CONF-009'],
@@ -29,13 +22,6 @@ export function parsePresetBootArgs(args: string[]): PresetBootOptions | null {
   if (!preset) throw new Error(`Expected --preset to be one of: ${bootPresets.join(', ')}`)
   const playwrightArgs = args.filter((arg, index) => index !== presetIndex && index !== presetIndex + 1 && arg !== '--full')
   return { preset, full: args.includes('--full'), playwrightArgs }
-}
-
-export function assertPresetGoldenPaths(preset: BootPreset, paths: string[]): void {
-  const selected = new Set(paths.map((file) => path.basename(file)))
-  for (const required of [requiredCrawl, requiredGoldenPath[preset]]) {
-    if (!selected.has(required)) throw new Error(`${preset} did not select the required integration spec ${required}`)
-  }
 }
 
 export function runPresetBoot(rootDir: string, options: PresetBootOptions, nodeOptions: string): Promise<void> {
