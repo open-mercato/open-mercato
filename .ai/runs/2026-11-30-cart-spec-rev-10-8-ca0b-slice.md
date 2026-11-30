@@ -32,10 +32,12 @@ Record owner decision D-R5-CA21 (2026-11-30): the promotion-write and reprice lo
 
 ## Progress
 
+PR: #11263
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Spec revision
 
-- [ ] 1.1 §15 CA0 row, CA0b row and Gates paragraph
-- [ ] 1.2 §8.1 and §14 slice attribution
-- [ ] 1.3 Header table and §18 rev 10.8 changelog with D-R5-CA21
+- [x] 1.1 §15 CA0 row, CA0b row and Gates paragraph — a907f73774
+- [x] 1.2 §8.1 and §14 slice attribution — a907f73774
+- [x] 1.3 Header table and §18 rev 10.8 changelog with D-R5-CA21 — a907f73774
