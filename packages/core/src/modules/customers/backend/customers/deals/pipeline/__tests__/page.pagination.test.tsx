@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Lane } from '../components/Lane'
 import type { SortOption } from '../components/SortByPopover'
 import { metadata } from '../page.meta'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '@open-mercato/core/modules/customers/lib/dealStatus'
 import DealsKanbanPage from '../page'
 
 const mockApiCall = jest.fn()
@@ -17,7 +18,10 @@ let mockRenderActualLane = false
 const mockCurrencyDictionary = jest.fn((_enabled: boolean) => ({ data: null }))
 const mockFetchAssignableStaff = jest.fn(async () => [])
 
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key
   return { useT: () => translate }
@@ -61,7 +65,18 @@ jest.mock('../components/ChangeOwnerDialog', () => ({ ChangeOwnerDialog: () => n
 jest.mock('../components/EntityFilterPopover', () => ({ EntityFilterPopover: () => null }))
 jest.mock('../components/CloseDateFilterPopover', () => ({ CloseDateFilterPopover: () => null }))
 jest.mock('../components/StatusFilterPopover', () => ({ StatusFilterPopover: () => null }))
-jest.mock('../components/PipelineFilterPopover', () => ({ PipelineFilterPopover: () => null }))
+jest.mock('../components/PipelineFilterPopover', () => ({
+  PipelineFilterPopover: ({ pipelines, selectedPipelineId, onApply }: {
+    pipelines: { id: string; name: string }[]
+    selectedPipelineId: string | null
+    onApply: (pipelineId: string | null) => void
+  }) => (
+    <select aria-label="Filter pipeline" value={selectedPipelineId ?? ''} onChange={(event) => onApply(event.target.value || null)}>
+      <option value="">All pipelines</option>
+      {pipelines.map((pipeline) => <option key={pipeline.id} value={pipeline.id}>{pipeline.name}</option>)}
+    </select>
+  ),
+}))
 jest.mock('../components/LaneCurrencyBreakdown', () => ({ LaneCurrencyBreakdown: () => null }))
 jest.mock('../components/FilterBarRow', () => ({
   FilterBarRow: ({ leadingChips, sortNode }: { leadingChips: React.ReactNode; sortNode: React.ReactNode }) => <>{leadingChips}{sortNode}</>,
@@ -147,6 +162,7 @@ async function chooseSort(value: SortOption) {
 
 describe('Deals Kanban', () => {
   beforeEach(() => {
+    window.history.replaceState(null, '', '/backend/customers/deals/pipeline')
     mockScopeVersion = 0
     mockOrganizationId = 'organization-1'
     mockGrantedFeatures = viewFeatures
@@ -157,6 +173,9 @@ describe('Deals Kanban', () => {
     mockApiCall.mockReset()
     mockApiCall.mockImplementation(async (url: string) => {
       const pathname = new URL(url, 'http://localhost').pathname
+      if (pathname === '/api/customers/settings/deal-status-vocabulary') return {
+        ok: true, result: { vocabulary: DEFAULT_DEAL_STATUS_VOCABULARY, source: 'default', updatedAt: null },
+      }
       if (pathname === '/api/customers/pipelines') return { ok: true, result: { items: [{ id: 'pipeline-1', name: 'Sales', isDefault: true }] } }
       if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1' }] } }
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
@@ -168,7 +187,48 @@ describe('Deals Kanban', () => {
     })
   })
 
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('writes the selected pipeline into the current URL and restores it when the board remounts', async () => {
+    const defaultApi = mockApiCall.getMockImplementation()!
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/customers/pipelines') {
+        return { ok: true, result: { items: [
+          { id: 'pipeline-1', name: 'Sales', isDefault: true },
+          { id: 'pipeline-2', name: 'Renewals', isDefault: false },
+        ] } }
+      }
+      return defaultApi(url)
+    })
+    window.history.replaceState(null, '', '?unrelated=keep#board')
+    const historyLength = window.history.length
+    const board = renderBoard()
+    const pipelineFilter = screen.getByRole('combobox', { name: 'Filter pipeline' })
+    await waitFor(() => expect(pipelineFilter).toHaveValue('pipeline-1'))
+    fireEvent.change(pipelineFilter, { target: { value: 'pipeline-2' } })
+    expect(window.location.search).toBe('?unrelated=keep&pipelineId=pipeline-2')
+    expect(window.location.hash).toBe('#board')
+    expect(window.history.length).toBe(historyLength)
+
+    board.unmount()
+    mockApiCall.mockClear()
+    const returningBoard = renderBoard()
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Filter pipeline' })).toHaveValue('pipeline-2'))
+    const stageRequests = mockApiCall.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith('/api/customers/pipeline-stages?'))
+    expect(stageRequests).toEqual(['/api/customers/pipeline-stages?pipelineId=pipeline-2'])
+
+    window.history.replaceState(null, '', '?unrelated=keep&pipelineId=unavailable#board')
+    returningBoard.rerender(<DealsKanbanPage />)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Filter pipeline' })).toHaveValue('pipeline-1'))
+    expect(mockApiCall.mock.calls.map(([url]) => String(url))).not.toEqual(
+      expect.arrayContaining([expect.stringContaining('pipelineId=unavailable')]),
+    )
+  })
 
   it('requires both deal and pipeline view access at the route', () => {
     expect(metadata.requireFeatures).toEqual(viewFeatures)
@@ -234,7 +294,13 @@ describe('Deals Kanban', () => {
   })
 
   it('shows a permission denial when the pipeline data request is forbidden', async () => {
-    mockApiCall.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+    const defaultApi = mockApiCall.getMockImplementation()!
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (new URL(url, 'http://localhost').pathname === '/api/customers/pipelines') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
+      }
+      return defaultApi(url)
+    })
     renderBoard()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('you do not have permission')

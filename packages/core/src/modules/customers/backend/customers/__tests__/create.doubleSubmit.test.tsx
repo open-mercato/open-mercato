@@ -135,8 +135,10 @@ describe.each([
 
   it('releases the lock on a failed save and locks after a successful keyboard retry', async () => {
     jest.mocked(createCrud).mockRejectedValueOnce(new Error('Save failed'))
-    const { container, form, getByRole } = renderCreatePage()
+    const { container, form, getByRole, findByText } = renderCreatePage()
     await act(async () => { fireEvent.submit(form) })
+    await waitFor(() => expect(createCrud).toHaveBeenCalledTimes(1))
+    await findByText('Save failed')
     await waitFor(() => expect(container.querySelector('button[type="submit"]')).toBeEnabled())
     expect(pushMock).not.toHaveBeenCalled()
 

@@ -275,6 +275,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
       interactionType: activity.interactionType,
       title: activity.title ?? null,
       body: activity.body ?? null,
+      bodyFormat: activity.bodyFormat,
       scheduledAt: activity.scheduledAt ?? null,
       occurredAt: activity.occurredAt ?? null,
       durationMinutes: activity.duration ?? null,
@@ -652,6 +653,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               vocabulary={vocabulary}
               deal={data.deal}
               owner={data.owner}
+              createdByUserId={data.deal.createdByUserId}
               people={data.people}
               companies={data.companies}
               pipelineName={currentPipelineName}
