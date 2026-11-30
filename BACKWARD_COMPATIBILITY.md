@@ -717,3 +717,7 @@ STABLE feature-gated APIs return `403` before lookup when organization scope res
 ## #10788 (2026-11-26)
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
+
+## #9142 (2026-11-26)
+
+STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
