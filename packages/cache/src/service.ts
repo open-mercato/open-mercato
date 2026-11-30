@@ -41,9 +41,14 @@ function isCacheMetadata(value: CacheValue | null): value is CacheMetadata {
   return hasValidKey && hasValidExpiresAt
 }
 
+type CacheValueRecord = CacheMetadata & { value: CacheValue }
+type CacheRecordLayout =
+  | { kind: 'split' }
+  | { kind: 'memory'; defaultTtl?: number; peek: (key: string) => Promise<CacheValue | null> }
+
 type CacheStrategyName = NonNullable<CacheServiceOptions['strategy']>
 const KNOWN_STRATEGIES: CacheStrategyName[] = ['memory', 'redis', 'sqlite', 'jsonfile']
-const TENANT_META_KEY_PATTERN = 'tenant:*:key:meta:*'
+const MEMORY_ENTRY_PREFIX = 'entry:'
 const TENANT_META_KEY_MARKER = ':key:meta:'
 
 type TenantAwareCacheStrategy = CacheStrategy & {
@@ -80,6 +85,14 @@ function storageKey(originalKey: string, prefixes: TenantPrefixes): string {
   return `${prefixes.keyPrefix}k:${hashIdentifier(originalKey)}`
 }
 
+function memoryEntryKey(originalKey: string, keyPrefix: string): string {
+  return `${keyPrefix}${MEMORY_ENTRY_PREFIX}${hashIdentifier(originalKey)}`
+}
+
+function isCacheValueRecord(value: CacheValue | null): value is CacheValueRecord {
+  return isCacheMetadata(value) && Object.hasOwn(value, 'value')
+}
+
 function metaKey(originalKey: string, prefixes: TenantPrefixes): string {
   return `${prefixes.keyPrefix}meta:${hashIdentifier(originalKey)}`
 }
@@ -99,42 +112,62 @@ function buildTagSet(tags: string[] | undefined, prefixes: TenantPrefixes, inclu
   return Array.from(scoped)
 }
 
-function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: boolean): TenantAwareCacheStrategy {
+function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout): TenantAwareCacheStrategy {
+  const recordPrefix = layout.kind === 'split' ? 'meta:' : MEMORY_ENTRY_PREFIX
+
+  function valueKey(key: string, prefixes: TenantPrefixes) {
+    return layout.kind === 'split' ? storageKey(key, prefixes) : memoryEntryKey(key, prefixes.keyPrefix)
+  }
+
   function normalizeDeletionCount(raw: number): number {
-    if (!raw) return raw
-    if (!Number.isFinite(raw)) return raw
+    if (layout.kind !== 'split' || !raw || !Number.isFinite(raw)) return raw
     return Math.ceil(raw / 2)
   }
 
+  async function* scanRecords(keyPrefix: string) {
+    for (const physicalKey of await base.keys(`${keyPrefix}${recordPrefix}*`)) {
+      const record = await (layout.kind === 'memory'
+        ? layout.peek(physicalKey)
+        : base.get(physicalKey, { returnExpired: true }))
+      if (layout.kind === 'split' && typeof record === 'string') {
+        yield { physicalKey, key: record, expiresAt: null }
+        continue
+      }
+      if (!isCacheMetadata(record) || (layout.kind !== 'split' && !isCacheValueRecord(record))) continue
+      yield { physicalKey, key: record.key, expiresAt: record.expiresAt ?? null }
+    }
+  }
+
   const get = async (key: string, options?: CacheGetOptions) => {
-    const prefixes = resolveTenantPrefixes()
-    return base.get(storageKey(key, prefixes), options)
+    const record = await base.get(valueKey(key, resolveTenantPrefixes()), options)
+    if (layout.kind === 'split') return record
+    return isCacheValueRecord(record) ? record.value : null
   }
 
   const set = async (key: string, value: CacheValue, options?: CacheSetOptions) => {
     const prefixes = resolveTenantPrefixes()
-    const hashedTags = buildTagSet(options?.tags, prefixes, true)
+    const tags = buildTagSet(options?.tags, prefixes, true)
+    const nextOptions: CacheSetOptions = { ...options, tags }
+    if (layout.kind !== 'split') {
+      const ttl = options?.ttl ?? layout.defaultTtl
+      const expiresAt = ttl ? Date.now() + ttl : null
+      const entry: CacheValueRecord = { key, value, expiresAt }
+      await base.set(valueKey(key, prefixes), entry, nextOptions)
+      return
+    }
+
+    await base.set(valueKey(key, prefixes), value, nextOptions)
     const ttl = options?.ttl ?? undefined
-    const nextOptions: CacheSetOptions | undefined = options
-      ? { ...options, tags: hashedTags }
-      : { tags: hashedTags }
-    await base.set(storageKey(key, prefixes), value, nextOptions)
-    const metaPayload: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
-    await base.set(metaKey(key, prefixes), metaPayload, {
-      ttl,
-      tags: hashedTags,
-    })
+    const metadata: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
+    await base.set(metaKey(key, prefixes), metadata, { ttl, tags })
   }
 
-  const has = async (key: string) => {
-    const prefixes = resolveTenantPrefixes()
-    return base.has(storageKey(key, prefixes))
-  }
+  const has = async (key: string) => base.has(valueKey(key, resolveTenantPrefixes()))
 
   const del = async (key: string) => {
     const prefixes = resolveTenantPrefixes()
-    const primary = await base.delete(storageKey(key, prefixes))
-    await base.delete(metaKey(key, prefixes))
+    const primary = await base.delete(valueKey(key, prefixes))
+    if (layout.kind === 'split') await base.delete(metaKey(key, prefixes))
     return primary
   }
 
@@ -153,18 +186,11 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
   }
 
   const keys = async (pattern?: string) => {
-    const prefixes = resolveTenantPrefixes()
-    const metaPattern = `${prefixes.keyPrefix}meta:*`
-    const metaKeys = await base.keys(metaPattern)
     const originals: string[] = []
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
-      if (!original) continue
-      if (pattern && !matchCacheKeyPattern(original, pattern)) continue
-      originals.push(original)
+    for await (const { key } of scanRecords(resolveTenantPrefixes().keyPrefix)) {
+      if (layout.kind === 'split' && !key) continue
+      if (pattern && !matchCacheKeyPattern(key, pattern)) continue
+      originals.push(key)
     }
     return originals
   }
@@ -173,51 +199,34 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
     const normalizedPatterns = Array.from(new Set(patterns.map((pattern) => pattern.trim()).filter(Boolean)))
     if (normalizedPatterns.length === 0) return 0
 
-    const metaKeys = await base.keys(TENANT_META_KEY_PATTERN)
     let deleted = 0
-    for (const metadataKey of metaKeys) {
-      const metadataValue = await base.get(metadataKey, { returnExpired: true })
-      if (!metadataValue) continue
-      const metadata = typeof metadataValue === 'string'
-        ? null
-        : (isCacheMetadata(metadataValue) ? metadataValue : null)
-      const originalKey = typeof metadataValue === 'string' ? metadataValue : metadata?.key
-      if (!originalKey || !normalizedPatterns.some((pattern) => matchCacheKeyPattern(originalKey, pattern))) {
+    for await (const { physicalKey, key } of scanRecords('tenant:*:key:')) {
+      if (layout.kind === 'split' && !key) continue
+      if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
+      if (layout.kind !== 'split') {
+        if (await base.delete(physicalKey)) deleted += 1
         continue
       }
 
-      const markerIndex = metadataKey.lastIndexOf(TENANT_META_KEY_MARKER)
+      const markerIndex = physicalKey.lastIndexOf(TENANT_META_KEY_MARKER)
       if (markerIndex < 0) continue
-      const primaryKey = `${metadataKey.slice(0, markerIndex)}:key:k:${metadataKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
+      const primaryKey = `${physicalKey.slice(0, markerIndex)}:key:k:${physicalKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
       if (await base.delete(primaryKey)) deleted += 1
-      await base.delete(metadataKey)
+      await base.delete(physicalKey)
     }
     return deleted
   }
 
   const stats = async () => {
-    const prefixes = resolveTenantPrefixes()
-    const metaKeys = await base.keys(`${prefixes.keyPrefix}meta:*`)
     let size = 0
     let expired = 0
     const now = Date.now()
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
-      if (!original) continue
+    for await (const { key, expiresAt } of scanRecords(resolveTenantPrefixes().keyPrefix)) {
+      if (layout.kind === 'split' && !key) continue
       size++
-      const expiresAt = metadata?.expiresAt ?? null
-      if (expiresAt !== null && expiresAt <= now) expired++
+      if (expiresAt !== null && (layout.kind === 'memory' ? expiresAt < now : expiresAt <= now)) expired++
     }
-    // size/expired stay tenant-scoped (derived from this tenant's meta keys).
-    // Only memory-backed strategies track the process-global bound counters, so
-    // skip the extra base.stats() round-trip for redis/sqlite/jsonfile and omit
-    // the optional fields (the stats() contract marks them optional). Keyed off
-    // the configured strategy: a backend degraded to the memory fallback
-    // intentionally does not surface these diagnostics.
-    if (!reportsBoundedCounters) {
+    if (layout.kind !== 'memory') {
       return { size, expired }
     }
     const { evictions, sweeps, lastSweepReclaimed } = await base.stats()
@@ -251,6 +260,11 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
   }
 }
 
+function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
+  const base = createMemoryStrategy({ defaultTtl, maxEntries })
+  return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
+}
+
 function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
   const strategyType = resolveConfiguredStrategyType(options)
 
@@ -267,11 +281,10 @@ function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): Ten
     compressionMinBytes: options?.compressionMinBytes ?? parseCacheCompressionMinBytes(process.env.CACHE_COMPRESSION_MIN_BYTES),
   }
 
+  if (strategyType === 'memory') return createMemoryTenantAwareStrategy(defaultTtl, maxEntries)
   const baseStrategy = createStrategyForType(strategyType, options, defaultTtl, maxEntries, codecOptions)
-  const resilientStrategy = withDependencyFallback(baseStrategy, strategyType, defaultTtl, maxEntries)
-  const reportsBoundedCounters = strategyType === 'memory'
-
-  return createTenantAwareWrapper(resilientStrategy, reportsBoundedCounters)
+  const strategy = createTenantAwareWrapper(baseStrategy, { kind: 'split' })
+  return withDependencyFallback(strategy, defaultTtl, maxEntries)
 }
 
 /**
@@ -418,16 +431,14 @@ function describeDependencyFailure(error: CacheDependencyUnavailableError): stri
   return `${error.dependency} failed to load`
 }
 
-function withDependencyFallback(strategy: CacheStrategy, strategyType: CacheStrategyName, defaultTtl?: number, maxEntries?: number): CacheStrategy {
-  if (strategyType === 'memory') return strategy
-
+function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
   let activeStrategy = strategy
-  let fallbackStrategy: CacheStrategy | null = null
+  let fallbackStrategy: TenantAwareCacheStrategy | null = null
   let warned = false
 
   const ensureFallback = (error: CacheDependencyUnavailableError) => {
     if (!fallbackStrategy) {
-      fallbackStrategy = createMemoryStrategy({ defaultTtl, maxEntries })
+      fallbackStrategy = createMemoryTenantAwareStrategy(defaultTtl, maxEntries)
     }
     if (!warned) {
       const dependencyMessage = error.dependency
@@ -439,11 +450,12 @@ function withDependencyFallback(strategy: CacheStrategy, strategyType: CacheStra
     activeStrategy = fallbackStrategy
   }
 
-  const wrapMethod = <K extends keyof CacheStrategy>(method: K): CacheStrategy[K] => {
-    const handler = async (...args: Parameters<NonNullable<CacheStrategy[K]>>) => {
-      const fn = activeStrategy[method] as ((...methodArgs: Parameters<NonNullable<CacheStrategy[K]>>) => ReturnType<NonNullable<CacheStrategy[K]>>) | undefined
+  const wrapMethod = <K extends keyof TenantAwareCacheStrategy>(method: K): TenantAwareCacheStrategy[K] => {
+    type Method = NonNullable<TenantAwareCacheStrategy[K]>
+    const handler = async (...args: Parameters<Method>) => {
+      const fn = activeStrategy[method] as ((...methodArgs: Parameters<Method>) => ReturnType<Method>) | undefined
       if (!fn) {
-        return undefined as Awaited<ReturnType<NonNullable<CacheStrategy[K]>>>
+        return undefined as Awaited<ReturnType<Method>>
       }
 
       try {
@@ -451,9 +463,9 @@ function withDependencyFallback(strategy: CacheStrategy, strategyType: CacheStra
       } catch (error) {
         if (error instanceof CacheDependencyUnavailableError) {
           ensureFallback(error)
-          const fallbackFn = activeStrategy[method] as ((...methodArgs: Parameters<NonNullable<CacheStrategy[K]>>) => ReturnType<NonNullable<CacheStrategy[K]>>) | undefined
+          const fallbackFn = activeStrategy[method] as typeof fn
           if (!fallbackFn) {
-            return undefined as Awaited<ReturnType<NonNullable<CacheStrategy[K]>>>
+            return undefined as Awaited<ReturnType<Method>>
           }
           return fallbackFn(...args)
         }
@@ -461,7 +473,7 @@ function withDependencyFallback(strategy: CacheStrategy, strategyType: CacheStra
       }
     }
 
-    return handler as CacheStrategy[K]
+    return handler as TenantAwareCacheStrategy[K]
   }
 
   return {
@@ -473,6 +485,7 @@ function withDependencyFallback(strategy: CacheStrategy, strategyType: CacheStra
     clear: wrapMethod('clear'),
     keys: wrapMethod('keys'),
     stats: wrapMethod('stats'),
+    deleteByPatternsAcrossScopes: wrapMethod('deleteByPatternsAcrossScopes'),
     healthcheck: typeof strategy.healthcheck === 'function'
       ? async () => strategy.healthcheck!()
       : undefined,
