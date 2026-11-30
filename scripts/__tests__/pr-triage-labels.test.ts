@@ -6,13 +6,19 @@ import {
   NEEDS_TRIAGE_LABEL,
   TRIAGED_LABEL,
   decide,
+  extractTriageHeadSha,
   formatUnauthorizedAcceptanceComment,
+  hasTrustedTriageForHead,
   parseCoreTeamLogins,
   parseTrustedBots,
+  parseTrustedTriageAuthors,
   run,
+  verifyEffectiveAcceptance,
+  type TriageComment,
   type TriageContext,
   type TriageCore,
   type TriageGithub,
+  type TriageIssueEvent,
   type TriagePullRequest,
 } from '../ci/pr-triage-labels.mts'
 
@@ -27,27 +33,58 @@ const TRUSTED_BOTS = new Set([
   'open-mercato-assistant[bot]',
   'dependabot[bot]',
 ])
+const TRUSTED_TRIAGE_AUTHORS = new Set([
+  'open-mercato-maintenance',
+  'open-mercato-maintenance[bot]',
+  'open-mercato-assistant',
+  'open-mercato-assistant[bot]',
+])
+
+const OLD_SHA = '1111111111111111111111111111111111111111'
+const LIVE_SHA = '2222222222222222222222222222222222222222'
 
 function makePr(overrides: Partial<TriagePullRequest> = {}): TriagePullRequest {
   return {
     number: 42,
     draft: false,
     user: { login: 'external-dev', type: 'User' },
-    head: { ref: 'feat/something', repo: { full_name: 'external-dev/open-mercato' } },
+    head: { ref: 'feat/something', sha: LIVE_SHA, repo: { full_name: 'external-dev/open-mercato' } },
     ...overrides,
   }
 }
 
 type ApiCall = { method: string; params: Record<string, unknown> }
 
-function fakeGithub(labels: string[], { removeStatus }: { removeStatus?: number } = {}) {
+type FakeGithubOptions = {
+  removeStatus?: number
+  liveHeadSha?: string
+  comments?: TriageComment[]
+  events?: TriageIssueEvent[]
+}
+
+function fakeGithub(labels: string[], options: FakeGithubOptions = {}) {
+  const { removeStatus, liveHeadSha = LIVE_SHA, comments = [], events = [] } = options
   const calls: ApiCall[] = []
   const github: TriageGithub = {
     rest: {
+      pulls: {
+        get: async (params) => {
+          calls.push({ method: 'pulls.get', params })
+          return { data: { head: { sha: liveHeadSha } } }
+        },
+      },
       issues: {
         listLabelsOnIssue: async (params) => {
           calls.push({ method: 'listLabelsOnIssue', params })
           return { data: labels.map((name) => ({ name })) }
+        },
+        listComments: async (params) => {
+          calls.push({ method: 'listComments', params })
+          return { data: params.page && params.page > 1 ? [] : comments }
+        },
+        listEvents: async (params) => {
+          calls.push({ method: 'listEvents', params })
+          return { data: params.page && params.page > 1 ? [] : events }
         },
         addLabels: async (params) => {
           calls.push({ method: 'addLabels', params })
@@ -83,7 +120,45 @@ test('parseCoreTeamLogins normalizes .github/core-team.json logins to lowercase'
   assert.equal(logins.has('ahksammich'), false)
 })
 
-test('external PR on opened, reopened, ready_for_review gets needs-triage unless already accepted', () => {
+test('parseCoreTeamLogins error paths: malformed JSON, missing or invalid logins', () => {
+  assert.throws(() => parseCoreTeamLogins('{not json'), SyntaxError)
+  assert.throws(() => parseCoreTeamLogins('{}'), /logins array/)
+  assert.throws(() => parseCoreTeamLogins('{"logins": "pkarw"}'), /logins array/)
+  assert.throws(() => parseCoreTeamLogins('{"logins": ["pkarw", ""]}'), /non-empty strings/)
+  assert.throws(() => parseCoreTeamLogins('{"logins": [123]}'), /non-empty strings/)
+})
+
+test('parseTrustedBots normalizes prTriage.trustedBots from .ai/agentic.config.json', () => {
+  const bots = parseTrustedBots(readFileSync(AGENTIC_CONFIG_PATH, 'utf8'))
+  assert.ok(bots.has('open-mercato-maintenance[bot]'))
+  assert.ok(bots.has('open-mercato-assistant[bot]'))
+  assert.ok(bots.has('dependabot[bot]'))
+})
+
+test('parseTrustedBots fallback and error paths: undefined falls back to empty, malformed throws', () => {
+  assert.deepEqual([...parseTrustedBots('{}')], [])
+  assert.deepEqual([...parseTrustedBots('{"prTriage": {}}')], [])
+  assert.deepEqual([...parseTrustedBots('{"prTriage": {"trustedBots": []}}')], [])
+  assert.throws(() => parseTrustedBots('{bad json'), SyntaxError)
+  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": "bot"}}'), /must be an array/)
+  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": ["  "]}}'), /non-empty strings/)
+  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": [null]}}'), /non-empty strings/)
+})
+
+test('parseTrustedTriageAuthors normalizes humanQaPolicy.trustedTriageAuthors with and without [bot]', () => {
+  const authors = parseTrustedTriageAuthors(readFileSync(AGENTIC_CONFIG_PATH, 'utf8'))
+  assert.ok(authors.has('open-mercato-maintenance'))
+  assert.ok(authors.has('open-mercato-maintenance[bot]'))
+  assert.ok(authors.has('open-mercato-assistant'))
+  assert.ok(authors.has('open-mercato-assistant[bot]'))
+
+  assert.deepEqual([...parseTrustedTriageAuthors('{}')], [])
+  assert.throws(() => parseTrustedTriageAuthors('{bad'), SyntaxError)
+  assert.throws(() => parseTrustedTriageAuthors('{"humanQaPolicy": {"trustedTriageAuthors": "bot"}}'), /must be an array/)
+  assert.throws(() => parseTrustedTriageAuthors('{"humanQaPolicy": {"trustedTriageAuthors": [""]}}'), /non-empty strings/)
+})
+
+test('external PR on opened, reopened, ready_for_review gets needs-triage unless acceptance has verified human provenance', () => {
   for (const action of ['opened', 'reopened', 'ready_for_review']) {
     const decision = decide({
       action,
@@ -97,14 +172,138 @@ test('external PR on opened, reopened, ready_for_review gets needs-triage unless
       assert.equal(decision.label, NEEDS_TRIAGE_LABEL)
     }
 
-    const alreadyAccepted = decide({
+    const verifiedAccepted = decide({
+      action,
+      pullRequest: makePr(),
+      labels: [HUMAN_TRIAGE_ACCEPTED_LABEL],
+      coreTeam: CORE_TEAM,
+      repo: REPO,
+      acceptanceVerification: { verified: true, actor: 'Kapsik89' },
+    })
+    assert.equal(verifiedAccepted.kind, 'noop', `${action} with verified human-triage-accepted`)
+
+    // Fail closed when human-triage-accepted is present without verified human provenance
+    const unverifiedAccepted = decide({
+      action,
+      pullRequest: makePr(),
+      labels: [HUMAN_TRIAGE_ACCEPTED_LABEL],
+      coreTeam: CORE_TEAM,
+      repo: REPO,
+      acceptanceVerification: { verified: false, actor: 'github-actions[bot]' },
+    })
+    assert.equal(unverifiedAccepted.kind, 'reject-accepted', `${action} with unverified human-triage-accepted`)
+    if (unverifiedAccepted.kind === 'reject-accepted') {
+      assert.equal(unverifiedAccepted.addNeedsTriage, true)
+      assert.equal(unverifiedAccepted.actor, 'github-actions[bot]')
+    }
+
+    const missingProvenance = decide({
       action,
       pullRequest: makePr(),
       labels: [HUMAN_TRIAGE_ACCEPTED_LABEL],
       coreTeam: CORE_TEAM,
       repo: REPO,
     })
-    assert.equal(alreadyAccepted.kind, 'noop', `${action} with human-triage-accepted`)
+    assert.equal(missingProvenance.kind, 'reject-accepted', `${action} with missing provenance`)
+    if (missingProvenance.kind === 'reject-accepted') {
+      assert.equal(missingProvenance.addNeedsTriage, true)
+      assert.equal(missingProvenance.actor, 'unknown')
+    }
+  }
+})
+
+test('verifyEffectiveAcceptance inspects the latest human-triage-accepted event and fails closed', () => {
+  assert.deepEqual(verifyEffectiveAcceptance([], CORE_TEAM), { verified: false })
+  assert.deepEqual(
+    verifyEffectiveAcceptance(
+      [{ event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'Kapsik89', type: 'User' } }],
+      CORE_TEAM,
+    ),
+    { verified: true, actor: 'Kapsik89' },
+  )
+  // Unlabeled afterwards -> fail closed
+  assert.deepEqual(
+    verifyEffectiveAcceptance(
+      [
+        { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'Kapsik89', type: 'User' } },
+        { event: 'unlabeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'Kapsik89', type: 'User' } },
+      ],
+      CORE_TEAM,
+    ),
+    { verified: false },
+  )
+  // Re-labeled by a bot after human unlabeled -> fails closed with bot actor
+  assert.deepEqual(
+    verifyEffectiveAcceptance(
+      [
+        { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'Kapsik89', type: 'User' } },
+        { event: 'unlabeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'Kapsik89', type: 'User' } },
+        { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'github-actions[bot]', type: 'Bot' } },
+      ],
+      CORE_TEAM,
+    ),
+    { verified: false, actor: 'github-actions[bot]' },
+  )
+})
+
+test('run verifies human-triage-accepted provenance on ready_for_review and fails closed when unverified', async () => {
+  // 1. Label added via workflow token (github-actions[bot]) -> removed, commented, and needs-triage added
+  {
+    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], {
+      events: [
+        { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'github-actions[bot]', type: 'Bot' } },
+      ],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'ready_for_review', pull_request: makePr() },
+    }
+    const decision = await run({ github, context, core, coreTeam: CORE_TEAM, trustedBots: TRUSTED_BOTS })
+    assert.equal(decision.kind, 'reject-accepted')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment', 'addLabels'],
+    )
+    assert.equal(calls[2].params.name, HUMAN_TRIAGE_ACCEPTED_LABEL)
+    assert.deepEqual(calls[4].params.labels, [NEEDS_TRIAGE_LABEL])
+  }
+
+  // 2. Label present with no timeline event -> fail closed: removed, commented, and needs-triage added
+  {
+    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { events: [] })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'reopened', pull_request: makePr() },
+    }
+    const decision = await run({ github, context, core, coreTeam: CORE_TEAM, trustedBots: TRUSTED_BOTS })
+    assert.equal(decision.kind, 'reject-accepted')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment', 'addLabels'],
+    )
+    assert.equal(calls[3].params.body, formatUnauthorizedAcceptanceComment('unknown'))
+  }
+
+  // 3. Label verified as applied by a non-bot core-team human -> noop
+  {
+    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], {
+      events: [
+        { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor: { login: 'pkarw', type: 'User' } },
+      ],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'ready_for_review', pull_request: makePr() },
+    }
+    const decision = await run({ github, context, core, coreTeam: CORE_TEAM, trustedBots: TRUSTED_BOTS })
+    assert.equal(decision.kind, 'noop')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'listEvents'],
+    )
   }
 })
 
@@ -119,60 +318,166 @@ test('core-team PR skips needs-triage case-insensitively', () => {
   assert.equal(decision.kind, 'noop')
 })
 
-test('draft PRs and same-repo stabilize/ branches are skipped, while fork stabilize/ branches are not', () => {
-  const draft = decide({
-    action: 'opened',
-    pullRequest: makePr({ draft: true }),
-    labels: [],
-    coreTeam: CORE_TEAM,
-    repo: REPO,
+test('same-repo stabilize/ branches skip external-acceptance routing but still reconcile triaged on synchronize', async () => {
+  const stabilizePr = makePr({
+    head: { ref: 'stabilize/qa-2026-11-28', sha: LIVE_SHA, repo: { full_name: 'open-mercato/open-mercato' } },
   })
-  assert.equal(draft.kind, 'skip')
 
-  const sameRepoStabilize = decide({
-    action: 'opened',
-    pullRequest: makePr({
-      head: { ref: 'stabilize/qa-2026-11-28', repo: { full_name: 'open-mercato/open-mercato' } },
-    }),
-    labels: [],
-    coreTeam: CORE_TEAM,
-    repo: REPO,
-  })
-  assert.equal(sameRepoStabilize.kind, 'skip')
+  // opened on same-repo stabilize/ -> skipped (no needs-triage)
+  assert.equal(
+    decide({ action: 'opened', pullRequest: stabilizePr, labels: [], coreTeam: CORE_TEAM, repo: REPO }).kind,
+    'skip',
+  )
 
-  const forkStabilize = decide({
-    action: 'opened',
-    pullRequest: makePr({
-      head: { ref: 'stabilize/spoofed', repo: { full_name: 'external-dev/open-mercato' } },
-    }),
-    labels: [],
-    coreTeam: CORE_TEAM,
-    repo: REPO,
+  // fork stabilize/ -> NOT skipped
+  const forkStabilize = makePr({
+    head: { ref: 'stabilize/spoofed', sha: LIVE_SHA, repo: { full_name: 'external-dev/open-mercato' } },
   })
-  assert.equal(forkStabilize.kind, 'add-label')
+  assert.equal(
+    decide({ action: 'opened', pullRequest: forkStabilize, labels: [], coreTeam: CORE_TEAM, repo: REPO }).kind,
+    'add-label',
+  )
+
+  // synchronize on same-repo stabilize/ with stale triaged -> removes triaged
+  {
+    const { github, calls } = fakeGithub([TRIAGED_LABEL], {
+      liveHeadSha: LIVE_SHA,
+      comments: [{ user: { login: 'open-mercato-assistant[bot]', type: 'Bot' }, body: `Triage\nCI-Triage-Head: ${OLD_SHA}` }],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'synchronize', pull_request: stabilizePr },
+    }
+    const decision = await run({
+      github,
+      context,
+      core,
+      coreTeam: CORE_TEAM,
+      trustedBots: TRUSTED_BOTS,
+      trustedTriageAuthors: TRUSTED_TRIAGE_AUTHORS,
+    })
+    assert.equal(decision.kind, 'remove-label')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'pulls.get', 'listComments', 'removeLabel'],
+    )
+    assert.equal(calls[3].params.name, TRIAGED_LABEL)
+  }
 })
 
-test('synchronize removes triaged when present and is a noop otherwise', () => {
-  const withTriaged = decide({
-    action: 'synchronize',
-    pullRequest: makePr({ user: { login: 'pkarw', type: 'User' } }),
-    labels: ['review', TRIAGED_LABEL],
-    coreTeam: CORE_TEAM,
-    repo: REPO,
-  })
-  assert.equal(withTriaged.kind, 'remove-label')
-  if (withTriaged.kind === 'remove-label') {
-    assert.equal(withTriaged.label, TRIAGED_LABEL)
+test('synchronize preserves triaged when a trusted triage comment matches the live head, and removes stale triaged', async () => {
+  assert.equal(extractTriageHeadSha(`Summary\nCI-Triage-Head: ${LIVE_SHA}`), LIVE_SHA)
+  assert.equal(extractTriageHeadSha('No marker here'), null)
+
+  // Untrusted commenter spoofing CI-Triage-Head does not count
+  assert.equal(
+    hasTrustedTriageForHead(
+      [{ user: { login: 'external-dev', type: 'User' }, body: `CI-Triage-Head: ${LIVE_SHA}` }],
+      LIVE_SHA,
+      CORE_TEAM,
+      TRUSTED_TRIAGE_AUTHORS,
+    ),
+    false,
+  )
+
+  // Trusted triage bot matching live head -> late synchronize preserves triaged
+  {
+    const { github, calls } = fakeGithub([TRIAGED_LABEL], {
+      liveHeadSha: LIVE_SHA,
+      comments: [
+        { user: { login: 'open-mercato-assistant[bot]', type: 'Bot' }, body: `Old\nCI-Triage-Head: ${OLD_SHA}` },
+        { user: { login: 'open-mercato-assistant[bot]', type: 'Bot' }, body: `Fresh\nCI-Triage-Head: ${LIVE_SHA}` },
+      ],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'synchronize', pull_request: makePr({ head: { ref: 'feat/x', sha: OLD_SHA } }) },
+    }
+    const decision = await run({
+      github,
+      context,
+      core,
+      coreTeam: CORE_TEAM,
+      trustedBots: TRUSTED_BOTS,
+      trustedTriageAuthors: TRUSTED_TRIAGE_AUTHORS,
+    })
+    assert.equal(decision.kind, 'noop')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'pulls.get', 'listComments'],
+    )
   }
 
-  const withoutTriaged = decide({
-    action: 'synchronize',
-    pullRequest: makePr(),
-    labels: ['review'],
-    coreTeam: CORE_TEAM,
-    repo: REPO,
-  })
-  assert.equal(withoutTriaged.kind, 'noop')
+  // Core-team human triage comment matching live head -> preserves triaged
+  {
+    const { github, calls } = fakeGithub([TRIAGED_LABEL], {
+      liveHeadSha: LIVE_SHA,
+      comments: [{ user: { login: 'pkarw', type: 'User' }, body: `Triage\nCI-Triage-Head: ${LIVE_SHA}` }],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'synchronize', pull_request: makePr() },
+    }
+    const decision = await run({
+      github,
+      context,
+      core,
+      coreTeam: CORE_TEAM,
+      trustedBots: TRUSTED_BOTS,
+      trustedTriageAuthors: TRUSTED_TRIAGE_AUTHORS,
+    })
+    assert.equal(decision.kind, 'noop')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'pulls.get', 'listComments'],
+    )
+  }
+
+  // Only an older head was triaged -> removes triaged
+  {
+    const { github, calls } = fakeGithub([TRIAGED_LABEL], {
+      liveHeadSha: LIVE_SHA,
+      comments: [{ user: { login: 'open-mercato-maintenance[bot]', type: 'Bot' }, body: `CI-Triage-Head: ${OLD_SHA}` }],
+    })
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'synchronize', pull_request: makePr() },
+    }
+    const decision = await run({
+      github,
+      context,
+      core,
+      coreTeam: CORE_TEAM,
+      trustedBots: TRUSTED_BOTS,
+      trustedTriageAuthors: TRUSTED_TRIAGE_AUTHORS,
+    })
+    assert.equal(decision.kind, 'remove-label')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue', 'pulls.get', 'listComments', 'removeLabel'],
+    )
+    assert.equal(calls[3].params.name, TRIAGED_LABEL)
+  }
+
+  // No triaged label present -> noop without fetching PR or comments
+  {
+    const { github, calls } = fakeGithub(['review'])
+    const { core } = fakeCore()
+    const context: TriageContext = {
+      repo: REPO,
+      payload: { action: 'synchronize', pull_request: makePr() },
+    }
+    const decision = await run({ github, context, core, coreTeam: CORE_TEAM })
+    assert.equal(decision.kind, 'noop')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['listLabelsOnIssue'],
+    )
+  }
 })
 
 test('labeled human-triage-accepted by a core-team human removes needs-triage', () => {
@@ -214,7 +519,7 @@ test('labeled human-triage-accepted by a non-core user or bot removes human-tria
   }
 })
 
-test('run executes addLabels, removeLabel, and unauthorized-acceptance rejection with comment', async () => {
+test('run executes addLabels, unauthorized-acceptance rejection, and valid acceptance clearing needs-triage', async () => {
   // 1. External PR opened -> adds needs-triage
   {
     const { github, calls } = fakeGithub([])
@@ -237,29 +542,7 @@ test('run executes addLabels, removeLabel, and unauthorized-acceptance rejection
     })
   }
 
-  // 2. Synchronize -> removes triaged
-  {
-    const { github, calls } = fakeGithub([TRIAGED_LABEL])
-    const { core } = fakeCore()
-    const context: TriageContext = {
-      repo: REPO,
-      payload: { action: 'synchronize', pull_request: makePr() },
-    }
-    const decision = await run({ github, context, core, coreTeam: CORE_TEAM })
-    assert.equal(decision.kind, 'remove-label')
-    assert.deepEqual(
-      calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel'],
-    )
-    assert.deepEqual(calls[1].params, {
-      owner: REPO.owner,
-      repo: REPO.repo,
-      issue_number: 42,
-      name: TRIAGED_LABEL,
-    })
-  }
-
-  // 3. Unauthorized human-triage-accepted -> removes label and comments
+  // 2. Unauthorized human-triage-accepted -> removes label and comments
   {
     const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL])
     const { core } = fakeCore()
@@ -281,7 +564,7 @@ test('run executes addLabels, removeLabel, and unauthorized-acceptance rejection
     assert.equal(calls[2].params.body, formatUnauthorizedAcceptanceComment('open-mercato-maintenance[bot]'))
   }
 
-  // 4. Unauthorized human-triage-accepted already removed concurrently (404) -> skips comment
+  // 3. Unauthorized human-triage-accepted already removed concurrently (404) -> skips comment
   {
     const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { removeStatus: 404 })
     const { core } = fakeCore()
@@ -302,7 +585,7 @@ test('run executes addLabels, removeLabel, and unauthorized-acceptance rejection
     )
   }
 
-  // 5. Valid human-triage-accepted by a non-bot core-team login -> removes needs-triage without commenting (ready and draft)
+  // 4. Valid human-triage-accepted by a non-bot core-team login -> removes needs-triage without commenting (ready and draft)
   for (const draft of [false, true]) {
     const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL])
     const { core } = fakeCore()
@@ -330,32 +613,7 @@ test('run executes addLabels, removeLabel, and unauthorized-acceptance rejection
   }
 })
 
-test('parseCoreTeamLogins error paths: malformed JSON, missing or invalid logins', () => {
-  assert.throws(() => parseCoreTeamLogins('{not json'), SyntaxError)
-  assert.throws(() => parseCoreTeamLogins('{}'), /logins array/)
-  assert.throws(() => parseCoreTeamLogins('{"logins": "pkarw"}'), /logins array/)
-  assert.throws(() => parseCoreTeamLogins('{"logins": ["pkarw", ""]}'), /non-empty strings/)
-  assert.throws(() => parseCoreTeamLogins('{"logins": [123]}'), /non-empty strings/)
-})
-
-test('parseTrustedBots normalizes prTriage.trustedBots from .ai/agentic.config.json', () => {
-  const bots = parseTrustedBots(readFileSync(AGENTIC_CONFIG_PATH, 'utf8'))
-  assert.ok(bots.has('open-mercato-maintenance[bot]'))
-  assert.ok(bots.has('open-mercato-assistant[bot]'))
-  assert.ok(bots.has('dependabot[bot]'))
-})
-
-test('parseTrustedBots fallback and error paths: undefined falls back to empty, malformed throws', () => {
-  assert.deepEqual([...parseTrustedBots('{}')], [])
-  assert.deepEqual([...parseTrustedBots('{"prTriage": {}}')], [])
-  assert.deepEqual([...parseTrustedBots('{"prTriage": {"trustedBots": []}}')], [])
-  assert.throws(() => parseTrustedBots('{bad json'), SyntaxError)
-  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": "bot"}}'), /must be an array/)
-  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": ["  "]}}'), /non-empty strings/)
-  assert.throws(() => parseTrustedBots('{"prTriage": {"trustedBots": [null]}}'), /non-empty strings/)
-})
-
-test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_for_review adds needs-triage, synchronize removes triaged', async () => {
+test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_for_review adds needs-triage, synchronize removes stale triaged', async () => {
   // 1. Bot / non-core adds human-triage-accepted on a draft -> removed and commented
   for (const sender of [
     { login: 'open-mercato-assistant[bot]', type: 'Bot' },
@@ -401,9 +659,9 @@ test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_
     assert.deepEqual(calls[1].params.labels, [NEEDS_TRIAGE_LABEL])
   }
 
-  // 3. Push (synchronize) to a triaged draft -> removes triaged
+  // 3. Push (synchronize) to a triaged draft -> removes stale triaged
   {
-    const { github, calls } = fakeGithub([TRIAGED_LABEL])
+    const { github, calls } = fakeGithub([TRIAGED_LABEL], { liveHeadSha: LIVE_SHA, comments: [] })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -416,9 +674,9 @@ test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_
     assert.equal(decision.kind, 'remove-label')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel'],
+      ['listLabelsOnIssue', 'pulls.get', 'listComments', 'removeLabel'],
     )
-    assert.equal(calls[1].params.name, TRIAGED_LABEL)
+    assert.equal(calls[3].params.name, TRIAGED_LABEL)
   }
 
   // 4. Draft opened / reopened is still skipped
@@ -435,7 +693,7 @@ test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_
   }
 })
 
-test('trusted bots skip needs-triage case-insensitively, still lose triaged on synchronize, and cannot accept PRs', async () => {
+test('trusted bots skip needs-triage case-insensitively, still lose stale triaged on synchronize, and cannot accept PRs', async () => {
   for (const action of ['opened', 'reopened', 'ready_for_review']) {
     const decision = decide({
       action,
@@ -472,6 +730,7 @@ test('trusted bots skip needs-triage case-insensitively, still lose triaged on s
     coreTeam: CORE_TEAM,
     trustedBots: TRUSTED_BOTS,
     repo: REPO,
+    currentHeadTriaged: false,
   })
   assert.equal(syncDecision.kind, 'remove-label')
   if (syncDecision.kind === 'remove-label') {
@@ -566,11 +825,16 @@ test('workflow security properties: pull_request_target, exact permissions allow
   assert.match(uncommented, /^\s+sparse-checkout-cone-mode:\s*false$/m)
   assert.match(uncommented, /^\s+fetch-depth:\s*1$/m)
 
-  // 5. Job condition: skips same-repo stabilize/ branches; skips drafts only for non-labeled/non-synchronize
+  // 5. Job condition: allows synchronize on same-repo stabilize/ branches; skips drafts only for non-labeled/non-synchronize
   const ifBlock = extractIndentedBlock(lines, /^\s+if:\s*>-$/).map((line) => line.trim()).join(' ')
-  assert.match(ifBlock, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/)
-  assert.match(ifBlock, /startsWith\(github\.event\.pull_request\.head\.ref,\s*'stabilize\/'\)/)
-  assert.match(ifBlock, /!github\.event\.pull_request\.draft \|\| github\.event\.action == 'labeled' \|\| github\.event\.action == 'synchronize'/)
+  assert.match(
+    ifBlock,
+    /github\.event\.action == 'synchronize' \|\| !\(github\.event\.pull_request\.head\.repo\.full_name == github\.repository && startsWith\(github\.event\.pull_request\.head\.ref,\s*'stabilize\/'\)\)/,
+  )
+  assert.match(
+    ifBlock,
+    /!github\.event\.pull_request\.draft \|\| github\.event\.action == 'labeled' \|\| github\.event\.action == 'synchronize'/,
+  )
 
   // 6. No ${{ interpolation inside the github-script body
   const scriptLines = extractIndentedBlock(lines, /^\s+script:\s*\|$/)
