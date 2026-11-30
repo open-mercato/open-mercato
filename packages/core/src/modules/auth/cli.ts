@@ -26,6 +26,7 @@ import { formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimi
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 
 async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId: string | null) {
@@ -944,6 +945,11 @@ const syncRoleAcls: ModuleCli = {
         const message = error instanceof Error ? error.message : String(error)
         failedTenants.push({ tenantId, message })
         console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_tenant_failed',
+          attributes: { tenantId },
+        })
         em.clear()
       }
     }

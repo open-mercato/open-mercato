@@ -111,6 +111,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   }),
 }))
 
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (em: any, Entity: any, where: any) => em.findOne(Entity, where),
   findWithDecryption: async (em: any, Entity: any, where: any) => em.find(Entity, where),
@@ -319,6 +324,12 @@ describe('auth CLI sync-role-acls', () => {
       expect(errorSpy).toHaveBeenCalledWith('❌ Role ACL sync failed for 1 of 2 tenant(s):')
       expect(errorSpy).toHaveBeenCalledWith('   ↳ t-bad: role lookup failed for t-bad')
       expect(clear).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'auth',
+        code: 'auth.sync_role_acls_tenant_failed',
+        attributes: { tenantId: 't-bad' },
+      })
       expect(process.exitCode).toBe(1)
     } finally {
       logSpy.mockRestore()
@@ -337,6 +348,7 @@ describe('auth CLI sync-role-acls', () => {
 
       expect(errorSpy).not.toHaveBeenCalled()
       expect(clear).not.toHaveBeenCalled()
+      expect(reportError).not.toHaveBeenCalled()
       expect(process.exitCode).toBeUndefined()
     } finally {
       errorSpy.mockRestore()
