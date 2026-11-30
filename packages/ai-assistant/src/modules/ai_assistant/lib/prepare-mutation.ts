@@ -132,6 +132,8 @@ function toolHandlerContext(ctx: PrepareMutationContext): McpToolContext {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
+    ...(ctx.principalApiKeyId ? { principalApiKeyId: ctx.principalApiKeyId } : {}),
+    ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { apiKeyUserId: ctx.apiKeyUserId } : {}),
     container: ctx.container,
     userFeatures: ctx.features,
     isSuperAdmin: ctx.isSuperAdmin,
@@ -416,8 +418,9 @@ async function buildMutationPreview(
   handlerContext: McpToolContext,
   resolverInput: unknown = toolCallArgs,
 ): Promise<MutationPreview> {
+  const scopedHandlerContext = { ...handlerContext, tool }
   if (tool.isBulk === true) {
-    const batch = await buildBatchRecords(tool, toolCallArgs, handlerContext, resolverInput)
+    const batch = await buildBatchRecords(tool, toolCallArgs, scopedHandlerContext, resolverInput)
     return {
       fieldDiff: [],
       records: batch.records,
@@ -427,7 +430,7 @@ async function buildMutationPreview(
       sideEffectsSummary: batch.sideEffectsSummary,
     }
   }
-  const single = await buildSingleRecordDiff(tool, toolCallArgs, handlerContext, resolverInput)
+  const single = await buildSingleRecordDiff(tool, toolCallArgs, scopedHandlerContext, resolverInput)
   return {
     fieldDiff: single.fieldDiff,
     records: null,
@@ -485,7 +488,10 @@ export async function prepareMutation(
     targetRecordId,
     recordVersion,
     sideEffectsSummary,
-  } = await buildMutationPreview(tool, previewInput, toolHandlerContext(ctx), normalizedInput)
+  } = await buildMutationPreview(tool, previewInput, {
+    ...toolHandlerContext(ctx),
+    apiKeyId: input.apiKeyId,
+  }, normalizedInput)
 
   const conversationId = input.conversationId ?? null
   const idempotencyKey = computeMutationIdempotencyKey({
@@ -634,7 +640,7 @@ export async function prepareRawToolMutation(
   const organizationId = ctx.organizationId ?? null
   const normalizedInput = input.toolCallArgs ?? {}
 
-  const preview = await buildMutationPreview(tool, normalizedInput, ctx)
+  const preview = await buildMutationPreview(tool, normalizedInput, { ...ctx, apiKeyId: input.apiKeyId ?? ctx.apiKeyId })
 
   const idempotencyKey = computeRawToolIdempotencyKey({
     tenantId,

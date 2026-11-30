@@ -4,7 +4,7 @@ import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManife
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-import { resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import { bootstrap } from '@/bootstrap-api'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -21,6 +21,7 @@ import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { applicationLifecycleEvents, type ApplicationLifecycleEventId } from '@open-mercato/shared/lib/runtime/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withModuleResourceUsage } from '@open-mercato/shared/lib/modules/resource-usage'
+import { admitRequest } from '@open-mercato/shared/lib/runtime/request-gate'
 import { resolveApiInterceptorRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
@@ -502,6 +503,45 @@ async function dispatchRequest(
     receivedAt: new Date().toISOString(),
   }
   await emitLifecycleEvent(applicationLifecycleEvents.requestReceived, receivedPayload)
+  const admission = await admitRequest({
+    surface: 'api',
+    method,
+    pathname: req.nextUrl.pathname,
+    headers: req.headers,
+    cookies: { get: (name: string) => req.cookies.get(name)?.value },
+  })
+  if (!admission.admitted) {
+    await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+      ...receivedPayload,
+      status: admission.response.status,
+      userId: null,
+      tenantId: null,
+      durationMs: Date.now() - startedAt,
+    })
+    return admission.response
+  }
+  try {
+    return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt)
+  } finally {
+    admission.release()
+  }
+}
+
+type ReceivedPayload = {
+  requestId: string
+  method: HttpMethod
+  pathname: string
+  receivedAt: string
+}
+
+async function routeAdmittedRequest(
+  method: HttpMethod,
+  req: NextRequest,
+  t: Awaited<ReturnType<typeof resolveTranslations>>['t'],
+  pathname: string,
+  receivedPayload: ReceivedPayload,
+  startedAt: number,
+): Promise<Response> {
   const match = findApiRouteManifestMatch(getApiRouteManifests(), method, pathname, req)
   if (!match) {
     const response = NextResponse.json({ error: t('api.errors.notFound', 'Not Found') }, { status: 404 })
@@ -541,6 +581,7 @@ async function dispatchRequest(
   }
   const authResolution = await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
+  shareDispatcherAuthResolution(req, authResolution)
   await emitLifecycleEvent(applicationLifecycleEvents.requestAuthResolved, {
     ...receivedPayload,
     authenticated: !!auth,

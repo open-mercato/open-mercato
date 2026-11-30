@@ -18,6 +18,8 @@ import {
   readCatalogProductTitleInDb,
 } from './helpers/aiAssistantFixtures';
 
+export const integrationMeta = { dependsOnModules: ['catalog'] };
+
 /**
  * TC-AI-ACTIONS-OWNER-009 — the approval cards in the browser honour the
  * owner scope and the tool-feature re-check from TC-AI-ACTIONS-OWNER-008.
