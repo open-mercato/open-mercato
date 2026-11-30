@@ -12,9 +12,25 @@ restrictLocales(['en', 'pl'])
 
 Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
 
-Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email) and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
+Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
 
 See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
+
+## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
+
+- **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)
+  adds an optional `resolveForBuyer?(input): Promise<ResolveForBuyerResult>` method
+  to the DI-replaceable service interface. Existing `StoreContextService`
+  overrides keep compiling unchanged. **Module authors providing a custom
+  override** should implement `resolveForBuyer` to support trusted buyer
+  resolution (cart reprice, proposals, pay-link seeding); when it is absent,
+  callers treat the identity refresh as unavailable and fail closed (the
+  storefront assortment scope is not resolved and the operation is refused or
+  runs without a buyer-scoped refresh, as each caller documents). **Callers**
+  must check `service.resolveForBuyer` before invoking it.
+- **`StorefrontResolutionErrorCode`** (`packages/core/src/modules/ecommerce/lib/storeContext.ts`)
+  gains two members, `store_out_of_scope` and `buyer_out_of_scope`. Code with an
+  exhaustive `switch` over this union needs a case or a `default` branch for them.
 
 ## MCP tool calls no longer block on key derivation (#8994)
 
