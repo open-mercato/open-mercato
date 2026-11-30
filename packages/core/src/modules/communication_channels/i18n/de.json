@@ -43,6 +43,7 @@
   "communication_channels.errors.undoBlockedPrimaryConflict": "Ein anderer Kanal ist jetzt für diesen Benutzer als primär festgelegt. Setze ihn auf nicht-primär, bevor du den getrennten Kanal wieder als primär festlegst.",
   "communication_channels.errors.undoRestoreDuplicate": "Dieser Kanal wurde nach dem Löschen erneut verbunden. Lösche die neuere Verbindung, bevor du dieses Löschen rückgängig machst.",
   "communication_channels.importHistory.stopped.channelRemoved": "Der Verlaufsimport wurde beendet, weil der Kanal während des Imports entfernt oder deaktiviert wurde. Vor dem Abbruch importierte Nachrichten: {count}.",
+  "communication_channels.importHistory.stopped.failed": "Der Verlaufsimport ist fehlgeschlagen. Vor dem Fehler importierte Nachrichten: {count}.",
   "communication_channels.importHistory.stopped.sourcesChanged": "Der Verlaufsimport wurde beendet, weil sich die eingehenden Quellen des Kanals geändert haben. Vor dem Abbruch importierte Nachrichten: {count}. Starten Sie ihn erneut, um aus den neuen Quellen zu importieren.",
   "communication_channels.inboundSources.errors.busy": "Der Kanal synchronisiert gerade; versuchen Sie es gleich noch einmal",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Die Eingangsquellen wurden inzwischen geändert; laden Sie neu und versuchen Sie es erneut",

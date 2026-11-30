@@ -302,20 +302,28 @@ export default async function handle(
             }
             // Permanent — write to dead-letter so an operator can replay later.
             // The dead-letter keeps the message content, so it runs the same
-            // version check as the ingest writes; a stale run stops the page.
-            // The shared helper is best-effort (never throws) and idempotent on
+            // version check as the ingest writes: a stale run stops the page, and
+            // a check that cannot run aborts the page like a transient failure
+            // (cursor kept). The insert itself is best-effort and idempotent on
             // `(channelId, externalMessageId)`, so a replayed page that fails the
             // same message again does not insert a duplicate row.
-            await writeIngestDeadLetter({
-              em,
-              scope,
-              channel,
-              message,
-              err,
-              errorMessage: classification.message,
-              guard: (transaction) =>
-                assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
-            })
+            try {
+              await writeIngestDeadLetter({
+                em,
+                scope,
+                channel,
+                message,
+                err,
+                errorMessage: classification.message,
+                guard: (transaction) =>
+                  assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
+              })
+            } catch (deadLetterErr) {
+              if (isInboundSourcesChangedError(deadLetterErr)) throw deadLetterErr
+              logger.warn('could not check the inbound sources before a dead-letter; aborting page so cursor is not advanced', { channelId: channel.id, err: deadLetterErr })
+              transientIngestAbort = true
+              return
+            }
             logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
           }
         }

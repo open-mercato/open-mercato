@@ -1,7 +1,7 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
-import { InboundSourcesChangedError, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, assertInboundSourcesVersion, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 
 jest.mock('../../lib/inbound-sources-fence', () => {
   const actual = jest.requireActual('../../lib/inbound-sources-fence')
@@ -467,6 +467,29 @@ describe('poll-channel worker behaviour', () => {
 
   // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
   // the channel: it lands in the dead-letter table and the cursor advances.
+  it('aborts the page like a transient failure, keeping the cursor, when the dead-letter check cannot run', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c', isActive: true, status: 'connected', providerKey: 'imap', channelType: 'email',
+      capabilities: { realtimePush: false }, lastError: null, lastPolledAt: beforePoll, channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      throw new Error('malformed MIME body')
+    })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({ messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }], nextCursor: undefined, hasMore: false }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBe('transient_ingest_failure')
+  })
+
   it('writes no dead-letter with the message content once the inbound sources changed during the page', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {

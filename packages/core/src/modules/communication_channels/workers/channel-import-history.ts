@@ -23,12 +23,14 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import {
+  assertInboundSourcesVersion,
   isInboundSourcesChangedError,
   readInboundSourcesStaleReason,
   withInboundSourcesFence,
@@ -39,12 +41,16 @@ const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during th
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
-type FenceStopReason = 'channel_removed' | 'sources_changed'
+type FenceStopReason = 'channel_removed' | 'sources_changed' | 'failed'
 
 const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: string }> = {
   channel_removed: {
     key: 'communication_channels.importHistory.stopped.channelRemoved',
     fallback: 'History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.',
+  },
+  failed: {
+    key: 'communication_channels.importHistory.stopped.failed',
+    fallback: 'History import failed. Messages imported before the failure: {count}.',
   },
   sources_changed: {
     key: 'communication_channels.importHistory.stopped.sourcesChanged',
@@ -117,6 +123,7 @@ export default async function handle(
 
   const em = (ctx.resolve('em') as EntityManager).fork()
   let readStaleReason: (() => Promise<InboundSourcesStaleReason | null>) | null = null
+  let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
   let processedSoFar = 0
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
@@ -204,6 +211,7 @@ export default async function handle(
     const inboundSources = readStoredInboundSources(channel.inboundSources)
     const startingInboundSourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
     readStaleReason = () => readInboundSourcesStaleReason(em, channel, startingInboundSourcesVersion)
+    failureGuard = (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion)
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -344,31 +352,51 @@ export default async function handle(
       progressContext,
     )
   } catch (err) {
-    // An error raised while reading a source the setting has since removed is
-    // not stored; the job stops with the same message as a fenced stop.
-    let staleReason: InboundSourcesStaleReason | null = null
-    if (readStaleReason) {
-      try {
-        staleReason = await readStaleReason()
-      } catch (readErr) {
-        logger.warn('could not re-read the inbound sources state after a failed import', { channelId, err: readErr })
-      }
-    }
-    if (staleReason) {
-      logger.warn('history import failed after its inbound sources changed; storing the stop message only', { channelId })
+    const message = err instanceof Error ? err.message : 'Import history job failed'
+    const stack = err instanceof Error ? err.stack : undefined
+    const errorName = err instanceof Error ? err.name : 'Error'
+    if (failureGuard) {
+      // The provider error is stored only together with a check, in the same
+      // transaction, that the setting is unchanged; otherwise the job keeps a
+      // message without provider text (spec D7).
       try {
         await progressService.failJob(
           progressJobId,
-          { errorMessage: await fenceStopMessage(staleReason === 'missing' ? 'channel_removed' : 'sources_changed', processedSoFar, payload.locale) },
+          { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
           progressContext,
+          { transactionGuard: failureGuard },
         )
       } catch (failErr) {
-        logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+        const stale = isInboundSourcesChangedError(failErr)
+        logger.warn(
+          stale
+            ? 'history import failed after its inbound sources changed; storing the stop message only'
+            : 'could not check the inbound sources before storing an import error; storing a generic failure',
+          { channelId, errorName, code: (err as { code?: unknown } | null)?.code },
+        )
+        try {
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'communication_channels',
+            code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
+            attributes: { channelId },
+          })
+        } catch {
+          logger.warn('could not report an import history failure', { channelId })
+        }
+        const stop: FenceStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
+        try {
+          await progressService.failJob(
+            progressJobId,
+            { errorMessage: await fenceStopMessage(stop, processedSoFar, payload.locale) },
+            progressContext,
+          )
+        } catch (secondErr) {
+          logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+        }
+        if (stale) return
       }
-      return
+      throw err
     }
-    const message = err instanceof Error ? err.message : 'Import history job failed'
-    const stack = err instanceof Error ? err.stack : undefined
     try {
       await progressService.failJob(
         progressJobId,

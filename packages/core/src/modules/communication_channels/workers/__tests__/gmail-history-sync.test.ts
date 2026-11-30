@@ -2,7 +2,7 @@ import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-his
 import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
-import { InboundSourcesChangedError } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, assertInboundSourcesVersion } from '../../lib/inbound-sources-fence'
 
 jest.mock('../../lib/inbound-sources-fence', () => {
   const actual = jest.requireActual('../../lib/inbound-sources-fence')
@@ -337,6 +337,23 @@ describe('gmail-history-sync worker behaviour', () => {
     )
     expect(em.persist).toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('re-throws to the queue, writing no dead-letter or cursor, when the dead-letter check cannot run', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100' } })
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }],
+      nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }))
+    const ingestExecute = jest.fn(async () => {
+      throw new Error('malformed MIME body')
+    })
+    const lockTimeout = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(lockTimeout)
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, ingestExecute)
+    await expect(handler(makeJob(), ctx)).rejects.toBe(lockTimeout)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ historyId: '100' })
   })
 
   // (f) idempotency: a duplicate inbound that permanently fails the SAME

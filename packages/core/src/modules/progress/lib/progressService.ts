@@ -1,5 +1,15 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
+
+export interface FailJobOptions {
+  /**
+   * Runs first inside the transaction that marks the job failed; throwing
+   * aborts that write and is rethrown, so a caller can bind a precondition
+   * (a lock and a version check) to the stored error.
+   */
+  transactionGuard?: (em: EntityManager) => Promise<void>
+}
 
 export interface ProgressServiceContext {
   tenantId: string
@@ -14,7 +24,7 @@ export interface ProgressService {
   updateProgress(jobId: string, input: UpdateProgressInput, ctx: ProgressServiceContext): Promise<ProgressJob>
   incrementProgress(jobId: string, delta: number, ctx: ProgressServiceContext): Promise<ProgressJob>
   completeJob(jobId: string, input: CompleteJobInput | undefined, ctx: ProgressServiceContext): Promise<ProgressJob>
-  failJob(jobId: string, input: FailJobInput, ctx: ProgressServiceContext): Promise<ProgressJob>
+  failJob(jobId: string, input: FailJobInput, ctx: ProgressServiceContext, options?: FailJobOptions): Promise<ProgressJob>
   cancelJob(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   markCancelled(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   isCancellationRequested(jobId: string, tenantId: string, organizationId?: string | null, organizationIds?: string[] | null): Promise<boolean>

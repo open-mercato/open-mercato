@@ -494,7 +494,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return persistedJob
     },
 
-    async failJob(jobId, input, ctx) {
+    async failJob(jobId, input, ctx, options) {
       const job = await loadFreshJob(jobId, ctx)
       if (!job) throw new Error(`Job ${jobId} not found`)
       if (TERMINAL_STATUSES.includes(job.status)) {
@@ -522,10 +522,17 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
           : {}),
       }
 
-      const affected = await em.nativeUpdate(ProgressJob, {
+      const failFilter = {
         ...jobScopeFilter(jobId, ctx),
         status: { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
-      } as FilterQuery<ProgressJob>, data)
+      } as FilterQuery<ProgressJob>
+      const transactionGuard = options?.transactionGuard
+      const affected = transactionGuard
+        ? await em.fork({ clear: true }).transactional(async (transaction) => {
+            await transactionGuard(transaction as EntityManager)
+            return transaction.nativeUpdate(ProgressJob, failFilter, data)
+          })
+        : await em.nativeUpdate(ProgressJob, failFilter, data)
       forgetJobThrottle(jobId)
 
       if (affected === 0) {
