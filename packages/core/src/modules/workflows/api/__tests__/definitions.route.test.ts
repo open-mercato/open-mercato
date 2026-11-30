@@ -5,7 +5,8 @@
  */
 
 import { NextRequest } from 'next/server'
-import { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CommandBus, commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
@@ -1302,6 +1303,87 @@ describe('Workflow Definitions API', () => {
     afterEach(() => {
       registerMutationGuards([])
       registerCommandInterceptors([])
+    })
+
+    it.each(operations)('keeps definition $operation writes in the supplied transaction', async ({ operation }) => {
+      const record = {
+        id: resourceId,
+        ...validInput,
+        version: 1,
+        enabled: true,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        updatedAt: new Date(),
+      }
+      const transactionalEm = {
+        ...mockEm,
+        findOne: jest.fn(async () => operation === 'create' ? null : record),
+        count: jest.fn(async () => 0),
+        create: jest.fn((_entity: unknown, data: object) => ({ ...data, id: resourceId })),
+        persist: jest.fn(),
+        flush: jest.fn(async () => undefined),
+      }
+      transactionalEm.persist.mockReturnValue(transactionalEm)
+      const beforeTransactionalWrite = jest.fn(async (_em: unknown, _input: unknown) => undefined)
+      const input = operation === 'create'
+        ? { ...validInput, grantedFeatures: ['a.view'] }
+        : { id: resourceId, ...(operation === 'update' && { changes: { enabled: false, grantedFeatures: ['a.view'] } }) }
+      const ctx: CommandRuntimeContext = {
+        container: mockContainer,
+        auth: { sub: testUserId, tenantId: testTenantId, orgId: testOrgId },
+        selectedOrganizationId: testOrgId,
+        transactionalEm: transactionalEm as unknown as EntityManager,
+        beforeTransactionalWrite,
+      }
+      const handler = commandRegistry.get(`workflows.definitions.${operation}`)
+
+      const result = await handler!.execute(input, ctx)
+
+      expect(result).toMatchObject({ id: resourceId })
+      expect(mockEm.fork).not.toHaveBeenCalled()
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(transactionalEm.flush).toHaveBeenCalledTimes(1)
+      expect(beforeTransactionalWrite).toHaveBeenCalledWith(transactionalEm, expect.any(Object))
+      expect(beforeTransactionalWrite.mock.calls[0][1]).toMatchObject(input)
+      expect(beforeTransactionalWrite.mock.invocationCallOrder[0]).toBeLessThan(transactionalEm.findOne.mock.invocationCallOrder[0])
+      if (operation !== 'delete') {
+        expect(provisionExecutionPrincipalMock).toHaveBeenCalledWith(
+          mockContainer,
+          { tenantId: testTenantId, organizationId: testOrgId },
+          expect.objectContaining({ transactionalEm }),
+        )
+      }
+    })
+
+    it.each(operations)('does not write when the definition $operation transaction callback rejects', async ({ operation }) => {
+      const rejected = new Error('[internal] transaction write rejected')
+      const transactionalEm = { ...mockEm }
+      const beforeTransactionalWrite = jest.fn(async (_em: unknown, _input: unknown) => { throw rejected })
+      const input = operation === 'create'
+        ? validInput
+        : { id: resourceId, ...(operation === 'update' && { changes: { enabled: false } }) }
+      const handler = commandRegistry.get(`workflows.definitions.${operation}`)
+
+      await expect(handler!.execute(input, {
+        container: mockContainer,
+        auth: { sub: testUserId, tenantId: testTenantId, orgId: testOrgId },
+        selectedOrganizationId: testOrgId,
+        transactionalEm: transactionalEm as unknown as EntityManager,
+        beforeTransactionalWrite,
+      })).rejects.toBe(rejected)
+
+      expect(beforeTransactionalWrite).toHaveBeenCalledWith(transactionalEm, expect.any(Object))
+      expect(beforeTransactionalWrite.mock.calls[0][1]).toMatchObject(input)
+      expect(mockEm.fork).not.toHaveBeenCalled()
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(provisionExecutionPrincipalMock).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
     })
 
     it.each(operations.filter(({ operation }) => operation !== 'create'))(

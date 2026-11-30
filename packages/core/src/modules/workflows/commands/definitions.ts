@@ -45,7 +45,15 @@ async function getWriteContext(ctx: CommandRuntimeContext, requiredFeature: stri
   if (!(await rbac.userHasAllFeatures(userId, [requiredFeature], scope))) {
     throw new CrudHttpError(403, { error: 'Insufficient permissions' })
   }
-  return { scope, userId, rbac, em: ctx.container.resolve<EntityManager>('em').fork() }
+  return { scope, userId, rbac, em: ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork() }
+}
+
+async function runDefinitionTransaction<Result>(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  write: (trx: EntityManager) => Promise<Result>,
+): Promise<Result> {
+  return ctx.transactionalEm ? write(ctx.transactionalEm) : em.transactional(write)
 }
 
 async function findDefinitionForWrite(em: EntityManager, id: string, scope: DefinitionScope, ctx: CommandRuntimeContext) {
@@ -97,7 +105,8 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
   async execute(rawInput, ctx) {
     const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, rawInput)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.create')
-    const definition = await em.transactional(async (trx) => {
+    const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
+      await ctx.beforeTransactionalWrite?.(trx, input)
       const existing = await findOneWithDecryption(
         trx,
         WorkflowDefinition,
@@ -149,7 +158,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
     const id = definitionIdSchema.parse(rawId)
     const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, changes)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
-    const definition = await em.transactional(async (trx) => {
+    const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
 
@@ -209,7 +218,7 @@ const deleteDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
   async execute({ id: rawId }, ctx) {
     const id = definitionIdSchema.parse(rawId)
     const { scope, em } = await getWriteContext(ctx, 'workflows.definitions.delete')
-    const definition = await em.transactional(async (trx) => {
+    const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
       const activeInstances = await trx.count(WorkflowInstance, {
