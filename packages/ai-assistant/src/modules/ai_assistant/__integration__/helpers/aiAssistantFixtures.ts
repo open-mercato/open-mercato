@@ -82,6 +82,13 @@ export interface SeedPendingActionInput {
   normalizedInput?: Record<string, unknown>;
   executionResult?: Record<string, unknown> | null;
   idempotencyKey?: string;
+<<<<<<< HEAD
+=======
+  /** Attachment ids the action carries into its confirmation recheck. Defaults to none. */
+  attachmentIds?: string[];
+  channel?: 'agent' | 'mcp' | 'tools-api';
+  apiKeyId?: string | null;
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 }
 
 export interface SeededPendingAction {
@@ -112,8 +119,13 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
           queue_mode, execution_result, created_at, expires_at)
        values
          (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb,
+<<<<<<< HEAD
           '[]'::jsonb, '[]'::jsonb, $6, $7, $8,
           'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int))
+=======
+          '[]'::jsonb, $13::jsonb, $6, $7, $8,
+          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12)
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
        returning id`,
       [
         input.tenantId,
@@ -126,6 +138,12 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
         status,
         executionResult,
         expiresInMinutes,
+<<<<<<< HEAD
+=======
+        input.channel ?? 'agent',
+        input.apiKeyId ?? null,
+        JSON.stringify(input.attachmentIds ?? []),
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
       ],
     );
     return { id: result.rows[0].id, idempotencyKey };
