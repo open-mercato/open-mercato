@@ -20,11 +20,16 @@ import {
 export function createWorkflowsExtension(): GeneratorExtension {
   const imports: Array<ReturnType<typeof namespaceImportSpec>> = []
   const entries: WriterFunction[] = []
+  let registrarImport: string | undefined
 
   return {
     id: 'registry.workflows',
     outputFiles: ['workflows.generated.ts'],
     scanModule(ctx) {
+      if (ctx.moduleId === 'workflows') {
+        const registrar = ctx.resolveModuleFile(ctx.roots, ctx.imps, 'lib/code-registry.ts')
+        if (registrar) registrarImport = ctx.sanitizeGeneratedModuleSpecifier(registrar.importPath)
+      }
       ctx.processStandaloneConfig({
         roots: ctx.roots,
         imps: ctx.imps,
@@ -64,6 +69,10 @@ export function createWorkflowsExtension(): GeneratorExtension {
             moduleSpecifier: '@open-mercato/shared/modules/workflows',
           },
           ...imports,
+          ...(registrarImport ? [{
+            namedImports: [{ name: 'registerCodeWorkflows' }],
+            moduleSpecifier: registrarImport,
+          }] : []),
         ],
         build(sourceFile) {
           sourceFile.addTypeAlias({
@@ -131,6 +140,12 @@ export function createWorkflowsExtension(): GeneratorExtension {
                 ]),
               },
             ],
+          })
+          sourceFile.addFunction({
+            name: 'registerGeneratedCodeWorkflows',
+            isExported: true,
+            returnType: 'void',
+            statements: registrarImport ? ['registerCodeWorkflows(allCodeWorkflows)'] : [],
           })
         },
       })
