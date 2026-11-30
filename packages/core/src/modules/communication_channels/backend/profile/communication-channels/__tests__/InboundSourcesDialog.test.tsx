@@ -139,6 +139,45 @@ describe('InboundSourcesDialog', () => {
     await waitFor(() => expect(getRecordConflictForTest()).not.toBeNull())
   })
 
+  it('shows the server message when a save is refused', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view() } as never)
+    runMutationMock.mockResolvedValue({
+      ok: false,
+      status: 503,
+      result: { error: 'Inbound sources are being restored. Try again in a moment.', code: 'inbound_sources_frozen' },
+    })
+    await renderDialog()
+    fireEvent.click(screen.getByLabelText('Offers'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+    expect(screen.getByText('Inbound sources are being restored. Try again in a moment.')).toBeInTheDocument()
+    expect(screen.queryByText('Failed to save the inbound sources.')).not.toBeInTheDocument()
+  })
+
+  it('marks the rejected source next to its row on a 422', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view() } as never)
+    runMutationMock.mockResolvedValue({
+      ok: false,
+      status: 422,
+      result: {
+        error: 'Some selected sources cannot be used.',
+        code: 'invalid_inbound_sources',
+        fieldErrors: { 'inboundSources.1': 'This folder no longer exists.' },
+      },
+    })
+    await renderDialog()
+    fireEvent.click(screen.getByLabelText('Offers'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+    expect(runMutationMock).toHaveBeenCalledWith(expect.objectContaining({ mutationPayload: { inboundSources: ['INBOX', 'Offers'] } }))
+    expect(screen.getByText('Some selected sources cannot be used.')).toBeInTheDocument()
+    expect(screen.getByText('This folder no longer exists.')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Offers'))
+    expect(screen.queryByText('This folder no longer exists.')).not.toBeInTheDocument()
+  })
+
   it('lists configured sources that disappeared so they can be cleared', async () => {
     apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view({ inboundSources: ['Offers', 'Gone'], effectiveSources: ['Offers', 'Gone'], missing: ['Gone'] }) } as never)
     await renderDialog()

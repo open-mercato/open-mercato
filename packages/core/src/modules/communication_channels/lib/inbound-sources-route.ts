@@ -7,6 +7,10 @@ import {
   RATE_LIMIT_ERROR_KEY,
   checkRateLimit,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('communication_channels').child({ component: 'inbound-sources-route' })
 
 type RbacServiceLike = {
   loadAcl: (
@@ -30,7 +34,12 @@ export async function loadInboundSourcesUserFeatures(
     const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
     if (acl?.isSuperAdmin) return ['*']
     return Array.isArray(acl?.features) ? acl.features : []
-  } catch {
+  } catch (error) {
+    logger.warn('could not load the caller ACL for inbound sources; denying shared-channel access', { err: error })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.inbound_sources_acl_load_failed',
+    })
     return []
   }
 }

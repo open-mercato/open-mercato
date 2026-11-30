@@ -30,6 +30,23 @@ function staleEntries(view: SourcesView): string[] {
   return (view.inboundSources ?? []).filter((entry) => !selectable.has(entry))
 }
 const MAX_SOURCES = 20
+const SOURCE_FIELD_ERROR_KEY = /^inboundSources\.(\d+)$/
+
+/** The server's translated message and per-entry errors (keyed by source id) from a rejected save. */
+function readSaveError(body: unknown, submitted: string[] | null): { message: string | null; bySource: Record<string, string> } {
+  if (!body || typeof body !== 'object') return { message: null, bySource: {} }
+  const record = body as { error?: unknown; fieldErrors?: unknown }
+  const message = typeof record.error === 'string' && record.error.trim().length > 0 ? record.error : null
+  const bySource: Record<string, string> = {}
+  if (submitted && record.fieldErrors && typeof record.fieldErrors === 'object') {
+    for (const [key, value] of Object.entries(record.fieldErrors as Record<string, unknown>)) {
+      const match = SOURCE_FIELD_ERROR_KEY.exec(key)
+      const source = match ? submitted[Number(match[1])] : undefined
+      if (source && typeof value === 'string' && value.length > 0) bySource[source] = value
+    }
+  }
+  return { message, bySource }
+}
 
 export type InboundSourcesChannel = {
   id: string
@@ -79,6 +96,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
   const [selected, setSelected] = React.useState<string[]>([])
   const [submitting, setSubmitting] = React.useState(false)
   const [formError, setFormError] = React.useState<string | null>(null)
+  const [sourceErrors, setSourceErrors] = React.useState<Record<string, string>>({})
   const { runMutation, retryLastMutation } = useGuardedMutation<MutationContext>({
     contextId: INBOUND_SOURCES_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -89,6 +107,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
     setLoading(true)
     setLoadError(null)
     setFormError(null)
+    setSourceErrors({})
     const response = await apiCall<SourcesView>(
       `/api/communication_channels/channels/${encodeURIComponent(channelId)}/inbound-sources`,
     )
@@ -114,6 +133,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
 
   const toggle = React.useCallback((id: string, checked: boolean) => {
     setFormError(null)
+    setSourceErrors({})
     setSelected((current) => (checked ? (current.includes(id) ? current : [...current, id]) : current.filter((entry) => entry !== id)))
   }, [])
 
@@ -170,10 +190,13 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
     setSubmitting(false)
     if (!response.ok) {
       if (surfaceRecordConflict({ status: response.status, body: response.result }, t, { onRefresh: () => { void load(channel.id) } })) return
+      const saveError = readSaveError(response.result, inboundSources)
+      setSourceErrors(saveError.bySource)
       setFormError(
-        response.status === 422
-          ? t('communication_channels.profile.inboundSources.errors.invalid', 'Some selected sources no longer exist or cannot be read. Reload the list and try again.')
-          : t('communication_channels.profile.inboundSources.flash.error', 'Failed to save the inbound sources.'),
+        saveError.message ??
+          (response.status === 422
+            ? t('communication_channels.profile.inboundSources.errors.invalid', 'Some selected sources no longer exist or cannot be read. Reload the list and try again.')
+            : t('communication_channels.profile.inboundSources.flash.error', 'Failed to save the inbound sources.')),
       )
       return
     }
@@ -248,6 +271,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
                       onCheckedChange={(checked) => toggle(option.id, checked === true)}
                     />
                     <label htmlFor={inputId} className="text-sm">{option.name}</label>
+                    {sourceErrors[option.id] ? <span className="text-xs text-status-error-text">{sourceErrors[option.id]}</span> : null}
                   </div>
                 )
               })}
@@ -259,6 +283,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
                     <label htmlFor={inputId} className="text-sm text-muted-foreground">
                       {t('communication_channels.profile.inboundSources.missingEntry', '{source} (unavailable)', { source: id })}
                     </label>
+                    {sourceErrors[id] ? <span className="text-xs text-status-error-text">{sourceErrors[id]}</span> : null}
                   </div>
                 )
               })}

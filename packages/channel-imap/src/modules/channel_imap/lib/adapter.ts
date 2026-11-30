@@ -664,7 +664,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (!('error' in status)) currentValidity.set(status.path, status.state.uidValidity)
     }
     const messages: NormalizedInboundMessage[] = []
-    const rebuiltFolders = new Set<number>()
+    const droppedFolders = new Set<number>()
     for (const batch of batches) {
       const folder = cursor.folders[batch.folder]
       if (!folder) continue
@@ -674,12 +674,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       // the window between this STATUS and the fetch.
       if (!currentValidity.has(folder.path)) {
         logger.warn('skipping an unreadable mailbox during history import', { mailbox: folder.path })
+        droppedFolders.add(batch.folder)
         continue
       }
       const current = currentValidity.get(folder.path)
       if (current !== undefined && current !== folder.uidValidity) {
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
-        rebuiltFolders.add(batch.folder)
+        droppedFolders.add(batch.folder)
         continue
       }
       let fetched: ImapFetchedMessage[]
@@ -692,7 +693,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       } catch (error) {
         if (!(error instanceof ImapUidValidityChangedError)) throw error
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
-        rebuiltFolders.add(batch.folder)
+        droppedFolders.add(batch.folder)
         continue
       }
       for (const item of fetched) {
@@ -710,7 +711,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const collected = cursor.collected + messages.length
-    const remainingGroups = rebuiltFolders.size > 0 ? rest.filter((group) => !rebuiltFolders.has(group.folder)) : rest
+    const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
     const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
     const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
     return { messages, nextCursor, hasMore, totalCandidates }

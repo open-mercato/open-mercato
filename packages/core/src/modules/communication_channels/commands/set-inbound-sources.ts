@@ -265,7 +265,9 @@ async function markWatchReconcilePending(em: EntityManager, channel: Communicati
 
 function sameSources(left: string[] | null, right: string[] | null): boolean {
   if (left === null || right === null) return left === right
-  return left.length === right.length && left.every((entry, index) => entry === right[index])
+  if (left.length !== right.length) return false
+  const leftSet = new Set(left)
+  return leftSet.size === new Set(right).size && right.every((entry) => leftSet.has(entry))
 }
 
 export async function setInboundSources(params: {

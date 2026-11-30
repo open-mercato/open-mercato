@@ -509,6 +509,40 @@ describe('IMAP history import over selected mailboxes', () => {
     }
   })
 
+  it('drops the whole folder when its STATUS fails on a later import page instead of skipping one batch', async () => {
+    const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+    process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'
+    try {
+      const statuses: ImapMailboxStatus[] = [
+        { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } },
+        { path: 'Invoices', state: { uidValidity: 4, uidNext: 10 } },
+      ]
+      const { fetchCalls } = fakeClient({
+        statuses,
+        search: { Offers: [1, 3, 5], Invoices: [2] },
+        messages: {
+          Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 3, messageId: 'o3@x' }, { uid: 5, messageId: 'o5@x' }],
+          Invoices: [{ uid: 2, messageId: 'i2@x' }],
+        },
+      })
+      const adapter = getImapChannelAdapter()
+      const first = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'] })
+      expect(first.messages.map((message) => message.externalMessageId)).toEqual(['o5@x'])
+      statuses[0] = { path: 'Offers', error: { code: 'unavailable', message: 'NO [UNAVAILABLE]' } }
+      const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: first.nextCursor })
+      expect(second.messages).toEqual([])
+      expect(second.hasMore).toBe(true)
+      statuses[0] = { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } }
+      const third = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: second.nextCursor })
+      expect(third.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
+      expect(third.hasMore).toBe(false)
+      expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Offers', 'Invoices'])
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+      else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
+    }
+  })
+
   it('skips a folder rebuilt between its STATUS and its search when the import starts', async () => {
     const { searchCalls, fetchCalls } = fakeClient({
       statuses: [

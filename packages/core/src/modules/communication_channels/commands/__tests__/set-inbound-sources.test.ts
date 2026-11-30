@@ -243,6 +243,20 @@ describe('setInboundSources', () => {
     expect(adapter.prepareInboundSourcesChange).not.toHaveBeenCalled()
   })
 
+  it('treats the stored selection in another order as a no-op and keeps the stored order', async () => {
+    const row = buildRow({ inboundSources: ['Offers', 'INBOX'], inboundSourcesUpdatedAt: new Date('2026-11-20T00:00:00.000Z') })
+    const adapter = buildAdapter()
+    const { container, flush } = setup(row, adapter)
+    const result = await setInboundSources({
+      container,
+      scope: ownerScope,
+      input: { channelId: CHANNEL, inboundSources: ['INBOX', 'Offers'], expectedVersion: null },
+    })
+    expect(result).toMatchObject({ unchanged: true, inboundSources: ['Offers', 'INBOX'] })
+    expect(flush).not.toHaveBeenCalled()
+    expect(adapter.prepareInboundSourcesChange).not.toHaveBeenCalled()
+  })
+
   it('restores the default without listing sources and still rebases the cursor', async () => {
     const row = buildRow({ inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-20T00:00:00.000Z') })
     const adapter = buildAdapter()
