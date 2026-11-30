@@ -4,7 +4,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import type { ProgressService } from '../../../../progress/lib/progressService'
+import {
+  CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
+  resolveCatalogProgressService,
+  resolveCatalogProgressUnavailableMessage,
+} from '../../../lib/bulkProgress'
 import { categoriesBulkCreateSchema } from '../../../data/validators'
 import { DEFAULT_CHECKPOINT_INTERVAL } from '../../../lib/bulkCreateCheckpoint'
 import { runBulkCreateMutationGuards } from '../../../lib/bulkCreateMutationGuards'
@@ -78,6 +82,15 @@ export async function POST(req: Request) {
     }), { status: 400 })
   }
 
+  const progressService = resolveCatalogProgressService(container)
+  if (!progressService) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: await resolveCatalogProgressUnavailableMessage(),
+    }), { status: CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS })
+  }
+
   const guardDecision = await runBulkCreateMutationGuards({
     container,
     auth,
@@ -91,8 +104,6 @@ export async function POST(req: Request) {
   if (!guardDecision.ok) {
     return NextResponse.json(guardDecision.body, { status: guardDecision.status })
   }
-
-  const progressService = container.resolve('progressService') as ProgressService
 
   const progressJob = await progressService.createJob(
     {

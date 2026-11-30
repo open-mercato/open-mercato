@@ -38,6 +38,7 @@ import type {
 } from './ai-tools/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 
 const logger = createLogger('catalog')
 
@@ -64,6 +65,36 @@ function findTool(name: string): CatalogAiToolDefinition | null {
   return (
     (catalogAiTools as CatalogAiToolDefinition[]).find((tool) => tool.name === name) ?? null
   )
+}
+
+async function buildToolContext(
+  container: AwilixContainer,
+  tenantId: string,
+  organizationId: string | null,
+  userId: string,
+): Promise<CatalogToolContext | null> {
+  try {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
+    const allowedOrganizationIds = acl.organizations?.includes('__all__') ? null : acl.organizations ?? null
+    if (!isOrganizationAccessAllowed({ isSuperAdmin: acl.isSuperAdmin, allowedOrganizationIds, targetOrganizationId: organizationId })) {
+      return null
+    }
+    return {
+      tenantId,
+      organizationId,
+      userId,
+      container,
+      userFeatures: acl.features,
+      isSuperAdmin: acl.isSuperAdmin,
+      apiKeySecret: undefined,
+      sessionId: undefined,
+    }
+  } catch (error) {
+    logger.warn('resolvePageContext caller ACL unavailable; skipping', { reason: 'acl_unavailable', err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'catalog', code: 'catalog.ai_context.acl_unavailable' })
+    return null
+  }
 }
 
 function renderContextBlock(label: string, payload: unknown): string {
@@ -95,34 +126,21 @@ const PRODUCTS_LIST_ENTITY_TYPES = new Set([
 async function invokeTool(
   toolName: string,
   args: Record<string, unknown>,
-  input: HydrateCatalogContextInput,
+  toolContext: CatalogToolContext,
   reasonPrefix: string,
 ): Promise<unknown | null> {
-  const { tenantId, organizationId, userId, container } = input
-  if (!tenantId || !userId) return null
   const tool = findTool(toolName)
   if (!tool) {
     logger.warn('resolvePageContext tool not registered', { reasonPrefix, toolName })
     return null
   }
+  if (!authorizeFeatures(tool.requiredFeatures ?? [], {
+    grantedFeatures: toolContext.userFeatures,
+    unrestricted: toolContext.isSuperAdmin,
+  })) return null
   try {
-    const rbac = container.resolve<Pick<RbacService, 'loadAcl'>>('rbacService', { allowUnregistered: true })
-    if (!rbac) return null
-    const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
-    if (!authorizeFeatures(tool.requiredFeatures ?? [], {
-      grantedFeatures: acl.features,
-      unrestricted: acl.isSuperAdmin,
-    })) return null
-    const toolContext: CatalogToolContext & { tool: CatalogAiToolDefinition } = {
-      tenantId,
-      organizationId,
-      userId,
-      container,
-      userFeatures: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      tool,
-    }
-    const result = await tool.handler(args as never, toolContext)
+    const scopedContext: CatalogToolContext & { tool: CatalogAiToolDefinition } = { ...toolContext, tool }
+    const result = await tool.handler(args as never, scopedContext)
     return result ?? null
   } catch (error) {
     logger.warn('resolvePageContext tool failed; skipping', { reasonPrefix, toolName, reason: 'hydration_error', err: error })
@@ -138,15 +156,20 @@ async function invokeTool(
 export async function hydrateCatalogAssistantContext(
   input: HydrateCatalogContextInput,
 ): Promise<string | null> {
+  const tenantId = input.tenantId
+  if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
+  if (!input.userId) return null
+  const toolContext = await buildToolContext(input.container, tenantId, input.organizationId, input.userId)
+  if (!toolContext) return null
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null
     const result = await invokeTool(
       'catalog.get_product',
       { productId: input.recordId },
-      input,
+      toolContext,
       'catalog.catalog_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -164,7 +187,7 @@ export async function hydrateCatalogAssistantContext(
     const result = await invokeTool(
       'catalog.list_selected_products',
       { productIds: ids },
-      input,
+      toolContext,
       'catalog.catalog_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -194,15 +217,20 @@ export async function hydrateCatalogAssistantContext(
 export async function hydrateMerchandisingAssistantContext(
   input: HydrateCatalogContextInput,
 ): Promise<string | null> {
+  const tenantId = input.tenantId
+  if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
+  if (!input.userId) return null
+  const toolContext = await buildToolContext(input.container, tenantId, input.organizationId, input.userId)
+  if (!toolContext) return null
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null
     const result = await invokeTool(
       'catalog.get_product_bundle',
       { productId: input.recordId },
-      input,
+      toolContext,
       'catalog.merchandising_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -216,7 +244,7 @@ export async function hydrateMerchandisingAssistantContext(
     const result = await invokeTool(
       'catalog.list_selected_products',
       { productIds: ids },
-      input,
+      toolContext,
       'catalog.merchandising_assistant',
     )
     if (!result || typeof result !== 'object') return null

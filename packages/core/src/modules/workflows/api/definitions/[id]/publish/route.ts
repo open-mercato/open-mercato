@@ -17,7 +17,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition } from '../../../../data/entities'
 import type { WorkflowIoContract } from '../../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -72,18 +72,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Validation failed', details: parsed.error.issues }, { status: 400 })
     }
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId,
-      organizationId,
-      userId: auth.sub ?? '',
-      resourceKind: 'workflows.definition',
-      resourceId: params.id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: request.headers,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { tenantId, organizationId, userId: auth.sub ?? '' },
+      input: {
+        resourceKind: 'workflows.definition',
+        resourceId: params.id,
+        operation: 'custom',
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     const source = await em.findOne(WorkflowDefinition, {
@@ -174,19 +175,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // version must be dropped.
     invalidateTriggerCache(tenantId, organizationId)
 
-    if (guardResult?.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId,
-        organizationId,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: String(published.id),
-        operation: 'custom',
-        requestMethod: 'POST',
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata,
-      })
-    }
+    await guardResult.runAfterSuccess(String(published.id))
 
     try {
       const eventBus = container.resolve('eventBus') as

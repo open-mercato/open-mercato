@@ -14,7 +14,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition } from '../../../../data/entities'
 import { serializeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionMutationResponseSchema, workflowErrorSchema } from '../../../openapi'
@@ -64,18 +64,23 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: tenantId ?? '',
-      organizationId: organizationId ?? null,
-      userId: auth.sub ?? '',
-      resourceKind: 'workflows.definition',
-      resourceId: params.id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: request.headers,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: tenantId ?? '',
+        organizationId: organizationId ?? null,
+        userId: auth.sub ?? '',
+      },
+      input: {
+        resourceKind: 'workflows.definition',
+        resourceId: params.id,
+        operation: 'custom',
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     // Pin to the latest version so the override targets a deterministic row.
@@ -128,19 +133,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // organization, not for the caller's.
     if (saved.tenantId) invalidateTriggerCache(saved.tenantId, saved.organizationId ?? undefined)
 
-    if (guardResult?.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: String(saved.id),
-        operation: 'custom',
-        requestMethod: 'POST',
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata,
-      })
-    }
+    await guardResult.runAfterSuccess(String(saved.id))
 
     try {
       const eventBus = container.resolve('eventBus') as

@@ -59,9 +59,8 @@ jest.mock('../../lib/interactionRequestContext', () => ({
   }),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({

@@ -1,6 +1,6 @@
 import { LockMode, UniqueConstraintViolationException, type RequiredEntityData } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import {
   CustomerUser,
   CustomerUserInvitation,
@@ -15,7 +15,6 @@ import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { pendingSignup } from '../lib/pendingSignup'
 
-const BCRYPT_COST = 10
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
 
 // Use Symbol.for so the marker survives module duplication across bundle
@@ -256,7 +255,7 @@ export class CustomerInvitationService {
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
-    const passwordHash = await hash(password, BCRYPT_COST)
+    const passwordHash = await getPasswordHasher().hash(password)
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }

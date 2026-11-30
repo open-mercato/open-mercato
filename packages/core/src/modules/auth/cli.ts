@@ -4,7 +4,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -26,6 +26,7 @@ import { formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimi
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 
 async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId: string | null) {
@@ -67,7 +68,7 @@ const addUser: ModuleCli = {
     if (!org) throw new Error('Organization not found')
     const orgTenantId = org.tenant?.id ? String(org.tenant.id) : null
     const normalizedTenantId = normalizeTenantId(orgTenantId ?? null) ?? null
-    const passwordHash = await hash(password, 10)
+    const passwordHash = await getPasswordHasher().hash(password)
     let createdUserId: string | null = null
     await em.transactional(async (tem: EntityManager) => {
       const user = tem.create(User, {
@@ -837,7 +838,7 @@ const setPassword: ModuleCli = {
       return
     }
 
-    user.passwordHash = await hash(password, 10)
+    user.passwordHash = await getPasswordHasher().hash(password)
     await em.persist(user).flush()
 
     console.log(`✅ Password updated successfully for user: ${email}`)
@@ -928,16 +929,36 @@ const syncRoleAcls: ModuleCli = {
       }
     }
 
+    const failedTenants: Array<{ tenantId: string; message: string }> = []
     for (const tenantId of targetTenantIds) {
-      await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-      await ensureCustomRoleAcls(em, tenantId, modules)
-      const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-      console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
-      if (portal && portal.addedFeatures.length) {
-        console.log(
-          `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
-        )
+      try {
+        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
+        await ensureCustomRoleAcls(em, tenantId, modules)
+        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+        console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
+        if (portal && portal.addedFeatures.length) {
+          console.log(
+            `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
+          )
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failedTenants.push({ tenantId, message })
+        console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_tenant_failed',
+          attributes: { tenantId },
+        })
+        em.clear()
       }
+    }
+    if (failedTenants.length) {
+      console.error(`❌ Role ACL sync failed for ${failedTenants.length} of ${targetTenantIds.length} tenant(s):`)
+      for (const failure of failedTenants) {
+        console.error(`   ↳ ${failure.tenantId}: ${failure.message}`)
+      }
+      process.exitCode = 1
     }
   },
 }

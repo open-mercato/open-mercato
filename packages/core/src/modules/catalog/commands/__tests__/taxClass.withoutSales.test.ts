@@ -1,6 +1,7 @@
 import { MetadataStorage } from '@mikro-orm/core'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const registerCommand = jest.fn()
 const findOneWithDecryption = jest.fn()
@@ -122,5 +123,42 @@ describe('catalog tax class lookups when the sales module is disabled', () => {
       ),
     ).rejects.toMatchObject({ status: 400, body: { error: 'Tax class not found' } })
     expect(em.findOne).toHaveBeenCalledWith(SalesTaxRate, expect.objectContaining({ id: TAX_RATE_ID }))
+  })
+})
+
+describe('catalog tax class lookups follow the module registry when it is bootstrapped', () => {
+  beforeEach(() => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  it('rejects a product tax class without querying when sales is disabled in the registry', async () => {
+    const { ctx } = buildContext({ withSales: true })
+    await expect(
+      command('catalog.products.create').execute(
+        { title: 'Plain product', organizationId: ORG_ID, tenantId: TENANT_ID, taxRateId: TAX_RATE_ID },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'catalog.products.errors.taxClassNotFound|Tax class not found' },
+    })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('rejects a variant tax class without querying when sales is disabled in the registry', async () => {
+    const { ctx, em } = buildContext({ withSales: true })
+    await expect(
+      command('catalog.variants.create').execute(
+        { productId: PRODUCT.id, name: 'Plain variant', organizationId: ORG_ID, tenantId: TENANT_ID, taxRateId: TAX_RATE_ID },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'catalog.products.errors.taxClassNotFound|Tax class not found' },
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
   })
 })

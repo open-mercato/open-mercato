@@ -6,13 +6,13 @@ const userId = '33333333-3333-4333-8333-333333333333'
 const stageId = '55555555-5555-4555-8555-555555555555'
 const pipelineId = '44444444-4444-4444-8444-444444444444'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 
 const commandBus = { execute: commandBusExecuteMock }
 const container = {
   resolve: jest.fn((token: string) => {
+    if (token === 'crudMutationGuardService') return mutationGuard
     if (token === 'commandBus') return commandBus
     if (token === 'em') return {}
     return {}
@@ -40,11 +40,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 import { POST, PUT, DELETE } from '../route'
 
 const jsonRequest = (method: string, body: unknown) =>
@@ -57,8 +52,8 @@ const jsonRequest = (method: string, body: unknown) =>
 describe('customers pipeline-stages route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: { stageId }, logEntry: null })
   })
 
@@ -66,8 +61,7 @@ describe('customers pipeline-stages route mutation guard', () => {
     const response = await POST(jsonRequest('POST', { pipelineId, label: 'Lead' }))
 
     expect(response.status).toBe(201)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -77,20 +71,19 @@ describe('customers pipeline-stages route mutation guard', () => {
       }),
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.pipeline-stages.create', expect.anything())
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'customers.pipelineStage', resourceId: stageId, operation: 'create' }),
     )
   })
 
   it('short-circuits create when the guard blocks the mutation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await POST(jsonRequest('POST', { pipelineId, label: 'Lead' }))
 
     expect(response.status).toBe(423)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('guards update with the stage id as the resource', async () => {
@@ -99,15 +92,14 @@ describe('customers pipeline-stages route mutation guard', () => {
     const response = await PUT(jsonRequest('PUT', { id: stageId, label: 'Renamed' }))
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'customers.pipelineStage', resourceId: stageId, operation: 'update' }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
   })
 
   it('short-circuits delete when the guard blocks the mutation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await DELETE(jsonRequest('DELETE', { id: stageId }))
 

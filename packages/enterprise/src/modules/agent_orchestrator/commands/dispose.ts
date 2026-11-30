@@ -10,10 +10,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   enforceCommandOptimisticLock,
   enforceRecordGoneIsConflict,
@@ -132,20 +129,21 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
 
     // 1. Mutation guard (before). The auto path runs under a system actor (no end
     // user) — skip the RBAC guard for it; the human path always carries an actor.
-    let guardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> = null
+    let guardResult: Awaited<ReturnType<typeof runRouteMutationGuards>> | null = null
     if (!isAuto && actorUserId) {
-      guardResult = await validateCrudMutationGuard(container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: actorUserId,
-        resourceKind: RESOURCE_KIND_GUARD,
-        resourceId: input.proposalId,
-        operation: 'update',
-        requestMethod: ctx.request?.method ?? 'POST',
-        requestHeaders: ctx.request?.headers ?? new Headers(),
+      guardResult = await runRouteMutationGuards({
+        container,
+        req: ctx.request ?? { method: 'POST', headers: new Headers() },
+        auth: {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: actorUserId,
+          featurePrincipalId: ctx.auth?.sub,
+        },
+        input: { resourceKind: RESOURCE_KIND_GUARD, resourceId: input.proposalId, operation: 'update' },
       })
-      if (guardResult && !guardResult.ok) {
-        throw new CrudHttpError(guardResult.status, guardResult.body)
+      if (!guardResult.ok) {
+        throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
       }
     }
 
@@ -268,19 +266,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     )
 
     // 7. Mutation guard (after) — fire audit + index side effects.
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess && actorUserId) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: actorUserId,
-        resourceKind: RESOURCE_KIND_GUARD,
-        resourceId: proposal.id,
-        operation: 'update',
-        requestMethod: ctx.request?.method ?? 'POST',
-        requestHeaders: ctx.request?.headers ?? new Headers(),
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    if (guardResult?.ok) await guardResult.runAfterSuccess(proposal.id)
 
     // 8. Emit the audit event for every verdict (rule or human).
     await emitAgentOrchestratorEvent(

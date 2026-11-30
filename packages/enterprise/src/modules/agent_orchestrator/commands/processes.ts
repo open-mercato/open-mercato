@@ -1,13 +1,13 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
-import { emitAgentOrchestratorEvent } from '../events'
-import { AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE, getAgentOrchestratorQueue } from '../lib/queue'
+import { tryPublishProcessStart } from '../lib/processes/startPublication'
 import { jsonSchemaToZod, type JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import { processRunTriggeredBySchema } from '../data/validators'
 import { allowsManualEntry } from '../lib/tasks/triggers'
@@ -113,11 +113,14 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
 
     if (input.idempotencyKey) {
       const existing = await em.findOne(ProcessInstance, {
-        organizationId: input.organizationId,
+        ...scope,
         processDefinitionId: definition.id,
         idempotencyKey: input.idempotencyKey,
-      })
-      if (existing) return { executionId: existing.id, deduplicated: true }
+      }, { fields: ['id'] })
+      if (existing) {
+        await tryPublishProcessStart(ctx.container, { id: existing.id, ...scope })
+        return { executionId: existing.id, deduplicated: true }
+      }
     }
 
     const now = new Date()
@@ -132,6 +135,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
       sourceEntityId: input.sourceEntityId ?? null,
       triggeredBy: input.triggeredBy,
       idempotencyKey: input.idempotencyKey ?? null,
+      startPublishAfter: now,
       openedAt: now,
       lastActivityAt: now,
     })
@@ -141,33 +145,21 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
     } catch (error) {
       // Two racing calls with the same idempotency key: the partial unique index
       // rejects the losing insert — return the winner's row instead of erroring.
-      if (input.idempotencyKey) {
-        const winner = await em.findOne(ProcessInstance, {
-          organizationId: input.organizationId,
+      if (input.idempotencyKey && error instanceof UniqueConstraintViolationException) {
+        const winner = await (ctx.container.resolve('em') as EntityManager).fork().findOne(ProcessInstance, {
+          ...scope,
           processDefinitionId: definition.id,
           idempotencyKey: input.idempotencyKey,
-        })
-        if (winner) return { executionId: winner.id, deduplicated: true }
+        }, { fields: ['id'] })
+        if (winner) {
+          await tryPublishProcessStart(ctx.container, { id: winner.id, ...scope })
+          return { executionId: winner.id, deduplicated: true }
+        }
       }
       throw error
     }
 
-    await emitAgentOrchestratorEvent(
-      'agent_orchestrator.process.execution.started',
-      {
-        id: execution.id,
-        processDefinitionId: definition.id,
-        workflowId: definition.workflowId,
-        triggeredBy: execution.triggeredBy,
-        tenantId: execution.tenantId,
-        organizationId: execution.organizationId,
-      },
-      { persistent: true },
-    )
-
-    await getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE).enqueue({
-      executionId: execution.id,
-    })
+    await tryPublishProcessStart(ctx.container, { id: execution.id, ...scope })
 
     return { executionId: execution.id, deduplicated: false }
   },

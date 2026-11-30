@@ -36,6 +36,7 @@ import {
 } from "../../lib/pricing";
 import type { CatalogPricingService } from "../../services/catalogPricingService";
 import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
+import { isSalesModuleAvailable } from "../../lib/salesModuleAvailability";
 import {
   createCatalogCrudOpenApi,
   createPagedListResponseSchema,
@@ -171,7 +172,7 @@ async function decorateProductsAfterList(
       string,
       { name?: string | null; code?: string | null }
     >();
-    if (channelIds.length && em.getMetadata().has(SalesChannel)) {
+    if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
       const scopedChannelsWhere = buildScopedWhere(
         { id: { $in: channelIds } },
         {

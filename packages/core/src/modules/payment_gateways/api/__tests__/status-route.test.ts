@@ -11,16 +11,15 @@ const mockValidateGuard = jest.fn()
 const mockRunGuardAfter = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
+  createRequestContainer: jest.fn(async () => ({
+    resolve: (token: string) => token === 'crudMutationGuardService'
+      ? { validateMutation: mockValidateGuard, afterMutationSuccess: mockRunGuardAfter }
+      : mockResolve(token),
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockValidateGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockRunGuardAfter(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -179,7 +178,7 @@ describe('payment_gateways status route', () => {
         tenantId: 'tenant-1',
       })
       expect(mockValidateGuard).toHaveBeenCalledTimes(1)
-      const guardInput = mockValidateGuard.mock.calls[0][1]
+      const guardInput = mockValidateGuard.mock.calls[0][0]
       expect(guardInput).toMatchObject({
         resourceKind: 'payment_gateways.gateway_transaction',
         resourceId: TRANSACTION_ID,

@@ -10,10 +10,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
@@ -570,21 +567,29 @@ export async function POST(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
-    const parsed = activityCreateBodySchema.parse(body)
+    let parsed = activityCreateBodySchema.parse(body)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.entityId,
-      operation: 'create',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.entityId,
+        operation: 'create',
+        mutationPayload: parsed,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      parsed = activityCreateBodySchema.parse({ ...guardResult.modifiedPayload, entityId: parsed.entityId })
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
@@ -607,19 +612,7 @@ export async function POST(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.entityId,
-        operation: 'create',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const createdId =
       result && typeof result === 'object' && 'interactionId' in result && typeof result.interactionId === 'string'
@@ -663,21 +656,28 @@ export async function PUT(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
-    const parsed = activityUpdateBodySchema.parse(body)
+    let parsed = activityUpdateBodySchema.parse(body)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.id,
-      operation: 'update',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.id,
+        operation: 'update',
+        mutationPayload: parsed,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      parsed = activityUpdateBodySchema.parse({ ...guardResult.modifiedPayload, id: parsed.id })
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
@@ -701,19 +701,7 @@ export async function PUT(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.id,
-        operation: 'update',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(
@@ -752,19 +740,23 @@ export async function DELETE(request: Request): Promise<Response> {
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
     const parsed = activityDeleteBodySchema.parse(body)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.id,
-      operation: 'delete',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.id,
+        operation: 'delete',
+        mutationPayload: parsed,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
@@ -774,19 +766,7 @@ export async function DELETE(request: Request): Promise<Response> {
       input: { id: interactionId },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.id,
-        operation: 'delete',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return withAdapterHeaders(
       withOperationMetadata(
         NextResponse.json({ ok: true }),

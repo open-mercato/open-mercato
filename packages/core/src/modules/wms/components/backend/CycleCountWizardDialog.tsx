@@ -109,8 +109,10 @@ const EMPTY_FORM: CycleCountFormState = {
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
-  reason: 'cycle_count',
+  reason: '',
 }
+
+const DEFAULT_CYCLE_COUNT_REASON_CODE = 'cycle_count'
 
 function CycleCountStepIndicator({ step }: { step: WizardStep }) {
   const steps = [1, 2, 3] as const
@@ -313,7 +315,7 @@ export function CycleCountWizardDialog({
   const commitSchema = React.useMemo(
     () =>
       z.object({
-        reason: z.string().trim().min(1).max(500),
+        reason: z.string().trim().max(500),
       }),
     [],
   )
@@ -368,7 +370,7 @@ export function CycleCountWizardDialog({
         lotId: nextItem.lotId ?? '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     } else {
       setForm((current) => ({
@@ -378,7 +380,7 @@ export function CycleCountWizardDialog({
         lotId: '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     }
   }, [])
@@ -905,7 +907,7 @@ export function CycleCountWizardDialog({
         catalogVariantId: form.catalogVariantId,
         countedQuantity: form.countedQuantity,
         autoAdjust,
-        reason: parsed.data.reason,
+        reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
         performedBy: form.assigneeId.trim() || access.userId,
       }
@@ -1874,7 +1876,6 @@ export function CycleCountWizardDialog({
 
                 <FormField
                   label={t('wms.backend.inventory.cycleCount.form.reason', 'Reason')}
-                  required
                   error={fieldErrors.reason}
                 >
                   <Textarea
@@ -1882,7 +1883,7 @@ export function CycleCountWizardDialog({
                     onChange={(event) => patchForm({ reason: event.target.value })}
                     placeholder={t(
                       'wms.backend.inventory.cycleCount.form.reasonPlaceholder',
-                      'Required for variances — auditor context',
+                      'Optional — leave empty to record “Cycle count”',
                     )}
                     rows={3}
                     disabled={submitting}

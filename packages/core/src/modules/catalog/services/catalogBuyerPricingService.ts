@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/shared/lib/decimal'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
@@ -164,7 +165,7 @@ function createFallbackTaxRateLoader(
   return () => {
     if (!pending) {
       pending = (async () => {
-        if (!em.getMetadata().has(SalesTaxRate)) return null
+        if (!isSalesModuleAvailable(em, SalesTaxRate)) return null
         const groupIds = context.customerGroupIds
         const where: FilterQuery<SalesTaxRate> = {
           tenantId: scope.tenantId,

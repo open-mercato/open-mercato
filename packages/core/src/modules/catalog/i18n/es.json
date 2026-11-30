@@ -45,6 +45,7 @@
   "catalog.audit.variants.create": "Crear variante",
   "catalog.audit.variants.delete": "Eliminar variante",
   "catalog.audit.variants.update": "Actualizar variante",
+  "catalog.bulk.errors.progressUnavailable": "Las operaciones masivas no están disponibles porque el módulo de progreso no está habilitado.",
   "catalog.bulkDelete.confirm": "Eliminar",
   "catalog.bulkDelete.error": "No se pudieron eliminar los productos.",
   "catalog.bulkDelete.filtered.confirmText": "¿Eliminar {count} productos que coinciden con los filtros actuales? Esta acción no se puede deshacer.",

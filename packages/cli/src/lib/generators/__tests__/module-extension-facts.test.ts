@@ -27,6 +27,24 @@ describe('module extension facts', () => {
     fs.rmSync(moduleRoot, { recursive: true, force: true })
   })
 
+  it('keeps the API entity host when a custom route migrates to the registry', () => {
+    write(moduleRoot, 'api/settings/route.ts', `
+      const RESOURCE_KIND = 'alpha.settings'
+      export async function PUT(req) {
+        await runRouteMutationGuards({ container, req, auth, input: { resourceKind: RESOURCE_KIND, operation: 'update' } })
+      }
+    `)
+    const facts = extractModuleExtensionFacts({
+      moduleId: 'alpha', moduleRoot, sourceRoot: 'src/modules/alpha',
+      entities: [], events: [], apiRoutes: [], searchEntities: [],
+    })
+    expect(facts.hosts).toContainEqual(expect.objectContaining({
+      id: 'alpha.settings',
+      capabilities: expect.arrayContaining(['mutation-guard']),
+      source: expect.objectContaining({ symbol: 'alpha.settings', path: expect.stringContaining('api/settings/route.ts') }),
+    }))
+  })
+
   it('expands declared host families and preserves fact references and browser transports', () => {
     write(moduleRoot, 'extension-points.ts', `
       import { defineModuleExtensionPoints, dataTableExtensionHost, crudFormExtensionHost, injectionExtensionHost } from 'x'

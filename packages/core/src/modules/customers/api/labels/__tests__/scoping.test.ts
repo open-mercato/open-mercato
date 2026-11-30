@@ -26,6 +26,7 @@ const rbacService = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return commandBus
     if (name === 'rbacService') return rbacService
@@ -33,8 +34,7 @@ const container = {
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -53,11 +53,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId,
     selectedId: selectedId ?? selectedOrganizationId,
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -91,8 +86,8 @@ describe('customer label route scoping', () => {
       ...payload,
     }))
     em.flush.mockResolvedValue(undefined)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     userHasAllFeaturesMock.mockResolvedValue(true)
     commandBusExecuteMock.mockResolvedValue({
       result: {
@@ -139,8 +134,7 @@ describe('customer label route scoping', () => {
         }),
       }),
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -150,8 +144,7 @@ describe('customer label route scoping', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'customers.person',
       }),
@@ -175,8 +168,7 @@ describe('customer label route scoping', () => {
       ['customers.companies.manage'],
       { tenantId, organizationId },
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'customers.company',
         resourceId: entityId,
@@ -198,7 +190,7 @@ describe('customer label route scoping', () => {
 
     expect(response.status).toBe(403)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
   })
 
   it('unassigns label with scoped mutation guard and kind-appropriate feature check', async () => {
@@ -229,8 +221,7 @@ describe('customer label route scoping', () => {
         }),
       }),
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -240,7 +231,7 @@ describe('customer label route scoping', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
   })
 
   it('unassign returns 403 when actor lacks the kind-appropriate manage feature', async () => {
@@ -257,6 +248,6 @@ describe('customer label route scoping', () => {
 
     expect(response.status).toBe(403)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
   })
 })

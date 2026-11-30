@@ -5,7 +5,13 @@ import {
   type DeliverOutboundMessageInput,
   type DeliverOutboundMessageResult,
 } from '../commands/deliver-outbound-message'
-import { computeBackoffMs } from '../lib/error-classification'
+import {
+  AcceptedOutboundPersistenceError,
+  acceptedOutboundDeliverySchema,
+  reportAcceptedOutboundFailure,
+  type AcceptedOutboundDelivery,
+} from '../lib/accepted-outbound-delivery'
+import { classifyOutboundError, computeBackoffMs } from '../lib/error-classification'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -28,6 +34,14 @@ export type OutboundDeliveryPayload = {
   /** Force credential refresh on this attempt — used after a 401 from the provider. */
   forceCredentialRefresh?: boolean
 }
+
+type OutboundPersistencePayload = {
+  scope: OutboundDeliveryPayload['scope']
+  attempt?: number
+  acceptedDelivery: AcceptedOutboundDelivery
+}
+
+type WorkerPayload = OutboundDeliveryPayload | OutboundPersistencePayload
 
 export const OUTBOUND_DELIVERY_MAX_ATTEMPTS = 3
 
@@ -57,16 +71,26 @@ type HandlerContext = JobContext & {
  * We DO NOT throw on a recorded delivery-failure outcome — that would let the
  * queue apply its own retry policy on top of ours, double-retrying. Explicit
  * re-enqueue with delayMs is the portable, controllable pattern. The one
- * exception is an *unexpected* exception from the command itself (e.g. a DB blip
- * that stopped it from recording anything): we re-enqueue up to our max and then
- * rethrow so the infrastructure failure surfaces to the queue's dead-letter
- * instead of vanishing. The command's idempotency prevents a double-send.
+ * exception is an unexpected exception before provider acceptance: we
+ * re-enqueue up to our max and then rethrow for queue observability. Once the
+ * provider accepts a send, retries may only run with its persistence receipt.
  */
 export default async function handle(
-  job: QueuedJob<OutboundDeliveryPayload>,
+  job: QueuedJob<WorkerPayload>,
   ctx: HandlerContext,
 ): Promise<void> {
-  const { messageId, scope, attempt = 1, forceCredentialRefresh } = job.payload
+  const payload = job.payload
+  const { scope, attempt = 1 } = payload
+  const retryingPersistence = 'acceptedDelivery' in payload
+  const acceptedDelivery = retryingPersistence
+    ? acceptedOutboundDeliverySchema.safeParse(payload.acceptedDelivery).data
+    : undefined
+  if (retryingPersistence && !acceptedDelivery) {
+    reportAcceptedOutboundFailure('persistence', { jobId: job.id, attempt })
+    return
+  }
+  const messageId = retryingPersistence ? payload.acceptedDelivery.messageId : payload.messageId
+  const forceCredentialRefresh = retryingPersistence ? undefined : payload.forceCredentialRefresh
 
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const containerProxy = { resolve: ctx.resolve.bind(ctx) }
@@ -76,6 +100,7 @@ export default async function handle(
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
+    ...(retryingPersistence ? { systemActor: true } : {}),
   }
 
   let outcome: DeliverOutboundMessageResult
@@ -86,12 +111,28 @@ export default async function handle(
     >(
       COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
       {
-        input: { messageId, scope, forceCredentialRefresh },
+        input: { messageId, scope, forceCredentialRefresh, ...(retryingPersistence ? { acceptedDelivery } : {}) },
         ctx: commandCtx as never,
       },
     )
     outcome = result
   } catch (err) {
+    if (err instanceof AcceptedOutboundPersistenceError || retryingPersistence) {
+      const persistenceError = err instanceof AcceptedOutboundPersistenceError ? err : undefined
+      const receipt = persistenceError ? persistenceError.receipt : acceptedDelivery
+      const transient = persistenceError?.transient ?? classifyOutboundError(err).transient
+      const attributes = { messageId, attempt, channelLinkId: receipt?.channelLinkId }
+      reportAcceptedOutboundFailure('persistence', attributes)
+      if (receipt && transient && attempt < OUTBOUND_DELIVERY_MAX_ATTEMPTS) {
+        try {
+          await reenqueue({ scope, acceptedDelivery: receipt }, attempt)
+        } catch {
+          // A retry of the original provider-send job has no acceptance receipt.
+          reportAcceptedOutboundFailure('retry_enqueue', attributes)
+        }
+      }
+      return
+    }
     // Unexpected error inside the command itself (e.g. DB blip). Re-enqueue
     // up to MAX_ATTEMPTS so we don't lose deliveries due to infrastructure flakes.
     const errorMessage = err instanceof Error ? err.message : String(err)
@@ -104,6 +145,8 @@ export default async function handle(
     // failure reaches the queue's dead-letter / observability (see header note).
     throw err
   }
+
+  if (retryingPersistence) return
 
   switch (outcome.status) {
     case 'delivered':
@@ -139,8 +182,8 @@ export default async function handle(
   }
 }
 
-async function reenqueue(payload: OutboundDeliveryPayload, attempt: number): Promise<void> {
-  const next: OutboundDeliveryPayload = {
+async function reenqueue(payload: WorkerPayload, attempt: number): Promise<void> {
+  const next: WorkerPayload = {
     ...payload,
     attempt: attempt + 1,
   }
