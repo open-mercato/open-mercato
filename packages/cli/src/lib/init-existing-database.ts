@@ -28,12 +28,12 @@ export async function withInitializationClient<T>(
 
 export async function hasIncompleteInitialization(client: Client): Promise<boolean> {
   const table = await client.query<{ regclass: string | null }>(
-    "SELECT to_regclass('public.app_initializations') AS regclass",
+    "SELECT to_regclass('app_initializations') AS regclass",
   )
   if (!table.rows[0]?.regclass) return false
 
   const result = await client.query<{ pending: boolean }>(
-    'SELECT completed_at IS NULL AS pending FROM public.app_initializations WHERE name = $1',
+    'SELECT completed_at IS NULL AS pending FROM app_initializations WHERE name = $1',
     [INITIALIZATION_NAME],
   )
   return result.rows[0]?.pending === true
@@ -42,7 +42,7 @@ export async function hasIncompleteInitialization(client: Client): Promise<boole
 export async function startInitialization(client: Client): Promise<string> {
   const initializationId = randomUUID()
   const result = await client.query(
-    'INSERT INTO public.app_initializations (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
+    'INSERT INTO app_initializations (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
     [initializationId, INITIALIZATION_NAME],
   )
   if (result.rowCount !== 1) {
@@ -51,16 +51,16 @@ export async function startInitialization(client: Client): Promise<string> {
   return initializationId
 }
 
-export async function cancelInitialization(client: Client, initializationId: string): Promise<void> {
+export async function cancelInitializationWithoutUsers(client: Client, initializationId: string): Promise<void> {
   await client.query(
-    'DELETE FROM public.app_initializations WHERE id = $1 AND completed_at IS NULL',
+    'DELETE FROM app_initializations WHERE id = $1 AND completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM users)',
     [initializationId],
   )
 }
 
 export async function completeInitialization(client: Client, initializationId: string): Promise<void> {
   const result = await client.query(
-    'UPDATE public.app_initializations SET completed_at = now() WHERE id = $1 AND completed_at IS NULL',
+    'UPDATE app_initializations SET completed_at = now() WHERE id = $1 AND completed_at IS NULL',
     [initializationId],
   )
   if (result.rowCount !== 1) {

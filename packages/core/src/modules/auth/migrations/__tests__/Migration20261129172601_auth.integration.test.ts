@@ -63,4 +63,34 @@ describeWithPostgres('app initialization state migration', () => {
       .toEqual([{ marker: null }])
     expect((await firstClient.query('SELECT id FROM users')).rows).toEqual([{ id: userId }])
   })
+
+  it('resolves the marker through search_path when an earlier schema shadows public', async () => {
+    const [client] = clients
+    const migration = Object.create(Migration20261129172601_auth.prototype) as Migration20261129172601_auth
+    const statements: string[] = []
+    Object.defineProperty(migration, 'addSql', { value: (sql: string) => statements.push(sql) })
+    await migration.up()
+    await client.query('DROP TABLE IF EXISTS users')
+    await client.query('CREATE TABLE users (id uuid PRIMARY KEY)')
+    for (const statement of statements) await client.query(statement)
+    await client.query('CREATE SCHEMA shadow')
+    await client.query('SET search_path TO shadow, public')
+    try {
+      expect((await client.query("SELECT current_schema() AS schema")).rows).toEqual([{ schema: 'shadow' }])
+      expect((await client.query("SELECT to_regclass('app_initializations')::text AS marker")).rows)
+        .toEqual([{ marker: 'app_initializations' }])
+      const markerId = randomUUID()
+      await client.query('INSERT INTO app_initializations (id, name) VALUES ($1, $2)', [markerId, 'mercato-init'])
+      const cancelWithoutUsers = 'DELETE FROM app_initializations WHERE id = $1 AND completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM users)'
+      await client.query('INSERT INTO users VALUES ($1)', [randomUUID()])
+      expect((await client.query(cancelWithoutUsers, [markerId])).rowCount).toBe(0)
+      await client.query('DELETE FROM users')
+      expect((await client.query(cancelWithoutUsers, [markerId])).rowCount).toBe(1)
+      expect((await client.query('SELECT count(*)::int AS count FROM public.app_initializations')).rows).toEqual([{ count: 0 }])
+    } finally {
+      await client.query('SET search_path TO public')
+      await client.query('DROP SCHEMA shadow CASCADE')
+      await client.query('DROP TABLE app_initializations')
+    }
+  })
 })

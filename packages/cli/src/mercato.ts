@@ -12,7 +12,7 @@ import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/sh
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import {
-  cancelInitialization,
+  cancelInitializationWithoutUsers,
   completeInitialization,
   decideExistingDatabase,
   formatIncompleteInitializationMessage,
@@ -1244,7 +1244,7 @@ export async function run(argv = process.argv) {
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            `SELECT to_regclass('public.users') AS regclass`,
+            `SELECT to_regclass('users') AS regclass`,
           )
           const countResult = tableCheck.rows[0]?.regclass
             ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
@@ -1315,16 +1315,19 @@ export async function run(argv = process.argv) {
       const dbUrl = process.env.DATABASE_URL
       if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
       const initializationId = await withInitializationClient(dbUrl, startInitialization)
+      const runBeforeUsersExist = async (action: () => Promise<unknown>) => {
+        try {
+          await action()
+        } catch (error) {
+          await withInitializationClient(dbUrl, (client) => cancelInitializationWithoutUsers(client, initializationId))
+          throw error
+        }
+      }
 
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
         console.log('⚙️  Restoring module defaults...')
-        try {
-          await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
-        } catch (error) {
-          await withInitializationClient(dbUrl, (client) => cancelInitialization(client, initializationId))
-          throw error
-        }
+        await runBeforeUsersExist(() => runModuleCommand(allModules, 'configs', 'restore-defaults', []))
         console.log('✅ Module defaults restored\n')
       }
 
@@ -1392,7 +1395,7 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
-      await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
+      await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
       const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
         const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
           `SELECT o.id AS org_id, o.tenant_id FROM organizations o
