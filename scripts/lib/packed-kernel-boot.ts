@@ -6,12 +6,10 @@ import { createServer, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { SEPARATE_BUSINESS_PACKAGES } from './packed-kernel-modules'
 import { ensureVerdaccioPublished, runCommand } from './verdaccio'
 
-export const PACKED_KERNEL_MODULE_IDS = [
-  'api_docs', 'api_keys', 'attachments', 'audit_logs', 'auth', 'configs',
-  'directory', 'entities', 'events', 'notifications', 'query_index', 'search',
-]
+export { PACKED_KERNEL_MODULE_IDS, PACKED_KERNEL_MODULES } from './packed-kernel-modules'
 
 async function freePort(): Promise<number> {
   const server = createServer()
@@ -70,22 +68,14 @@ export async function withPackedStandaloneRegistry(rootDir: string, callback: (r
   }
 }
 
-const separateBusinessPackages = [
-  'availability', 'business-rules', 'cart', 'catalog', 'communication-channels',
-  'currencies', 'customer-accounts', 'customer-groups', 'customers', 'dashboards',
-  'devices', 'ecommerce', 'eudr', 'inbox-ops', 'phone-calls', 'planner', 'portal',
-  'promotions', 'push-notifications', 'resources', 'sales', 'shipping-carriers',
-  'staff', 'sync-excel', 'upgrade-actions', 'warranty-claims', 'wms', 'workflows',
-]
-
 export function assertKernelPackages(appDir: string): void {
-  const installed = separateBusinessPackages.filter((name) =>
+  const installed = SEPARATE_BUSINESS_PACKAGES.filter((name) =>
     fs.existsSync(path.join(appDir, 'node_modules', '@open-mercato', name)),
   )
   assert.deepEqual(installed, [], 'Kernel app must not install separately distributed business packages')
 }
 
-export async function assertPackedModuleRegistration(appDir: string, expected: string[]): Promise<void> {
+export async function assertPackedModuleRegistration(appDir: string, expected: readonly string[]): Promise<void> {
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
   const compareModuleId = (left: string, right: string) => left.localeCompare(right)

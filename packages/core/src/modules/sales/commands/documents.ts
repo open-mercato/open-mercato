@@ -187,7 +187,7 @@ import {
 import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
-import { assertOrderCanBeCancelled, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
+import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -4911,6 +4911,8 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   verified: OrderGraphSnapshot | null = null,
 ): Promise<SalesOrder> {
+  const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
+  const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
     em,
     SalesOrder,
@@ -4923,6 +4925,10 @@ async function restoreOrderGraph(
   );
   let existingLines: SalesOrderLine[] = [];
   if (order) {
+    if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
+      await assertOrderCanBeCancelled(em, order);
+      await assertOrderCancellationSnapshot(shipmentSnapshots, paymentSnapshots);
+    }
     existingLines = await em.find(
       SalesOrderLine,
       { order },
@@ -5046,12 +5052,6 @@ async function restoreOrderGraph(
     : [];
   const noteSnapshots = Array.isArray(snapshot.notes) ? snapshot.notes : [];
   const tagSnapshots = await survivingTagAssignments(em, snapshot.tags, order);
-  const shipmentSnapshots = Array.isArray(snapshot.shipments)
-    ? snapshot.shipments
-    : [];
-  const paymentSnapshots = Array.isArray(snapshot.payments)
-    ? snapshot.payments
-    : [];
   const existingShipments = await em.find(SalesShipment, { order: order.id });
   const shipmentIds = existingShipments.map((entry) => entry.id);
   if (shipmentIds.length) {
@@ -5305,6 +5305,8 @@ const createQuoteCommand = {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
       quoteNumber: ensuredQuoteNumber,
+      externalReference: parsed.externalReference ?? null,
+      customerReference: parsed.customerReference ?? null,
       statusEntryId: parsed.statusEntryId ?? null,
       status: quoteStatus,
       customerEntityId: parsed.customerEntityId ?? null,
@@ -10537,13 +10539,20 @@ const createInvoiceCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOne(SalesInvoice, { id: after.invoice.id });
-    if (!invoice) return;
-    ensureOrganizationScope(ctx, invoice.organizationId);
-    ensureTenantScope(ctx, invoice.tenantId);
-    await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
-    em.remove(invoice);
-    await em.flush();
+    await em.transactional(async (tx) => {
+      const invoice = await findOneWithDecryption(
+        tx,
+        SalesInvoice,
+        { id: after.invoice.id },
+        { fields: ["id", "organizationId", "tenantId"] },
+      );
+      if (!invoice) return;
+      ensureOrganizationScope(ctx, invoice.organizationId);
+      ensureTenantScope(ctx, invoice.tenantId);
+      await tx.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
+      tx.remove(invoice);
+      await tx.flush();
+    });
   },
 };
 
@@ -11129,13 +11138,20 @@ const createCreditMemoCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOne(SalesCreditMemo, { id: after.creditMemo.id });
-    if (!creditMemo) return;
-    ensureOrganizationScope(ctx, creditMemo.organizationId);
-    ensureTenantScope(ctx, creditMemo.tenantId);
-    await em.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
-    em.remove(creditMemo);
-    await em.flush();
+    await em.transactional(async (tx) => {
+      const creditMemo = await findOneWithDecryption(
+        tx,
+        SalesCreditMemo,
+        { id: after.creditMemo.id },
+        { fields: ["id", "organizationId", "tenantId"] },
+      );
+      if (!creditMemo) return;
+      ensureOrganizationScope(ctx, creditMemo.organizationId);
+      ensureTenantScope(ctx, creditMemo.tenantId);
+      await tx.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
+      tx.remove(creditMemo);
+      await tx.flush();
+    });
   },
 };
 

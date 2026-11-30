@@ -8,6 +8,7 @@ import {
 } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { AssortmentScope, EffectiveAssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
@@ -15,6 +16,7 @@ import { ecommerceStoreSettingsSchema, type EcommercePriceDisplayMode } from '..
 import { emitEcommerceEvent } from '../../events'
 import {
   composeStoreContext,
+  composeTrustedBuyer,
   resolveAnonymousAssortmentScope,
   resolveBuyerContext,
   type BuyerContextContainer,
@@ -28,6 +30,11 @@ jest.mock('../../events', () => ({
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn(async () => null),
+}))
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: jest.fn(),
+  isModuleEnabled: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -255,6 +262,18 @@ describe('resolveBuyerContext', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAuth.mockResolvedValue(null)
+    jest.mocked(hasEnabledModulesRegistry).mockReturnValue(true)
+    jest.mocked(isModuleEnabled).mockReturnValue(true)
+  })
+
+  it('resolves an anonymous buyer without reading a portal session when Customer Accounts is disabled', async () => {
+    jest.mocked(isModuleEnabled).mockReturnValue(false)
+    const harness = createHarness()
+
+    const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
+
+    expect(buyer).toMatchObject({ customerUserId: null, isAuthenticated: false })
+    expect(mockedAuth).not.toHaveBeenCalled()
   })
 
   it('resolves an anonymous buyer to the default group with the channel price kind tax mode', async () => {
@@ -660,6 +679,34 @@ describe('resolveBuyerContext', () => {
         approvalRequiredAbove: null,
         assortmentScope: null,
       })
+    })
+  })
+})
+
+describe('composeTrustedBuyer', () => {
+  it('composes an authenticated buyer from the channel terms when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true, priceKinds: { 'kind-retail': 'excluding-tax' } })
+
+    const composed = await composeTrustedBuyer(harness.container, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      storeId: STORE_ID,
+      identity: {
+        customerUserId: 'cu-1',
+        customerId: 'person-1',
+        companyId: null,
+        customerIds: ['person-1'],
+        isAuthenticated: true,
+      },
+      channel: { priceKindId: 'kind-retail', assortmentScope: { categoryIds: ['cat-1'] }, requireAuthentication: false },
+      priceDisplayModeDefault: 'gross',
+    })
+
+    expect(composed).toMatchObject({
+      customerGroupIds: [],
+      priceKindId: 'kind-retail',
+      taxMode: 'net',
+      assortmentScope: [{ categoryIds: ['cat-1'] }],
     })
   })
 })

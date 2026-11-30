@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
+import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { MAINTENANCE_MODE_ERROR_CODE, type MaintenanceProcessKind } from '@open-mercato/shared/lib/maintenance/types'
 import type { RequestGate, RequestGateContext, RequestGateDecision } from '@open-mercato/shared/lib/runtime/request-gate'
 import type { WorkerGate, WorkerGateInfo } from '@open-mercato/shared/lib/runtime/worker-gate'

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { tryResolve } from '../lib/tryResolve'
 
 const CATALOG_COMMERCE_LOOKUP = 'catalogCommerceLookup'
@@ -46,5 +47,6 @@ export function registerCatalogCommerceLookup(container: AppContainer, lookup: C
 }
 
 export function resolveCatalogCommerceLookup(container: Pick<AppContainer, 'resolve'>): CatalogCommerceLookup | undefined {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('sales')) return undefined
   return tryResolve<CatalogCommerceLookup>(container, CATALOG_COMMERCE_LOOKUP)
 }
