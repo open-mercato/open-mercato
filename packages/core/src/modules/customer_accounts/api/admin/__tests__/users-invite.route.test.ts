@@ -19,6 +19,7 @@ const apiKeyId = '55555555-5555-4555-8555-555555555555'
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'em') return {}
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'customerInvitationService') return { createInvitation: mockCreateInvitation, rollbackInvitation: mockRollbackInvitation }
     return null

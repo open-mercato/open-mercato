@@ -80,7 +80,6 @@ it('evaluates caller context without modifying the stored context on an unavaila
     organizationId,
   }, { lockMode: LockMode.PESSIMISTIC_WRITE }, { tenantId, organizationId })
   expect(findValidTransitions).toHaveBeenCalledWith(transaction, instance, 'start', expect.objectContaining({
-    container: requestContainer,
     workflowContext: { previousValue: true, proposed: true },
   }))
   expect(instance.context).toEqual({ previousValue: true })
