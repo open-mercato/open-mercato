@@ -14,7 +14,8 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const docker = (args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const dockerAvailable = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).status === 0
 
-test('strict Turbo initialization uses only its proved disposable database (#8808)', { skip: !dockerAvailable && 'Docker is required for two owned database fixtures', timeout: 90000 }, async () => {
+test('strict Turbo initialization uses only its proved disposable database (#8808)', { skip: !dockerAvailable && 'Docker is required for two owned database fixtures', timeout: 270000 }, async () => {
+  execFileSync('docker', ['pull', '--quiet', 'postgres:16'], { encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] })
   const directory = mkdtempSync(path.join(os.tmpdir(), 'om-init-isolation-'))
   const appDirectory = path.join(directory, 'apps', 'fixture')
   const suffix = randomUUID().replaceAll('-', '')
