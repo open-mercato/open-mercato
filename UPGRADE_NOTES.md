@@ -1,14 +1,39 @@
 # Upgrade Notes
 
-## Pricing provider failures reach the existing error handlers (#11101)
+## Deals timeline view tab
 
-Storefront requests that need pricing require the registered `catalogPricingService`. If the registration is missing or the service fails to initialize, those requests return the existing generic error. Catalog price writes likewise surface initialization errors from a registered `taxCalculationService`. Catalog installations without Sales still support numeric tax rates and return the existing validation error for a selected tax class.
+The Deals area gains a fourth view, **Timeline** (`/backend/customers/deals/timeline`),
+backed by the new read-only `GET /api/customers/deals/timeline` route. This is
+informational; no migration or configuration is required.
+
+- `KanbanView` and `DEALS_VIEWS` (exported from the deals `ViewTabsRow`) now include
+  `'timeline'`, appended after `'map'`. The union is additive-only, so code that keys a
+  `Record<KanbanView, …>` must add a `timeline` entry when it upgrades.
+- Deployments that override `section:customers.deals.viewTabs` with an explicit
+  `visibleViews` list keep showing exactly the views they list, so the Timeline tab stays
+  hidden until `'timeline'` is added. The page route stays published either way; disable
+  it through `entry.overrides.pages` if it is not wanted.
+- `GET /api/customers/deals` accepts an optional `hasExpectedCloseAt` boolean
+  (`false` = no close date). Combining `hasExpectedCloseAt=false` with a close-date range,
+  or with `isOverdue` while `needsAttention` is not `true`, returns `400`.
+
+## Enterprise process-start recovery (#11092)
+
+Apply the Agent Orchestrator migration, upgrade all consumers of `agent-process-executions`,
+then deploy the updated producers. Run at least one `yarn mercato queue worker --all`
+against the same queue backend so it can recover pending starts without client traffic.
+For older running processes without a workflow link, check the queue and workflow audit
+before restarting them. [Agent Orchestration Scaling](apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
 
 ## Workflow event trigger exclusions (#11094)
 
 Workflow workers now honor the event declaration's `excludeFromTriggers` flag for exact and wildcard triggers. To identify affected definitions, list excluded IDs with `GET /api/events?excludeTriggerExcluded=false`, then compare them with the event patterns in enabled workflow definitions, including code-defined workflows. Use an eligible domain event for any automation that relied on an excluded event. Portal notifications and other event delivery continue through their existing channels.
 
 During a rolling upgrade, workers on the earlier version can still start workflows for excluded events. Restart or replace all workflow event workers to apply the exclusion consistently.
+
+## Pricing provider failures reach the existing error handlers (#11101)
+
+Storefront requests that need pricing require the registered `catalogPricingService`. If the registration is missing or the service fails to initialize, those requests return the existing generic error. Catalog price writes likewise surface initialization errors from a registered `taxCalculationService`. Catalog installations without Sales still support numeric tax rates and return the existing validation error for a selected tax class.
 
 ## Legacy notification command-action cleanup (#7675)
 
