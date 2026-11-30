@@ -4,6 +4,11 @@
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__"
+  ],
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
