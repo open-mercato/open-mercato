@@ -247,7 +247,7 @@ When one module needs another, pick the sanctioned mechanism by use-case:
 - **Widget injection + response enrichers** for read/UI — render another module's data without importing it. See § Widget Injection, § Response Enrichers.
 - **FK-id + snapshot** for data — reference by UUID and denormalize a snapshot so reads survive the source module being absent or changed. See § Database Entities, § Extensions.
 
-The **optional consumer** owns the glue (subscriber / enricher / widget). Use `container.resolve(key, { allowUnregistered: true })` when a fallback is valid only for an absent service, as in `catalog/lib/priceUnitAmounts.ts`. This lets registered service construction errors propagate. Never declare a hard `requires` on an optional peer. The upstream module MUST NOT import, resolve, or hard-require the consumer.
+Optional integration (e.g. CRM deals optionally adjusting WMS stock): the **optional consumer** owns the glue (subscriber / enricher / widget) and resolves the peer's service with `tryResolve` from `@open-mercato/shared/lib/di/tryResolve` (`undefined` only when the peer is unregistered; construction errors propagate; never add a local copy) — then no-ops or degrades gracefully. Never declare a hard `requires` on an optional peer and never call an unconditional `container.resolve(...)` for it. The upstream/depended-on module MUST NOT import, resolve, or hard-require the consumer — inverting that direction breaks the upstream module's isomorphism.
 
 The cross-module ORM-relation and direct-business-logic-import bans already live at line 24 and root `AGENTS.md` § Architecture — do not restate them. Verify absent-module behavior with `packages/core/src/__tests__/module-decoupling.test.ts` (§ Testing with Disabled Modules).
 
