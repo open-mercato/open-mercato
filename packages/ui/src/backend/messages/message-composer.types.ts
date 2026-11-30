@@ -125,6 +125,6 @@ export type MessageComposerProps = {
     /** ISO time of an already scheduled message; seeds the "Send later" picker. */
     scheduledAt?: string | null
   }
-  onSuccess?: (result: { id?: string }) => void
+  onSuccess?: (result: { id?: string; deliveryEnqueueStatus?: 'unconfirmed' }) => void
   onCancel?: () => void
 }

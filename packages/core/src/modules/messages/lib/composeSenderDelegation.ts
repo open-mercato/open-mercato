@@ -1,4 +1,5 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isMessageComposerUploadRecordId, type MailboxComposePayload } from '@open-mercato/shared/modules/messages/compose-payload'
 import { renderMarkdownEmailBody } from './markdownEmailBody'
 
 /**
@@ -25,7 +26,7 @@ export type ComposeSenderActor = {
 }
 
 export type ComposeSenderResult =
-  | { ok: true; messageId: string; threadId: string }
+  | { ok: true; messageId: string; threadId: string; deliveryEnqueueStatus?: 'unconfirmed' }
   | { ok: false; status: number; error: string; fieldErrors: Record<string, string>; headers?: Record<string, string> }
 
 type SendAsUserFailure = {
@@ -39,7 +40,7 @@ type SendAsUserFailure = {
 }
 
 type SendAsUserResult =
-  | { ok: true; messageId: string; threadId: string; channelId: string; providerKey: string }
+  | (Extract<ComposeSenderResult, { ok: true }> & { channelId: string; providerKey: string })
   | SendAsUserFailure
 
 type SendAsUserActor = { userId: string; tenantId: string; organizationId: string | null; auth?: unknown }
@@ -56,6 +57,7 @@ type SendAsUserService = (
         parentMessageId?: string
         channelMetadata?: Record<string, unknown>
         sendSeparately?: boolean
+        composerPayload?: MailboxComposePayload
       }
     | { userChannelId: string; messageId: string; expectedReleaseAttempts?: number },
 ) => Promise<SendAsUserResult>
@@ -93,6 +95,7 @@ export type ComposeSenderRequest = {
   senderChannelId?: string
   scheduledAt?: Date | null
   visibility?: string | null
+  type?: string
   externalEmail?: string
   externalEmails?: string[]
   sendSeparately?: boolean
@@ -103,7 +106,7 @@ export type ComposeSenderRequest = {
   parentMessageId?: string
   attachmentIds?: string[]
   attachmentRecordId?: string
-  objects?: unknown[]
+  objects?: MailboxComposePayload['objects']
 }
 
 export function hasSenderAttachments(input: ComposeSenderRequest): boolean {
@@ -148,18 +151,6 @@ async function refuseSenderRequest(input: ComposeSenderRequest): Promise<Extract
       t(
         'messages.errors.senderRequiresExternalRecipient',
         'A sender mailbox can only be used for a message addressed to an external recipient.',
-      ),
-    )
-  }
-  // Linked records have no mailbox representation yet (#6261); refusing beats
-  // dropping them after the message was sent. Attachments are checked against
-  // the mailbox's capabilities instead.
-  if ((input.objects?.length ?? 0) > 0) {
-    return senderFailure(
-      422,
-      t(
-        'messages.errors.senderPayloadUnsupported',
-        'Sending from your own mailbox does not support linked records yet.',
       ),
     )
   }
@@ -248,9 +239,16 @@ export async function delegateComposeToSender(
   const senderChannelId = input.senderChannelId as string
   const refusal = await refuseSenderRequest(input)
   if (refusal) return refusal
-  // Compose mode has no message to own the files yet; the compose route sends attachments as a draft through the mailbox instead.
-  if (hasSenderAttachments(input)) return senderAttachmentsUnsupported()
   const toAddresses = input.externalEmails ?? (input.externalEmail ? [input.externalEmail] : [])
+  const hasAttachments = hasSenderAttachments(input)
+  const uploadRecordId = input.attachmentRecordId
+  if (hasAttachments && (!uploadRecordId || !isMessageComposerUploadRecordId(uploadRecordId))) {
+    const { t } = await resolveTranslations()
+    return senderFailure(
+      422,
+      t('communication_channels.errors.attachments.notFound', 'One of the attached files is not available.'),
+    )
+  }
 
   const sendAsUser = tryResolveSendAsUserService(container)
   if (!sendAsUser) return senderUnavailable()
@@ -270,11 +268,25 @@ export async function delegateComposeToSender(
       subject: input.subject ?? '',
       body: await buildSenderBody(input.body ?? '', input.bodyFormat),
       parentMessageId: input.parentMessageId,
+      ...(hasAttachments || input.objects?.length
+        ? {
+            composerPayload: {
+              messageType: input.type,
+              objects: input.objects,
+              uploads: uploadRecordId ? { recordId: uploadRecordId, attachmentIds: input.attachmentIds } : undefined,
+            },
+          }
+        : {}),
     },
   )
 
   if (result.ok) {
-    return { ok: true, messageId: result.messageId, threadId: result.threadId }
+    return {
+      ok: true,
+      messageId: result.messageId,
+      threadId: result.threadId,
+      ...(result.deliveryEnqueueStatus ? { deliveryEnqueueStatus: result.deliveryEnqueueStatus } : {}),
+    }
   }
 
   return {

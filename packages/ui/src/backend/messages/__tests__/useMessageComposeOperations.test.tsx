@@ -39,6 +39,7 @@ function buildParams(overrides: Partial<Parameters<typeof useComposeSendOperatio
     body: 'Body',
     bodyFormat: 'text' as const,
     sendViaEmail: false,
+    senderChannelId: '',
     contextObject: null,
     defaultValues: undefined,
     contextActionOptions: [],
@@ -199,5 +200,20 @@ describe('reply-all external addresses', () => {
 
   it('returns nothing for a source without external addresses', () => {
     expect(buildReplyAllExternalEmails({ externalEmail: null, externalParticipants: null })).toEqual([])
+  })
+})
+
+it('pairs selected mailbox attachments with their compose upload record', () => {
+  const { result } = renderHook(() => useComposeSendOperation(buildParams({
+    visibility: 'public',
+    externalEmail: 'user@example.com',
+    senderChannelId: 'mailbox-1',
+    attachmentRecordId: 'messages-composer:session-1',
+  })))
+
+  expect(result.current.buildRequest({ attachmentIds: ['file-1'] }).payload).toMatchObject({
+    senderChannelId: 'mailbox-1',
+    attachmentRecordId: 'messages-composer:session-1',
+    attachmentIds: ['file-1'],
   })
 })

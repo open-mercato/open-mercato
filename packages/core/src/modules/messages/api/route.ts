@@ -24,6 +24,7 @@ import {
   resolveComposeSourceChannelType,
 } from '../lib/composeSourceChannelType'
 import { delegateComposeToSender, hasSenderAttachments, requiresSenderDelegation, validateMessageSender } from '../lib/composeSenderDelegation'
+import { isMessageComposerUploadRecordId } from '@open-mercato/shared/modules/messages/compose-payload'
 import { getExternalEmailBudgetErrorResponse } from '../lib/externalEmailBudget'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -597,8 +598,10 @@ export async function POST(req: Request) {
     throw err
   }
 
-  // Attachments need the message to own them before a mailbox can send them, so such a send is composed as a draft and sent right after.
-  const sendsDraftThroughMailbox = requiresSenderDelegation(input) && hasSenderAttachments(input)
+  // Composer uploads move to the message inside the mailbox send; other attachments need the message to own them first, so such a send is composed as a draft and sent right after.
+  const sendsDraftThroughMailbox = requiresSenderDelegation(input)
+    && hasSenderAttachments(input)
+    && !isMessageComposerUploadRecordId(input.attachmentRecordId)
   if (input.scheduledAt || sendsDraftThroughMailbox) {
     if (input.scheduledAt) {
       const scheduleRefusal = await refuseUnsupportedSchedule(ctx.container, scope.organizationId)
@@ -760,7 +763,7 @@ export async function POST(req: Request) {
       )
     }
     const delegatedResponse = Response.json(
-      { id: delegated.messageId, threadId: delegated.threadId },
+      { id: delegated.messageId, threadId: delegated.threadId, deliveryEnqueueStatus: delegated.deliveryEnqueueStatus },
       { status: 201 },
     )
     await runMessageMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {

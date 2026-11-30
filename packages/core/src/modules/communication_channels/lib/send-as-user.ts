@@ -2,9 +2,14 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  isMessageComposerUploadRecordId,
+  type MailboxComposePayload,
+  type MailboxComposeTransaction,
+} from '@open-mercato/shared/modules/messages/compose-payload'
 import { Message, MessageExternalParticipant } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import { renderMarkdownEmailBody } from '../../messages/lib/markdownEmailBody'
@@ -23,10 +28,12 @@ import type { OutboundDeliveryPayload } from '../workers/outbound-delivery'
 import { htmlToText } from './email-mime'
 import type { ChannelAdapterRegistry } from './registry'
 import {
+  OUTBOUND_ATTACHMENTS_MAX_COUNT,
   OUTBOUND_ATTACHMENTS_METADATA_KEY,
   omitOutboundAttachments,
   parseOutboundAttachmentRefs,
   readStoredOutboundAttachments,
+  resolveAttachmentService,
   validateOutboundAttachments,
   type OutboundAttachmentErrorCode,
   type OutboundAttachmentRef,
@@ -98,6 +105,7 @@ export type SendAsUserInput = {
    * With "send separately" every copy carries the same files.
    */
   attachments?: OutboundAttachmentRef[]
+  composerPayload?: MailboxComposePayload
 }
 
 /**
@@ -133,6 +141,7 @@ export type SendAsUserResult =
       providerKey: string
       /** ISO instant the message is scheduled for; set only by a scheduled compose. */
       scheduledAt?: string
+      deliveryEnqueueStatus?: 'unconfirmed'
     }
   | {
       ok: false
@@ -176,6 +185,9 @@ export async function sendAsUser(
   if (copiesError) return copiesError
   const sendSeparately = input.sendSeparately === true && input.to.length > 1
   const scheduledAt = input.scheduledAt ?? null
+  if (scheduledAt && input.composerPayload) {
+    return { ok: false, status: 422, error: '[internal] composerPayload cannot be scheduled' }
+  }
   if (scheduledAt && !isSchedulingAvailableFor(container, actor.organizationId)) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.schedulingUnavailable', 'Scheduled sending is not available.')
@@ -192,7 +204,22 @@ export async function sendAsUser(
   const { channel } = resolved
 
   // Re-parsed for the same reason as `to`: DI callers skip the route's schema.
-  const attachmentRefs = input.attachments === undefined ? [] : parseOutboundAttachmentRefs(input.attachments)
+  const uploads = input.composerPayload?.uploads
+  let requestedAttachments = input.attachments
+  if (uploads) {
+    const { recordId } = uploads
+    if (requestedAttachments?.length || !isMessageComposerUploadRecordId(recordId)) {
+      return unavailableComposerAttachment()
+    }
+    const owner = { entityId: 'attachments:library', recordId }
+    const ids = uploads.attachmentIds?.length
+      ? uploads.attachmentIds
+      : await listComposerAttachmentIds(container, owner, actor)
+    if (!ids.length) return unavailableComposerAttachment()
+    requestedAttachments = ids.map((attachmentId) => ({ kind: 'attachment', attachmentId, owner }))
+  }
+
+  const attachmentRefs = requestedAttachments === undefined ? [] : parseOutboundAttachmentRefs(requestedAttachments)
   if (!attachmentRefs) {
     return { ok: false, status: 422, error: '[internal] attachments must be attachment references' }
   }
@@ -243,6 +270,20 @@ export async function sendAsUser(
     priority: 'normal' as const,
     sendViaEmail: false,
     parentMessageId: input.parentMessageId,
+    ...(input.composerPayload?.objects?.length
+      ? {
+          objects: input.composerPayload.objects,
+          mailboxComposeMessageType: input.composerPayload.messageType ?? 'default',
+        }
+      : {}),
+    ...(uploads
+      ? {
+          mailboxComposeUpload: {
+            recordId: uploads.recordId,
+            attachmentIds: storedAttachments.map((attachment) => attachment.attachmentId),
+          },
+        }
+      : {}),
     isDraft: false,
     ...(scheduledAt
       ? {
@@ -266,21 +307,66 @@ export async function sendAsUser(
     organizationId,
     userId: actor.userId,
   }
-  let result
-  try {
-    result = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
+  type ComposedMessage = { messageId: string; threadId: string }
+  const compose = async (): Promise<ComposedMessage> => {
+    const context: CommandRuntimeContext & MailboxComposeTransaction = {
+      container,
+      auth: actor.auth as never,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationId ? [organizationId] : null,
+      ...(input.composerPayload ? { persistMailboxDelivery: persistOutboundLink } : {}),
+    }
+    const execution = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
       'messages.messages.compose',
       {
         input: composeInput,
-        ctx: {
-          container,
-          auth: actor.auth as never,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
-        },
+        ctx: context,
       },
     )
+    return { messageId: execution.result.id, threadId: execution.result.threadId ?? execution.result.id }
+  }
+
+  let deliveries: OutboundDelivery[] = []
+  let channelLinkIds: string[] = []
+  const persistOutboundLink = async (trx: EntityManager, { messageId, threadId }: ComposedMessage) => {
+    const separateParticipants = sendSeparately
+      ? await findWithDecryption(
+          trx,
+          MessageExternalParticipant,
+          { messageId, role: 'to', tenantId, organizationId },
+          { orderBy: { createdAt: 'asc' } },
+          dscope,
+        )
+      : []
+    deliveries = sendSeparately
+      ? separateParticipants.map((participant) => ({ externalParticipantId: participant.id, to: [participant.email] }))
+      : [{ externalParticipantId: null, to: input.to }]
+    channelLinkIds = await persistOutboundDelivery(trx, actor, channel, {
+      messageId,
+      messageThreadId: threadId,
+      subject: input.subject,
+      plain: input.body.plain ?? messageBody,
+      html: input.body.html,
+      cc: input.cc ?? [],
+      bcc: input.bcc ?? [],
+      inReplyTo: input.inReplyTo ?? null,
+      references: input.references ?? [],
+      channelMetadata: input.channelMetadata,
+      parentMessageId: input.parentMessageId ?? null,
+      attachments: uploads
+        ? storedAttachments.map((attachment) => ({
+            ...attachment,
+            owner: { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: messageId },
+          }))
+        : storedAttachments,
+      deliveries,
+    })
+  }
+
+  let composed: ComposedMessage
+  try {
+    composed = await compose()
   } catch (err) {
     const scheduleIssue = err instanceof z.ZodError
       ? err.issues.find((issue) => issue.path[0] === 'scheduledAt')
@@ -305,8 +391,7 @@ export async function sendAsUser(
     return { ok: false, status: 500, error: '[internal] compose failed' }
   }
 
-  const messageId = result.result.id
-  const messageThreadId = result.result.threadId ?? messageId
+  const { messageId, threadId: messageThreadId } = composed
   if (scheduledAt) {
     return {
       ok: true,
@@ -317,43 +402,32 @@ export async function sendAsUser(
       scheduledAt: scheduledAt.toISOString(),
     }
   }
-  const separateParticipants = sendSeparately
-    ? await findWithDecryption(
-        em,
-        MessageExternalParticipant,
-        { messageId, role: 'to', tenantId, organizationId },
-        { orderBy: { createdAt: 'asc' } },
-        dscope,
-      )
-    : []
-  const deliveries: OutboundDelivery[] = sendSeparately
-    ? separateParticipants.map((participant) => ({ externalParticipantId: participant.id, to: [participant.email] }))
-    : [{ externalParticipantId: null, to: input.to }]
+  if (!input.composerPayload) await persistOutboundLink(em, composed)
 
-  await persistOutboundDelivery(em, actor, channel, {
-    messageId,
-    messageThreadId,
-    subject: input.subject,
-    plain: input.body.plain ?? messageBody,
-    html: input.body.html,
-    cc: input.cc ?? [],
-    bcc: input.bcc ?? [],
-    inReplyTo: input.inReplyTo ?? null,
-    references: input.references ?? [],
-    channelMetadata: input.channelMetadata,
-    parentMessageId: input.parentMessageId ?? null,
-    attachments: storedAttachments,
-    deliveries,
-  })
-  await enqueueCommittedDeliveries(messageId, dscope, deliveries)
-
-  return {
-    ok: true,
-    messageId,
-    threadId: messageThreadId,
-    channelId: channel.id,
-    providerKey: channel.providerKey,
+  const saved = { ok: true as const, messageId, threadId: messageThreadId, channelId: channel.id, providerKey: channel.providerKey }
+  if (!input.composerPayload) {
+    await enqueueCommittedDeliveries(messageId, dscope, deliveries)
+    return saved
   }
+  try {
+    await enqueueOutboundDeliveries(messageId, dscope, deliveries)
+  } catch (err) {
+    const attributes = {
+      tenantId,
+      organizationId: organizationId ?? undefined,
+      channelId: channel.id,
+      channelLinkId: channelLinkIds.join(','),
+      messageId,
+    }
+    logger.error('Mailbox delivery queue submission unconfirmed', { err, ...attributes })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.delivery_enqueue_unconfirmed',
+      attributes,
+    })
+    return { ...saved, deliveryEnqueueStatus: 'unconfirmed' }
+  }
+  return saved
 }
 
 type OutboundDelivery = { externalParticipantId: string | null; to: string[] }
@@ -653,7 +727,7 @@ async function persistOutboundDelivery(
   channel: CommunicationChannel,
   content: OutboundDeliveryContent,
   beforeLinks?: (trx: EntityManager) => Promise<void>,
-): Promise<void> {
+): Promise<string[]> {
   const { tenantId } = actor
   const organizationId = actor.organizationId
   const dscope = { tenantId, organizationId }
@@ -665,7 +739,7 @@ async function persistOutboundDelivery(
   // rather than `withAtomicFlush` (single trailing flush). `em.transactional`
   // wraps the whole sequence so a mid-way failure rolls back all three writes
   // instead of leaving an orphaned conversation row.
-  await em.transactional(async (trx) => {
+  return em.transactional(async (trx) => {
     // A reply belongs to the conversation its parent lives in on this channel.
     // One logical thread can map to several provider conversations on the same
     // channel, so the thread alone cannot pick the right one.
@@ -773,6 +847,7 @@ async function persistOutboundDelivery(
 
     if (beforeLinks) await beforeLinks(trx)
 
+    const channelLinks: MessageChannelLink[] = []
     for (const delivery of content.deliveries) {
       const channelLink = trx.create(MessageChannelLink, {
         messageId: content.messageId,
@@ -807,8 +882,10 @@ async function persistOutboundDelivery(
         organizationId,
       })
       trx.persist(channelLink)
+      channelLinks.push(channelLink)
     }
     await trx.flush()
+    return channelLinks.map((channelLink) => channelLink.id)
   })
 }
 
@@ -851,6 +928,39 @@ async function validateSendSeparately(
     'Send separately cannot be combined with CC or BCC when there is more than one recipient.',
   )
   return { ok: false, status: 400, error, fieldErrors: Object.fromEntries(fields.map((field) => [field, error])) }
+}
+
+async function unavailableComposerAttachment(): Promise<SendAsUserResult> {
+  const { t } = await resolveTranslations()
+  return {
+    ok: false,
+    status: 422,
+    code: 'attachment_not_found',
+    error: t('communication_channels.errors.attachments.notFound', 'One of the attached files is not available.'),
+  }
+}
+
+async function listComposerAttachmentIds(
+  container: AppContainer,
+  expectedOwner: { entityId: string; recordId: string },
+  actor: SendAsUserActor,
+): Promise<string[]> {
+  const service = resolveAttachmentService(container)
+  try {
+    return await service?.listScopedOwnerAttachmentIds?.({
+      auth: {
+        sub: actor.userId,
+        userId: actor.userId,
+        tenantId: actor.tenantId,
+        orgId: actor.organizationId,
+      },
+      expectedOwner,
+      limit: OUTBOUND_ATTACHMENTS_MAX_COUNT + 1,
+    }) ?? []
+  } catch (error) {
+    if (isCrudHttpError(error) && [401, 403, 404].includes(error.status)) return []
+    throw error
+  }
 }
 
 /**
