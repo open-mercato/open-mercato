@@ -19,6 +19,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
@@ -109,7 +110,8 @@ export function formatServiceDefaultPrice(
       })
         .format(parsed)
         .replace(/[\u00a0\u202f]/g, ' ')
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, { module: 'catalog', code: 'catalog.service_price_format_failed' })
       return `${plain()} ${code}`
     }
   }
@@ -150,7 +152,8 @@ export default function ServicesDataTable() {
           const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
           setCanManage(call.result?.ok === true || hasFeature(granted, 'catalog.services.manage'))
         }
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.service_permissions_load_failed' })
         if (!cancelled) setCanManage(false)
       }
     }
@@ -170,7 +173,7 @@ export default function ServicesDataTable() {
     return params.toString()
   }, [page, search, status])
 
-  const { data, isLoading } = useQuery<ServicesResponse>({
+  const { data, isLoading, error } = useQuery<ServicesResponse>({
     queryKey: ['catalog-services', queryParams, scopeVersion],
     queryFn: async () => {
       const payload = await readApiResultOrThrow<ServicesResponse>(
@@ -260,6 +263,7 @@ export default function ServicesDataTable() {
       await refresh()
       flash(t('catalog.services.flash.deleted', 'Service archived'), 'success')
     } catch (err: unknown) {
+      reportTelemetryError(err, { module: 'catalog', code: 'catalog.service_delete_failed' })
       if (surfaceRecordConflict(err, t, { onRefresh: () => { void refresh() } })) return
       const fallback = t('catalog.services.list.error.delete', 'Failed to delete service')
       flash(err instanceof Error ? err.message : fallback, 'error')
@@ -331,6 +335,7 @@ export default function ServicesDataTable() {
           onPageChange: setPage,
         }}
         isLoading={isLoading}
+        error={error ? t('catalog.services.list.error.load', 'Failed to load services') : null}
       />
       {ConfirmDialogElement}
     </>

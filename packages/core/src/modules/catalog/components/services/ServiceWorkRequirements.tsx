@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -181,7 +182,10 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
   React.useEffect(() => {
     let cancelled = false
     async function load() {
-      const granted = await loadGrantedLookupFeatures().catch(() => [])
+      const granted = await loadGrantedLookupFeatures().catch((error) => {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.service_lookup_permissions_failed' })
+        return []
+      })
       const canReadStaff = hasFeature(granted, STAFF_LOOKUP_FEATURE)
       const canReadResources = hasFeature(granted, RESOURCES_LOOKUP_FEATURE)
       const skip = Promise.resolve<LookupOption[]>([])

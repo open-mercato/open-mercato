@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 
 // Radix Select / Radio use pointer capture / scrollIntoView APIs that jsdom doesn't implement.
 if (typeof window !== 'undefined') {
@@ -50,6 +50,7 @@ import ServicesDataTable, { formatServiceDefaultPrice } from '../services/Servic
 import type { VariantFormValues } from '../products/variantForm'
 import type { ProductFormValues } from '../products/productForm'
 
+const mockCrudFormSubmit = jest.fn()
 const mockUseQuery = jest.fn()
 const mockUseQueryClient = jest.fn()
 jest.mock('@tanstack/react-query', () => ({
@@ -78,12 +79,13 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     ...mappedRow,
     ...Object.fromEntries(Object.entries(sourceItem).filter(([key]) => key.startsWith('_'))),
   }),
-  DataTable: ({ title, actions, children, data = [], pagination }: any) => (
+  DataTable: ({ title, actions, children, data = [], pagination, error }: any) => (
     <div data-testid="data-table">
       <h2>{title}</h2>
       <div>{actions}</div>
       <div data-testid="data-count">{Array.isArray(data) ? data.length : 0}</div>
       {pagination ? <div data-testid="pagination-capped">{String(pagination.totalIsCapped === true)}</div> : null}
+      {error ? <div role="alert">{error}</div> : null}
       {children}
     </div>
   ),
@@ -101,7 +103,9 @@ jest.mock('@open-mercato/ui/backend/ValueIcons', () => ({
 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => {
   return {
-    CrudForm: ({ title, fields = [], groups = [], initialValues = {} }: any) => {
+    CrudForm: ({ title, fields = [], groups = [], initialValues = {}, onSubmit }: any) => {
+      const [values, setValues] = React.useState(initialValues)
+      mockCrudFormSubmit.mockImplementation(() => onSubmit(values))
       const fieldsById = new Map(fields.map((field: any) => [field.id, field]))
       return (
         <form aria-label={title}>
@@ -114,10 +118,10 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
                 const component = field.type === 'custom'
                   ? field.component({
                       id: field.id,
-                      value: initialValues[field.id],
-                      values: initialValues,
-                      setValue: jest.fn(),
-                      setFormValue: jest.fn(),
+                      value: values[field.id],
+                      values,
+                      setValue: (value: unknown) => setValues((current: Record<string, unknown>) => ({ ...current, [field.id]: value })),
+                      setFormValue: (id: string, value: unknown) => setValues((current: Record<string, unknown>) => ({ ...current, [id]: value })),
                     })
                   : null
                 return (
@@ -463,6 +467,48 @@ describe('catalog module components', () => {
     expect(screen.getAllByText('Work requirements')).toHaveLength(1)
     expect(screen.getByDisplayValue('6767.00')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('option', { name: 'USD' })).toBeInTheDocument())
+  })
+
+  it.each(['create', 'edit'])('blocks %s service saves until pending media uploads finish', async (mode) => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const uploaded = { id: 'uploaded-image', fileName: 'service.png', url: '/service.png', fileSize: 123, thumbnailUrl: null }
+    let finishUpload: (result: { ok: boolean; result: { item: typeof uploaded } }) => void = () => {
+      throw new Error('[internal] Upload has not started')
+    }
+    const upload = new Promise<{ ok: boolean; result: { item: typeof uploaded } }>((resolve) => {
+      finishUpload = resolve
+    })
+    mockApiCall.mockImplementation((url: string) => url === '/api/attachments'
+      ? upload
+      : Promise.resolve({ ok: true, result: { ok: true, items: [] } }))
+    const { container } = render(
+      <ServiceForm
+        title="Save service"
+        submitLabel="Save"
+        initialValues={createServiceInitialValues({ title: 'Uploading service', ...(mode === 'edit' ? { id: 'existing-service' } : {}) })}
+        onSubmit={onSubmit}
+      />,
+    )
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(fileInput).not.toBeNull()
+    fireEvent.change(fileInput!, { target: { files: [new File(['image'], 'service.png', { type: 'image/png' })] } })
+
+    await expect(mockCrudFormSubmit()).rejects.toThrow('Uploading...')
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await act(async () => { finishUpload({ ok: true, result: { item: uploaded } }) })
+    await waitFor(() => expect(screen.getByRole('img', { name: 'service.png' })).toBeInTheDocument())
+    await mockCrudFormSubmit()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      mediaItems: [expect.objectContaining({ id: uploaded.id })],
+      defaultMediaId: uploaded.id,
+    }))
+  })
+
+  it('shows a service list error when the request fails', () => {
+    mockUseQuery.mockReturnValue({ data: undefined, isLoading: false, error: new Error('Server unavailable') })
+    render(<ServicesDataTable />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load services')
   })
 
   it('starts new services without a hidden default currency selection', () => {

@@ -47,6 +47,7 @@ import {
   renderDictionaryColor,
 } from "@open-mercato/core/modules/dictionaries/components/dictionaryAppearance";
 import { E } from "#generated/entities.ids.generated";
+import { reportTelemetryError } from "@open-mercato/shared/lib/telemetry/runtime";
 import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
 import { useOrganizationScopeDetail } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
 import {
@@ -3432,6 +3433,7 @@ export function LineItemDialog({
         })
         .catch((err) => {
           logger.error("sales.document.items.verifyServiceReference", { err });
+          reportTelemetryError(err, { module: "sales", code: "sales.service_reference_lookup_failed" });
         });
     }
     if (initialLine.productId && merged.lineMode === "product") {

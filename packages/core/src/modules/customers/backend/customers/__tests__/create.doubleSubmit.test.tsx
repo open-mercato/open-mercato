@@ -138,6 +138,7 @@ describe.each([
     const { container, form, getByRole } = renderCreatePage()
     await act(async () => { fireEvent.submit(form) })
     await waitFor(() => expect(container.querySelector('button[type="submit"]')).toBeEnabled())
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveFocus())
     expect(pushMock).not.toHaveBeenCalled()
 
     getByRole('textbox', { name: 'Name' }).focus()

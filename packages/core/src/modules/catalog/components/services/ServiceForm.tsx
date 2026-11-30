@@ -6,6 +6,7 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { AMOUNT_CURRENCIES } from '@open-mercato/ui/primitives/amount-input'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { E } from '#generated/entities.ids.generated'
@@ -195,7 +196,9 @@ function ServiceMediaField({
   values,
   setValue,
   setFormValue,
+  onUploadingChange,
 }: {
+  onUploadingChange: (uploading: boolean) => void
   id: string
   values?: Record<string, unknown>
   setValue: (value: unknown) => void
@@ -216,6 +219,7 @@ function ServiceMediaField({
       items={mediaItems}
       defaultMediaId={defaultMediaId}
       onItemsChange={updateMediaItems}
+      onUploadingChange={onUploadingChange}
       onDefaultChange={(attachmentId) => {
         const target = mediaItems.find((item) => item.id === attachmentId)
         setFormValue?.('defaultMediaId', attachmentId)
@@ -268,7 +272,8 @@ function DefaultServicePriceField({
     try {
       const options = await loadCurrencyOptions(t('catalog.services.form.field.currencyLoadError', 'Unable to load currencies.'))
       return ensureSelectedOption(options.length ? options : FALLBACK_CURRENCY_OPTIONS)
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, { module: 'catalog', code: 'catalog.service_currencies_load_failed' })
       return ensureSelectedOption(FALLBACK_CURRENCY_OPTIONS)
     }
   }, [selectedCurrency, t])
@@ -337,6 +342,16 @@ export function ServiceForm({
   readOnly = false,
 }: Props) {
   const t = useT()
+  const mediaUploadingRef = React.useRef(false)
+  const handleUploadingChange = React.useCallback((uploading: boolean) => {
+    mediaUploadingRef.current = uploading
+  }, [])
+  const handleSubmit = React.useCallback(async (values: ServiceFormValues) => {
+    if (mediaUploadingRef.current) {
+      throw createCrudFormError(t('catalog.services.media.uploading', 'Uploading...'))
+    }
+    await onSubmit(values)
+  }, [onSubmit, t])
   const normalizedInitialValues = React.useMemo<ServiceFormValues>(() => ({
     ...initialValues,
     defaultPriceAmount: normalizeServiceDefaultPriceAmount(initialValues.defaultPriceAmount),
@@ -403,7 +418,7 @@ export function ServiceForm({
       label: '',
       type: 'custom',
       component: ({ id, values, setValue, setFormValue }) => (
-        <ServiceMediaField id={id} values={values} setValue={setValue} setFormValue={setFormValue} />
+        <ServiceMediaField id={id} values={values} setValue={setValue} setFormValue={setFormValue} onUploadingChange={handleUploadingChange} />
       ),
     },
     {
@@ -423,7 +438,7 @@ export function ServiceForm({
       label: t('catalog.services.form.field.isActive', 'Active'),
       type: 'checkbox',
     },
-  ], [normalizedInitialValues.defaultPriceCurrencyCode, t])
+  ], [handleUploadingChange, normalizedInitialValues.defaultPriceCurrencyCode, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     {
@@ -472,7 +487,7 @@ export function ServiceForm({
       submitLabel={submitLabel}
       cancelHref="/backend/catalog/services"
       successRedirect={successRedirect}
-      onSubmit={onSubmit}
+      onSubmit={handleSubmit}
       onDelete={onDelete}
       deleteRedirect={deleteRedirect}
       versionHistory={normalizedInitialValues.id ? { resourceKind: 'catalog.service', resourceId: normalizedInitialValues.id } : undefined}

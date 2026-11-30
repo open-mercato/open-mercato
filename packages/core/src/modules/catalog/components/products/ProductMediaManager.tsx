@@ -57,13 +57,15 @@ export function ProductMediaManager<TItem extends CatalogMediaItem = ProductMedi
 }: Props<TItem>) {
   const t = useT()
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const uploadInFlightRef = React.useRef(false)
   const [error, setError] = React.useState<string | null>(null)
   const [isUploading, setUploading] = React.useState(false)
   const [isDragOver, setDragOver] = React.useState(false)
 
   const acceptFiles = React.useCallback(
     async (files: FileList | null) => {
-      if (!files || !files.length || !draftRecordId) return
+      if (!files || !files.length || !draftRecordId || uploadInFlightRef.current) return
+      uploadInFlightRef.current = true
       setError(null)
       setUploading(true)
       onUploadingChange?.(true)
@@ -111,6 +113,7 @@ export function ProductMediaManager<TItem extends CatalogMediaItem = ProductMedi
           onDefaultChange(defaultId)
         }
       } finally {
+        uploadInFlightRef.current = false
         setUploading(false)
         onUploadingChange?.(false)
         if (fileInputRef.current) {

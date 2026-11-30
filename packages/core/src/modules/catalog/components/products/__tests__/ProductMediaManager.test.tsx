@@ -249,6 +249,30 @@ describe('ProductMediaManager', () => {
     expect(onSubmit).toHaveBeenCalledWith({ items: uploadedItems, defaultMediaId: 'media-1' })
   })
 
+  it('keeps one upload batch active when another drop arrives', async () => {
+    const uploaded = createMediaItem({ id: 'first-image', fileName: 'first.png' })
+    let finishUpload: (result: { ok: boolean; result: { item: ProductMediaItem } }) => void = () => {
+      throw new Error('[internal] Upload has not started')
+    }
+    const upload = new Promise<{ ok: boolean; result: { item: ProductMediaItem } }>((resolve) => {
+      finishUpload = resolve
+    })
+    mockApiCall.mockReturnValue(upload)
+    const onUploadingChange = jest.fn()
+    const onItemsChange = jest.fn()
+    render(<ProductMediaManager {...defaultProps} onUploadingChange={onUploadingChange} onItemsChange={onItemsChange} />)
+    const dropzone = screen.getByRole('presentation')
+    fireEvent.drop(dropzone, { dataTransfer: { files: [new File(['first'], 'first.png', { type: 'image/png' })] } })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [new File(['second'], 'second.png', { type: 'image/png' })] } })
+
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    expect(onUploadingChange.mock.calls).toEqual([[true]])
+    expect(screen.getByRole('button', { name: 'Uploading…' })).toBeDisabled()
+    await act(async () => { finishUpload({ ok: true, result: { item: uploaded } }) })
+    expect(onItemsChange).toHaveBeenCalledWith([uploaded])
+    expect(onUploadingChange.mock.calls).toEqual([[true], [false]])
+  })
+
   it('formats file sizes correctly', () => {
     const items = [
       createMediaItem({ id: 'f1', fileName: 'tiny.jpg', fileSize: 512 }),

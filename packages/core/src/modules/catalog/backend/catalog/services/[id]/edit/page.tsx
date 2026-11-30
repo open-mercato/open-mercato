@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -115,7 +116,8 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
         const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
         if (!cancelled) setCanManage(hasFeature(granted, SERVICES_MANAGE_FEATURE))
       })
-      .catch(() => {
+      .catch((error) => {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.service_permissions_load_failed' })
         if (!cancelled) setCanManage(false)
       })
     return () => {
@@ -148,6 +150,7 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
         }
         if (!cancelled) setInitialValues(normalizeService(record, serviceId))
       } catch (err) {
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.service_load_failed' })
         if (!cancelled) {
           const fallback = t('catalog.services.form.errors.load', 'Failed to load service')
           setError(err instanceof Error ? err.message : fallback)
