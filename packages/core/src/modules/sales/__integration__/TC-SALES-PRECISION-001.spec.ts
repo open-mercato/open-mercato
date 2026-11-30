@@ -6,6 +6,8 @@ import {
   deleteCurrenciesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/currenciesFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-PRECISION-001: an order in an 18-decimal currency keeps every digit,
  * including a 25-significant-digit exchange rate. The order API does not expose
