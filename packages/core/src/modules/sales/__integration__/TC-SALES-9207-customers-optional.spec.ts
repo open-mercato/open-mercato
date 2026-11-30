@@ -66,11 +66,15 @@ test.describe('Sales with Customers disabled', () => {
       await page.getByRole('textbox', { name: 'Customer', exact: true }).fill(displayName)
       await page.getByRole('textbox', { name: 'Send to', exact: true }).fill('buyer@example.test')
       await page.getByRole('textbox', { name: 'Currency', exact: true }).fill('EUR')
-      const created = page.waitForResponse((response) =>
-        response.request().method() === 'POST' && new URL(response.url()).pathname === QUOTES_PATH,
-      )
-      await page.getByRole('button', { name: 'Create', exact: true }).click()
-      const response = await created
+      const form = page.locator('form').filter({
+        has: page.getByRole('textbox', { name: 'Currency', exact: true }),
+      })
+      const [response] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.request().method() === 'POST' && new URL(response.url()).pathname === QUOTES_PATH,
+        ),
+        form.getByRole('button', { name: 'Create', exact: true }).click(),
+      ])
       expect(response.ok()).toBe(true)
       const payload: { id?: string } = await response.json()
       quoteId = expectId(payload.id, 'Quote ID')

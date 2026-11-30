@@ -31,12 +31,18 @@ on:
         description: Run all integration specs eligible for each preset
         type: boolean
         default: true
+      wms_scenario:
+        description: Run one packed WMS scenario instead of the full preset matrix
+        type: choice
+        options: [all, inventory, fulfillment, legacy]
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   boot:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.wms_scenario == 'all' }}
     name: Boot ${{ matrix.preset }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -78,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [inventory, fulfillment, legacy]
+        scenario: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.wms_scenario != 'all' && format('["{0}"]', inputs.wms_scenario) || '["inventory", "fulfillment", "legacy"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

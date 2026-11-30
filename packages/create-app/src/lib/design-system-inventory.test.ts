@@ -255,12 +255,14 @@ test('preset applicability follows each genuine resolved preset instead of a glo
       crm: 'live',
       empty: 'source-only',
       wms: 'source-only',
+      'wms-inventory': 'source-only',
     })
     assert.deepEqual(availabilityFromResolvedPresets(resolved, true), {
       classic: 'live',
       crm: 'live',
       empty: 'source-only',
       wms: 'source-only',
+      'wms-inventory': 'source-only',
     })
   } finally {
     additions.length = originalLength
