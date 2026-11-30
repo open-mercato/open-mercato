@@ -52,6 +52,7 @@ import {
   getErrorMessage,
 } from './shared'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 
 const variantCrudEvents: CrudEventsConfig = {
@@ -255,7 +256,7 @@ async function resolveVariantTaxRate(
   if (!taxRateIdInput) {
     return { taxRateId: product.taxRateId ?? null, taxRate: product.taxRate ?? normalizedRate }
   }
-  if (!em.getMetadata().has(SalesTaxRate)) {
+  if (!isSalesModuleAvailable(em, SalesTaxRate)) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(400, { error: translate('catalog.products.errors.taxClassNotFound', 'Tax class not found') })
   }
