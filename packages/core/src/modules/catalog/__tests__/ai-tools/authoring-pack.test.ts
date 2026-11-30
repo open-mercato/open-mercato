@@ -28,25 +28,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
   ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
-  resolveAiToolScope: async (ctx: {
-    tenantId: string | null
-    organizationId: string | null
-    userId: string | null
-    allowedOrganizationIds?: string[]
-  }) => {
-    if (!ctx.tenantId) throw new Error('Tenant context is required for catalog AI tools')
-    const tenantId = ctx.tenantId
-    const organizationIds = ctx.userId
-      ? ctx.allowedOrganizationIds ?? (ctx.organizationId ? [ctx.organizationId] : undefined)
-      : []
-    return {
-      tenantId,
-      organizationId: ctx.organizationId,
-      organizationIds,
-      denyAll: organizationIds?.length === 0,
-      where: { tenantId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}) },
-    }
-  },
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
