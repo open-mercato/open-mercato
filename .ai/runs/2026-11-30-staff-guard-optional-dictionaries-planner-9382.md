@@ -38,6 +38,6 @@ Make every staff code path that touches the `dictionaries` or `planner` modules 
 
 ### Phase 1: Guards and tests
 
-- [ ] 1.1 Add the optional-peer helper and dictionaries guards
-- [ ] 1.2 Move the planner entity-id read to call time and guard planner side effects
-- [ ] 1.3 Unit tests for enabled/disabled behavior
+- [x] 1.1 Add the optional-peer helper and dictionaries guards — 0b899e23f2
+- [x] 1.2 Move the planner entity-id read to call time and guard planner side effects — e0197e83d5
+- [x] 1.3 Unit tests for enabled/disabled behavior — 816679cd8b
