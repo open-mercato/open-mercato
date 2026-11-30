@@ -31,7 +31,7 @@ PR: #11289
 
 - [x] 2.1 Add the public driver contract and validation
 - [x] 2.2 Wire stock settings and the generated app registry
-- [ ] 2.3 Route qualified producers, workers, and operator commands
+- [x] 2.3 Route qualified producers, workers, and operator commands — `5a3a373235`
 - [x] 2.4 Pack and verify an independent OSS provider
 
 ### Phase 3: Enterprise brokers
@@ -43,7 +43,7 @@ PR: #11289
 
 ### Phase 4: QA and handoff
 
-- [ ] 4.1 Verify OSS routes with Testcontainers and publish screenshots and rerun scripts
+- [x] 4.1 Verify OSS routes with Testcontainers and publish screenshots and rerun scripts — `e6d18cbac0`
 - [x] 4.2 Document supported profiles and archive the capability delta
 - [ ] 4.3 Run the validation gate and review the implementation
 
@@ -53,5 +53,7 @@ PR: #11289
 - Both npm tarballs passed in a fresh standalone installation from an isolated Verdaccio registry. Separate producer and worker processes used Local with `QUEUE_STRATEGY` unset and BullMQ with disposable Redis. The registry and its volumes were removed.
 - The independent packed OSS fixture passed between separate producer and worker processes with Enterprise disabled and enabled.
 - RabbitMQ 4.3.8 passed 17 tests. LocalStack 4.8.1 and Azurite 3.35.0 passed the shared delivery, lease, quarantine and redrive smoke. Pub/Sub passed two emulator scenarios.
+- RabbitMQ mixed with either stock baseline delivered direct and recovered jobs across independent processes. `node scripts/qa/queue-rabbitmq-mixed.mjs` passed mixed worker startup, status, routing, fingerprint matching, external clear refusal, and graceful shutdown with a generated standalone CLI fixture on RabbitMQ and Postgres. The RabbitMQ Next.js browser flow remains unverified.
+- The production app and a separate CLI worker passed the same browser flow with Local and BullMQ on disposable Postgres and Redis. The [PR verification comment](https://github.com/open-mercato/open-mercato/pull/11289#issuecomment-7283457765) contains all six screenshots and the rerun command.
 - All 56 workspace type checks passed. The affected CLI, queue, events, scheduler and search suites passed. The root unit-test gate stops on two `api-request-gate.test.ts` cases reproduced at `5bc43e26d9`.
 - Hosted SQS, Azure Queue Storage and Pub/Sub qualification still requires approved disposable resources and protected runner identities. The local evidence does not promote any managed profile.

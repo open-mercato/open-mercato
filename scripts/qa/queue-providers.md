@@ -49,3 +49,16 @@ node packages/queue/fixtures/check-packed-partner.mjs
 ```
 
 The independently packed fixture delivers jobs between producer and worker processes with Enterprise both disabled and enabled. It also verifies the reserved recovery queue on the stock baseline.
+
+## Verify mixed RabbitMQ and Local routing through the CLI
+
+From the repository root with Node 24, installed dependencies, built packages, and a local Docker context, run:
+
+```sh
+yarn build:packages
+node scripts/qa/queue-rabbitmq-mixed.mjs
+```
+
+The smoke generates a standalone fixture, starts disposable RabbitMQ and Postgres containers, and invokes the built Open Mercato CLI. It checks a direct RabbitMQ delivery and a Local recovery job that republishes to RabbitMQ. The producer, worker, and CLI must report the same routing fingerprint. The script also checks that Local directory drift blocks cutover, queue status shows both routes drained, the external route rejects clearing, and the worker exits cleanly on SIGTERM. The script prints a JSON summary and removes the fixture and containers.
+
+Verified on Node 24.22.3 with `rabbitmq:4.3.8-management` and `pgvector/pgvector:pg16`. All three deliveries completed. The Local queue recorded one completion and zero failures. RabbitMQ reported zero ready and dead-letter messages, and its consumer count went from one to zero after the worker exited.
