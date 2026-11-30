@@ -112,6 +112,8 @@ function createCtx(em: ReturnType<typeof createEm>, services: Record<string, unk
       if (name === 'em') return { fork: () => em }
       if (name === 'eventBus') return eventBus
       if (name in services) return services[name]
+      if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+      if (name === 'communicationChannelsResolveChannelThreadAccess') return undefined
       throw new Error(`Unknown dependency: ${name}`)
     }),
   }
@@ -147,6 +149,7 @@ function draftMessage(overrides: Partial<Message> = {}): Message {
     sendViaEmail: false,
     tenantId,
     organizationId,
+    updatedAt: new Date('2026-11-01T10:00:00Z'),
     deletedAt: null,
     ...overrides,
   } as Message
@@ -284,6 +287,19 @@ describe('messages scheduled send commands', () => {
       return { em, ctx, eventBus }
     }
 
+    it('refuses to schedule a public draft without messages.email', async () => {
+      const message = draftMessage({ visibility: 'public' })
+      const em = createEm()
+      const { ctx } = createCtx(em, { rbacService: { userHasAllFeatures: jest.fn(async () => false) } })
+      findOneWithDecryptionMock.mockResolvedValue(message)
+
+      await expect(command('messages.messages.update_draft').execute({ messageId, scheduledAt: inMinutes(120), ...scope, userId: senderUserId }, ctx))
+        .rejects.toThrow('Access denied')
+      expect(message.status).toBe('draft')
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(eventIds()).toEqual([])
+    })
+
     it('reschedules a draft and emits messages.message.scheduled', async () => {
       const message = draftMessage({ scheduledReleaseAttempts: 2 })
       const { ctx, eventBus } = setup(message)
@@ -399,7 +415,7 @@ describe('messages scheduled send commands', () => {
       expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
         em,
         Message,
-        { id: messageId, ...scope },
+        { id: messageId, ...scope, deletedAt: null },
         expect.objectContaining({ lockMode: expect.anything(), refresh: true }),
         scope,
       )

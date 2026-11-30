@@ -16,7 +16,6 @@ import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   buildValidationFieldErrors,
-  canPostToChannelThread,
   hasOrganizationAccess,
   refuseUnsupportedSchedule,
   resolveMessageContext,
@@ -467,16 +466,6 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (!senderCheck.ok) {
       return Response.json({ error: senderCheck.error, fieldErrors: senderCheck.fieldErrors }, { status: senderCheck.status })
     }
-  }
-
-  // A draft is filed on its parent's thread and skips the compose route's
-  // channel gate, so sending it publicly must pass the same gate (#6432).
-  if (
-    (input.isDraft === false || input.scheduledAt instanceof Date) &&
-    finalVisibility === 'public' &&
-    !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
-  ) {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
   const guardResult = await runMessageMutationGuards(
