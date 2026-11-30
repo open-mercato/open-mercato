@@ -717,7 +717,7 @@ async function dispatchRequest(
   }
 }
 
-function applyDatabaseUsageNoStoreHeaders(pathname: string, response: NextResponse): NextResponse {
+function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
   if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
     response.headers.set('Cache-Control', 'private, no-store')
   }
