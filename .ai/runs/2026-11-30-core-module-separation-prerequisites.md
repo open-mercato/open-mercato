@@ -44,5 +44,13 @@ PR: #11257
 ### Phase 2: Verification and handoff
 
 - [x] 2.1 Verify the Workflows merge sequence — 0764117f3c
-- [ ] 2.2 Combine changes and run targeted and repository validation
-- [ ] 2.3 Complete independent review and publish the verification evidence
+- [x] 2.2 Combine changes and run targeted and repository validation — e02038ea9a
+- [x] 2.3 Complete independent review and publish the verification evidence — 545d40c109
+
+
+## Verification
+
+- Local Node 24.22.3 passed the full configured gate, including all 52 workspace test tasks and the production app build at `e02038ea9a`. The subsequent source diff only documents the deprecation version.
+- The integrated revision passed the packed kernel CI smoke with production build and startup, a disposable database and HTTP 200 from the authenticated profile endpoint. The smoke verifies the exact 12-module registration and absence of separate business packages. Core still bundles its business source during this preparation stage.
+- The peer dependency and coupling guards passed. Independent review confirmed the scoped owner reads, data-only Workflows discovery, and functional deprecated API bridge.
+- The banner is opt-in now. Transfer the deprecated Upgrade Actions endpoint after the compatibility window. The historical remediation and preset browser/visibility work in #8784 remain tracked.
