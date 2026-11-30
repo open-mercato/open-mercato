@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import ConnectGmailWidget from '../widget.client'
 
@@ -55,8 +55,11 @@ describe('Connect Gmail provider readiness', () => {
     renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
 
     expect(await screen.findByText('Could not check provider setup.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled())
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled()
   })
 
   it('uses guarded OAuth and gives mailbox owners guidance when setup disappears before initiation', async () => {
