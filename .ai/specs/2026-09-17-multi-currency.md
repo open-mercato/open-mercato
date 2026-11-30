@@ -883,7 +883,7 @@ Decided by the team (2026-10-12): no external review of this direction; the reas
   amounts follow Design decisions 17 and 18); MUST reject (not skip) a
   document whose `currencyId` differs from base but whose `exchangeRate` is
   null; MUST read the `FiscalPeriod` lock state before posting; MUST refuse
-  to post when no rate from a `ratePriority` source is resolvable (Design
+  to post when no rate from a `ratePriority` provider is resolvable (Design
   decision 9c).
 - **Depends on**: `currencies` (hard — rate lookups), `ledger` (hard —
   posts `JournalEntry`, reads the `sales:sales_invoice` posting),
@@ -985,7 +985,7 @@ route (it isn't CRUD — it computes and posts); `GET /runs` and
   decision 16).
 - **Rates are resolved first, outside the transaction** (Design decision
   10a): **422 `EXCHANGE_RATE_UNAVAILABLE`** (no row from a `ratePriority`
-  source after lookback and auto-fetch — never a fallback to Table C — a
+  provider after lookback and auto-fetch — never a fallback to Table C — a
   `ratePriority` provider that is no longer registered, or a Table B rate
   held by Design decision 9c with the reason
   `table_b_pending_confirmation`), with the specific currency and date; no
