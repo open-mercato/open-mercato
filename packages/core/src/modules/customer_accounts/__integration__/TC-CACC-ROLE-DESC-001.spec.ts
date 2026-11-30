@@ -62,7 +62,7 @@ test.describe('TC-CACC-ROLE-DESC-001: clearing a portal role description', () =>
       await login(page, 'admin')
       await page.goto(`/backend/customer_accounts/roles/${roleId}`)
 
-      const descriptionInput = page.locator('main textarea').first()
+      const descriptionInput = page.getByRole('textbox', { name: 'Description', exact: true })
       await expect(descriptionInput).toHaveValue(FIXTURE_DESCRIPTION, { timeout: 15_000 })
       await fillControlledInput(descriptionInput, '')
 
