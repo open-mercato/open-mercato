@@ -22,8 +22,8 @@
  */
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
-import type { AiApiOperationRequest } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CatalogProductPrice } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'

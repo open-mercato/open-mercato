@@ -49,6 +49,12 @@ Fix: Enable module 'dictionaries' in src/modules.ts.
 
 In addition, `seedDefaults` and `seedExamples` hooks in each module's `setup.ts` are executed in topological order derived from `requires` so that a dependent module sees the data its dependency seeded.
 
+## Optional capabilities and diagnostics
+
+Declare `metadata.optionalRequires` when a peer module adds a capability and the owner can run without it. Provide an English `<owner>.optionalRequires.<peer>` label and guard references to the peer where they execute. Use the shared server-side `isModuleEnabled` helper when the enabled registry determines whether the operation is available.
+
+Run `yarn mercato module doctor` in an app to see missing dependencies, inactive capabilities, and static source findings. Run `yarn mercato module list --all` to inspect installed modules. In this repository, `yarn check:module-coupling --fail` checks declarations, guards, direction and integration metadata against the committed baseline. Use `--prune-baseline` to remove resolved pairs. The packed kernel smoke builds and boots a reduced app with business modules disabled. Business implementations still in Core remain in its installed tarball until their extraction.
+
 ## Module catalog
 
 The tables below list the modules that ship in the monorepo and the create-app templates, including every module that declares or is the target of a `requires` edge (the edge list under [Reading the graph](#reading-the-graph) is the complete, enforced set). The **Requires** column reproduces the module's declared `metadata.requires`; an empty cell means the module has no declared hard dependencies. **Foundational** marks modules that another module declares as a dependency — disabling one of these is only safe if every dependent module is also disabled.
