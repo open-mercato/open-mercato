@@ -431,7 +431,11 @@ export async function GET(req: Request) {
         }
       }
       if (nameMatchedDealIds.length > 0) {
-        searchAllowlist = Array.from(new Set([...(existingAllowlist ?? []), ...nameMatchedDealIds]))
+        if (Array.isArray(filters.$or)) {
+          filters.$or = [...filters.$or, { id: { $in: nameMatchedDealIds } }]
+        } else {
+          searchAllowlist = Array.from(new Set([...(existingAllowlist ?? []), ...nameMatchedDealIds]))
+        }
       }
     }
   }

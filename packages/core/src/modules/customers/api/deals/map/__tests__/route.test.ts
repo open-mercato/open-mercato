@@ -566,6 +566,27 @@ describe('customers deals map route', () => {
     expect(findMatchingMock).not.toHaveBeenCalled()
   })
 
+  it('unions permitted customer matches with plaintext deal search', async () => {
+    const environment = jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'false' })
+    try {
+      mockLinksAndAddresses()
+      findMatchingMock.mockImplementation(async ({ sources }) =>
+        sources[0].entityType === 'customers:customer_entity' ? [companyEntityId] : [],
+      )
+
+      const response = await GET(new Request('http://localhost/api/customers/deals/map?search=Volt'))
+
+      expect(response.status).toBe(200)
+      expect(queryMock.mock.calls[0][1].filters.$or).toEqual([
+        { title: { $ilike: '%Volt%' } },
+        { description: { $ilike: '%Volt%' } },
+        { id: { $in: [locatedDealId] } },
+      ])
+    } finally {
+      environment.restore()
+    }
+  })
+
   it.each([
     { feature: 'customers.companies.view', companyLabel: 'Volt Energia SA', personLabel: null },
     { feature: 'customers.people.view', companyLabel: null, personLabel: 'Anna Nowak' },

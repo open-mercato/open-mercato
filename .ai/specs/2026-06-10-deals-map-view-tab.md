@@ -236,7 +236,7 @@ No events emitted; no subscribers. Tile-server outage degrades to a blank basema
 ### Tenant & Data Isolation Risks
 All three batch queries (deals, links, addresses) are tenant+org scoped server-side, mirroring the deals list. Addresses additionally never leave the resolved single `location` projection. Covered by TC-CRM-084 §6.
 
-Linked labels and customer search matches require `customers.companies.view` or `customers.people.view`, according to the linked record's type and organization. Associations keep their IDs and return `null` for labels outside the caller's permission. The location projection follows the map's `customers.activities.view` requirement. Route tests cover both permissions and cross-organization search. TC-CRM-084 covers the API response for a caller with company access.
+Linked labels and customer search matches require `customers.companies.view` or `customers.people.view`, according to the linked record's type and organization. Associations keep their IDs and return `null` for labels outside the caller's permission. The location projection follows the map's `customers.activities.view` requirement. Route tests cover both permissions and cross-organization search. TC-CRM-084 verifies label visibility and search by a permitted company's name through the API.
 
 ### Migration & Deployment Risks
 No migrations; additive routes/exports only; deploy/rollback trivial. `yarn generate` regenerates discovery registries deterministically.
@@ -330,7 +330,7 @@ None.
 
 ### 2026-11-25
 
-- Applied organization-scoped customer view permissions to Deals Map labels and linked-customer search.
+- Applied organization-scoped customer view permissions to Deals Map labels and linked-customer search. Permitted linked-customer matches are combined with deal-field matches, including when deal search uses the plaintext fallback.
 
 ### 2026-06-10
 - Initial specification (map view tab, map endpoint, manual address coordinates; Leaflet stack approved by maintainer; geocoding explicitly deferred).
