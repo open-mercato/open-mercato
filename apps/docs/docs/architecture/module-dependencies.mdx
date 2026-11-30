@@ -71,7 +71,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `business_rules` | Business Rules | — | ✅ (workflows) |
 | `cart` | Cart | `catalog`, `sales`, `customer_groups`, `promotions` | |
 | `catalog` | Product Catalog | `attachments`, `currencies`, `dictionaries`, `entities` | ✅ (cart, ecommerce, eudr, sales, sync_akeneo, wms) |
-| `communication_channels` | Communication Channels | `progress` | ✅ (channel_resend, channel_ses, channel_smtp, push_notifications) |
+| `communication_channels` | Communication Channels | `progress` | ✅ (channel_resend, channel_ses, channel_smtp, push_notifications, sync_xero) |
 | `configs` | Configuration | — | |
 | `currencies` | Currencies | — | ✅ (catalog) |
 | `customer_accounts` | Customer Identity & Portal Authentication | — | ✅ (forms, portal) |
@@ -126,7 +126,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `scheduler` | `@open-mercato/scheduler` | — | |
 | `search` | `@open-mercato/search` | — | |
 | `sync_akeneo` | `@open-mercato/sync-akeneo` | `integrations`, `data_sync`, `catalog`, `progress` | |
-| `sync_xero` | `@open-mercato/sync-xero` | `integrations`, `data_sync`, `customers`, `entities` | |
+| `sync_xero` | `@open-mercato/sync-xero` | `integrations`, `data_sync`, `customers`, `entities`, `communication_channels` | |
 | `tillio` | `@open-mercato/tillio` | `integrations`, `phone_calls` | |
 | `webhooks` | `@open-mercato/webhooks` | — | |
 
@@ -176,7 +176,7 @@ sales                  → catalog, customers, dictionaries
 staff                  → planner, resources, dictionaries
 sync_akeneo            → integrations, data_sync, catalog, progress
 sync_excel             → customers, data_sync
-sync_xero              → integrations, data_sync, customers, entities
+sync_xero              → integrations, data_sync, customers, entities, communication_channels
 tillio                 → integrations, phone_calls
 wms                    → catalog, sales
 workflows              → business_rules
