@@ -83,6 +83,29 @@ const ROLLBACK = {
        and (c.last_error = 'inbound_sources_paused_for_rollback'
             or c.id in (select id from communication_channels_inbound_sources_backup where paused_by_rollback))
      union select g.id, g.id from communication_channels_inbound_sources_gate g`,
+  resnapshot: [
+    `create temp table inbound_sources_resnapshot on commit drop as
+       select c.id from communication_channels c
+       left join communication_channels_inbound_sources_backup b on b.id = c.id
+      where c.inbound_sources is not null
+        and (b.id is null or c.inbound_sources is distinct from b.inbound_sources
+             or c.inbound_sources_updated_at is distinct from b.inbound_sources_updated_at)`,
+    `update communication_channels_inbound_sources_backup b
+        set inbound_sources = c.inbound_sources, inbound_sources_updated_at = c.inbound_sources_updated_at
+       from communication_channels c
+      where c.id = b.id and b.id in (select id from inbound_sources_resnapshot)`,
+    `insert into communication_channels_inbound_sources_backup
+     select c.id, c.tenant_id, c.organization_id, c.user_id, c.provider_key, c.is_active, c.inbound_sources, c.inbound_sources_updated_at, false
+       from communication_channels c
+      where c.id in (select id from inbound_sources_resnapshot)
+        and c.id not in (select id from communication_channels_inbound_sources_backup)`,
+    `insert into communication_channels_inbound_sources_gate
+     select c.id, c.tenant_id, c.organization_id, c.user_id, c.provider_key, c.external_identifier, true
+       from communication_channels c
+      where c.id in (select id from inbound_sources_resnapshot)
+        and not (c.inbound_sources @> '["INBOX"]'::jsonb)
+        and c.id not in (select id from communication_channels_inbound_sources_gate)`,
+  ],
   dropGate: [
     `drop trigger communication_channels_inbound_sources_gate on communication_channels`,
     `drop function communication_channels_inbound_sources_gate()`,
@@ -353,6 +376,10 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Live Offers',
       externalIdentifier: 'live@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
     })
+    const withInbox = em.create(CommunicationChannel, {
+      tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Offers and INBOX',
+      externalIdentifier: 'with-inbox@example.com', inboundSources: ['INBOX', 'Offers'], inboundSourcesUpdatedAt: polledVersion, isActive: true,
+    })
     const polled = em.create(CommunicationChannel, {
       tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Polled Offers',
       externalIdentifier: 'polled@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: polledVersion, isActive: true,
@@ -452,6 +479,53 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     expect(byId[successor.id]).toMatchObject({ is_active: false, last_error: 'inbound_sources_paused_for_rollback', deleted: false })
     const [gate] = await connection.execute('select match_mailbox from communication_channels_inbound_sources_gate where id = ?', [live.id])
     expect(gate).toEqual({ match_mailbox: true })
+
+    await connection.execute(
+      `update communication_channels set inbound_sources = '["Offers"]'::jsonb, inbound_sources_updated_at = now() where id = ?`,
+      [withInbox.id],
+    )
+    const late = orm.em.fork()
+    const lateNarrowed = late.create(CommunicationChannel, {
+      tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Narrowed after the snapshot',
+      externalIdentifier: 'late@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date(), isActive: true,
+    })
+    await late.flush()
+    let releaseSecondFreeze: () => void = () => undefined
+    let secondFreezeTaken: () => void = () => undefined
+    const secondFreezeHeld = new Promise<void>((resolve) => { secondFreezeTaken = resolve })
+    const secondFreeze = orm.em.fork().transactional(async (freezeTrx) => {
+      await freezeTrx.getConnection().execute(
+        `select pg_advisory_xact_lock(hashtextextended('communication_channels:inbound_sources:writes', 0))`,
+        [],
+        'all',
+        freezeTrx.getTransactionContext(),
+      )
+      secondFreezeTaken()
+      await new Promise<void>((resolve) => { releaseSecondFreeze = resolve })
+    })
+    await secondFreezeHeld
+    await orm.em.fork().transactional(async (trx) => {
+      const run = (sql: string) => trx.getConnection().execute(sql, [], 'all', trx.getTransactionContext())
+      await run(ROLLBACK.lock)
+      await run(ROLLBACK.freezeHeld)
+      for (const statement of ROLLBACK.resnapshot) await run(statement)
+      await run(ROLLBACK.pause)
+    })
+    releaseSecondFreeze()
+    await secondFreeze
+    for (const channel of [withInbox, lateNarrowed]) {
+      const backupRows = await connection.execute(
+        'select inbound_sources, paused_by_rollback from communication_channels_inbound_sources_backup where id = ?',
+        [channel.id],
+      )
+      expect(backupRows).toEqual([{ inbound_sources: ['Offers'], paused_by_rollback: true }])
+      expect(await connection.execute('select match_mailbox from communication_channels_inbound_sources_gate where id = ?', [channel.id])).toEqual([
+        { match_mailbox: true },
+      ])
+      expect(await connection.execute('select is_active, last_error from communication_channels where id = ?', [channel.id])).toEqual([
+        { is_active: false, last_error: 'inbound_sources_paused_for_rollback' },
+      ])
+    }
 
     for (const statement of ROLLBACK.dropGate) await connection.execute(statement)
     await connection.execute(ROLLBACK.drop)
