@@ -4,6 +4,7 @@
  * only what those entities map: the `deal` / `person` / `company` relations and
  * no tenant or organization column.
  */
+import './scope-fixture'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
