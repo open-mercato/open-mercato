@@ -6,6 +6,8 @@ import { buildPackage } from '../../scripts/build-package.mjs'
 await buildPackage(dirname(fileURLToPath(import.meta.url)), {
   name: 'upgrade-actions',
   clearDist: true,
+  extraIgnore: ['**/__integration__/**'],
+  copyJsonIgnore: ['**/__integration__/**'],
   copyJson: true,
   async afterBuild({ packageDir, outdir }) {
     const moduleMigrations = 'modules/upgrade_actions/migrations'

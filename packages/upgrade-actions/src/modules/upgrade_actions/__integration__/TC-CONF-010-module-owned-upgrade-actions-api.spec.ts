@@ -168,8 +168,8 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
       ])
       await page.goto('/backend')
 
-      const pending = await readJsonSafe<UpgradeActionsList>(await page.request.get(ACTIONS_PATH))
-      const first = pending?.actions?.[0]
+      const pending = await listFor(request, token, organizationId)
+      const first = pending.actions?.[0]
       expect(first?.id).toBe(ACTION_ID)
       if (!first) throw new Error('[internal] Missing the first upgrade action for the browser fixture')
       const button = page.getByRole('button', { name: first.ctaLabel, exact: true })
