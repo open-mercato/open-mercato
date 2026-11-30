@@ -1510,7 +1510,7 @@ export async function completeWorkflow(
   }
 
   if (status === 'CANCELLED') {
-    await em.transactional(async (transactionEm) => {
+    const cancelledInstance = await em.transactional(async (transactionEm) => {
       const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
       const current = await findOneWithDecryption(
         transactionEm as PostgreSqlEntityManager,
@@ -1527,7 +1527,9 @@ export async function completeWorkflow(
         )
       }
       await completeWorkflowInstance(transactionEm, container, current, status, result)
+      return current
     })
+    await emitInstanceLifecycleEvent(cancelledInstance, 'workflows.instance.cancelled')
     return
   }
   await completeWorkflowInstance(em, container, instance, status, result)
@@ -1708,20 +1710,16 @@ async function completeWorkflowInstance(
     organizationId: instance.organizationId,
   })
 
-  await emitInstanceLifecycleEvent(
-    instance,
-    status === 'COMPLETED'
-      ? 'workflows.instance.completed'
-      : status === 'FAILED'
-        ? 'workflows.instance.failed'
-        : 'workflows.instance.cancelled'
-  )
+  if (status !== 'CANCELLED') {
+    await emitInstanceLifecycleEvent(
+      instance,
+      status === 'COMPLETED' ? 'workflows.instance.completed' : 'workflows.instance.failed',
+    )
 
-  // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
-  // resume the parent on the worker's own connection (never inline inside the
-  // child's transaction — lock-ordering hazard). The worker guard skips the job
-  // when the parent never parked (fully-synchronous fast path).
-  if (status === 'COMPLETED' || status === 'FAILED') {
+    // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
+    // resume the parent on the worker's own connection (never inline inside the
+    // child's transaction — lock-ordering hazard). The worker guard skips the job
+    // when the parent never parked (fully-synchronous fast path).
     await enqueueSubWorkflowParentResume(instance, status)
   }
 }
