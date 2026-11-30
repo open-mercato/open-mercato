@@ -19,7 +19,7 @@ In dark mode, clicking **Add Activity** in the visual editor's Edit Step dialog 
 - `StartPreConditionsEditor.tsx`
 - `WorkflowSelectorField.tsx`
 
-Token mapping: `bg-gray-50` → `bg-muted`, `bg-white` → `bg-card` (code chips → `bg-background`), `border-gray-200` → `border-border`, `border-gray-300` (checkboxes / dashed) → `border-input`, `text-gray-900` → `text-foreground`, `text-gray-600/700/400` → `text-muted-foreground`, `hover:bg-gray-100` → `hover:bg-accent`, `text-blue-600` → `text-primary`, `text-amber-600` (rule-not-found warning) → `text-status-warning-icon` / `text-status-warning-text`.
+Token mapping: `bg-gray-50` → `bg-muted/50`, `bg-white` → `bg-card` (code chips → `bg-background`), `border-gray-200` → `border-border`, `border-gray-300` (checkboxes / dashed) → `border-input`, `text-gray-900/700` → `text-foreground`, `text-gray-600/400` → `text-muted-foreground`, `hover:bg-gray-100` → `hover:bg-muted`, `text-blue-600` → `text-primary`, `text-amber-600` (rule-not-found warning) → `text-status-warning-icon` / `text-status-warning-text`.
 
 Regression guard: a unit test asserting no hardcoded light-theme colour classes remain in these editor files.
 
@@ -33,6 +33,8 @@ Regression guard: a unit test asserting no hardcoded light-theme colour classes 
 - Light-mode appearance shifts slightly (token colours instead of gray-50/white). Visual-only; needs QA in both themes.
 
 ## Progress
+
+PR: #11255
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
