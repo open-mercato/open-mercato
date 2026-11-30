@@ -28,6 +28,10 @@ Non-goals: changing the decryptor, the API response shape, or the option list.
 
 1.1 Resolve the payload through `proposalPayloadSource` in `asProposalShaped`, with string-payload regression tests.
 
+### Phase 2: Review fixes
+
+2.1 Resolve string payloads in declared payload facts and the task proposal card reasoning.
+
 ## Risks
 
 `deriveReasoning` now also reads a rationale from a run-input value that is a
@@ -41,3 +45,7 @@ before calling the helper. Ciphertext and empty strings still resolve to nothing
 ### Phase 1: Parse string payloads in the facts helpers
 
 - [x] 1.1 Resolve the payload through `proposalPayloadSource` in `asProposalShaped`, with string-payload regression tests. — cb61e97763
+
+### Phase 2: Review fixes
+
+- [x] 2.1 Resolve string payloads in declared payload facts and the task proposal card reasoning. — 87ebdc1888
