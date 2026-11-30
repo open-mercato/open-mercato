@@ -36,6 +36,6 @@ With the `dictionaries` module disabled, the resources backend pages stop callin
 
 ### Phase 1: Gate dictionary requests and controls
 
-- [ ] 1.1 Gate the capacity-unit lookup and field in ResourceCrudForm
-- [ ] 1.2 Extract useResourceActivityTypes and gate activity-type load/create
-- [ ] 1.3 Unit tests for enabled / disabled / unknown and i18n keys
+- [x] 1.1 Gate the capacity-unit lookup and field in ResourceCrudForm — 101f8709e3
+- [x] 1.2 Extract useResourceActivityTypes and gate activity-type load/create — 101f8709e3
+- [x] 1.3 Unit tests for enabled / disabled / unknown and i18n keys — 101f8709e3
