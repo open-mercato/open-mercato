@@ -52,8 +52,8 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ### Phase 4: Phase 2 — Optional Owning-Module Retention Policy Providers
 
-- [ ] 4.1 Add read-only retention provider contract and optional resolver in `database_usage`
-- [ ] 4.2 Register owning-module retention providers for `audit_logs`, `customer_accounts`, and `auth`
+- [x] 4.1 Add read-only retention provider contract and optional resolver in `database_usage` — e165b54abb
+- [x] 4.2 Register owning-module retention providers for `audit_logs`, `customer_accounts`, and `auth` — e165b54abb
 
 ### Phase 5: Integration Tests, Verification & Delta Archive
 
