@@ -6,6 +6,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import {
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
@@ -80,6 +81,10 @@ export async function routeErrorResponse(err: unknown, label: string, busy: Busy
   }
   if (err instanceof z.ZodError) {
     return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
+  }
+  const interceptorRejection = getCommandInterceptorHttpRejection(err)
+  if (interceptorRejection) {
+    return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   }
   const { translate } = await resolveTranslations()
   if (err instanceof AdvisoryLockUnavailableError) {

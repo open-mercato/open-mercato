@@ -19,6 +19,12 @@ export const postSalesInvoiceToLedgerSchema = z.object({
 })
 
 /**
+ * Body of `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`.
+ * The invoice id comes from the path; tenant and organization from the session.
+ */
+export const postInvoiceBodySchema = postSalesInvoiceToLedgerSchema.omit({ salesInvoiceId: true })
+
+/**
  * Body of `PUT /api/sales_invoices_gl_posting/settings`. Both required accounts
  * must be sent, so `postingEnabled` cannot be turned on without them. `updatedAt`
  * is the version the client read; `null` is accepted only before the first save.
@@ -34,3 +40,4 @@ export const settingsUpdateSchema = z.object({
 export type LineRevenueAccountInput = z.infer<typeof lineRevenueAccountInputSchema>
 export type PostSalesInvoiceToLedgerInput = z.infer<typeof postSalesInvoiceToLedgerSchema>
 export type SettingsUpdateInput = z.infer<typeof settingsUpdateSchema>
+export type PostInvoiceBody = z.infer<typeof postInvoiceBodySchema>
