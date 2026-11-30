@@ -39,11 +39,13 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 
 ## Progress
 
+PR: #11302
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Establish evidence
 
-- [ ] 1.1 Open a watchable draft PR and independently investigate recent main CI failures.
+- [x] 1.1 Open a watchable draft PR and independently investigate recent main CI failures.
 
 ### Phase 2: Repair and validate
 
@@ -54,3 +56,10 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 
 - [ ] 3.1 Dispatch one final independent review task against the finished branch and resolve actionable findings.
 - [ ] 3.2 Publish evidence, release the claim, mark ready, and add `automerge` only after all current-head workflows pass.
+
+## Verification notes
+
+- 2026-11-30: draft PR #11302 opened with an atomic bot claim, `ci-full`, and full-suite stabilization routing. Independent investigation child `d2ed556b` is read-only.
+- Local install completed with warnings; package bootstrap build passed all 48 tasks. Set `TMPDIR=/tmp` for local commands because the cockpit temporary path exceeds the Unix socket limit used by tsx.
+- Coupling repair: zero new blocking pairs, zero stale baseline pairs, zero preset-breaking pairs without baseline changes. Focused tests: shared secret comparison 11, storefront/legacy import 29, maintenance gates/runtime 18, all passed.
+- Existing CI routing tests exposed a second regression: maintenance was absent from the enterprise area. Added its mapping and an explicit selection regression test.
