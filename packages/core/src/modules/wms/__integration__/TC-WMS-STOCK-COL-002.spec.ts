@@ -9,7 +9,7 @@ import { ensureRoleFeatures } from './helpers/wmsFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'sales'],
+  dependsOnModules: ['wms', 'sales', 'wms_sales'],
 }
 
 type SalesQuoteListResponse = {

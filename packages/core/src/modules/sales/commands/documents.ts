@@ -828,15 +828,16 @@ async function resolveCustomerSnapshot(
   tenantId: string,
   customerEntityId?: string | null,
   customerContactId?: string | null,
-): Promise<Record<string, unknown> | null> {
-  if (!customerEntityId) return null;
+): Promise<Record<string, unknown> | null | undefined> {
   const reader = container.resolve<CustomerReferenceReader>(
     "customerReferenceReader",
     { allowUnregistered: true },
   );
-  return reader?.resolveCustomerSnapshot(
+  if (!reader) return undefined;
+  if (!customerEntityId) return null;
+  return reader.resolveCustomerSnapshot(
     em, { organizationId, tenantId }, customerEntityId, customerContactId,
-  ) ?? null;
+  );
 }
 
 async function resolveAddressSnapshot(
@@ -845,13 +846,14 @@ async function resolveAddressSnapshot(
   organizationId: string,
   tenantId: string,
   addressId?: string | null,
-): Promise<Record<string, unknown> | null> {
-  if (!addressId) return null;
+): Promise<Record<string, unknown> | null | undefined> {
   const reader = container.resolve<CustomerReferenceReader>(
     "customerReferenceReader",
     { allowUnregistered: true },
   );
-  return reader?.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId) ?? null;
+  if (!reader) return undefined;
+  if (!addressId) return null;
+  return reader.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId);
 }
 
 async function resolveDocumentReferences(
@@ -1186,7 +1188,9 @@ async function applyDocumentUpdate({
     if (customerChanged) {
       entity.customerEntityId = nextCustomerEntityId;
     }
-    entity.customerSnapshot = await resolveCustomerSnapshot(
+    const contactChanged =
+      snapshotContactId?.toLowerCase() !== entity.customerContactId?.toLowerCase();
+    const snapshot = await resolveCustomerSnapshot(
       container,
       em,
       organizationId,
@@ -1194,6 +1198,9 @@ async function applyDocumentUpdate({
       entity.customerEntityId ?? null,
       snapshotContactId,
     );
+    if (snapshot !== undefined || customerChanged || contactChanged) {
+      entity.customerSnapshot = snapshot ?? null;
+    }
     if (customerChanged) {
       entity.customerContactId = input.customerContactId ?? null;
       entity.billingAddressId = null;
@@ -1203,9 +1210,11 @@ async function applyDocumentUpdate({
     }
   }
   if (input.customerContactId !== undefined) {
+    const contactChanged =
+      input.customerContactId?.toLowerCase() !== entity.customerContactId?.toLowerCase();
     entity.customerContactId = input.customerContactId ?? null;
     if (entity.customerEntityId) {
-      entity.customerSnapshot = await resolveCustomerSnapshot(
+      const snapshot = await resolveCustomerSnapshot(
         container,
         em,
         organizationId,
@@ -1213,6 +1222,9 @@ async function applyDocumentUpdate({
         entity.customerEntityId,
         input.customerContactId,
       );
+      if (snapshot !== undefined || contactChanged) {
+        entity.customerSnapshot = snapshot ?? null;
+      }
     }
   }
   if (input.customerSnapshot !== undefined) {
@@ -1409,27 +1421,37 @@ async function applyDocumentUpdate({
     }
   }
   if (input.shippingAddressId !== undefined) {
+    const addressChanged =
+      input.shippingAddressId?.toLowerCase() !== entity.shippingAddressId?.toLowerCase();
     entity.shippingAddressId = input.shippingAddressId ?? null;
     if (input.shippingAddressSnapshot === undefined) {
-      entity.shippingAddressSnapshot = await resolveAddressSnapshot(
+      const snapshot = await resolveAddressSnapshot(
         container,
         em,
         organizationId,
         tenantId,
         input.shippingAddressId,
       );
+      if (snapshot !== undefined || addressChanged) {
+        entity.shippingAddressSnapshot = snapshot ?? null;
+      }
     }
   }
   if (input.billingAddressId !== undefined) {
+    const addressChanged =
+      input.billingAddressId?.toLowerCase() !== entity.billingAddressId?.toLowerCase();
     entity.billingAddressId = input.billingAddressId ?? null;
     if (input.billingAddressSnapshot === undefined) {
-      entity.billingAddressSnapshot = await resolveAddressSnapshot(
+      const snapshot = await resolveAddressSnapshot(
         container,
         em,
         organizationId,
         tenantId,
         input.billingAddressId,
       );
+      if (snapshot !== undefined || addressChanged) {
+        entity.billingAddressSnapshot = snapshot ?? null;
+      }
     }
   }
   if (input.shippingAddressSnapshot !== undefined) {

@@ -63,6 +63,7 @@ function grantOnly(granted: string[]): jest.MockedFunction<RbacCheck> {
 describe('wms command in-command feature guard (#7673)', () => {
   beforeAll(async () => {
     await import('../index')
+    await import('@open-mercato/core/modules/wms_sales')
   })
 
   beforeEach(() => {

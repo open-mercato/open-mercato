@@ -31,6 +31,7 @@ import type {
   OmnibusMinimizationAxis,
   OmnibusNoChannelMode,
 } from '../lib/omnibusTypes'
+import { useCatalogCommercialLookups } from './useCatalogCommercialLookups'
 import { PriceChannelSelect, PricePriceKindSelect } from './prices/PriceScopeSelectors'
 
 const logger = createLogger('catalog').child({ component: 'OmnibusSettings' })
@@ -176,6 +177,7 @@ function listStaleBackfillScopes(stored: StoredOmnibusConfig | null, form: Omnib
 
 export function OmnibusSettings() {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const scopeVersion = useOrganizationScopeVersion()
   const scopeTenantId = useOrganizationScopeDetail().tenantId
   const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
@@ -224,10 +226,10 @@ export function OmnibusSettings() {
 
   React.useEffect(() => {
     const channelIds = channelNameLookupKey ? channelNameLookupKey.split(',') : []
-    if (!channelIds.length) return
+    if (!channelIds.length || !channelsPath) return
     let cancelled = false
     const query = new URLSearchParams({ ids: channelIds.join(','), pageSize: String(Math.min(channelIds.length, 100)) })
-    apiCall<{ items?: Array<Record<string, unknown>> }>(`/api/sales/channels?${query.toString()}`)
+    apiCall<{ items?: Array<Record<string, unknown>> }>(`${channelsPath}?${query.toString()}`)
       .then((call) => {
         if (cancelled || !call?.ok) return
         const items = Array.isArray(call.result?.items) ? call.result.items : []
@@ -244,7 +246,7 @@ export function OmnibusSettings() {
     return () => {
       cancelled = true
     }
-  }, [channelNameLookupKey])
+  }, [channelNameLookupKey, channelsPath])
 
   const loadErrorMessage = t('catalog.omnibus.errors.load', 'Failed to load Omnibus settings.')
 

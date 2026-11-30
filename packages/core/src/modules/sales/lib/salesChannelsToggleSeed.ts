@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { SALES_CHANNELS_TOGGLE_ID } from './salesChannelsToggleId'
 
 export const SALES_CHANNELS_TOGGLE_DEFINITION = {
@@ -24,6 +25,8 @@ export const SALES_CHANNELS_TOGGLE_DEFINITION = {
 // create command's own uniqueness check also leaves an operator's deletion alone
 // instead of resurrecting the definition on every tenant seed.
 export async function seedSalesChannelsToggle(em: EntityManager): Promise<void> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('feature_toggles')) return
+  if (!em.getMetadata().has(FeatureToggle)) return
   const existing = await findOneWithDecryption(em, FeatureToggle, {
     identifier: SALES_CHANNELS_TOGGLE_DEFINITION.identifier,
   })

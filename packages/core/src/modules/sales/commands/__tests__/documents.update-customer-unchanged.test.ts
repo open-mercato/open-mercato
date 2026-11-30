@@ -162,6 +162,7 @@ async function updateDocument(
   kind: 'order' | 'quote',
   input: Record<string, unknown>,
   prepare: (document: DocumentRecord) => void = () => {},
+  registerCustomerReader = true,
 ) {
   const document = makeDocument(kind)
   prepare(document)
@@ -170,7 +171,7 @@ async function updateDocument(
     kind === 'order' ? 'sales.orders.update' : 'sales.quotes.update',
   )
   expect(handler).toBeTruthy()
-  await handler!.execute({ id: document.id, ...input } as never, makeCtx(em))
+  await handler!.execute({ id: document.id, ...input } as never, makeCtx(em, registerCustomerReader))
   return document
 }
 
@@ -213,6 +214,50 @@ const CLEARED_ADDRESSES = {
 }
 
 describe.each(['order', 'quote'] as const)('sales %s update — customer assignment', (kind) => {
+  it('preserves customer and address snapshots when Customers is absent and IDs are unchanged', async () => {
+    const document = await updateDocument(kind, {
+      customerEntityId: mixCase(CUSTOMER_ID),
+      customerContactId: CONTACT_ID,
+      shippingAddressId: SHIPPING_ADDRESS_ID,
+      billingAddressId: BILLING_ADDRESS_ID,
+    }, undefined, false)
+
+    expect(document).toMatchObject({
+      customerSnapshot: { customer: { id: CUSTOMER_ID }, contact: { id: CONTACT_ID } },
+      ...KEPT_ADDRESSES,
+    })
+  })
+
+  it('clears superseded snapshots when referenced IDs change without Customers', async () => {
+    const document = await updateDocument(kind, {
+      customerEntityId: OTHER_CUSTOMER_ID,
+      shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    }, undefined, false)
+
+    expect(document).toMatchObject({
+      customerEntityId: OTHER_CUSTOMER_ID,
+      customerSnapshot: null,
+      shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+      shippingAddressSnapshot: null,
+      billingAddressId: null,
+      billingAddressSnapshot: null,
+    })
+  })
+
+  it('preserves manual snapshots when null reference IDs are resent without Customers', async () => {
+    const blankReferences = { customerEntityId: null, shippingAddressId: null, billingAddressId: null }
+    const snapshots = {
+      customerSnapshot: { customer: { displayName: 'External customer' } },
+      shippingAddressSnapshot: { addressLine1: '2 Dock Road' },
+      billingAddressSnapshot: { addressLine1: '1 Main Street' },
+    }
+    const document = await updateDocument(kind, blankReferences, (current) => {
+      Object.assign(current, blankReferences, { customerContactId: null }, snapshots)
+    }, false)
+
+    expect(document).toMatchObject({ ...blankReferences, ...snapshots })
+  })
+
   it('keeps the contact and both addresses when the same customer is resent', async () => {
     const document = await updateDocument(kind, { customerEntityId: CUSTOMER_ID })
 

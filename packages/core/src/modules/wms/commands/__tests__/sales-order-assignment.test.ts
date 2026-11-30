@@ -55,7 +55,8 @@ function createCtx(em: ReturnType<typeof createEm>) {
 
 describe('wms sales order warehouse assignment commands', () => {
   beforeAll(async () => {
-    await import('../sales-order-assignment')
+    const { registerSalesOrderWarehouseAssignmentCommands } = await import('../sales-order-assignment')
+    registerSalesOrderWarehouseAssignmentCommands()
   })
 
   it('assigns a warehouse to a sales order', async () => {

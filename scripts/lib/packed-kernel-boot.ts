@@ -85,10 +85,10 @@ export function assertKernelPackages(appDir: string): void {
   assert.deepEqual(installed, [], 'Kernel app must not install separately distributed business packages')
 }
 
-export async function assertKernelRegistration(appDir: string, expected: string[]): Promise<void> {
+export async function assertPackedModuleRegistration(appDir: string, expected: string[]): Promise<void> {
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
-  assert.deepEqual([...enabledModuleIds].sort((left, right) => left.localeCompare(right)), [...expected].sort((left, right) => left.localeCompare(right)), 'Generated registry must contain exactly the kernel smoke modules')
+  assert.deepEqual([...enabledModuleIds].sort(), [...expected].sort(), 'Packed app must register exactly the expected modules')
 }
 
 export async function withPackedStandaloneApp(

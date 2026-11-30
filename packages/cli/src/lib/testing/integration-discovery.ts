@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
+import { readLegacyWmsIntegrations } from '../resolver'
 
 export type IntegrationSpecDiscoveryItem = {
   path: string
@@ -206,7 +207,7 @@ function resolveTestAppRoot(): string | null {
  * conditional `enabledModules.push(...)` entries, and its official-module activations.
  * Used to skip specs whose owning module the app does not ship at all.
  */
-function resolvePossiblyEnabledTestAppModuleIds(testAppRoot: string): Set<string> {
+function resolvePossiblyEnabledTestAppModuleIds(testAppRoot: string, legacyModules: readonly string[]): Set<string> {
   return new Set(
     [
       ...readDeclaredModuleIdsFromConfig(path.join(testAppRoot, 'src', 'modules.ts'), { includePushes: true }),
@@ -214,15 +215,15 @@ function resolvePossiblyEnabledTestAppModuleIds(testAppRoot: string): Set<string
         path.join(testAppRoot, 'src', 'official-modules.generated.ts'),
         { variableName: 'officialModuleEntries', includePushes: true, optional: true },
       ),
+      ...legacyModules,
     ].map(normalizeModuleId),
   )
 }
 
-function resolveEnabledModuleIds(projectRoot: string): Set<string> {
-  const testAppRoot = resolveTestAppRoot()
+function resolveEnabledModuleIds(projectRoot: string, testAppRoot: string | null, legacyModules: readonly string[]): Set<string> {
   if (testAppRoot) {
     return new Set(
-      readDeclaredModuleIdsFromConfig(path.join(testAppRoot, 'src', 'modules.ts')).map(normalizeModuleId),
+      [...readDeclaredModuleIdsFromConfig(path.join(testAppRoot, 'src', 'modules.ts')), ...legacyModules].map(normalizeModuleId),
     )
   }
 
@@ -529,9 +530,10 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     writeDiscoverySelectionReport(projectRoot, selected)
     return selected
   }
-  const enabledModules = resolveEnabledModuleIds(projectRoot)
   const testAppRoot = resolveTestAppRoot()
-  const testAppModules = testAppRoot ? resolvePossiblyEnabledTestAppModuleIds(testAppRoot) : null
+  const legacyModules = testAppRoot ? readLegacyWmsIntegrations(testAppRoot).map(({ id }) => id) : []
+  const enabledModules = resolveEnabledModuleIds(projectRoot, testAppRoot, legacyModules)
+  const testAppModules = testAppRoot ? resolvePossiblyEnabledTestAppModuleIds(testAppRoot, legacyModules) : null
   const enabledModuleNames = new Set<string>()
   for (const file of discovered) {
     if (!file.isOverlay && file.moduleName) {

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -141,6 +142,7 @@ export function PriceCustomerSelect({
   onChange: (next: string) => void
 }) {
   const t = useT()
+  const { customersPath } = useCatalogCommercialLookups()
   const mapItem = React.useCallback((item: RemoteItem): ComboboxOption | null => {
     const id = pickString(item, 'id')
     if (!id) return null
@@ -152,11 +154,12 @@ export function PriceCustomerSelect({
     <ComboboxInput
       value={value}
       onChange={onChange}
+      disabled={!customersPath}
       allowCustomValues={false}
       clearable
       placeholder={t('catalog.prices.select.customer.placeholder', 'Search customers…')}
-      loadSuggestions={(query) => loadOptions('/api/customers/people', buildLookupParams(query, '10'), mapItem)}
-      resolveLabel={(id) => resolveOne('/api/customers/people', 'id', id, mapItem)}
+      loadSuggestions={(query) => customersPath ? loadOptions(customersPath, buildLookupParams(query, '10'), mapItem) : Promise.resolve([])}
+      resolveLabel={(id) => customersPath ? resolveOne(customersPath, 'id', id, mapItem) : Promise.resolve(id)}
     />
   )
 }
@@ -171,6 +174,7 @@ export function PriceChannelSelect({
   disabled?: boolean
 }) {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const mapItem = React.useCallback((item: RemoteItem): ComboboxOption | null => {
     const id = pickString(item, 'id')
     if (!id) return null
@@ -182,12 +186,12 @@ export function PriceChannelSelect({
     <ComboboxInput
       value={value}
       onChange={onChange}
-      disabled={disabled}
+      disabled={disabled || !channelsPath}
       allowCustomValues={false}
       clearable
       placeholder={t('catalog.prices.select.channel.placeholder', 'Select a channel…')}
-      loadSuggestions={(query) => loadOptions('/api/sales/channels', buildLookupParams(query, '50'), mapItem)}
-      resolveLabel={(id) => resolveOne('/api/sales/channels', 'id', id, mapItem)}
+      loadSuggestions={(query) => channelsPath ? loadOptions(channelsPath, buildLookupParams(query, '50'), mapItem) : Promise.resolve([])}
+      resolveLabel={(id) => channelsPath ? resolveOne(channelsPath, 'id', id, mapItem) : Promise.resolve(id)}
     />
   )
 }

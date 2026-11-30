@@ -21,6 +21,7 @@ import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/
  * the pattern unchanged.
  */
 export const injectionTable: ModuleInjectionTable = {
+  'catalog:commercial-lookups': { widgetId: 'customers.injection.catalog-customer-lookups', priority: 50 },
   'data-table:customers.people.list:search-trailing': [
     {
       widgetId: 'customers.injection.ai-assistant-trigger',

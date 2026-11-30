@@ -80,8 +80,11 @@ npx create-mercato-app my-store --skip-agentic-setup
 # Create a classic app with every supported AI coding-tool configuration
 npx create-mercato-app my-store --preset classic --agents all
 
-# Create a warehouse and inventory app
+# Create a warehouse app with Sales order fulfillment
 npx create-mercato-app my-warehouse --preset wms
+
+# Create an inventory app with Catalog and WMS
+npx create-mercato-app my-inventory --preset wms-inventory
 
 # Set up only Claude Code and Codex
 npx create-mercato-app my-store --agents claude-code,codex

@@ -5,13 +5,15 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 
 type LabelMap = Record<string, string>
 
+const emptyLabels: LabelMap = {}
+
 /**
  * Resolves display names for a page's worth of foreign ids in one batched
  * request via the CRUD factory's generic `?ids=` narrowing (see
  * `packages/core/AGENTS.md` § API Interceptors) instead of one lookup per row.
  */
 export function useBatchLabels(
-  path: string,
+  path: string | undefined,
   ids: string[],
   mapItem: (item: Record<string, unknown>) => { id: string; label: string } | null,
 ): LabelMap {
@@ -25,7 +27,7 @@ export function useBatchLabels(
   )
 
   React.useEffect(() => {
-    if (!key) return
+    if (!path || !key) return
     let cancelled = false
     async function load() {
       try {
@@ -53,5 +55,5 @@ export function useBatchLabels(
     }
   }, [key, path, mapItem])
 
-  return labels
+  return path ? labels : emptyLabels
 }

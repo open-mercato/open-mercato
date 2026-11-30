@@ -7,7 +7,7 @@ import { createOrderLineFixture, createSalesOrderFixture, deleteSalesEntityIfExi
 import { ensureBooleanFeatureToggle } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['catalog', 'sales', 'feature_toggles'],
+  dependsOnModules: ['catalog', 'sales', 'wms_sales', 'feature_toggles'],
   requiredEnvVars: ['OM_PRESET_BOOT'],
 }
 

@@ -1,5 +1,6 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -63,6 +64,7 @@ type VariantCreateResult = {
 export default function CreateVariantPage({ params }: { params?: { productId?: string } }) {
   const productId = params?.productId ? String(params.productId) : null
   const t = useT()
+  const { taxRatesPath } = useCatalogCommercialLookups()
   const router = useRouter()
   const [optionDefinitions, setOptionDefinitions] = React.useState<OptionDefinition[]>([])
   const [priceKinds, setPriceKinds] = React.useState<PriceKindSummary[]>([])
@@ -94,10 +96,11 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
   }, [t])
 
   React.useEffect(() => {
+    if (!taxRatesPath) return
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-          '/api/sales/tax-rates?pageSize=200',
+          `${taxRatesPath}?pageSize=100`,
           undefined,
           { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
         )
@@ -124,12 +127,12 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           }),
         )
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err })
+        logger.error('catalog.tax-rates.fetch failed', { err })
         setTaxRates([])
       }
     }
     loadTaxRates().catch(() => {})
-  }, [t])
+  }, [t, taxRatesPath])
 
   React.useEffect(() => {
     if (!productId) return

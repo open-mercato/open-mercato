@@ -1,5 +1,6 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
 import * as React from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -105,6 +106,7 @@ function resolveVariantPriceLabel(prices: Record<string, VariantPriceDraft> | un
 export default function EditVariantPage({ params }: { params?: { productId?: string; variantId?: string } }) {
   const router = useRouter()
   const t = useT()
+  const { taxRatesPath } = useCatalogCommercialLookups()
   const pathname = usePathname()
   const productId = params?.productId ? String(params.productId) : null
   const variantId = params?.variantId ? String(params.variantId) : null
@@ -137,8 +139,9 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
 
   const fetchTaxRateById = React.useCallback(
     async (taxRateId: string): Promise<TaxRateSummary | null> => {
+      if (!taxRatesPath) return null
       const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${taxRatesPath}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         undefined,
         { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
       )
@@ -149,7 +152,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           .find((item): item is TaxRateSummary => item?.id === taxRateId) ?? null
       )
     },
-    [parseTaxRateSummary, t],
+    [parseTaxRateSummary, t, taxRatesPath],
   )
 
   React.useEffect(() => {
@@ -171,10 +174,11 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   }, [t])
 
   React.useEffect(() => {
+    if (!taxRatesPath) return
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-          '/api/sales/tax-rates?pageSize=200',
+          `${taxRatesPath}?pageSize=100`,
           undefined,
           { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
         )
@@ -185,12 +189,12 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             .filter((item): item is TaxRateSummary => item !== null),
         )
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err })
+        logger.error('catalog.tax-rates.fetch failed', { err })
         setTaxRates([])
       }
     }
     loadTaxRates().catch(() => {})
-  }, [parseTaxRateSummary, t])
+  }, [parseTaxRateSummary, t, taxRatesPath])
 
   React.useEffect(() => {
     const ids = [initialValues?.taxRateId, productTaxRateId].filter(
@@ -644,8 +648,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               defaultMediaId: values.defaultMediaId ?? undefined,
               defaultMediaUrl: defaultMediaUrl ?? undefined,
               customFieldsetCode: values.customFieldsetCode?.trim().length ? values.customFieldsetCode : undefined,
-              taxRateId: resolvedTaxRateId,
-              taxRate: resolvedTaxRateValue,
+              ...(taxRatesPath ? { taxRateId: resolvedTaxRateId, taxRate: resolvedTaxRateValue } : {}),
             }
             const customFields = collectCustomFieldValues(values)
             if (Object.keys(customFields).length) payload.customFields = customFields

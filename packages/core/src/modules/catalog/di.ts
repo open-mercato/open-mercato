@@ -16,6 +16,7 @@ import { createCatalogCategorizationService } from './lib/aiCategorization/categ
 import { DECISION_MODEL_SERVICE } from '@open-mercato/shared/lib/ai/decision-model'
 import type { CatalogDecisionModelPort } from './lib/aiCategorization/decisionModelPort'
 import { catalogReferenceReader } from './services/catalogReferenceReader'
+import type { CatalogCommerceLookup } from './services/catalogCommerceLookup'
 import { catalogAnalyticsFixtures } from './seed/analytics-fixtures'
 
 type AppCradle = AppContainer['cradle'] & {
@@ -55,7 +56,10 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       if (!pricingService) {
         throw new Error('[internal] catalogBuyerPricingService requires catalogPricingService to be registered')
       }
-      return new DefaultCatalogBuyerPricingService(pricingService)
+      return new DefaultCatalogBuyerPricingService(
+        pricingService,
+        softCradle<CatalogCommerceLookup>(cradle, 'catalogCommerceLookup') ?? undefined,
+      )
     })
       .scoped()
       .proxy(),

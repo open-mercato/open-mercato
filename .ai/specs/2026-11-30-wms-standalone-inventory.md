@@ -30,7 +30,7 @@ Run the inventory and fulfillment layers in independently selectable module comb
 ### Capability: warehouse inventory
 
 - ADDED. WHEN the app enables Catalog and WMS with the platform modules required by Catalog, THEN WMS generates, initializes, and serves warehouse, inventory and receiving operations with Sales and Customers absent.
-- ADDED. WHEN an inventory-only app reads a historical Sales reservation source or an ASN vendor ID, THEN the WMS APIs return the existing source and vendor IDs and omit enrichment that requires an absent provider.
+- ADDED. WHEN an inventory-only app reads a historical Sales reservation source or an ASN vendor ID, THEN WMS returns the existing reference IDs, and operators can release active historical reservations through the normal WMS command.
 
 ### Capability: sales fulfillment
 
@@ -42,7 +42,8 @@ Run the inventory and fulfillment layers in independently selectable module comb
 
 - `wms` requires `catalog`. WMS owns inventory commands, storage, warehouse assignment persistence and the interfaces for optional reservation source and ASN vendor lookups. Lookup inputs carry organization and tenant scope.
 - `wms_sales` requires `wms` and `sales`. It registers the Sales lifecycle subscribers, order inventory and warehouse assignment routes, Sales enrichers, order widgets and reservation source labels. It uses WMS inventory commands for reservation changes.
-- `wms_customers` requires `wms` and `customers`. It implements the ASN vendor resolver using scoped Customers lookups. When provided, a missing vendor still makes an ASN write fail validation.
+- `wms_customers` requires `wms` and `customers`. It implements the ASN vendor resolver using scoped Customers lookups. An ASN can omit its vendor or retain an opaque vendor UUID when the adapter is absent. When the adapter is present, a supplied UUID must resolve in the current organization.
+- Catalog delegates Sales tax and channel lookups to contributions supplied by Sales. Catalog owns the offer API and declares the channel entitlement descriptors alongside it. The entitlement IDs are still scoped to the Sales module at runtime.
 - `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Modules with their own direct customer dependency declare it directly.
 - The literal Classic and WMS starter configurations register both integrations. The `wms-inventory` starter adds Catalog and WMS to the Empty platform with Catalog's required modules. A resolver bridge adds the appropriate integration to legacy app registrations using the corresponding built-in Core modules.
 
@@ -52,7 +53,7 @@ WMS continues to own the warehouse assignment table and existing UUID references
 
 ## API Contracts
 
-The Sales integration keeps the `/api/wms/sales-orders` routes, request and response shapes, scoped mutations and permission checks in combined deployments. Both integrations preserve the existing owner IDs and labels when present. Standalone reservation and ASN lists keep their historical reference IDs. The Sales order/quote paths keep their existing validation and snapshots while the Customers-specific browser controls depend on adapter availability.
+The Sales integration keeps the `/api/wms/sales-orders` routes, request and response shapes, scoped mutations and permission checks in combined deployments. Both integrations preserve the existing owner IDs and labels when present. Standalone reservation and ASN lists keep their historical reference IDs. Sales order and quote writes accept manual snapshots with optional IDs. Without Customers, edits retain the existing snapshots when IDs are unchanged. Supplying a different ID clears the corresponding previous snapshot unless the caller supplies a replacement.
 
 ## Frontend Architecture Contract
 
@@ -60,14 +61,15 @@ The server-selected module registry controls which Sales widgets and data provid
 
 ## Migration & Backward Compatibility
 
-During the compatibility window, regenerate the app to publish the Sales and Customers integrations automatically when their corresponding stock Core peers are present. Add explicit `wms_sales` and `wms_customers` entries to long-lived app configurations before the bridge is retired. For inventory-only deployments, configure `wms-inventory` or select Catalog and WMS with Catalog's dependency closure. Keep warehouse assignment records, existing Sales event and command IDs, WMS notification IDs, widget IDs and ACL feature names. Scope and rollback stay tied to the existing commands and records.
+For at least one minor release, regeneration automatically configures the corresponding integrations for legacy apps using the stock Core peers. An explicit conditional registration whose condition is false suppresses the bridge for that connector. Add explicit `wms_sales` and `wms_customers` entries to long-lived app configurations before the bridge is retired. For inventory-only deployments, configure `wms-inventory` or select Catalog and WMS with Catalog's dependency closure. Keep warehouse assignment records, existing Sales event and command IDs, WMS notification IDs, widget IDs and ACL feature names. Scope and rollback stay tied to the existing commands and records.
 
 ## Edge Cases & Failure Scenarios
 
 - With Sales absent, a reservation record created while the integration was enabled still has its original ID and source reference.
 - With Customers present, a vendor or address that cannot be resolved in the active scope produces its existing validation response. An operational failure in an enabled provider is still an error.
 - Legacy activation requires both corresponding stock modules and an available connector descriptor. Explicit connector registration and the bridge can coexist without generating duplicate route or subscriber registrations.
-- Apps that rely on Sales to pull Customers in must declare Customers themselves where their workflow still needs it.
+- Before this change, Sales generated only when Customers was enabled in the application configuration. Upgrades honor those entries. Apps selecting Sales without Customers can use manual snapshots. Module authors whose own features access Customers must declare it directly.
+- With Sales absent, Catalog skips Sales-provided channel and tax lookups. Numeric tax amounts remain available. Catalog channel offers retain their existing Sales entitlement and require Sales to be enabled.
 
 ## Risks & Impact Review
 

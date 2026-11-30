@@ -1,5 +1,6 @@
 "use client";
 
+import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
@@ -232,6 +233,7 @@ function readInboxProductDraft(): InboxProductDraft | null {
 
 export default function CreateCatalogProductPage() {
   const t = useT();
+  const { taxRatesPath } = useCatalogCommercialLookups();
   const locale = useLocale();
   const productFormTypedSchema = React.useMemo(
     () => buildLocaleAwareProductFormSchema(locale),
@@ -289,11 +291,12 @@ export default function CreateCatalogProductPage() {
   }, [t]);
 
   React.useEffect(() => {
+    if (!taxRatesPath) return;
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{
           items?: Array<Record<string, unknown>>;
-        }>("/api/sales/tax-rates?pageSize=100", undefined, {
+        }>(`${taxRatesPath}?pageSize=100`, undefined, {
           errorMessage: t(
             "catalog.products.create.taxRates.error",
             "Failed to load tax rates.",
@@ -330,12 +333,12 @@ export default function CreateCatalogProductPage() {
           }),
         );
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err });
+        logger.error('catalog.tax-rates.fetch failed', { err });
         setTaxRates([]);
       }
     };
     loadTaxRates().catch(() => {});
-  }, [t]);
+  }, [t, taxRatesPath]);
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -1921,6 +1924,7 @@ function ProductMetaSection({
   taxRates,
 }: ProductMetaSectionProps) {
   const t = useT();
+  const { taxSettingsHref } = useCatalogCommercialLookups();
   const handleValue = typeof values.handle === "string" ? values.handle : "";
   const titleSource = typeof values.title === "string" ? values.title : "";
   const autoHandleEnabledRef = React.useRef(handleValue.trim().length === 0);
@@ -2069,33 +2073,35 @@ function ProductMetaSection({
           <Label>
             {t("catalog.products.create.taxRates.label", "Tax class")}
           </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                window.open(
-                  "/backend/config/sales?section=tax-rates",
-                  "_blank",
-                  "noopener,noreferrer",
-                );
-              }
-            }}
-            title={t(
-              "catalog.products.create.taxRates.manage",
-              "Manage tax classes",
-            )}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Settings className="h-4 w-4" />
-            <span className="sr-only">
-              {t(
+          {taxSettingsHref ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    taxSettingsHref,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              }}
+              title={t(
                 "catalog.products.create.taxRates.manage",
                 "Manage tax classes",
               )}
-            </span>
-          </Button>
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Settings className="h-4 w-4" />
+              <span className="sr-only">
+                {t(
+                  "catalog.products.create.taxRates.manage",
+                  "Manage tax classes",
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Select
           value={values.taxRateId || undefined}

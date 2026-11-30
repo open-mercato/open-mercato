@@ -47,7 +47,10 @@ import {
   CatalogProductTag,
   CatalogProductTagAssignment,
 } from "../data/entities";
-import { SalesTaxRate } from "@open-mercato/core/modules/sales/data/entities";
+import {
+  resolveCatalogCommerceLookup,
+  type CatalogCommerceLookup,
+} from "../services/catalogCommerceLookup";
 import {
   productCreateSchema,
   productUpdateSchema,
@@ -385,6 +388,7 @@ type OfferSnapshot = {
 
 async function resolveScopedTaxRate(
   em: EntityManager,
+  lookup: CatalogCommerceLookup | undefined,
   taxRateId: string | null | undefined,
   taxRateInput: number | string | null | undefined,
   organizationId: string,
@@ -403,14 +407,11 @@ async function resolveScopedTaxRate(
   if (!taxRateId) {
     return { taxRateId: null, taxRate: normalizedRate };
   }
-  const record = em.getMetadata().has(SalesTaxRate)
-    ? await findOneWithDecryption(em, SalesTaxRate, {
-        id: taxRateId,
-        organizationId,
-        tenantId,
-        deletedAt: null,
-      })
-    : null;
+  const record = await lookup?.loadTaxRate(
+    em,
+    { organizationId, tenantId },
+    taxRateId,
+  );
   if (!record) {
     const { translate } = await resolveTranslations();
     throw new CrudHttpError(400, {
@@ -1581,6 +1582,7 @@ const createProductCommand: CommandHandler<
     const now = new Date();
     const { taxRateId, taxRate } = await resolveScopedTaxRate(
       em,
+      resolveCatalogCommerceLookup(ctx.container),
       parsed.taxRateId ?? null,
       parsed.taxRate,
       parsed.organizationId,
@@ -1971,6 +1973,7 @@ const updateProductCommand: CommandHandler<
     const resolvedTaxRate = taxRateProvided
       ? await resolveScopedTaxRate(
           lookupEm,
+          resolveCatalogCommerceLookup(ctx.container),
           parsed.taxRateId ?? null,
           parsed.taxRate,
           organizationId,

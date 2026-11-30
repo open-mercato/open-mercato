@@ -8,6 +8,7 @@ import {
   type BuyerPricingContext,
 } from '@open-mercato/core/modules/catalog/services/catalogBuyerPricingService'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import { ecommerceStoreSettingsSchema } from '../../data/validators'
 import { resolveStorefrontPrices } from '../storefrontPricing'
 import type { BuyerContext, StoreContext } from '../types'
@@ -162,7 +163,7 @@ function makeContainer() {
 }
 
 function buyerPricingService(): DefaultCatalogBuyerPricingService {
-  return new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null))
+  return new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null), salesCatalogCommerceLookup)
 }
 
 function buyerContext(overrides: Partial<BuyerPricingContext> = {}): BuyerPricingContext {

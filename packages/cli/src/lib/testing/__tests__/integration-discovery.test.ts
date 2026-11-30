@@ -220,6 +220,27 @@ describe('integration discovery', () => {
     ])
   })
 
+  it('discovers legacy WMS integration tests only when their Core peers are configured', async () => {
+    const testPath = 'packages/core/src/modules/wms_sales/__integration__/TC-WMS-FULFILLMENT.spec.ts'
+    await writeTestFile(tempRoot, testPath, "export const integrationMeta = { dependsOnModules: ['wms_sales', 'sales'] }\n")
+    const core = 'standalone-app/node_modules/@open-mercato/core'
+    await writeTestFile(tempRoot, `${core}/package.json`, '{"name":"@open-mercato/core"}')
+    await writeTestFile(tempRoot, `${core}/dist/modules/wms_sales/index.js`)
+    const config = 'standalone-app/src/modules.ts'
+    const select = () => discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests')).map(({ path }) => path)
+    process.env.OM_TEST_APP_ROOT = path.join(tempRoot, 'standalone-app')
+
+    const legacyConfig = "export const enabledModules = [{ id: 'wms' }, { id: 'sales' }]\n"
+    await writeTestFile(tempRoot, config, legacyConfig)
+    expect(select()).toContain(testPath)
+
+    await writeTestFile(tempRoot, config, `${legacyConfig}if (false) enabledModules.push({ id: 'wms_sales' })\n`)
+    expect(select()).not.toContain(testPath)
+
+    await writeTestFile(tempRoot, config, "export const enabledModules = [{ id: 'wms' }]\n")
+    expect(select()).not.toContain(testPath)
+  })
+
   it('skips standalone specs whose owning module the OM_TEST_APP_ROOT app does not ship', async () => {
     for (const moduleId of ['catalog', 'ecommerce', 'record_locks_probe', 'official_probe']) {
       await writeTestFile(tempRoot, `packages/core/src/modules/${moduleId}/index.ts`)

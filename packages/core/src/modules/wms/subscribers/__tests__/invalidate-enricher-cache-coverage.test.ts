@@ -3,16 +3,17 @@ import path from 'node:path'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import eventsConfig from '../../events'
 
-const SUBSCRIBER_DIR = path.join(__dirname, '..')
+const WMS_SUBSCRIBERS = path.join(__dirname, '..')
+const SALES_SUBSCRIBERS = path.join(__dirname, '../../../wms_sales/subscribers')
 
 type SubscriberMetadata = { event: string; id: string }
 
-function loadInvalidationPatterns(): SubscriberMetadata[] {
+function loadInvalidationPatterns(directory: string): SubscriberMetadata[] {
   return fs
-    .readdirSync(SUBSCRIBER_DIR)
+    .readdirSync(directory)
     .filter((file) => file.startsWith('invalidate-enricher-cache-') && file.endsWith('.ts'))
     .map((file) => {
-      const mod = require(path.join(SUBSCRIBER_DIR, file)) as { metadata: SubscriberMetadata }
+      const mod = require(path.join(directory, file)) as { metadata: SubscriberMetadata }
       return mod.metadata
     })
 }
@@ -40,10 +41,11 @@ const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
 ])
 
 describe('WMS inventory enricher cache invalidation coverage', () => {
-  const patterns = loadInvalidationPatterns()
+  const patterns = loadInvalidationPatterns(WMS_SUBSCRIBERS)
+  const salesPatterns = loadInvalidationPatterns(SALES_SUBSCRIBERS)
 
   it('registers a unique subscriber id per pattern', () => {
-    const ids = patterns.map((meta) => meta.id)
+    const ids = [...patterns, ...salesPatterns].map((meta) => meta.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids.length).toBeGreaterThan(0)
   })
@@ -81,7 +83,7 @@ describe('WMS inventory enricher cache invalidation coverage', () => {
       'sales.line.updated',
       'sales.line.deleted',
     ]) {
-      expect(patterns.some((meta) => matchEventPattern(eventId, meta.event))).toBe(true)
+      expect(salesPatterns.some((meta) => matchEventPattern(eventId, meta.event))).toBe(true)
     }
   })
 })

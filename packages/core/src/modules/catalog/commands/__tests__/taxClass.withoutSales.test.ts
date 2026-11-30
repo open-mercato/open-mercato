@@ -1,6 +1,7 @@
 import { MetadataStorage } from '@mikro-orm/core'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 
 const registerCommand = jest.fn()
 const findOneWithDecryption = jest.fn()
@@ -44,7 +45,13 @@ function buildContext({ withSales = false }: { withSales?: boolean } = {}) {
   }
   em.fork.mockReturnValue(em)
   const ctx = {
-    container: { resolve: jest.fn((token: string) => (token === 'em' ? em : undefined)) },
+    container: {
+      resolve: jest.fn((token: string) => {
+        if (token === 'em') return em
+        if (token === 'catalogCommerceLookup' && withSales) return salesCatalogCommerceLookup
+        return undefined
+      }),
+    },
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
     organizationScope: null,
     selectedOrganizationId: ORG_ID,
@@ -114,6 +121,7 @@ describe('catalog tax class lookups when the sales module is disabled', () => {
   })
 
   it('still looks up the variant tax class when the sales module is enabled', async () => {
+    findOneWithDecryption.mockReset().mockResolvedValue(null)
     const { ctx, em } = buildContext({ withSales: true })
     await expect(
       command('catalog.variants.create').execute(
@@ -121,6 +129,10 @@ describe('catalog tax class lookups when the sales module is disabled', () => {
         ctx,
       ),
     ).rejects.toMatchObject({ status: 400, body: { error: 'Tax class not found' } })
-    expect(em.findOne).toHaveBeenCalledWith(SalesTaxRate, expect.objectContaining({ id: TAX_RATE_ID }))
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      SalesTaxRate,
+      expect.objectContaining({ id: TAX_RATE_ID, organizationId: ORG_ID, tenantId: TENANT_ID }),
+    )
   })
 })

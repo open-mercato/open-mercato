@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { MetadataStorage } from '@mikro-orm/core'
+import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { DefaultCatalogPricingService } from '../catalogPricingService'
 import { DefaultCatalogBuyerPricingService, type BuyerPricingContext } from '../catalogBuyerPricingService'
@@ -90,8 +90,11 @@ function addTaxRate(overrides: Partial<MockTaxRate> = {}): MockTaxRate {
   return rate
 }
 
-function buildService(): DefaultCatalogBuyerPricingService {
-  return new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null))
+function buildService(withLookup = true): DefaultCatalogBuyerPricingService {
+  return new DefaultCatalogBuyerPricingService(
+    new DefaultCatalogPricingService(null),
+    withLookup ? salesCatalogCommerceLookup : undefined,
+  )
 }
 
 beforeEach(() => {
@@ -153,10 +156,9 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
 
   it('returns only the known side without querying tax rates when the sales module is disabled', async () => {
     addTaxRate({ rate: '20.0000' })
-    const emWithoutSales = { getMetadata: () => new MetadataStorage() } as unknown as EntityManager
     const rows = [baseRow({ id: 'gross-only', unitPriceNet: null, unitPriceGross: '12.00' })]
 
-    const result = await buildService().resolveLinePrice(emWithoutSales, rows, baseContext(), scope)
+    const result = await buildService(false).resolveLinePrice(em, rows, baseContext(), scope)
 
     expect(result.priceRow?.id).toBe('gross-only')
     expect(result.amountNet).toBeNull()

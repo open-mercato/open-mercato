@@ -1,0 +1,3 @@
+{
+  "wms_sales.optionalRequires.notifications": "Avisar al personal del almacén de las reservas incompletas en pedidos de venta"
+}
