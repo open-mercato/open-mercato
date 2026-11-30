@@ -31,6 +31,13 @@ export function parsePresetBootArgs(args: string[]): PresetBootOptions | null {
   return { preset, full: args.includes('--full'), playwrightArgs }
 }
 
+export function assertPresetGoldenPaths(preset: BootPreset, paths: string[]): void {
+  const selected = new Set(paths.map((file) => path.basename(file)))
+  for (const required of [requiredCrawl, requiredGoldenPath[preset]]) {
+    if (!selected.has(required)) throw new Error(`${preset} did not select the required integration spec ${required}`)
+  }
+}
+
 export function runPresetBoot(rootDir: string, options: PresetBootOptions, nodeOptions: string): Promise<void> {
   return withPackedStandaloneRegistry(rootDir, (registryUrl) => runStandalonePresetInitialization(rootDir, {
     preset: options.preset,
@@ -65,10 +72,7 @@ export function runPresetBoot(rootDir: string, options: PresetBootOptions, nodeO
           },
         })
         const report: { paths: string[] } = JSON.parse(readFileSync(discoveryReport, 'utf8'))
-        const selected = new Set(report.paths.map((file) => path.basename(file)))
-        for (const required of [requiredCrawl, requiredGoldenPath[options.preset]]) {
-          if (!selected.has(required)) throw new Error(`${options.preset} did not select the required integration spec ${required}`)
-        }
+        assertPresetGoldenPaths(options.preset, report.paths)
       })
     },
   }))

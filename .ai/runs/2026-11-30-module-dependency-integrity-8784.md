@@ -21,7 +21,7 @@ The packed kernel is a separate runtime check from the reduced starter preset ma
 
 The coupling report found zero unresolved pairs from a shipped reduced preset to a disabled module. Declaring optional capabilities also exposed pre-existing incoming references in Backups, Customer Accounts, Data Sync, Example, InboxOps, Staff, and Translations. Those source modules are outside the reduced presets. The baseline records these pairs to keep the repository-wide check focused on regressions.
 
-An isolated packed CRM run reached Playwright after provisioning Verdaccio, installing dependencies, migrating, and initializing. Ten tests passed and one was skipped. The crawl identified a staff lookup during hydration and missing-provider requests from the AI playground. The follow-up guards are in this PR and the packed run was restarted.
+An isolated packed CRM run reached Playwright after provisioning Verdaccio, installing dependencies, migrating, and initializing. Ten tests passed and one was skipped. The crawl identified a staff lookup during hydration and missing-provider requests from the AI playground. The packed rerun passed the crawl on its first attempt. Ten tests passed, one was skipped, and the dashboard assertion was corrected and checked against the captured live catalog response. Hosted CI will exercise the revised assertion and run Empty and WMS.
 
 ## Progress
 

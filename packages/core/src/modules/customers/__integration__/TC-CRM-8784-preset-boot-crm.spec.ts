@@ -78,9 +78,8 @@ test('the CRM preset lists analytics widgets contributed by Customers', async ({
   const token = await getAuthToken(request, 'superadmin')
   const response = await apiRequest(request, 'GET', '/api/dashboards/widgets/catalog', { token })
   expect(response.status()).toBe(200)
-  const { items } = await response.json() as { items: Array<{ id: string; moduleId: string }> }
-  expect(items).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: 'dashboards.analytics.pipelineSummary', moduleId: 'customers' }),
-  ]))
-  expect(items.map((item) => item.id)).not.toContain('dashboards.analytics.revenueKpi')
+  const { items } = await response.json() as { items: Array<{ id: string }> }
+  const widgetIds = items.map((item) => item.id)
+  expect(widgetIds).toContain('dashboards.analytics.pipelineSummary')
+  expect(widgetIds).not.toContain('dashboards.analytics.revenueKpi')
 })

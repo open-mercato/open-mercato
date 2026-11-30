@@ -277,7 +277,7 @@ Both are static: they read `src/modules.ts`, installed package sources and modul
 - `module doctor` prints six groups, each finding with its file and line where one exists:
   1. Kernel modules that are not enabled.
   2. Missing hard dependencies, including transitive ones in a single run.
-  3. Inactive optional capabilities, each with the capability text and the exact `yarn mercato module enable <package> --module <id>` command.
+  3. Inactive optional capabilities, each with the capability text and the exact enable command when the provider is installed. It offers install guidance for locators whose packages are absent.
   4. Undeclared references and upstream references to modules that are not enabled.
   5. Hosts with fewer contributions than `minContributions`.
   6. Dangling references.

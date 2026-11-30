@@ -541,7 +541,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
 
   const selected = discovered
     .filter((file) => {
-      if (file.requiredModules.some((moduleId) => !(testAppModules ?? enabledModules).has(normalizeModuleId(moduleId)))) {
+      if (file.requiredModules.some((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))) {
         return false
       }
       if (testAppModules && !file.isOverlay) {
