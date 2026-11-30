@@ -28,6 +28,14 @@ function sumActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary):
     }, 0)
 }
 
+function firstDealCurrency(deals: DealSummary[]): string | null {
+  for (const deal of deals) {
+    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
+    if (code) return code
+  }
+  return null
+}
+
 function getActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary): DealSummary[] {
   return deals.filter((d) => isOpenDealStatus(d.status, vocabulary))
 }
@@ -81,7 +89,10 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     () => data.kpis?.activeDealsValue ?? sumActiveDeals(data.deals, vocabulary),
     [data.deals, data.kpis?.activeDealsValue, vocabulary],
   )
-  const dealCurrency = data.kpis?.dealCurrency ?? activeDeals[0]?.valueCurrency ?? data.deals[0]?.valueCurrency ?? 'PLN'
+  const dealCurrency = data.kpis?.dealCurrency ?? firstDealCurrency(activeDeals) ?? firstDealCurrency(data.deals)
+  const ltvCurrency = data.kpis?.ltvCurrency !== undefined
+    ? data.kpis.ltvCurrency
+    : firstDealCurrency(data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)))
   const activityTrend = React.useMemo(
     () => data.kpis?.activityTrend ?? computeActivityTrend(data.interactions),
     [data.interactions, data.kpis?.activityTrend],
@@ -150,7 +161,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
       requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.ltv', 'CUSTOMER VALUE (LTV)'),
       value: ltvValue,
-      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, dealCurrency, locale) : undefined,
+      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, ltvCurrency, locale) : undefined,
       comparisonLabel: ltvValue !== null
         ? t('customers.companies.dashboard.kpi.wonDeals', 'won deals total')
         : t('customers.companies.dashboard.kpi.noWonDeals', 'No won deals'),
@@ -172,7 +183,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
             ? `${data.kpis?.completedDealsCount ?? data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)).length} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
             : undefined,
     },
-  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, activeDeals.length, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
+  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDeals.length, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
 
   const availableTiles = kpiTiles.filter((tile) => canViewDeals || !tile.requiresDealsAccess)
   const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
