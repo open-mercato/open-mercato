@@ -27,7 +27,7 @@ New production tool registration APIs, provider calls, unrelated source refactor
 
 ## Assumptions
 
-The operator's repeated autonomous-continuation instruction, after the ownership blocker was explained, authorizes this narrow continuation on the existing PR. The existing assignee and merge hold remain. The authenticated App is unassignable; atomic locks, audited claim comments and verified `in-progress` labels identify this run.
+The operator's repeated autonomous-continuation instruction, after the ownership blocker was explained, authorizes this narrow continuation on the existing PR. The operator confirmed the earlier worker and its delegates had stopped, and requested an audited takeover of the issue and PR claims.
 
 An integration-local browser transport adapter may invoke the real exported confirmation handler in the fixture process so the deterministic registered test tool is visible. It must preserve authenticated request data and execute the real route, rechecks and database writes; it must not fabricate success or denial responses. This avoids a production test registration endpoint.
 
@@ -45,12 +45,14 @@ Fixture cleanup must cover pending actions, notifications, attachments, products
 
 ### Phase 2: Registered-schema browser regression
 
-- [ ] 2.1 Explore production approval cards and implement owned registered-tool browser fixtures.
-- [ ] 2.2 Verify preview/write equality and idempotent replay with defaults, coercion and a non-idempotent transform.
-- [ ] 2.3 Verify schema drift, distinct-actor stale versions, transformed attachment scope and Polish narrow-screen recovery.
+- [x] 2.1 Explore production approval cards and implement owned registered-tool browser fixtures. — b166414d6e
+- [x] 2.2 Verify preview/write equality and idempotent replay with defaults, coercion and a non-idempotent transform. — b166414d6e
+- [x] 2.3 Verify schema drift, distinct-actor stale versions, transformed attachment scope and Polish narrow-screen recovery. — b166414d6e
+
+The four registered-schema scenarios passed using the repository Playwright configuration against a disposable production build and database. The test-local worker invokes the real confirm handler with the browser request. Preview rendering, the catalog write, the action reads and cancellation use the production app. Independent review verified checked fixture teardown and visible terminal states.
 
 ### Phase 3: Delivery
 
 - [ ] 3.1 Run targeted integration coverage and the configured validation gate; resolve failures within scope.
-- [ ] 3.2 Obtain final independent review using the existing single reviewer task and address findings.
+- [x] 3.2 Obtain final independent review using the existing single reviewer task and address findings. — b166414d6e
 - [ ] 3.3 Update the existing PR evidence, preserve holds, release owned locks and report the result.
