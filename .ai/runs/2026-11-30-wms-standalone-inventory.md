@@ -39,5 +39,12 @@ PR: #11280
 
 ### Phase 3: Adoption and verification
 
-- [ ] 3.1 Wire app configurations and prove all supported combinations
-- [ ] 3.2 Pass the validation gate and review the PR
+- [x] 3.1 Wire app configurations and prove all supported combinations — 7df83e6d3f
+- [x] 3.2 Pass the validation gate and review the PR — 7df83e6d3f
+
+## Verification
+
+- The [packed preset workflow](https://github.com/open-mercato/open-mercato/actions/runs/46448140901) passed all six jobs, including inventory-only WMS, fulfillment with Customers disabled, and legacy activation.
+- Local validation used Node 24.22.3. Package builds, generation, translation checks, typecheck, and the production app build passed. The repository unit run passed 51 of 52 tasks, including 33,921 Core tests. The final starter rerun passed 1,318 tests with six skipped after regenerating the source links and updating the preset assertion.
+- The dependency analyzer reported the same three blocking findings on main at `de170e6f5b` and on this branch, with zero preset-breaking findings. The findings involve Ecommerce's Customer Accounts read, Maintenance's Customer Accounts read, and an attachments reference in a Messages integration test.
+- Independent review checked tenant and organization scope, retained contracts, legacy registration, explicit opt-outs, and historical records. The [warehouse screenshot](https://github.com/open-mercato/open-mercato/pull/11280#issuecomment-7282776823) is available for manual QA.
