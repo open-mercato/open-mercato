@@ -13,6 +13,8 @@ import { chromium } from '@playwright/test'
 import { createAppBin, createStandaloneInstallEnv, ensureVerdaccioPublished, VERDACCIO_URL, runCommand } from './lib/verdaccio'
 import { assertProductionBuildArtifacts } from './lib/standalone-build-artifacts.mjs'
 import { findChromiumPreflightFailure, PLAYWRIGHT_BROWSERS_DOCS_URL } from './lib/playwright-browsers.mjs'
+import { withPackedStandaloneRegistry } from './lib/packed-kernel-boot'
+import { parsePresetBootArgs, runPresetBoot } from './lib/standalone-preset-boot'
 import { runStandalonePresetInitialization } from './lib/standalone-preset-initialization'
 import {
   EXAMPLE_ACTIVATION_ENTRY,
@@ -422,13 +424,22 @@ function ensurePlaywrightBrowsersInstalled(): void {
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === '--kernel-boot') {
+    await withPackedStandaloneRegistry(ROOT, (registryUrl) => runStandalonePresetInitialization(ROOT, { kernelOnly: true, registryUrl }))
+    return
+  }
   if (process.argv[2] === '--presets-init-only') {
     await ensureVerdaccioPublished(ROOT)
     await runStandalonePresetInitialization(ROOT)
     return
   }
 
+  const presetBoot = parsePresetBootArgs(rootIntegrationArgs())
   ensurePlaywrightBrowsersInstalled()
+  if (presetBoot) {
+    await runPresetBoot(ROOT, presetBoot, withStandaloneBuildNodeOptions(process.env.NODE_OPTIONS))
+    return
+  }
 
   const cleanup = process.argv.includes('--cleanup')
   const testArgs = rootIntegrationArgs()
