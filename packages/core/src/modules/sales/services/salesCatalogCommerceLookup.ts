@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { FilterQuery } from '@mikro-orm/postgresql'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
@@ -67,6 +68,7 @@ export const salesCatalogCommerceLookup: CatalogCommerceLookup = {
   },
 
   async resolveBuyerTaxRate(em, scope, context) {
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('sales')) return null
     const { customerGroupIds, channelId, date } = context
     const where: FilterQuery<SalesTaxRate> = {
       ...scope,

@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
 import { inferLegacyWmsIntegrations, type WmsModuleRegistration } from '../legacy-wms-integrations'
+import { readEnabledModulesFromConfig } from '../resolver'
 
 export type IntegrationSpecDiscoveryItem = {
   path: string
@@ -202,13 +203,12 @@ function resolveTestAppRoot(): string | null {
 }
 
 /**
- * Every module a standalone test app may register: its `enabledModules` literal, its
- * conditional `enabledModules.push(...)` entries, and its official-module activations.
- * Used to skip specs whose owning module the app does not ship at all.
+ * The active app registrations drive dependency filtering. The declarations also
+ * include inactive branches and official modules for filtering spec ownership.
  */
 function resolveTestAppModuleSelection(testAppRoot: string): { enabled: Set<string>; possible: Set<string> } {
   const configPath = path.join(testAppRoot, 'src', 'modules.ts')
-  const enabled = readDeclaredModulesFromConfig(configPath)
+  const enabled = readEnabledModulesFromConfig(configPath)
   const declared = new Set([
     ...readDeclaredModulesFromConfig(configPath, { includePushes: true }),
     ...readDeclaredModulesFromConfig(path.join(testAppRoot, 'src', 'official-modules.generated.ts'), {

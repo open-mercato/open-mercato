@@ -330,7 +330,7 @@ export default function EditCatalogProductPage({
 }) {
   const productId = params?.id ? String(params.id) : null;
   const t = useT();
-  const { taxRatesPath } = useCatalogCommercialLookups();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const pathname = usePathname();
   const productSubpathPrefix = productId
@@ -1588,6 +1588,8 @@ export default function EditCatalogProductPage({
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.edit.title", "Edit product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
@@ -1616,9 +1618,9 @@ export default function EditCatalogProductPage({
             [E.catalog.catalog_product]: { valueKey: "customFieldsetCode" },
           }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
+          isLoading={loading || lookupLoading}
           disableInitialFocus
-          loadingMessage={t("catalog.products.edit.loading", "Loading product")}
+          loadingMessage={lookupLoading ? t("catalog.commercialLookups.loading") : t("catalog.products.edit.loading", "Loading product")}
           submitLabel={t("catalog.products.edit.save", "Save changes")}
           cancelHref="/backend/catalog/products"
           onSubmit={handleSubmit}

@@ -15,8 +15,10 @@ export type CatalogCommercialLookupsWidget = InjectionWidgetModule & {
   commercialLookups: CatalogCommercialLookups
 }
 
-export function useCatalogCommercialLookups(): CatalogCommercialLookups {
-  const { widgets } = useInjectionWidgets(extensionPoints.hosts.commercialLookups.spotId)
+export function useCatalogCommercialLookups(): CatalogCommercialLookups & { loading: boolean; error: string | null } {
+  const { widgets, loading, error } = useInjectionWidgets(extensionPoints.hosts.commercialLookups.spotId, {
+    requireConfiguredWidgets: true,
+  })
   const lookups: CatalogCommercialLookups = {}
   for (const { module } of widgets) {
     const contribution = (module as Partial<CatalogCommercialLookupsWidget>).commercialLookups
@@ -25,5 +27,5 @@ export function useCatalogCommercialLookups(): CatalogCommercialLookups {
     lookups.taxRatesPath ??= contribution?.taxRatesPath
     lookups.taxSettingsHref ??= contribution?.taxSettingsHref
   }
-  return lookups
+  return { ...lookups, loading, error }
 }

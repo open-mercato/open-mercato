@@ -177,7 +177,7 @@ function listStaleBackfillScopes(stored: StoredOmnibusConfig | null, form: Omnib
 
 export function OmnibusSettings() {
   const t = useT()
-  const { channelsPath } = useCatalogCommercialLookups()
+  const { channelsPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const scopeVersion = useOrganizationScopeVersion()
   const scopeTenantId = useOrganizationScopeDetail().tenantId
   const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
@@ -369,7 +369,7 @@ export function OmnibusSettings() {
   }, [duplicateChannelMessage, errorMessages, form, lookbackRangeMessage, requiredMessage])
 
   const handleSubmit = React.useCallback(async () => {
-    if (!canManage || saving) return
+    if (!canManage || saving || lookupLoading || lookupError) return
     const { patch, errors } = buildPatch()
     setFormError(null)
     setBackfillChannels(null)
@@ -430,7 +430,7 @@ export function OmnibusSettings() {
     } finally {
       setSaving(false)
     }
-  }, [buildPatch, canManage, mapServerFieldErrors, retryLastMutation, runMutation, saveErrorMessage, saving, scopeTenantId, t])
+  }, [buildPatch, canManage, lookupError, lookupLoading, mapServerFieldErrors, retryLastMutation, runMutation, saveErrorMessage, saving, scopeTenantId, t])
 
   const handleCancel = React.useCallback(() => {
     setForm(toFormState(stored))
@@ -515,7 +515,11 @@ export function OmnibusSettings() {
         </p>
       </div>
       <div className="px-6 py-4">
-        {loading ? (
+        {lookupError ? (
+          <ErrorMessage label={t('catalog.commercialLookups.error')} />
+        ) : lookupLoading ? (
+          <LoadingMessage label={t('catalog.commercialLookups.loading')} />
+        ) : loading ? (
           <LoadingMessage label={t('catalog.omnibus.settings.loading', 'Loading Omnibus settings…')} />
         ) : loadError ? (
           <ErrorMessage

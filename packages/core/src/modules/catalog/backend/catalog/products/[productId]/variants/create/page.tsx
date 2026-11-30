@@ -64,7 +64,7 @@ type VariantCreateResult = {
 export default function CreateVariantPage({ params }: { params?: { productId?: string } }) {
   const productId = params?.productId ? String(params.productId) : null
   const t = useT()
-  const { taxRatesPath } = useCatalogCommercialLookups()
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const router = useRouter()
   const [optionDefinitions, setOptionDefinitions] = React.useState<OptionDefinition[]>([])
   const [priceKinds, setPriceKinds] = React.useState<PriceKindSummary[]>([])
@@ -326,6 +326,8 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           <ErrorMessage label={error} className="mb-4" />
         ) : null}
         <CrudForm<VariantFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={formTitle}
           titleHeadingLevel={1}
           backHref={`/backend/catalog/products/${productId}`}
@@ -334,8 +336,8 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
-          loadingMessage={t('catalog.variants.form.loading', 'Loading form...')}
+          isLoading={loading || lookupLoading}
+          loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading form...')}
           submitLabel={t('catalog.variants.form.createAction', 'Create variant')}
           cancelHref={`/backend/catalog/products/${productId}`}
           onSubmit={async (values) => {

@@ -14,7 +14,7 @@ let mockForm: { initialValues: VariantFormValues; isLoading: boolean; onSubmit: 
 
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ error: jest.fn() }) }))
 jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
-  useCatalogCommercialLookups: () => ({ taxRatesPath: '/api/sales/tax-rates' }),
+  useCatalogCommercialLookups: () => ({ taxRatesPath: '/api/sales/tax-rates', loading: false, error: null }),
 }))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))

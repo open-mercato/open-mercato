@@ -1,6 +1,7 @@
 "use client";
 
 import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
+import { ErrorMessage } from "@open-mercato/ui/backend/detail";
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
@@ -233,7 +234,7 @@ function readInboxProductDraft(): InboxProductDraft | null {
 
 export default function CreateCatalogProductPage() {
   const t = useT();
-  const { taxRatesPath } = useCatalogCommercialLookups();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const productFormTypedSchema = React.useMemo(
     () => buildLocaleAwareProductFormSchema(locale),
@@ -391,6 +392,10 @@ export default function CreateCatalogProductPage() {
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          isLoading={lookupLoading}
+          loadingMessage={t("catalog.commercialLookups.loading")}
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.create.title", "Create product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
