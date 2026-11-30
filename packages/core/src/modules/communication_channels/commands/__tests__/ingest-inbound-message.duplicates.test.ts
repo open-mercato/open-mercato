@@ -54,7 +54,7 @@ const UNIQUE_KEYS = new Map<EntityClass, { constraint: string; columns: string[]
   [ExternalMessage, { constraint: 'external_messages_channel_external_uq', columns: ['channelId', 'externalMessageId'] }],
   [MessageChannelLink, { constraint: 'message_channel_links_message_uq', columns: ['messageId'] }],
   [ChannelThreadMapping, { constraint: 'channel_thread_mappings_ext_conv_uq', columns: ['externalConversationId', 'tenantId'] }],
-  [ExternalConversation, { constraint: 'external_conversations_channel_ext_uq', columns: ['channelId', 'externalConversationId'] }],
+  [ExternalConversation, { constraint: 'external_conversations_channel_external_uq', columns: ['channelId', 'externalConversationId'] }],
 ])
 
 function uniqueViolation(constraint: string): Error {
@@ -548,17 +548,24 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect(receivedEvents()).toHaveLength(0)
   })
 
-  it('throws a transient error when another job created the same new conversation first', async () => {
+  it('throws a transient error when another job created the same new conversation first, and the retry links it', async () => {
     const store = createStore()
     seedChannel(store)
     const { ctx, commandBus } = createRuntime(store)
     const rootEm = ctx.container.resolve('em')
     const originalFork = rootEm.fork
     let forkCount = 0
+    let winnerConversationId: string | null = null
     rootEm.fork = () => {
       const em = originalFork()
       forkCount += 1
-      if (forkCount === 1) em.flush = jest.fn().mockRejectedValue(uniqueViolation('external_conversations_channel_external_uq'))
+      if (forkCount === 1) {
+        const originalFlush = em.flush
+        em.flush = jest.fn(async () => {
+          winnerConversationId = seedConversation(store).id as string
+          return originalFlush()
+        })
+      }
       return em
     }
 
@@ -571,6 +578,15 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect((failure as Error & { cause?: unknown }).cause).toMatchObject({ constraint: 'external_conversations_channel_external_uq' })
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(receivedEvents()).toHaveLength(0)
+
+    const retried = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+
+    expect(retried.status).toBe('created')
+    expect(retried.externalConversationId).toBe(winnerConversationId)
+    expect(store.table(ExternalConversation)).toHaveLength(1)
+    expect(store.table(ChannelThreadMapping)).toHaveLength(1)
+    expect(receivedEvents()).toHaveLength(1)
+    expect(mockEmit.mock.calls.filter(([eventId]) => eventId === 'communication_channels.conversation.created')).toHaveLength(0)
   })
 
   it('throws a transient error when the clashing mapping is gone by the time it is read back', async () => {
