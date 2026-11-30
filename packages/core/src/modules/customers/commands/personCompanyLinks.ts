@@ -28,7 +28,6 @@ import {
   findEndedPersonCompanyLink,
   loadPersonCompanyLinks,
   promoteFallbackPrimaryLink,
-  removePersonCompanyLink,
 } from '../lib/personCompanies'
 import {
   emitQueryIndexUpsertEvents,
@@ -912,16 +911,28 @@ async function detachProfileOnlyCompany(
   parsed: PersonCompanyLinkDeleteInput,
   target: { personEntityId: string; companyEntityId: string },
 ): Promise<PersonCompanyLinkDeleteResult> {
+  const { translate } = await resolveTranslations()
   const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
   let person!: CustomerEntity
   let profile!: CustomerPersonProfile
+
   await withAtomicFlush(em, [
     async () => {
-      if (!await lockPersonForCompanyLinkUpdate(em, target.personEntityId, scope)) throw notFound('Person not found')
-      person = await requirePersonEntity(em, target.personEntityId, scope.tenantId, scope.organizationId)
+      if (!await lockPersonForCompanyLinkUpdate(em, target.personEntityId, scope)) {
+        throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+      }
+      person = await requirePersonEntity(em, target.personEntityId, parsed.tenantId, parsed.organizationId)
       profile = await requirePersonProfile(em, person)
-      if (getProfileCompanyId(profile) !== target.companyEntityId) throw notFound('Company link not found')
-      await removePersonCompanyLink(em, person, profile, target.companyEntityId)
+      if (getProfileCompanyId(profile) !== target.companyEntityId) {
+        throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+      }
+      const links = await loadPersonCompanyLinks(em, person)
+      if (links.some((link) => (typeof link.company === 'string' ? link.company : link.company.id) === target.companyEntityId)) {
+        throw conflict(translate('ui.forms.conflict.title'))
+      }
+      await ctx.beforeTransactionalWrite?.(em, parsed)
+      const primary = links.find((link) => link.isPrimary)
+      profile.company = primary && typeof primary.company !== 'string' ? primary.company : null
     },
   ], { transaction: true })
 
@@ -1027,6 +1038,7 @@ async function restoreProfileOnlyCompany(
 
 const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInput, PersonCompanyLinkDeleteResult> = {
   id: 'customers.personCompanyLinks.delete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkDeleteSchema.parse(rawInput)
     const profileOnlyTarget = resolveProfileOnlyTarget(parsed)
@@ -1041,7 +1053,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
         } satisfies PersonCompanyProfileAssignmentSnapshot,
       }
     }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadPersonCompanyLinkSnapshot(em, parsed.linkId as string, {
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1059,26 +1071,29 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
       return await detachProfileOnlyCompany(em, ctx, parsed, profileOnlyTarget)
     }
 
+    const { translate } = await resolveTranslations()
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    const linkWhere = { id: parsed.linkId, ...scope, deletedAt: null, employmentStatus: 'active' as const }
-    const candidate = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkWhere, undefined, scope)
-    if (!candidate) throw notFound('Company link not found')
-    const personId = typeof candidate.person === 'string' ? candidate.person : candidate.person.id
-    const companyId = typeof candidate.company === 'string' ? candidate.company : candidate.company.id
+    const linkFilter = { id: parsed.linkId as string, ...scope, deletedAt: null, employmentStatus: 'active' as const }
+    const initialLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, undefined, scope)
+    if (!initialLink) throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+
+    const personId = typeof initialLink.person === 'string' ? initialLink.person : initialLink.person.id
+    const companyId = typeof initialLink.company === 'string' ? initialLink.company : initialLink.company.id
+    let link!: CustomerPersonCompanyLink
     let person!: CustomerEntity
     let profile!: CustomerPersonProfile
-    let link!: CustomerPersonCompanyLink
-    let remainingLinks: CustomerPersonCompanyLink[] = []
+    let remainingLinks!: CustomerPersonCompanyLink[]
     let linkWasPrimary = false
+
     await withAtomicFlush(em, [
       async () => {
-        if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound('Person not found')
-        const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkWhere, { refresh: true }, scope)
-        if (!currentLink || currentLink.deletedAt || currentLink.employmentStatus === 'ended') {
-          throw notFound('Company link not found')
-        }
-        link = currentLink
+        if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
         person = await requirePersonEntity(em, personId, scope.tenantId, scope.organizationId)
+        const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, { refresh: true }, scope)
+        if (!currentLink || currentLink.deletedAt || currentLink.employmentStatus === 'ended') throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+
+        link = currentLink
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         profile = await requirePersonProfile(em, person)
         remainingLinks = (await loadPersonCompanyLinks(em, person)).filter((entry) => entry.id !== link.id)
         linkWasPrimary = link.isPrimary

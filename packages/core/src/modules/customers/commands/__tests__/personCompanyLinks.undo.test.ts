@@ -141,7 +141,9 @@ function makeFixtures(linkStates: Array<{ id: string; companyId: string } & Link
   }
 
   mockFindOneWithDecryption.mockImplementation(async (...args: unknown[]) => {
-    const [, ctor, rawWhere] = args as [unknown, unknown, Record<string, unknown>]
+    const [, ctor, rawWhere, options] = args as [
+      unknown, unknown, Record<string, unknown>, { refresh?: boolean } | undefined,
+    ]
     if (ctor === CustomerPersonCompanyLink) {
       const found = links.find((link) => {
         if (typeof rawWhere.id === 'string' && link.id !== rawWhere.id) return false
@@ -156,7 +158,10 @@ function makeFixtures(linkStates: Array<{ id: string; companyId: string } & Link
         if (rawWhere.employmentStatus && rawWhere.employmentStatus !== (row?.employmentStatus ?? 'active')) return false
         return true
       }) ?? null
-      if (found) rebaseline(found)
+      if (found) {
+        if (options?.refresh) Object.assign(found, linkRows.get(found.id))
+        rebaseline(found)
+      }
       return found
     }
     if (ctor === CustomerEntity) {
@@ -844,6 +849,66 @@ describe('customers.personCompanyLinks — one primary link per person under con
 
     expect(primaryLinkIds(fixtures)).toEqual([LINK_A_ID])
     expect(fixtures.profileRow.companyId).toBe(COMPANY_A_ID)
+  })
+
+  it('deletes the link using its locked primary state and updates the profile to the fallback', async () => {
+    const fixtures = makeFixtures(
+      [
+        { id: LINK_A_ID, companyId: COMPANY_A_ID, isPrimary: true, deletedAt: null },
+        { id: LINK_B_ID, companyId: COMPANY_B_ID, isPrimary: false, deletedAt: null },
+      ],
+      COMPANY_A_ID,
+    )
+    const lockQuery = fixtures.em.getKysely()
+    lockQuery.executeTakeFirst.mockImplementationOnce(async () => {
+      fixtures.linkRows.get(LINK_A_ID)!.isPrimary = false
+      fixtures.links.find((link) => link.id === LINK_A_ID)!.isPrimary = false
+      fixtures.linkRows.get(LINK_B_ID)!.isPrimary = true
+      fixtures.profile.company = fixtures.companyB
+      fixtures.profileRow.companyId = COMPANY_B_ID
+      return { id: PERSON_ID }
+    })
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const handler = commandRegistry.get('customers.personCompanyLinks.delete') as CommandHandler
+
+    const result = await handler.execute({ ...scope, linkId: LINK_B_ID }, makeCtx(fixtures.em))
+
+    expect(lockQuery.forNoKeyUpdate).toHaveBeenCalledTimes(1)
+    const lockCall = lockQuery.executeTakeFirst.mock.invocationCallOrder[0]
+    expect(fixtures.em.begin.mock.invocationCallOrder[0]).toBeLessThan(lockCall)
+    expect(lockCall).toBeLessThan(mockFindWithDecryption.mock.invocationCallOrder[0])
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      fixtures.em,
+      CustomerPersonCompanyLink,
+      { ...scope, id: LINK_B_ID, deletedAt: null, employmentStatus: 'active' },
+      { refresh: true },
+      scope,
+    )
+    expect(result).toEqual({ linkId: LINK_B_ID, personEntityId: PERSON_ID, companyEntityId: COMPANY_B_ID })
+    expect(fixtures.linkRows.get(LINK_B_ID)).toEqual({ isPrimary: false, deletedAt: expect.any(Date) })
+    expect(primaryLinkIds(fixtures)).toEqual([LINK_A_ID])
+    expect(fixtures.profileRow.companyId).toBe(COMPANY_A_ID)
+  })
+
+  it('returns 404 when the locked read no longer finds an active link', async () => {
+    const fixtures = makeFixtures(
+      [{ id: LINK_A_ID, companyId: COMPANY_A_ID, isPrimary: false, deletedAt: null }],
+      null,
+    )
+    const deletedAt = new Date('2026-06-02T00:00:00Z')
+    const lockQuery = fixtures.em.getKysely()
+    lockQuery.executeTakeFirst.mockImplementationOnce(async () => {
+      fixtures.linkRows.get(LINK_A_ID)!.deletedAt = deletedAt
+      return { id: PERSON_ID }
+    })
+    const handler = commandRegistry.get('customers.personCompanyLinks.delete') as CommandHandler
+
+    await expect(
+      handler.execute({ linkId: LINK_A_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, makeCtx(fixtures.em)),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(fixtures.linkRows.get(LINK_A_ID)?.deletedAt).toBe(deletedAt)
+    expect(fixtures.em.flush).not.toHaveBeenCalled()
+    expect(fixtures.em.commit).not.toHaveBeenCalled()
   })
 
   it('locks the person row before restoring a primary link on delete undo', async () => {
