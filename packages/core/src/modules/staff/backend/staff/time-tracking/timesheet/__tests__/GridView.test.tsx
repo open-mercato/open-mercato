@@ -425,6 +425,49 @@ describe('refused saves (#7393, #7394)', () => {
     expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
     expect(mockCreateCrud).toHaveBeenCalledTimes(2)
   })
+
+  it.each([
+    ['a transient 5xx', Object.assign(new Error('Service unavailable'), { status: 503 }), 'Service unavailable'],
+    ['a network failure', new TypeError('Failed to fetch'), 'Failed to save timesheets.'],
+  ])('only flashes, without marking the task cell refused, after %s', async (_label, failure, shown) => {
+    mockCreateCrud.mockRejectedValueOnce(failure)
+    renderGrid({
+      rowMode: 'tasks',
+      entries: [entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 60 })],
+    })
+    const taskRow = screen.getByRole('row', { name: /Cart migration/ })
+    const taskTuesday = taskRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    fireEvent.change(taskTuesday, { target: { value: '1' } })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(flash).toHaveBeenCalledWith(shown, 'error')
+    expect(taskTuesday).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+  })
+
+  it('only flashes a task cell 5xx that follows a committed bulk save', async () => {
+    mockCreateCrud.mockRejectedValueOnce(Object.assign(new Error('Service unavailable'), { status: 503 }))
+    const { onSaved } = renderGrid({
+      rowMode: 'tasks',
+      entries: [entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 60 })],
+    })
+    const projectRow = screen.getByRole('row', { name: /^Nordvik/ })
+    const taskRow = screen.getByRole('row', { name: /Cart migration/ })
+    const projectTuesday = projectRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    const taskTuesday = taskRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    fireEvent.change(projectTuesday, { target: { value: '1' } })
+    fireEvent.change(taskTuesday, { target: { value: '1' } })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(flash).toHaveBeenCalledWith('Service unavailable', 'error')
+    expect(taskTuesday).toHaveAttribute('aria-invalid', 'false')
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
 })
 
 /**
@@ -454,6 +497,18 @@ describe('table semantics', () => {
     // 2026-07-18 and 2026-07-19 are the Saturday and Sunday of this week.
     expect(weekendHeaders).toHaveLength(2)
     expect(weekendHeaders[0]).toHaveTextContent('Weekend day')
+  })
+
+  it('contains hidden weekend labels inside the scrolling day headers', () => {
+    renderGrid()
+    const labels = screen.getAllByText('Weekend day')
+    expect(labels).toHaveLength(2)
+    for (const label of labels) {
+      const header = label.closest('th')
+      expect(header).toHaveAccessibleName(/Weekend day/)
+      expect(header).toHaveClass('relative')
+      expect(label).toHaveClass('sr-only')
+    }
   })
 })
 

@@ -12,6 +12,7 @@ import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/sh
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
+import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
   resolveLazySpawnMode,
@@ -36,7 +37,9 @@ import {
   startInProcessGenerateWatcher,
   type GenerateWatcherHandle,
 } from './lib/in-process-generate-watcher'
-import { runGenerateChildProcess } from './lib/generate-child-process'
+import type { GenerateWatchPlan, GenerateWatchSnapshot } from './lib/generate-watch-plan'
+import type { GenerateWatchModuleTarget } from './lib/generate-watch-events'
+import { readGenerateWatchRequest, runGenerateChildProcess } from './lib/generate-child-process'
 import {
   resolveGenerateWatcherMode,
   type GenerateWatcherMode,
@@ -45,7 +48,11 @@ import { parseModuleInstallArgs } from './lib/module-install-args'
 import type { ModuleCommandResult } from './lib/module-install'
 import { resolveNextBuildIdCandidate } from './lib/next-build-id'
 import { acquireServerStartLock } from './lib/server-start-lock'
-import { assertSingleInstanceStrategies } from './lib/single-instance-strategy-guard'
+import {
+  assertSingleInstanceStrategies,
+  readInfraStrategySnapshot,
+  resolveEffectiveCacheProviderSnapshot,
+} from './lib/single-instance-strategy-guard'
 import { createDevEnvReloader, watchDevEnvFiles } from './lib/dev-env-reload'
 import { quotePostgresIdentifier } from './lib/db/identifiers'
 import { getRegisteredDevSupervisorManifest } from './lib/dev-supervisor-manifest'
@@ -216,6 +223,9 @@ function detectDatabaseConnectionIssue(
 
 function formatCliFailureMessage(modName: string, cmdName: string, error: unknown): string {
   const fallbackMessage = getFallbackErrorMessage(error)
+  if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS !== 'json') {
+    return fallbackMessage.replace(/^\[internal\] /, '')
+  }
   const databaseIssue = detectDatabaseConnectionIssue(error)
 
   const isDatabaseCommand = modName === 'db' && ['migrate', 'generate', 'greenfield'].includes(cmdName)
@@ -586,6 +596,8 @@ function isExpectedManagedExitSignal(signal: NodeJS.Signals | null): boolean {
   return signal === 'SIGINT' || signal === 'SIGTERM'
 }
 
+const SHUTDOWN_SIGNAL_EXIT_CODES = new Set([130, 143])
+
 function isExpectedManagedExit(
   result: ManagedProcessExitResult,
   options: { stopping?: boolean } = {},
@@ -595,7 +607,8 @@ function isExpectedManagedExit(
   // Queue workers handle SIGINT/SIGTERM themselves so they can close queue
   // resources before exiting. That graceful path calls process.exit(0), which
   // reports as { code: 0, signal: null } to the supervising server process.
-  return options.stopping === true && result.code === 0
+  if (options.stopping !== true) return false
+  return result.code === 0 || (result.code !== null && SHUTDOWN_SIGNAL_EXIT_CODES.has(result.code))
 }
 
 function formatManagedProcessExitStatus(result: ManagedProcessExitResult): string {
@@ -843,33 +856,15 @@ async function runPostGenerateStructuralInvalidation(quiet: boolean): Promise<vo
   }
 }
 
-/** Full one-shot suite; long-lived watchers invoke this in a disposable CLI process. */
-async function runGeneratorSuite(quiet: boolean): Promise<boolean> {
-  const { createResolver } = await import('./lib/resolver')
-  const {
-    generateEntityIds,
-    generateModuleRegistries,
-    generateModuleEntities,
-    generateModuleDi,
-    generateModulePackageSources,
-    generateOpenApi,
-    generateWebResearchAdapters,
-  } = await import('./lib/generators')
-  const resolver = createResolver()
-  const results = [
-    await generateEntityIds({ resolver, quiet }),
-    ...(await generateModuleRegistries({ resolver, quiet })),
-    await generateModuleEntities({ resolver, quiet }),
-    await generateModuleDi({ resolver, quiet }),
-    await generateModulePackageSources({ resolver, quiet }),
-    await generateWebResearchAdapters({ resolver, quiet }),
-    await generateOpenApi({ resolver, quiet }),
-  ]
-  return results.some((result) => (result?.filesWritten.length ?? 0) > 0)
-}
 
-async function runGeneratorSuiteWithStructuralInvalidation(quiet: boolean): Promise<void> {
-  const generatedFilesChanged = await runGeneratorSuite(quiet)
+async function runGeneratorSuiteWithStructuralInvalidation(
+  quiet: boolean,
+  plan?: GenerateWatchPlan,
+  onOpenApiCascade?: (reason: string) => void,
+): Promise<void> {
+  // Keep the generator/compiler graph out of ordinary CLI and server bootstrap.
+  const { runGenerateWatchSuite } = await import('./lib/generate-watch-runner')
+  const generatedFilesChanged = await runGenerateWatchSuite(quiet, plan, undefined, onOpenApiCascade)
   if (!generatedFilesChanged) {
     if (!quiet) {
       console.log('[generate] Generated outputs unchanged; skipping structural invalidation.')
@@ -879,7 +874,7 @@ async function runGeneratorSuiteWithStructuralInvalidation(quiet: boolean): Prom
   await runPostGenerateStructuralInvalidation(quiet)
 }
 
-async function runWatchGeneratorSuite(): Promise<void> {
+async function runWatchGeneratorSuite(plan: GenerateWatchPlan | undefined, logCascade: boolean): Promise<void> {
   // Keep resolver setup behind command dispatch; other CLI modes do not need it.
   const { resolveEnvironment } = await import('./lib/resolver')
   const { rootDir, appDir } = resolveEnvironment()
@@ -887,64 +882,107 @@ async function runWatchGeneratorSuite(): Promise<void> {
     mercatoBin: resolveInstalledBinary([rootDir, appDir], '@open-mercato/cli/bin/mercato'),
     cwd: process.cwd(),
     quiet: true,
+    watchRequest: { plan, logCascade },
   })
 }
 
-/**
- * Builds the event-gated structural fingerprint runtime used by generate
- * watchers. Filesystem events mark the tree dirty; the existing full content
- * checksum remains the final authority and the fallback when watching fails.
- */
+/** Shared snapshot and event runtime for standalone and embedded watchers. */
 async function createGenerateWatchRuntime(quiet = false) {
+  // Compiler-backed discovery is only needed by the generation watcher.
   const [
     { createResolver },
-    { calculateGenerateWatchStructureChecksum },
+    {
+      collectGenerateWatchStructureSnapshot,
+      createGenerateWatchStructureCache,
+      diffGenerateWatchStructureSnapshots,
+    },
+    { planGenerateWatchChanges },
     { createGenerateWatchChangeSignal, resolveGenerateWatchTargets },
     { resolveStandaloneSourceMirrorBase },
+    { getOpenApiWatchInputs },
+    { getWebResearchAdapterWatchInputs },
+    { getCacheProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
+    import('./lib/generate-watch-plan'),
     import('./lib/generate-watch-events'),
     import('./lib/generators/scanner'),
+    import('./lib/generators/openapi'),
+    import('./lib/generators/web-research-adapters'),
+    import('./lib/generators/cache-providers'),
   ])
+
+  let latestSnapshot: GenerateWatchSnapshot | undefined
+  const structureCache = createGenerateWatchStructureCache()
 
   const collectWatchState = () => {
     const resolver = createResolver()
-    const moduleRoots: Array<{
-      appBase: string
-      pkgBase: string
-      watchPackageBase: boolean
-    }> = []
+    const moduleRoots: Array<GenerateWatchModuleTarget & { moduleId: string; from?: string }> = []
+    const additionalInputs = new Set<string>()
+    const outputDirectories = new Set<string>([resolver.getOutputDir()])
+    for (const directory of [resolver.getRootDir(), resolver.getAppDir()]) {
+      for (const fileName of ['package.json', 'tsconfig.json', 'tsconfig.base.json', 'yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']) {
+        additionalInputs.add(path.join(directory, fileName))
+      }
+    }
+    const adapterInputs = getWebResearchAdapterWatchInputs(resolver)
+    const openapiInputs = getOpenApiWatchInputs(resolver)
     const watchAppPackageFallbacks = resolver.isMonorepo()
     for (const entry of resolver.loadEnabledModules()) {
+      if (watchAppPackageFallbacks) {
+        outputDirectories.add(resolver.getPackageOutputDir(entry.from ?? '@open-mercato/core'))
+      }
       const roots = resolver.getModulePaths(entry)
+      const watchPackageBase = entry.from !== '@app' || watchAppPackageFallbacks
+      // Monorepo modules generate from source; their compiled dist trees are build output.
+      const compiledBase = watchAppPackageFallbacks && !roots.pkgBase.includes(`${path.sep}dist${path.sep}`) ? [] : ['dist']
+      const additionalModuleBases = watchPackageBase
+        ? ['src', ...compiledBase].map((folder) => path.join(resolver.getPackageRoot(entry.from), folder, 'modules', entry.id))
+        : []
       moduleRoots.push({
         ...roots,
-        watchPackageBase: entry.from !== '@app' || watchAppPackageFallbacks,
+        moduleId: entry.id,
+        from: entry.from,
+        watchPackageBase,
+        additionalModuleBases,
       })
     }
     return {
       modulesFile: resolver.getModulesConfigPath(),
       moduleRoots,
+      additionalInputs: [...additionalInputs],
+      openapiInputs,
+      webResearchAdapterInputs: adapterInputs.manifestPaths,
+      webResearchAdapterFullReasons: adapterInputs.fullReasons,
+      cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      shallowDirectories: adapterInputs.directoryPaths,
+      appSourceDir: path.join(resolver.getAppDir(), 'src'),
+      outputDir: resolver.getOutputDir(),
+      outputDirectories: [...outputDirectories].sort((left, right) => left.localeCompare(right)),
     }
   }
 
   return {
-    computeStructureChecksum: async () => {
-      return calculateGenerateWatchStructureChecksum(collectWatchState())
+    computeStructureChecksum: () =>
+      collectGenerateWatchStructureSnapshot(collectWatchState(), structureCache).checksum,
+    incremental: {
+      capture: () => {
+        latestSnapshot = collectGenerateWatchStructureSnapshot(collectWatchState(), structureCache)
+        return latestSnapshot
+      },
+      plan: (previous: GenerateWatchSnapshot, next: GenerateWatchSnapshot) =>
+        planGenerateWatchChanges(diffGenerateWatchStructureSnapshots(previous, next), next.fullReasons),
     },
     changeSignal: createGenerateWatchChangeSignal({
       onSkippedDirectory: quiet
         ? undefined
         : (directory) => console.log(`[generate:watch] Skipping missing watch directory: ${directory}`),
-      getWatchTargets: () => {
-        const state = collectWatchState()
-        return resolveGenerateWatchTargets({
-          modulesFile: state.modulesFile,
-          moduleRoots: state.moduleRoots,
-          resolveSourceMirrorBase: resolveStandaloneSourceMirrorBase,
-        })
-      },
+      getWatchTargets: () => resolveGenerateWatchTargets({
+        ...collectWatchState(),
+        snapshot: latestSnapshot,
+        resolveSourceMirrorBase: resolveStandaloneSourceMirrorBase,
+      }),
     }),
   }
 }
@@ -1045,6 +1083,18 @@ export async function run(argv = process.argv) {
     try {
       const initArgs = parts.slice(1).filter(Boolean)
       const reinstall = initArgs.includes('--reinstall') || initArgs.includes('-r')
+      const ephemeralDatabaseGuard = readEphemeralDatabaseGuard(initArgs)
+      if (ephemeralDatabaseGuard) {
+        assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, process.env.DATABASE_URL)
+        const { Client } = await import('pg')
+        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+        try {
+          await verificationClient.connect()
+          await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, verificationClient)
+        } finally {
+          await verificationClient.end()
+        }
+      }
       process.env.OM_INIT_FLOW = 'true'
       if (reinstall) {
         process.env.OM_INIT_REINSTALL = 'true'
@@ -1114,11 +1164,15 @@ export async function run(argv = process.argv) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
           return 1
         }
-        const dbExists = await ensureDatabaseExists(dbUrl)
+        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
         const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
         try {
           await client.connect()
+          if (ephemeralDatabaseGuard) {
+            assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, dbUrl)
+            await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, client)
+          }
           // Collect all user tables in the configured schema (uses search_path from DATABASE_URL)
           const res = await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
           const dropTargets = new Set<string>((res.rows || []).map((r: any) => String(r.tablename)))
@@ -1156,7 +1210,7 @@ export async function run(argv = process.argv) {
         // a stray ioredis client with auto-reconnect would otherwise spam
         // ETIMEDOUT errors for the rest of the process lifetime.
         const redisUrl = getRedisUrl()
-        if (redisUrl) {
+        if (redisUrl && !ephemeralDatabaseGuard) {
           const Redis = (await import('ioredis')).default
           const redis = new Redis({
             ...parseRedisUrl(redisUrl),
@@ -1177,6 +1231,8 @@ export async function run(argv = process.argv) {
           } finally {
             try { redis.disconnect() } catch {}
           }
+        } else if (ephemeralDatabaseGuard) {
+          console.log('[internal] Redis flush skipped: ephemeral database initialization does not own Redis.')
         } else {
           console.log('   Redis flush skipped (REDIS_URL not configured).')
         }
@@ -1192,7 +1248,7 @@ export async function run(argv = process.argv) {
         }
 
         const { Client } = await import('pg')
-        const dbExists = await ensureDatabaseExists(dbUrl)
+        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
         const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
         try {
@@ -1235,7 +1291,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1243,6 +1299,7 @@ export async function run(argv = process.argv) {
       await generateModuleDi({ resolver, quiet: true })
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
+      await generateCacheProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1265,9 +1322,11 @@ export async function run(argv = process.argv) {
       const allModules = await buildAllModules()
 
       // Step 6: Restore configuration defaults
-      console.log('⚙️  Restoring module defaults...')
-      await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
-      console.log('✅ Module defaults restored\n')
+      if (allModules.some((module) => module.id === 'configs')) {
+        console.log('⚙️  Restoring module defaults...')
+        await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        console.log('✅ Module defaults restored\n')
+      }
 
       // Step 7: Setup RBAC (tenant/org, users, ACLs)
       const findArgValue = (names: string[], fallback: string) => {
@@ -1534,13 +1593,21 @@ export async function run(argv = process.argv) {
       const commandArgs = remaining.filter(Boolean)
 
       if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-        console.log('Usage: yarn mercato module <add|enable|eject|search|info> ...')
+        console.log('Usage: yarn mercato module <add|enable|eject|search|info|list|doctor|scaffold> ...')
         console.log('  yarn mercato module add <packageSpec> [--module <moduleId>] [--eject] [--allow-third-party]')
         console.log('  yarn mercato module enable <packageName> [--module <moduleId>] [--eject] [--allow-third-party]')
         console.log('  yarn mercato module eject <moduleId>')
         console.log('  yarn mercato module search [<query>] [--category <id>] [--kind <kind>] [--all-lines] [--limit <n>] [--json]')
         console.log('  yarn mercato module info <package-or-module-id> [--json]')
+        console.log('  yarn mercato module list [--all] [--json]')
+        console.log('  yarn mercato module doctor [--strict] [--json]')
+        console.log('  yarn mercato module scaffold <moduleId> --entity <entity> --fields "<fields>" [--with-ui] [--target app|packages/core] [--features-prefix <prefix>] [--dry-run]')
         return 0
+      }
+
+      if (subcommand === 'list' || subcommand === 'doctor') {
+        const { runModuleDiagnostics } = await import('./lib/module-diagnostics')
+        return runModuleDiagnostics(subcommand, commandArgs)
       }
 
       if (subcommand === 'search' || subcommand === 'info') {
@@ -1582,6 +1649,11 @@ export async function run(argv = process.argv) {
 
       if (subcommand === 'eject') {
         return handleDirectEjectCommand(commandArgs)
+      }
+
+      if (subcommand === 'scaffold') {
+        const { runModuleScaffold } = await import('./lib/scaffold')
+        return await runModuleScaffold(commandArgs)
       }
 
       console.error(`Unknown module subcommand "${subcommand}".`)
@@ -2057,8 +2129,21 @@ export async function run(argv = process.argv) {
           const quiet = args.includes('--quiet') || args.includes('-q')
 
           if (!quiet) console.log('Running all generators...')
-          await runGeneratorSuiteWithStructuralInvalidation(quiet)
-          if (!quiet) console.log('All generators completed.')
+          const watchRequest = readGenerateWatchRequest()
+          await runGeneratorSuiteWithStructuralInvalidation(quiet, watchRequest?.plan,
+            watchRequest?.logCascade
+              ? (reason) => console.log(`[generate:watch] Cascading; groups=openapi; reason=${reason}`)
+              : undefined)
+          if (!quiet) {
+            try {
+              const { buildModuleIndex, inactiveModuleDependencies } = await import('./lib/module-index')
+              const inactive = inactiveModuleDependencies(buildModuleIndex(undefined, false)).length
+              if (inactive > 0) console.log(`[generate] ${inactive} inactive optional module capabilities. Run yarn mercato module doctor.`)
+            } catch {
+              // Module diagnostics are informational and must not make generate fail.
+            }
+            console.log('All generators completed.')
+          }
         },
       },
       {
@@ -2076,7 +2161,9 @@ export async function run(argv = process.argv) {
             skipInitial,
             quiet,
             ...generateWatchRuntime,
-            runGenerators: runWatchGeneratorSuite,
+            runGenerators: async (_reason, plan) => {
+              await runWatchGeneratorSuite(plan, !quiet)
+            },
           })
 
           const shutdownSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
@@ -2559,7 +2646,9 @@ export async function run(argv = process.argv) {
                   skipInitial: true,
                   quiet: false,
                   ...generateWatchRuntime,
-                  runGenerators: runWatchGeneratorSuite,
+                  runGenerators: async (_reason, plan) => {
+                    await runWatchGeneratorSuite(plan, true)
+                  },
                 })
               } else {
                 console.log('[server] Legacy out-of-process generate watcher selected via OM_DEV_GENERATE_WATCH_MODE=legacy — expect the dev orchestrator to spawn `mercato generate watch --skip-initial`.')
@@ -2609,7 +2698,10 @@ export async function run(argv = process.argv) {
           applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
           // Throws on single-instance strategies under a multi-instance topology,
           // aborting before the start lock is acquired or any process is spawned.
-          assertSingleInstanceStrategies(runtimeEnv)
+          const cacheProvider = await resolveEffectiveCacheProviderSnapshot(appDir, runtimeEnv)
+          assertSingleInstanceStrategies(runtimeEnv, {
+            snapshot: readInfraStrategySnapshot(runtimeEnv, { cacheProvider }),
+          })
           const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
           const serverStartLock = acquireServerStartLock(appDir, {
             port: runtimeEnv.PORT ?? process.env.PORT ?? null,
@@ -2827,6 +2919,10 @@ export async function run(argv = process.argv) {
 
   const mod = all.find((m) => m.id === modName)
   if (!mod) {
+    if (modName === 'maintenance') {
+      console.error('Maintenance mode requires the Enterprise maintenance module. Set OM_ENABLE_ENTERPRISE_MODULES=true and regenerate the app after enabling Enterprise.')
+      return 1
+    }
     console.error(`❌ Module not found: "${modName}"`)
     return 1
   }
@@ -2882,7 +2978,24 @@ export async function run(argv = process.argv) {
     }
     return commandExitCode
   } catch (e: any) {
-    console.error(`💥 Failed: ${formatCliFailureMessage(modName, cmdName, e)}`)
+    const message = formatCliFailureMessage(modName, cmdName, e)
+    if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS === 'json') {
+      process.stderr.write(JSON.stringify({
+        schemaVersion: 1,
+        type: 'phase.changed',
+        runId: 'rotation',
+        phase: 'rotation.failed',
+        entity: message,
+        rowsDone: '0',
+        rowsTotal: '0',
+        rowsTotalExact: false,
+        bytesDone: '0',
+        chunksDone: 0,
+        at: new Date().toISOString(),
+      }) + '\n')
+    } else {
+      console.error(`💥 Failed: ${message}`)
+    }
     return 1
   }
 }

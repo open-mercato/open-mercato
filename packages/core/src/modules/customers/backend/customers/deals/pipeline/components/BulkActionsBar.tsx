@@ -25,10 +25,10 @@ function splitAroundCount(text: string): { before: string; after: string } {
 type BulkActionsBarProps = {
   count: number
   totalLabel: string | null
-  onChangeStage: () => void
-  onChangeOwner: () => void
+  onChangeStage?: () => void
+  onChangeOwner?: () => void
   onExportCsv: () => void
-  onDelete: () => void
+  onDelete?: () => void
   onClear: () => void
 }
 
@@ -108,7 +108,7 @@ export function BulkActionsBar({
       </div>
 
       <div className="ml-auto flex items-center gap-1">
-        <SimpleTooltip content={changeOwnerLabel}>
+        {onChangeOwner ? <SimpleTooltip content={changeOwnerLabel}>
           <IconButton
             variant="modifiable"
             type="button"
@@ -118,7 +118,7 @@ export function BulkActionsBar({
           >
             <UserCircle2 aria-hidden="true" />
           </IconButton>
-        </SimpleTooltip>
+        </SimpleTooltip> : null}
         <SimpleTooltip content={exportLabel}>
           <IconButton
             variant="modifiable"
@@ -130,7 +130,7 @@ export function BulkActionsBar({
             <Download aria-hidden="true" />
           </IconButton>
         </SimpleTooltip>
-        <SimpleTooltip content={deleteLabel}>
+        {onDelete ? <SimpleTooltip content={deleteLabel}>
           <IconButton
             variant="modifiable"
             type="button"
@@ -140,8 +140,8 @@ export function BulkActionsBar({
           >
             <Trash2 aria-hidden="true" />
           </IconButton>
-        </SimpleTooltip>
-        <Button
+        </SimpleTooltip> : null}
+        {onChangeStage ? <Button
           size="sm"
           type="button"
           onClick={onChangeStage}
@@ -149,7 +149,7 @@ export function BulkActionsBar({
         >
           <Workflow aria-hidden="true" />
           <span className="sr-only sm:not-sr-only">{changeStageLabel}</span>
-        </Button>
+        </Button> : null}
       </div>
     </div>
   )
