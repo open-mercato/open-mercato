@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Standalone app ESLint config ignores the Playwright report
+
+New apps scaffolded with `create-mercato-app` get an `eslint.config.mjs` that ignores `.ai/qa/test-results/**`. The template Playwright config writes its HTML report and trace viewer bundles there, and flat-config ESLint does not read `.gitignore`, so `yarn lint` linted those generated files after any integration test run.
+
+Existing apps own their copy of `eslint.config.mjs`. To pick up the fix, add `'.ai/qa/test-results/**'` to its `ignores` list. No runtime change is involved.
+
 ## CRM records expose immutable creator provenance (#7700)
 
 People, companies and deals now record and expose immutable, read-only creator attribution. List items gain `created_by_user_id`; detail records gain `createdByUserId`. Each field contains a UUID or `null`, and people, companies and deals list exports gain the nullable `created_by_user_id` column. Existing rows are not backfilled. Imports and creates by API keys, system jobs or agent principals store `null`; a tenant-switched super-admin whose home tenant differs from the record tenant also stores `null`. Create and update payloads cannot set or change the value.

@@ -112,6 +112,20 @@ test('lint does not use `next lint` (removed in Next 16) and a flat config ships
     /['"]\.ai\/framework-context\/\*\*['"]/,
     'materialized read-only framework source must stay outside the app lint scope',
   )
+  const playwrightConfig = fs.readFileSync(
+    new URL('.ai/qa/tests/playwright.config.ts', TEMPLATE_DIR),
+    'utf8',
+  )
+  assert.match(
+    playwrightConfig,
+    /['"]\.ai['"],\s*['"]qa['"],\s*['"]test-results['"]/,
+    'the template Playwright config writes its report under .ai/qa/test-results',
+  )
+  assert.match(
+    eslintConfig,
+    /['"]\.ai\/qa\/test-results\/\*\*['"]/,
+    'the generated Playwright report (trace viewer bundles) must stay outside the app lint scope',
+  )
 })
 
 test('Jest ships the environment required by jsdom-annotated template tests', () => {
