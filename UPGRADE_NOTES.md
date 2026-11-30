@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Guarded failure writes for progress jobs (#11160)
+
+`ProgressService` gains an optional method `failJobGuarded(jobId, input, ctx, transactionGuard)`. It marks a job failed like `failJob`, but runs `transactionGuard` first in the transaction of the write and writes nothing when the guard throws. The communication channels history import uses it so that a provider error is stored only while the channel's inbound sources are unchanged. `failJob` keeps its three-parameter signature.
+
+Action for replacement `ProgressService` implementations: nothing is required to keep compiling. A replacement without `failJobGuarded` gets a generic import failure message without provider text. A replacement built by spreading the default service and overriding only `failJob` inherits the default `failJobGuarded`, so guarded failures skip that override: provide your own `failJobGuarded` that runs the guard in the same transaction as your write, or leave the method out. No database migration or configuration change is required.
+
 ## Overdue staff MFA enrollment denies business API requests (#9152)
 
 When enterprise MFA enforcement requires an interactive staff user to enroll, their business API requests now return HTTP 403. The staff session and its refresh flow remain available. Complete enrollment through the existing security profile flow, then retry the request. Enrollment policies apply to staff accounts with a stored tenant. API keys continue to follow their own issuance, scope, and revocation rules.

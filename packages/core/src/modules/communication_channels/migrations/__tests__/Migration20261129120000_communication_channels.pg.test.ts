@@ -10,8 +10,8 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 
 /**
  * The statements of the rollback procedure in
- * .ai/specs/2026-11-29-channel-inbound-sources.md (steps 1, 2, 4 and 6, with the
- * reactivation gate of step 2); keep
+ * .ai/specs/2026-11-29-channel-inbound-sources.md (steps 1, 2, 4, 6 and 7, with
+ * the reactivation gate of step 2); keep
  * them in step with the spec so the documented procedure is what this test runs.
  */
 const ROLLBACK = {
@@ -33,7 +33,7 @@ const ROLLBACK = {
        set inbound_sources = b.inbound_sources,
            inbound_sources_updated_at = greatest(now(), b.inbound_sources_updated_at + interval '1 millisecond')
       from communication_channels_inbound_sources_backup b
-     where c.id = b.id and c.inbound_sources is null`,
+     where c.id = b.id and c.inbound_sources is null and c.inbound_sources_updated_at is null`,
   resume: `update communication_channels c
        set is_active = true, last_error = null
       from communication_channels_inbound_sources_backup b
@@ -64,7 +64,7 @@ const ROLLBACK = {
   gateTrigger: `create trigger communication_channels_inbound_sources_gate before insert or update of is_active on communication_channels
     for each row execute function communication_channels_inbound_sources_gate()`,
   liftRestored: `delete from communication_channels_inbound_sources_gate g using communication_channels c
-     where c.id = g.id and c.inbound_sources is not null`,
+     where c.id = g.id and c.inbound_sources is not null and (c.deleted_at is null or not g.match_mailbox)`,
   listHeld: `select b.id from communication_channels_inbound_sources_backup b join communication_channels c on c.id = b.id
       where b.paused_by_rollback and c.is_active = false
      union select id from communication_channels
@@ -284,22 +284,30 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     await run('down')
     await run('up')
     await connection.execute('delete from communication_channels_inbound_sources_backup where id = ?', [unrestored.id])
+    await connection.execute(`update communication_channels set inbound_sources = null, inbound_sources_updated_at = now() where id = ?`, [mixed.id])
     await connection.execute(ROLLBACK.restore)
     await connection.execute(ROLLBACK.liftRestored)
     await connection.execute(ROLLBACK.resume)
 
+    const [mixedAfter] = await connection.execute('select inbound_sources from communication_channels where id = ?', [mixed.id])
+    expect(mixedAfter).toEqual({ inbound_sources: null })
     expect(await state(paused.id)).toEqual({ is_active: true, last_error: null })
     expect(await state(alreadyInactive.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
     await connection.execute(reconnect, [unrestored.id])
     expect(await state(unrestored.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
     const held = await connection.execute(ROLLBACK.listHeld)
-    expect(held.map((row: { id: string }) => row.id).sort()).toEqual([alreadyInactive.id, unrestored.id, replacement.id].sort())
+    expect(held.map((row: { id: string }) => row.id).sort()).toEqual([alreadyInactive.id, unrestored.id, replacement.id, deletedDuring.id].sort())
+    await connection.execute(reconnect, [replacement.id])
+    expect(await state(replacement.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
 
     await connection.execute('delete from communication_channels_inbound_sources_gate where id = ?', [unrestored.id])
     await connection.execute(reconnect, [unrestored.id])
     expect(await state(unrestored.id)).toEqual({ is_active: true, last_error: null })
     await connection.execute(reconnect, [alreadyInactive.id])
     expect(await state(alreadyInactive.id)).toEqual({ is_active: true, last_error: null })
+    await connection.execute('delete from communication_channels_inbound_sources_gate where id = ?', [deletedDuring.id])
+    await connection.execute(reconnect, [replacement.id])
+    expect(await state(replacement.id)).toEqual({ is_active: true, last_error: null })
 
     expect(await connection.execute('select id from communication_channels_inbound_sources_gate')).toEqual([])
     for (const statement of ROLLBACK.dropGate) await connection.execute(statement)
