@@ -63,8 +63,8 @@ async function ensureCommunicationChannelSchedules(ctx: {
 }): Promise<void> {
   if (!isAutomaticSyncAvailable(ctx.container)) return
 
-  const schedulerService = ctx.container.resolve('schedulerService') as SchedulerServiceLike
   try {
+    const schedulerService = ctx.container.resolve('schedulerService') as SchedulerServiceLike
     await schedulerService.register({
       id: pollTickScheduleId(ctx.organizationId),
       name: 'Communication channels poll tick',

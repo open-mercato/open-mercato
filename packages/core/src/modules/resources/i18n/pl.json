@@ -329,6 +329,7 @@
   "resources.resources.detail.activities.dictionary.prompt": "Nazwij typ",
   "resources.resources.detail.activities.dictionary.save": "Ratować",
   "resources.resources.detail.activities.dictionary.saveShortcut": "Cmd/Ctrl + Enter",
+  "resources.resources.detail.activities.dictionary.unavailable": "Typy aktywności są niedostępne, ponieważ moduł słowników jest wyłączony.",
   "resources.resources.detail.activities.dictionary.valueLabel": "Nazwa",
   "resources.resources.detail.activities.dictionary.valuePlaceholder": "Nazwa",
   "resources.resources.detail.activities.editTitle": "Edytuj aktywność",

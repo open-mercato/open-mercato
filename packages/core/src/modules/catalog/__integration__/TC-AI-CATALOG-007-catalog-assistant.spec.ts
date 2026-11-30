@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-CATALOG-007: First catalog AI agent — catalog.catalog_assistant
  * (Step 4.8 / Phase 2 WS-C).
