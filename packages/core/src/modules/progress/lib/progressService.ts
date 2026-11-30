@@ -6,7 +6,9 @@ export interface FailJobOptions {
   /**
    * Runs first inside the transaction that marks the job failed; throwing
    * aborts that write and is rethrown, so a caller can bind a precondition
-   * (a lock and a version check) to the stored error.
+   * (a lock and a version check) to the stored error. Not run when the job is
+   * already terminal (nothing is written then). Implementations MUST run it in
+   * the same transaction as the write, or throw.
    */
   transactionGuard?: (em: EntityManager) => Promise<void>
 }

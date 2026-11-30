@@ -11,6 +11,7 @@ jest.mock('../../lib/inbound-sources-fence', () => {
   return {
     ...actual,
     readInboundSourcesStaleReason: jest.fn(async () => null),
+    assertInboundSourcesVersion: jest.fn(async () => undefined),
     withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => {
       try {
         return { current: true, value: await work() }
@@ -276,6 +277,18 @@ describe('channel-import-history worker', () => {
     expect(stored.errorMessage).not.toContain('Offers')
     expect(stored.errorStack).toBeUndefined()
     expect(calls[1][3]).toBeUndefined()
+  })
+
+  it('does not overwrite a stored error when marking the job failed breaks after its check passed', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockRejectedValueOnce(new Error('imap connection reset'))
+    const { ctx, progressService } = buildCtx({ importHistory })
+    ;(progressService.failJob as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, options: { transactionGuard: (trx: unknown) => Promise<void> }) => {
+      await options.transactionGuard({})
+      throw new Error('event bus down')
+    })
+    await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
   })
 
   it('stores a generic failure without provider text when the check before the error cannot run', async () => {

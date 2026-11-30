@@ -137,7 +137,7 @@ await progressService.completeJob(job.id, {
 | `updateProgress(jobId, input, ctx)` | Set explicit progress values, updates heartbeat |
 | `incrementProgress(jobId, delta, ctx)` | Add `delta` to `processedCount`, auto-recalculates percent and ETA |
 | `completeJob(jobId, input, ctx)` | Mark as `completed` with 100% progress and optional result summary |
-| `failJob(jobId, input, ctx)` | Mark as `failed` with error message and optional stack trace |
+| `failJob(jobId, input, ctx, options?)` | Mark as `failed` with error message and optional stack trace. `options.transactionGuard(em)` runs first inside the transaction that writes the failure; if it throws, nothing is written and the error is rethrown. A replacement implementation MUST honour it (run it in the same transaction as the write, or throw) |
 | `cancelJob(jobId, ctx)` | Request cancellation (pending jobs cancel immediately) |
 | `isCancellationRequested(jobId)` | Check if cancellation was requested (for cooperative cancellation) |
 | `touchJobHeartbeat(jobId, ctx)` | Optional. Bump `heartbeatAt` only, on a forked EntityManager — keeps a job alive across a single unit of work longer than the stale timeout. Always optional-chain it |

@@ -359,14 +359,25 @@ export default async function handle(
       // The provider error is stored only together with a check, in the same
       // transaction, that the setting is unchanged; otherwise the job keeps a
       // message without provider text (spec D7).
+      let checkPassed = false
+      const guard = failureGuard
       try {
         await progressService.failJob(
           progressJobId,
           { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
           progressContext,
-          { transactionGuard: failureGuard },
+          {
+            transactionGuard: async (transaction) => {
+              await guard(transaction)
+              checkPassed = true
+            },
+          },
         )
       } catch (failErr) {
+        if (checkPassed) {
+          logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+          throw err
+        }
         const stale = isInboundSourcesChangedError(failErr)
         logger.warn(
           stale
@@ -375,7 +386,11 @@ export default async function handle(
           { channelId, errorName, code: (err as { code?: unknown } | null)?.code },
         )
         try {
-          getTelemetryRuntime()?.reportError(err, {
+          const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
+            name: errorName,
+            code: (err as { code?: unknown } | null)?.code,
+          })
+          getTelemetryRuntime()?.reportError(reported, {
             module: 'communication_channels',
             code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
             attributes: { channelId },

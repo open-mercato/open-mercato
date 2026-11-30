@@ -47,7 +47,7 @@ yarn workspace @open-mercato/core build
 3. Enqueue a worker payload containing `progressJobId`, ids/filter criteria, and trusted `{ tenantId, organizationId, userId }` scope.
 4. Return `202` with `{ ok: true, progressJobId, message }`.
 5. In the worker, call `startJob`, process records through `commandBus.execute(...)`, update progress after each item or batch, and call `completeJob`.
-6. Catch failures, call `failJob`, then rethrow so queue retry/error handling remains truthful.
+6. Catch failures, call `failJob`, then rethrow so queue retry/error handling remains truthful. When the stored error must depend on a precondition (for example the inbound sources version), pass `failJob(..., { transactionGuard })`: it runs first in the write's transaction and a throw writes nothing. Replacement `ProgressService` implementations MUST honour the option.
 7. Run `yarn generate` after adding worker files and test with the queue strategy used by the target environment.
 
 ## Adding a DataTable Bulk Action

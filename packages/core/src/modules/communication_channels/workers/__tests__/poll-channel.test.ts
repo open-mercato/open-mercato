@@ -465,8 +465,6 @@ describe('poll-channel worker behaviour', () => {
     })
   })
 
-  // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
-  // the channel: it lands in the dead-letter table and the cursor advances.
   it('aborts the page like a transient failure, keeping the cursor, when the dead-letter check cannot run', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {
@@ -524,6 +522,8 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.lastError).toBeNull()
   })
 
+  // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
+  // the channel: it lands in the dead-letter table and the cursor advances.
   it('writes a dead-letter and advances the cursor on a PERMANENT ingest failure', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {
