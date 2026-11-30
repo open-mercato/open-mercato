@@ -160,7 +160,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
 
     const result = await applyInventoryImport(ctx, {
       ...parsed,
-      performedBy: auth.sub,
+      performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub,
     })
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(ctx.container, {

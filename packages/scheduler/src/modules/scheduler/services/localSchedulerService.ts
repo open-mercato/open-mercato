@@ -11,12 +11,14 @@ import { assertSchedulerSafeCommandAuthorized } from '../lib/scheduler-safe-comm
 import { buildScheduledCommandContext, resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
 import { buildQueueTargetPayload, buildSchedulerIdempotencyKey } from '../lib/queueTargetPayload.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { beginWorkerJob, notifyWorkerRunnerStarted, shouldPauseWork } from '@open-mercato/shared/lib/runtime/worker-gate'
 import {
   canDispatchScheduleQueueTarget,
   getSchedulerQueueRequiredFeatures,
   sanitizeSchedulerTargetPayload,
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
+import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
 
 const logger = createLogger('scheduler').child({ component: 'local' })
 
@@ -83,6 +85,8 @@ export class LocalSchedulerService {
       'Local scheduler strategy provides no cross-process protection: duplicate prevention is in-process only, so a second process polling the same database will execute the same due schedule. Run exactly one process with QUEUE_STRATEGY=local, or use the async strategy for distributed locking.',
     )
 
+    notifyWorkerRunnerStarted({ kind: 'scheduler' })
+
     // Run initial poll immediately
     await this.poll()
 
@@ -118,6 +122,19 @@ export class LocalSchedulerService {
     if (!this.isRunning) {
       return
     }
+    if (shouldPauseWork({ kind: 'scheduler' })) {
+      logger.debug('Scheduler tick skipped: work is paused by a worker gate')
+      return
+    }
+    const releaseTick = beginWorkerJob({ kind: 'scheduler' })
+    try {
+      await this.pollDueSchedules()
+    } finally {
+      releaseTick()
+    }
+  }
+
+  private async pollDueSchedules(): Promise<void> {
 
     const em = this.em().fork()
 
@@ -156,6 +173,21 @@ export class LocalSchedulerService {
     const scheduleLogger = logger.child({ scheduleId: schedule.id, scheduleName: schedule.name })
 
     const { acquired } = await this.lockStrategy.runWithLock(lockKey, async () => {
+      if (isScheduleSourceModuleDisabled(schedule)) {
+        scheduleLogger.info('Schedule skipped: source module is not enabled', { sourceModule: schedule.sourceModule })
+        await emitSchedulerEvent('scheduler.job.skipped', {
+          id: schedule.id,
+          tenantId: schedule.tenantId,
+          organizationId: schedule.organizationId,
+          scheduleName: schedule.name,
+          scopeType: schedule.scopeType,
+          reason: describeDisabledSourceModule(schedule),
+          skippedAt: new Date(),
+        })
+        await this.updateNextRun(schedule)
+        return
+      }
+
       scheduleLogger.info('Executing schedule')
 
       // Emit started event
