@@ -15,11 +15,10 @@ export type CacheServiceOptions = {
   jsonFilePath?: string
   defaultTtl?: number
   /**
-   * Upper bound on retained entries for the in-memory strategy (including the
-   * memory fallback used when a native dependency is unavailable). Bounds
-   * memory for process-wide instances via LRU eviction. Falls back to
-   * `CACHE_MEMORY_MAX_ENTRIES` then a built-in default; a non-positive value
-   * disables the cap.
+   * Upper bound on retained logical entries across all scopes for the in-memory
+   * strategy, including the dependency fallback. Each value and its lookup
+   * metadata use one LRU slot and count as one eviction. Defaults to
+   * `CACHE_MEMORY_MAX_ENTRIES` or 50,000; a non-positive value disables the cap.
    */
   maxEntries?: number
   /**
