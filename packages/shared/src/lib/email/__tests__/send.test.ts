@@ -264,6 +264,17 @@ describe('sendEmail', () => {
     expect(sendMock).toHaveBeenCalledTimes(1)
   })
 
+  it('leaves the delivery mode to the transport for sendEmail but asks sendEmailWithResult for a synchronous send', async () => {
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    await sendEmail({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+    await sendEmail({ to: 'user@example.com', subject: 'Hello', text: 'Hi', delivery: 'queued' })
+    await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+    await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi', delivery: 'queued' })
+
+    expect(sendMock.mock.calls.map(([payload]) => payload.delivery)).toEqual([undefined, 'queued', 'sync', 'queued'])
+  })
+
   it('returns every address as accepted when the transport resolves void', async () => {
     registerEmailTransport({ id: 'test', send: sendMock })
 

@@ -5,8 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
-import { generateModulesTs, resolvePreset } from '../../packages/create-app/src/lib/apply-starter-preset'
-import { PACKED_KERNEL_MODULE_IDS, assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
+import { generateModulesTs } from '../../packages/create-app/src/lib/apply-starter-preset'
+import { PACKED_KERNEL_MODULE_IDS, PACKED_KERNEL_MODULES, assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
@@ -54,10 +54,7 @@ export async function runStandalonePresetInitialization(
           '--registry', registryUrl, '--skip-agentic-setup', '--no-init-git'], { cwd: rootDir })
 
         if (kernelOnly) {
-          const kernelModules = resolvePreset('empty').modules.filter((module) =>
-            PACKED_KERNEL_MODULE_IDS.includes(module.id),
-          )
-          fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs(kernelModules))
+          fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs([...PACKED_KERNEL_MODULES]))
         }
 
         const databaseName = `preset_${index}`

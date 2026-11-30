@@ -189,6 +189,7 @@ export async function sendMessageEmailToRecipient(params: {
     attachments: emailAttachments,
     tenantId: message.tenantId,
     organizationId: message.organizationId ?? null,
+    delivery: 'sync',
   })
 }
 

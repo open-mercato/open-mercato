@@ -15,6 +15,8 @@ export type EmailAttachment = {
   contentType?: string
 }
 
+export type EmailDeliveryMode = 'sync' | 'queued'
+
 export type SendEmailOptions = {
   to: string | string[]
   /** Deliver one transport call per address so recipients do not see each other. */
@@ -28,6 +30,8 @@ export type SendEmailOptions = {
   attachments?: EmailAttachment[]
   tenantId?: string
   organizationId?: string | null
+  /** Overrides the instance-wide `OM_SYSTEM_EMAIL_DELIVERY` mode for this send. */
+  delivery?: EmailDeliveryMode
 }
 
 export type ResolvedEmailPayload = {
@@ -51,6 +55,7 @@ export type ResolvedEmailPayload = {
   attachments?: EmailAttachment[]
   tenantId?: string
   organizationId?: string | null
+  delivery?: EmailDeliveryMode
 }
 
 export type EmailRejection = {
@@ -184,14 +189,19 @@ function errorMessage(error: unknown): string {
 }
 
 export async function sendEmail(options: SendEmailOptions): Promise<void> {
-  await sendEmailWithResult(options)
+  await dispatchEmail(options)
 }
 
 /**
  * `sendEmail` that also reports which addresses the provider accepted or
  * rejected (and when to retry a rate-limited send). Throws when none was accepted.
+ * Delivers synchronously unless `delivery: 'queued'` is passed, since a queued send has no provider result yet.
  */
 export async function sendEmailWithResult(options: SendEmailOptions): Promise<EmailSendResult> {
+  return dispatchEmail({ ...options, delivery: options.delivery ?? 'sync' })
+}
+
+async function dispatchEmail(options: SendEmailOptions): Promise<EmailSendResult> {
   const addresses = Array.isArray(options.to) ? options.to : [options.to]
   if (addresses.length === 0) {
     throw new Error('[internal] EMAIL_RECIPIENT_REQUIRED: provide at least one recipient')
@@ -230,6 +240,7 @@ export async function sendEmailWithResult(options: SendEmailOptions): Promise<Em
       attachments: options.attachments,
       tenantId: options.tenantId,
       organizationId: options.organizationId,
+      delivery: options.delivery,
     }
     let outcome: EmailSendResult | null = null
     try {
