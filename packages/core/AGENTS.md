@@ -719,7 +719,7 @@ When the opt-in CRUD list cache (`ENABLE_CRUD_API_CACHE`) is enabled, the factor
 
 ## Upgrade Actions
 
-The optional [upgrade-actions package](../upgrade-actions/README.md) owns the banner. Configs keeps the deprecated HTTP route during the compatibility bridge. The catalog lives in `src/modules/configs/lib/upgrade-actions.ts`. Keep actions idempotent and reuse owner-module helpers. The route uses `configs.manage`.
+Declare once per version in `src/modules/configs/lib/upgrade-actions.ts`. Keep them idempotent, reuse module helpers. Access guarded by `configs.manage`.
 
 ## Module Config (tenant scope)
 
