@@ -849,3 +849,7 @@ Implemented (Phases 1 and 2, 2026-11-05) and revised through four code-review ro
 
 - A timeline write that completes after an organization switch no longer publishes Undo, triggers save-completion hooks, or loads deal-closure statistics in the newly selected organization. The shared mutation guard accepts a validity check for the originating context. Regular writes continue to dispatch their completion hooks and expose Undo.
 - Rescheduling and drawer edits invalidate both the timeline grid and paged cell results in the current organization.
+
+### 2026-11-30
+
+- Declare perspectives as an optional CRM capability. Saved-view controls mount only when the deployment confirms that perspectives is enabled; disabled or unknown module state must not issue perspectives requests. Unit tests cover both states, and TC-CRM-TL-002 declares its perspectives requirement for preset-aware discovery.
