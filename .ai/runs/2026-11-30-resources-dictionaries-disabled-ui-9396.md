@@ -32,6 +32,8 @@ With the `dictionaries` module disabled, the resources backend pages stop callin
 
 ## Progress
 
+PR: #11300
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Gate dictionary requests and controls
