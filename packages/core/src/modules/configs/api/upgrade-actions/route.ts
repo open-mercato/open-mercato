@@ -1,5 +1,5 @@
-import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -16,11 +16,13 @@ import {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   configsTag,
+  configErrorSchema,
+} from '../openapi'
+import {
   upgradeActionsListResponseSchema,
   executeUpgradeActionRequestSchema,
   executeUpgradeActionResponseSchema,
-  configErrorSchema,
-} from '../openapi'
+} from '../../lib/upgrade-actions-contract'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('configs')
@@ -30,8 +32,8 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['configs.manage'] },
 } as const
 
-const runSchema = z.object({
-  actionId: z.string().trim().min(1, 'action id required'),
+const runSchema = executeUpgradeActionRequestSchema.extend({
+  actionId: z.string().trim().pipe(executeUpgradeActionRequestSchema.shape.actionId),
 })
 
 type Scope = { tenantId: string; organizationId: string }
@@ -168,6 +170,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List pending upgrade actions',
+      deprecated: true,
       description: 'Returns a list of pending upgrade actions for the current version. These are one-time setup tasks that need to be executed after upgrading to a new version. Requires organization and tenant context.',
       responses: [
         { status: 200, description: 'List of pending upgrade actions', schema: upgradeActionsListResponseSchema },
@@ -180,6 +183,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Execute upgrade action',
+      deprecated: true,
       description: 'Executes a specific upgrade action by ID. Typically used for one-time setup tasks like seeding example data after version upgrade. Returns execution status and localized success message.',
       requestBody: {
         contentType: 'application/json',

@@ -234,6 +234,8 @@ export type ModuleInfo = {
   copyright?: string
   // Optional hard dependencies: module IDs or canonical package/repository locators
   requires?: string[]
+  /** Module ids that add capabilities when enabled and are safe to omit. */
+  optionalRequires?: string[]
   // Whether this module can be ejected into the app's src/modules/ for customization
   ejectable?: boolean
 }

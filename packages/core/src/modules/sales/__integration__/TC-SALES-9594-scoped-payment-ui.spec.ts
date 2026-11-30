@@ -99,7 +99,7 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       features: [
         'sales.orders.view', 'sales.orders.manage', 'sales.payments.manage',
         'sales.channels.view', 'sales.settings.view', 'customers.people.view', 'catalog.products.view',
-        'currencies.view', 'payment_gateways.view',
+        'currencies.view',
       ],
     })
     await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: [] })

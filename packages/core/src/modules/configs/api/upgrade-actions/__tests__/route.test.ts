@@ -23,7 +23,7 @@ jest.mock('../../../services/upgradeActionsService', () => {
   }
 })
 
-import { POST } from '../route'
+import { metadata, openApi, POST } from '../route'
 import { executeUpgradeAction, UpgradeActionPostCommitError } from '../../../services/upgradeActionsService'
 
 const executeMock = executeUpgradeAction as jest.Mock
@@ -37,6 +37,13 @@ function postRequest(): Request {
 }
 
 const action = { id: 'cart.register-sweeper-schedules', version: '0.9.1', successKey: 'cart.success' }
+
+describe('the Configs upgrade actions compatibility route', () => {
+  it.each(['GET', 'POST'] as const)('retains the permission and deprecation for %s', (method) => {
+    expect(metadata[method]).toEqual({ requireAuth: true, requireFeatures: ['configs.manage'] })
+    expect(openApi.methods[method]?.deprecated).toBe(true)
+  })
+})
 
 describe('POST /api/configs/upgrade-actions', () => {
   it('reports a committed action as completed when only a post-commit step failed', async () => {
