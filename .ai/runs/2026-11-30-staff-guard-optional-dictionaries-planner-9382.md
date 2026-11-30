@@ -34,6 +34,8 @@ Make every staff code path that touches the `dictionaries` or `planner` modules 
 
 ## Progress
 
+PR: #11305
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Guards and tests
