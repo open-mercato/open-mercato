@@ -74,6 +74,12 @@ export type McpHttpServerOptions = {
    * explicitly to opt into that, paired with a firewall and a strong, rotated key.
    */
   host?: string
+  /**
+   * Programmatic shutdown trigger, for callers (tests) that need to tear the
+   * server down deterministically without sending a process-wide SIGINT/SIGTERM
+   * — a real signal would also reach unrelated fixtures sharing the process.
+   */
+  signal?: AbortSignal
 }
 
 export type McpHttpRequestHandlerOptions = {
@@ -964,6 +970,8 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
     })
 
     const shutdown = async () => {
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
       logger.info('Shutting down')
       httpServer.close(() => {
         logger.info('Server closed')
@@ -973,5 +981,10 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
 
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)
+
+    if (options.signal) {
+      if (options.signal.aborted) void shutdown()
+      else options.signal.addEventListener('abort', () => void shutdown(), { once: true })
+    }
   })
 }
