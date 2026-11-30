@@ -34,8 +34,8 @@ PR: #11280
 
 ### Phase 2: Runtime boundaries
 
-- [ ] 2.1 Extract the optional Sales fulfillment integration and Customers vendor lookups
-- [ ] 2.2 Make Sales work without Customers
+- [x] 2.1 Extract the optional Sales fulfillment integration and Customers vendor lookups — e3b430c63c
+- [x] 2.2 Make Sales work without Customers — e3b430c63c
 
 ### Phase 3: Adoption and verification
 
