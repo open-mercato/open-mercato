@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 /**
  * TC-CAT-054: an offer description accepts an explicit null
  *

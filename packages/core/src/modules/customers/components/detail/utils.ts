@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import type { CustomerDictionaryKind } from '../../lib/dictionaries'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, CUSTOMER_INTERACTION_TASK_TYPE } from '../../lib/interactionCompatibility'
@@ -46,10 +47,18 @@ export function resolveTodoHref(source: string, todoId: string | null | undefine
   const [module] = source.split(':')
   if (!module) return null
   if (module === 'example') {
+    if (isClientModuleEnabled('example') === false) return null
     return `/backend/todos/${encodeURIComponent(todoId)}/edit`
   }
   if (source === WORKFLOW_TASK_TODO_SOURCE) return workflowTaskHref(todoId)
   return `/backend/${module}/todos/${encodeURIComponent(todoId)}/edit`
+}
+
+export const CUSTOMER_TASKS_CUSTOMER_PARAM = 'customerId'
+
+export function buildCustomerTasksHref(customerId?: string | null): string {
+  if (!customerId) return '/backend/customer-tasks'
+  return `/backend/customer-tasks?${CUSTOMER_TASKS_CUSTOMER_PARAM}=${encodeURIComponent(customerId)}`
 }
 
 export function resolveTodoApiPath(source: string): string | null {
