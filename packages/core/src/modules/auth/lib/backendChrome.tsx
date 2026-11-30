@@ -24,6 +24,7 @@ import {
 } from '@open-mercato/ui/backend/utils/nav'
 import { resolveRegisteredLucideIconNode } from '@open-mercato/ui/backend/icons/lucideRegistry'
 import { profilePathPrefixes, profileSections } from './profile-sections'
+import { isLiveInstallationSuperAdmin } from './installationSuperAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getNavGroupOrderOverride } from '@open-mercato/shared/modules/overrides'
 import {
@@ -436,11 +437,16 @@ export async function resolveBackendChromePayload({
     }
   }
 
+  const isInstallationSuperAdmin = allowNavigation
+    ? await isLiveInstallationSuperAdmin(em, auth)
+    : false
   const ctxAuth = {
     roles: auth.roles || [],
     sub: auth.sub,
     tenantId: scopedTenantId,
     orgId: scopedOrganizationId,
+    isSuperAdmin: isInstallationSuperAdmin,
+    isApiKey: auth.isApiKey === true,
   }
   const entries = allowNavigation
     ? await buildAdminNav(
