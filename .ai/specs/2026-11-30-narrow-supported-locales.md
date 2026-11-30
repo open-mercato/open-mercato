@@ -73,8 +73,8 @@ These already read `getSupportedLocales()` (verified, not assumed):
 
 | File | Before | After |
 |------|--------|-------|
-| `onboarding/api/post/onboarding.ts` | `locales.includes(raw)` | `getSupportedLocales().includes(raw)` |
-| `onboarding/lib/ready-email.ts` | `locales.includes(raw)` | `getSupportedLocales().includes(raw)` |
+| `onboarding/api/post/onboarding.ts` | `locales.includes(raw)` | shipped **and** served: `locales.includes(raw) && getSupportedLocales().includes(raw)` |
+| `onboarding/lib/ready-email.ts` | `locales.includes(raw)` | shipped **and** served, as above |
 | `translations/api/get/locales.ts` | default selection and fallback `[...locales]` | shipped locales that are still served |
 | `translations/components/TranslationManager.tsx` | client fallback `[...locales]` | shipped locales in `useSupportedLocales()` |
 | `promotions/components/BenefitCard.tsx` | `getSupportedLocales()` read in the browser | `useSupportedLocales()` |
@@ -82,6 +82,10 @@ These already read `getSupportedLocales()` (verified, not assumed):
 `BenefitCard` is a client component. The browser's own registry never sees a server-side
 `restrictLocales` (or `registerLocales`) call, so it reads the set the server resolved for the request
 through the i18n context instead.
+
+Onboarding keeps the shipped-locale acceptance rule and only intersects it with the served set. An
+app that registers a custom locale without an allow-list therefore still gets onboarding emails in
+the default locale, exactly as before; only a restricted app narrows the accepted set.
 
 The translations default selection deliberately stays "shipped locales" rather than the full served
 set, so an app that only calls `registerLocales` keeps today's default; it is only narrowed.
@@ -142,13 +146,18 @@ mirroring `getRegisteredLocales()`.
    re-export from `server.ts`.
 3. Move the call sites above to the runtime set.
 4. Unit tests: `shared/lib/i18n/__tests__/locale-restriction.test.ts`, plus the translations
-   `locales` route, onboarding start route and ready email, and `BenefitCard`.
-5. Docs: standalone app guide, `UPGRADE_NOTES.md`.
+   `locales` route, onboarding start route and ready email (restricted, and registered without an
+   allow-list), and `BenefitCard`.
+5. Integration test `translations/__integration__/TC-TRANS-023-served-locale-set.spec.ts` (see below).
+6. Docs: standalone app guide, `UPGRADE_NOTES.md`.
 
 ## Migration & Backward Compatibility
 
 Nothing is required of existing applications. Without a `restrictLocales` call, `getSupportedLocales()`
-still returns the `locales` instance itself, and every touched call site resolves to the same values.
+returns exactly what it returned before (shipped plus app-registered locales; the `locales` instance
+itself when nothing is registered). Every touched call site keeps its previous result: onboarding and
+the translations default selection stay limited to shipped locales, so an app that only calls
+`registerLocales` sees no change there either.
 
 | Surface | Category (`BACKWARD_COMPATIBILITY.md`) | Change |
 |---------|----------------------------------------|--------|
@@ -159,6 +168,25 @@ still returns the `locales` instance itself, and every touched call site resolve
 | `GET /api/translations/locales` | 7 — API Routes | Same URL and shape |
 
 Nothing is deprecated.
+
+## Integration Coverage
+
+| Path | Kind | Unrestricted app (integration) | Restricted app |
+|------|------|--------------------------------|----------------|
+| `GET /api/translations/locales` | API | TC-TRANS-023: `servable` contains every shipped locale | `locales-scope.test.ts` |
+| Locale negotiation (`detectLocale` via the root layout, `Accept-Language`) | API/UI | TC-TRANS-023: `Accept-Language: de` renders `<html lang="de">` | `locale-restriction.test.ts` |
+| `POST /api/auth/locale` | API | TC-TRANS-023: `de` → 200, unserved `fr` → 400 | `auth/api/__tests__/locale.route.test.ts` |
+| Language selector (`ProfileDropdown` via `I18nProvider`) | UI | TC-TRANS-023: every shipped locale offered | `locale-restriction.test.ts` → `resolveSupportedLocalesForRequest`, the set the layouts hand to the provider |
+| `POST /api/onboarding` verification email, workspace-ready email | API | — (self-service onboarding is off in the integration app) | `onboarding-start-account-privacy.test.ts`, `ready-email.test.ts` |
+| `BenefitCard` benefit label locales | UI | — | `BenefitCard.test.tsx` |
+
+`restrictLocales` is a process-level bootstrap call, and the integration suite shares one app
+instance across all specs, several of which switch to `es`/`de`/`ko`. Narrowing that instance would
+break them, and the repo has no mechanism for per-spec app bootstrap configuration. The integration
+test therefore pins the unrestricted contract every touched path must keep, and the narrowed
+behavior is covered at the unit level. An env-gated bootstrap hook in `apps/mercato` for a dedicated
+restricted run is a possible follow-up, kept out of this change because it would add a second
+source of truth (see Alternatives Considered).
 
 ## Risks & Impact Review
 
@@ -181,3 +209,6 @@ Nothing is deprecated.
 ### 2026-11-30
 - Initial specification and implementation (#10954): `restrictLocales`, the runtime set in
   onboarding and translations, `BenefitCard` reading the served set from the i18n context.
+- Review follow-up: onboarding accepts shipped **and** served locales, so an app-registered locale
+  without an allow-list keeps the previous default-locale email; added the Integration Coverage
+  section and `TC-TRANS-023`.
