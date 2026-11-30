@@ -54,7 +54,7 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
   User: class User {},
 }))
 
-import { restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
+import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import { POST } from '../modules/onboarding/api/post/onboarding'
 import type { OnboardingStartInput } from '../modules/onboarding/data/validators'
 
@@ -280,6 +280,23 @@ describe('onboarding start handles the existing account out of band', () => {
     const rendered = collectStrings(verificationEmailCall()?.[0].react)
     expect(rendered).toContain('Default locale welcome')
     expect(loadDictionary).not.toHaveBeenCalledWith('de')
+  })
+
+  it('writes the verification email in the default locale for an app-registered locale without an allow-list', async () => {
+    registerLocales(['cs'])
+    loadDictionary.mockImplementation(async (requested: string) => ({
+      'onboarding.email.heading': requested === 'en' ? 'Default locale welcome' : 'Submitter locale welcome',
+    }))
+
+    try {
+      await probe(NEW_EMAIL, 'cs')
+    } finally {
+      clearRegisteredLocales()
+    }
+
+    const rendered = collectStrings(verificationEmailCall()?.[0].react)
+    expect(rendered).toContain('Default locale welcome')
+    expect(loadDictionary).not.toHaveBeenCalledWith('cs')
   })
 
   it('sends the notice when no rate limiter is registered', async () => {
