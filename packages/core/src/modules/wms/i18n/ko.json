@@ -444,7 +444,7 @@
   "wms.backend.inventory.cycleCount.form.lot": "많은",
   "wms.backend.inventory.cycleCount.form.lotPlaceholder": "로트 선택(선택사항)",
   "wms.backend.inventory.cycleCount.form.reason": "이유",
-  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "차이에 필수 — 감사자 컨텍스트",
+  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "선택 사항 — 비워 두면 “사이클 수”로 기록됩니다",
   "wms.backend.inventory.cycleCount.form.schedule": "일정",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "즉시 시작",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "날짜 및 시간 선택",

@@ -444,7 +444,7 @@
   "wms.backend.inventory.cycleCount.form.lot": "Lote",
   "wms.backend.inventory.cycleCount.form.lotPlaceholder": "Seleccionar lote (opcional)",
   "wms.backend.inventory.cycleCount.form.reason": "Motivo",
-  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Obligatorio para desviaciones — contexto del auditor",
+  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Opcional — déjalo vacío para registrar «Conteo cíclico»",
   "wms.backend.inventory.cycleCount.form.schedule": "Programar",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "Inicio inmediato",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "Elegir fecha y hora",

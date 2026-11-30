@@ -147,3 +147,70 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
 
 export const DEFAULT_PRESET_ID = 'classic'
 export const VALID_PRESET_IDS = Object.keys(STARTER_PRESETS)
+
+export type ResolvedPreset = {
+  id: StarterPresetId
+  modules: ModuleEntry[]
+  filesToRemove: string[]
+  ui: StarterPreset['ui']
+  isClassic: boolean
+}
+
+export function resolvePreset(presetId: string): ResolvedPreset {
+  const preset = STARTER_PRESETS[presetId]
+  if (!preset) {
+    throw new Error(`Unknown preset "${presetId}". Valid presets: ${VALID_PRESET_IDS.join(', ')}`)
+  }
+
+  let modules: ModuleEntry[]
+  let parentFilesToRemove: string[] = []
+
+  if (preset.modules.mode === 'replace') {
+    modules = [...preset.modules.enabled]
+  } else {
+    if (!preset.extends) {
+      throw new Error(`Preset "${presetId}" uses mode "patch" but has no "extends" parent`)
+    }
+    const parent = STARTER_PRESETS[preset.extends]
+    if (!parent) {
+      throw new Error(`Preset "${presetId}" extends unknown preset "${preset.extends}"`)
+    }
+    if (parent.modules.mode !== 'replace') {
+      throw new Error(`Preset "${presetId}" parent "${preset.extends}" must use mode "replace"`)
+    }
+
+    parentFilesToRemove = parent.files?.remove ?? []
+
+    let base = [...parent.modules.enabled]
+    if (preset.modules.add) {
+      base = [...base, ...preset.modules.add]
+    }
+    if (preset.modules.remove) {
+      const toRemove = new Set(preset.modules.remove)
+      base = base.filter((m) => !toRemove.has(m.id))
+    }
+    modules = base
+  }
+
+  const ids = modules.map((m) => m.id)
+  const seen = new Set<string>()
+  const duplicates = ids.filter((id) => {
+    if (seen.has(id)) return true
+    seen.add(id)
+    return false
+  })
+  if (duplicates.length > 0) {
+    throw new Error(`Preset "${presetId}" has duplicate module IDs: ${duplicates.join(', ')}`)
+  }
+
+  const ownFilesToRemove = preset.files?.remove ?? []
+  const filesToRemove = [...new Set([...parentFilesToRemove, ...ownFilesToRemove])]
+
+  return {
+    id: preset.id,
+    modules,
+    filesToRemove,
+    ui: preset.ui,
+    isClassic: presetId === DEFAULT_PRESET_ID,
+  }
+}
