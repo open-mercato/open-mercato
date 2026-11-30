@@ -250,6 +250,58 @@ describe('channel-import-history worker', () => {
     )
   })
 
+  it('counts only created messages as imported when a partial import stops, skipping duplicates and permanent failures', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const commandExecute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      const externalMessageId = args.input.message.externalMessageId
+      if (externalMessageId === 'm1') return { result: { status: 'created', messageId: 'msg-1' } }
+      if (externalMessageId === 'm2') return { result: { status: 'duplicate' } }
+      if (externalMessageId === 'm3') throw new Error('malformed MIME body')
+      throw new InboundSourcesChangedError('changed')
+    })
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [{ externalMessageId: 'm1' }, { externalMessageId: 'm2' }, { externalMessageId: 'm3' }, { externalMessageId: 'm4' }],
+      nextCursor: 'p2',
+      hasMore: true,
+    })
+    const { ctx, progressService } = buildCtx({ importHistory, commandExecute })
+    await handler(buildJob(), ctx as never)
+    expect(commandExecute).toHaveBeenCalledTimes(4)
+    expect(progressService.updateProgress).toHaveBeenLastCalledWith(
+      'progress-1',
+      expect.objectContaining({ processedCount: 3 }),
+      expect.any(Object),
+    )
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import stopped because the channel inbound sources changed. Messages imported before the stop: 1. Start it again to import from the new sources.',
+      },
+      expect.any(Object),
+    )
+  })
+
+  it('counts only created messages in the generic failure stored after a transient error', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const commandExecute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      const externalMessageId = args.input.message.externalMessageId
+      if (externalMessageId === 'm1') return { result: { status: 'duplicate' } }
+      if (externalMessageId === 'm2') return { result: { status: 'created', messageId: 'msg-2' } }
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET', transient: true })
+    })
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [{ externalMessageId: 'm1' }, { externalMessageId: 'm2' }, { externalMessageId: 'm3' }],
+      hasMore: false,
+    })
+    const { ctx, progressService } = buildCtx({ importHistory, commandExecute })
+    ;(progressService.failJob as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
+    await expect(handler(buildJob(), ctx as never)).rejects.toThrow('connection reset')
+    expect((progressService.failJob as jest.Mock).mock.calls[1][1]).toEqual({
+      errorMessage: 'History import failed. Messages imported before the failure: 1.',
+    })
+  })
+
   it('reads no further page from the old sources once the setting moved', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
     ;(readInboundSourcesStaleReason as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce('changed')

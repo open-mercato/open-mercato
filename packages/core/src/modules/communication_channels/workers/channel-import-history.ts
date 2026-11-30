@@ -6,6 +6,7 @@ import { CommunicationChannel } from '../data/entities'
 import {
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
+  type IngestInboundMessageResult,
 } from '../commands/ingest-inbound-message'
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
@@ -59,15 +60,15 @@ const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: stri
   },
 }
 
-async function fenceStopMessage(reason: FenceStopReason, processedCount: number, locale: string | undefined): Promise<string> {
+async function fenceStopMessage(reason: FenceStopReason, importedCount: number, locale: string | undefined): Promise<string> {
   const { key, fallback } = FENCE_STOP_MESSAGES[reason]
   const normalized = typeof locale === 'string' && locale.length > 0 ? normalizeLocaleCode(locale) : ''
   const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
   try {
-    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { count: processedCount })
+    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { count: importedCount })
   } catch (error) {
     logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
-    return createFallbackTranslator({})(key, fallback, { count: processedCount })
+    return createFallbackTranslator({})(key, fallback, { count: importedCount })
   }
 }
 
@@ -124,7 +125,7 @@ export default async function handle(
   const em = (ctx.resolve('em') as EntityManager).fork()
   let readStaleReason: (() => Promise<InboundSourcesStaleReason | null>) | null = null
   let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
-  let processedSoFar = 0
+  let importedCount = 0
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
   try {
@@ -289,10 +290,13 @@ export default async function handle(
                 message,
                 expectedInboundSourcesVersion: startingInboundSourcesVersion,
               }
-              await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-                input,
-                ctx: commandCtx as never,
-              })
+              const executed = await commandBus.execute<IngestInboundMessageInput, IngestInboundMessageResult>(
+                COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
+                { input, ctx: commandCtx as never },
+              )
+              if (executed?.result?.status === 'created') {
+                importedCount += 1
+              }
             } catch (err) {
               if (isInboundSourcesChangedError(err)) throw err
               // Import-history is best-effort per-message. Same classification
@@ -306,7 +310,6 @@ export default async function handle(
               logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
             }
             processedCount += 1
-            processedSoFar = processedCount
           }
         })
         if (!fenced.current) {
@@ -338,7 +341,7 @@ export default async function handle(
         progressJobId,
         {
           errorMessage: fenceStop
-            ? await fenceStopMessage(fenceStop, processedCount, payload.locale)
+            ? await fenceStopMessage(fenceStop, importedCount, payload.locale)
             : `History import stopped early after ${processedCount} messages: ${truncationReason}`,
         },
         progressContext,
@@ -388,7 +391,7 @@ export default async function handle(
             try {
               await progressService.failJob(
                 progressJobId,
-                { errorMessage: await fenceStopMessage('failed', processedSoFar, payload.locale) },
+                { errorMessage: await fenceStopMessage('failed', importedCount, payload.locale) },
                 progressContext,
               )
             } catch (secondErr) {
@@ -421,7 +424,7 @@ export default async function handle(
         try {
           await progressService.failJob(
             progressJobId,
-            { errorMessage: await fenceStopMessage(stop, processedSoFar, payload.locale) },
+            { errorMessage: await fenceStopMessage(stop, importedCount, payload.locale) },
             progressContext,
           )
         } catch (secondErr) {
