@@ -2,6 +2,7 @@ import type { AttachmentService, DescribeScopedAttachmentInput } from '@open-mer
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import type { AwilixContainer } from 'awilix'
+import { buildAttachmentAccessAuth } from './access-rows'
 
 type AttachmentCandidate = {
   id: string
@@ -11,13 +12,26 @@ type AttachmentCandidate = {
   organizationId?: string | null
 }
 
-type AttachmentToolContext = { container: AwilixContainer; userId: string | null; apiKeyId?: string | null }
+type AttachmentToolContext = {
+  container: AwilixContainer
+  userId: string | null
+  apiKeyId?: string | null
+  principalApiKeyId?: string
+  apiKeyUserId?: string
+}
 
-export function resolveAiToolAttachmentActor(ctx: AttachmentToolContext) {
-  const sub = ctx.apiKeyId ? `api_key:${ctx.apiKeyId}` : ctx.userId
-  if (!sub) return null
-  const keyId = sub.startsWith('api_key:') ? sub.slice('api_key:'.length) : undefined
-  return { sub, ...(keyId ? { isApiKey: true, keyId } : {}) }
+export function resolveAiToolAttachmentActor(
+  ctx: AttachmentToolContext,
+  tenantId: string,
+  organizationId: string,
+) {
+  return buildAttachmentAccessAuth({
+    tenantId,
+    organizationId,
+    userId: ctx.userId,
+    apiKeyId: ctx.principalApiKeyId ?? ctx.apiKeyId,
+    apiKeyUserId: ctx.apiKeyUserId,
+  })
 }
 
 async function describeVisibleIds(
@@ -34,7 +48,7 @@ async function describeVisibleIds(
       return [items[0].attachmentId]
     }
   } catch (error) {
-    if (!isCrudHttpError(error) || ![401, 403, 404].includes(error.status)) throw error
+    if (!isCrudHttpError(error) || ![401, 403, 404, 504].includes(error.status)) throw error
     if (items.length === 1) return []
   }
   const middle = Math.ceil(items.length / 2)
@@ -47,9 +61,9 @@ export async function filterAiToolAttachments<Row extends AttachmentCandidate>(
   ctx: AttachmentToolContext,
   scope: AiToolScope,
   rows: Row[],
+  access?: DescribeScopedAttachmentInput['access'],
 ): Promise<Row[]> {
-  const actor = resolveAiToolAttachmentActor(ctx)
-  if (!actor || scope.denyAll || rows.length === 0) return []
+  if (scope.denyAll || rows.length === 0) return []
   const service = ctx.container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
   if (!service?.describeScoped) return []
 
@@ -57,12 +71,17 @@ export async function filterAiToolAttachments<Row extends AttachmentCandidate>(
   for (const row of rows) {
     if (!row.organizationId || !isInAiToolScope(row, scope)) continue
     const items = itemsByOrganization.get(row.organizationId) ?? []
-    items.push({ attachmentId: row.id, expectedOwner: { entityId: row.entityId, recordId: row.recordId } })
+    items.push({
+      attachmentId: row.id,
+      expectedOwner: { entityId: row.entityId, recordId: row.recordId },
+      ...(access ? { access } : {}),
+    })
     itemsByOrganization.set(row.organizationId, items)
   }
   const visibleIds = new Set<string>()
   for (const [organizationId, items] of itemsByOrganization) {
-    const auth = { ...actor, tenantId: scope.tenantId, orgId: organizationId }
+    const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
+    if (!auth) continue
     const ids = await describeVisibleIds(service, auth, items)
     for (const id of ids) visibleIds.add(id)
   }

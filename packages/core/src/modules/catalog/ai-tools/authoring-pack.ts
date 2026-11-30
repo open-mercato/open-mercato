@@ -283,7 +283,7 @@ async function loadUserMedia(
     { limit: unique.length },
     scope,
   )
-  const scopedRows = await filterAiToolAttachments(ctx, scope, rows)
+  const scopedRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
   for (const dropped of unique) {
     if (!scopedRows.some((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })
