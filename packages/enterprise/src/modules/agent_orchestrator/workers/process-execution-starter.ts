@@ -7,6 +7,7 @@ import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import { emitAgentOrchestratorEvent } from '../events'
 import { AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE } from '../lib/queue'
 import { parseProcessTriggers, scheduleTriggers } from '../lib/tasks/triggers'
+import { isWorkflowExecutorAvailable } from '../lib/processes/workflowsAvailability'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -62,7 +63,7 @@ function parseTriggeredByUser(triggeredBy: ProcessInstance['triggeredBy']): stri
 function tryResolveWorkflowExecutor(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
 ): WorkflowExecutorLike | null {
-  if (!container.hasRegistration('workflowExecutor')) return null
+  if (!isWorkflowExecutorAvailable(container)) return null
   return (container.resolve('workflowExecutor') as WorkflowExecutorLike | null) ?? null
 }
 

@@ -3,6 +3,7 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
@@ -11,6 +12,7 @@ import { AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE, getAgentOrchestratorQueue }
 import { jsonSchemaToZod, type JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import { processRunTriggeredBySchema } from '../data/validators'
 import { allowsManualEntry } from '../lib/tasks/triggers'
+import { isWorkflowExecutorAvailable, WORKFLOWS_UNAVAILABLE_CODE } from '../lib/processes/workflowsAvailability'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'processes' })
 
@@ -118,6 +120,14 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
         idempotencyKey: input.idempotencyKey,
       })
       if (existing) return { executionId: existing.id, deduplicated: true }
+    }
+
+    if (!isWorkflowExecutorAvailable(ctx.container)) {
+      const { t } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: t('agent_orchestrator.errors.workflowsModuleDisabled', 'Workflows module is not enabled'),
+        code: WORKFLOWS_UNAVAILABLE_CODE,
+      })
     }
 
     const now = new Date()
