@@ -28,6 +28,8 @@ import {
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { deleteMessageIfExists } from '@open-mercato/core/modules/messages/__integration__/helpers'
 
+export const integrationMeta = { dependsOnModules: ['attachments', 'customers', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-004 — composing from a connected mailbox (#6258).
  *
@@ -346,7 +348,7 @@ test.describe('TC-CHANNEL-EMAIL-HUB-004: compose from a connected mailbox', () =
       expect(aclResp.ok(), 'PUT /api/auth/roles/acl (channel owner) should succeed').toBeTruthy()
 
       const ownerEmail = `qa-channel-hub-004-owner-${stamp}@example.com`
-      const ownerPassword = 'Valid1!Pass'
+      const ownerPassword = 'QaValid1!Pass'
       ownerUserId = await createUserFixture(request, adminToken, {
         email: ownerEmail,
         password: ownerPassword,

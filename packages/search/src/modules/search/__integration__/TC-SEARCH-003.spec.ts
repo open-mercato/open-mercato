@@ -9,6 +9,8 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-SEARCH-003: Search API requires authentication and feature gates (401/403)
  * Source: issue #2483 (expand `search` integration coverage)
@@ -24,7 +26,7 @@ import {
  * but NOT search.reindex must therefore be provisioned explicitly to prove the
  * granular reindex gate (employee cannot stand in — it lacks search.view too).
  */
-const VALID_PASSWORD = 'Valid1!Pass'
+const VALID_PASSWORD = 'QaValid1!Pass'
 
 test.describe('TC-SEARCH-003: search API auth & feature gates (401/403)', () => {
   test('gates search.view and search.reindex by authentication and feature', async ({ request }) => {

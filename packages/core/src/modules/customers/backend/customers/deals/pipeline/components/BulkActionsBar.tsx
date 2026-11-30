@@ -108,19 +108,17 @@ export function BulkActionsBar({
       </div>
 
       <div className="ml-auto flex items-center gap-1">
-        {onChangeOwner ? (
-          <SimpleTooltip content={changeOwnerLabel}>
-            <IconButton
-              variant="modifiable"
-              type="button"
-              onClick={onChangeOwner}
-              aria-label={changeOwnerLabel}
-              className={ON_BAR_ICON_BUTTON}
-            >
-              <UserCircle2 aria-hidden="true" />
-            </IconButton>
-          </SimpleTooltip>
-        ) : null}
+        {onChangeOwner ? <SimpleTooltip content={changeOwnerLabel}>
+          <IconButton
+            variant="modifiable"
+            type="button"
+            onClick={onChangeOwner}
+            aria-label={changeOwnerLabel}
+            className={ON_BAR_ICON_BUTTON}
+          >
+            <UserCircle2 aria-hidden="true" />
+          </IconButton>
+        </SimpleTooltip> : null}
         <SimpleTooltip content={exportLabel}>
           <IconButton
             variant="modifiable"
@@ -132,30 +130,26 @@ export function BulkActionsBar({
             <Download aria-hidden="true" />
           </IconButton>
         </SimpleTooltip>
-        {onDelete ? (
-          <SimpleTooltip content={deleteLabel}>
-            <IconButton
-              variant="modifiable"
-              type="button"
-              onClick={onDelete}
-              aria-label={deleteLabel}
-              className={ON_BAR_DELETE_BUTTON}
-            >
-              <Trash2 aria-hidden="true" />
-            </IconButton>
-          </SimpleTooltip>
-        ) : null}
-        {onChangeStage ? (
-          <Button
-            size="sm"
+        {onDelete ? <SimpleTooltip content={deleteLabel}>
+          <IconButton
+            variant="modifiable"
             type="button"
-            onClick={onChangeStage}
-            className="ml-2 w-8 bg-white text-neutral-900 shadow-none hover:bg-neutral-100 has-[>svg]:px-0 sm:w-auto sm:has-[>svg]:px-2.5"
+            onClick={onDelete}
+            aria-label={deleteLabel}
+            className={ON_BAR_DELETE_BUTTON}
           >
-            <Workflow aria-hidden="true" />
-            <span className="sr-only sm:not-sr-only">{changeStageLabel}</span>
-          </Button>
-        ) : null}
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+        </SimpleTooltip> : null}
+        {onChangeStage ? <Button
+          size="sm"
+          type="button"
+          onClick={onChangeStage}
+          className="ml-2 w-8 bg-white text-neutral-900 shadow-none hover:bg-neutral-100 has-[>svg]:px-0 sm:w-auto sm:has-[>svg]:px-2.5"
+        >
+          <Workflow aria-hidden="true" />
+          <span className="sr-only sm:not-sr-only">{changeStageLabel}</span>
+        </Button> : null}
       </div>
     </div>
   )
