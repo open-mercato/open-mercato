@@ -19,14 +19,14 @@ const commandBus = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return commandBus
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -45,11 +45,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId,
     selectedId: selectedId ?? selectedOrganizationId,
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -75,6 +70,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { GET, POST, metadata } from '../route'
 
 describe('customer labels route', () => {
@@ -88,8 +84,8 @@ describe('customer labels route', () => {
       ...payload,
     }))
     em.flush.mockResolvedValue(undefined)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         labelId: '44444444-4444-4444-8444-444444444444',
@@ -100,8 +96,59 @@ describe('customer labels route', () => {
     })
   })
 
+  afterEach(() => registerMutationGuards([]))
+
+  it('applies create guards before issuing the label creation command', async () => {
+    registerMutationGuards([{
+      moduleId: 'customers',
+      guards: [{
+        id: 'customers.test-label-create',
+        targetEntity: 'customers.label',
+        operations: ['create'],
+        validate: async () => ({ ok: false, status: 423, body: { error: 'label creation blocked' } }),
+      }],
+    }])
+    const response = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'Test label' }),
+    }))
+    expect(response.status).toBe(423)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'custom' }))
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
   it('requires manage access for label creation', () => {
     expect(metadata.POST.requireFeatures).toEqual(['customers.people.manage'])
+  })
+
+  it('reports the committed label ID to registered after-success callbacks after creation', async () => {
+    const afterSuccess = jest.fn()
+    registerMutationGuards([{
+      moduleId: 'customers',
+      guards: [{
+        id: 'customers.test-label-created',
+        targetEntity: 'customers.label',
+        operations: ['create'],
+        validate: async () => ({ ok: true, shouldRunAfterSuccess: true }),
+        afterSuccess,
+      }],
+    }])
+
+    const response = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'Test label', organizationId }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId,
+      resourceKind: 'customers.label',
+      resourceId: '44444444-4444-4444-8444-444444444444',
+      operation: 'create',
+    }))
+    expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(commandBusExecuteMock.mock.invocationCallOrder[0])
   })
 
   it('creates labels via the command bus using auth.sub as the actor id', async () => {
@@ -126,8 +173,7 @@ describe('customer labels route', () => {
         }),
       }),
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -137,8 +183,7 @@ describe('customer labels route', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -214,7 +259,7 @@ describe('customer labels route', () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Label must contain at least one letter or number' })
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
