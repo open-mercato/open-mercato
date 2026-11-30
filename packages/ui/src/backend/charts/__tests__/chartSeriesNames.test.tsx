@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 
 type SeriesProps = { dataKey?: string; name?: string }
 const series: Array<{ kind: string; props: SeriesProps }> = []
@@ -33,6 +33,7 @@ jest.mock('recharts', () => {
 
 import LineChartImpl from '../LineChartImpl'
 import BarChartImpl from '../BarChartImpl'
+import { ChartTooltipContent } from '../ChartUtils'
 
 const data = [{ day: 'Mon', planned: 1, actual: 2 }]
 const categories = ['planned', 'actual']
@@ -95,5 +96,53 @@ describe('chart series names', () => {
       ['planned', 'Planned'],
       ['actual', 'actual'],
     ])
+  })
+})
+
+describe('chart tooltip series labels', () => {
+  it('labels each value by its data key when a label equals another series key', () => {
+    // Series `a` is labelled "b", and `b` is also a data key. The series name the
+    // chart passes for `a` is already "b", so a lookup by name would relabel it "B2".
+    render(
+      <ChartTooltipContent
+        active
+        label="Mon"
+        payload={[
+          { name: 'b', dataKey: 'a', value: 1 },
+          { name: 'B2', dataKey: 'b', value: 2 },
+        ]}
+        categoryLabels={{ a: 'b', b: 'B2' }}
+        valueFormatter={valueFormatter}
+      />,
+    )
+    const rows = screen.getAllByText(/^(b|B2)$/).map((node) => node.textContent)
+    expect(rows).toEqual(['b', 'B2'])
+  })
+
+  it('still resolves labels by name for payloads without a data key', () => {
+    render(
+      <ChartTooltipContent
+        active
+        payload={[{ name: 'planned', value: 1 }]}
+        categoryLabels={{ planned: 'Planned' }}
+        valueFormatter={valueFormatter}
+        hideLabel
+      />,
+    )
+    expect(screen.getByText('Planned')).toBeTruthy()
+  })
+
+  it('keeps nameKey lookups for pie-style payloads', () => {
+    render(
+      <ChartTooltipContent
+        active
+        payload={[{ name: 'ignored', dataKey: 'value', value: 3, payload: { segment: 'web' } }]}
+        nameKey="segment"
+        categoryLabels={{ web: 'Web store' }}
+        valueFormatter={valueFormatter}
+        hideLabel
+      />,
+    )
+    expect(screen.getByText('Web store')).toBeTruthy()
   })
 })
