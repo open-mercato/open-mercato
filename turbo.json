@@ -79,12 +79,8 @@
     },
     "initialize": {
       "cache": false,
-<<<<<<< HEAD
-      "outputs": []
-=======
       "outputs": [],
       "passThroughEnv": ["OM_INIT_DEV_AUTOSTART", "DATABASE_URL", "APP_URL", "NEXT_PUBLIC_APP_URL"]
->>>>>>> b8bd148c3f (fix(cli): guard disposable initialization against fallback databases (#8808) (#8816))
     },
     "seed:defaults": {
       "cache": false,

@@ -10,11 +10,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
-<<<<<<< HEAD
-=======
-import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
 import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
->>>>>>> b8bd148c3f (fix(cli): guard disposable initialization against fallback databases (#8808) (#8816))
 import {
   resolveAutoSpawnWorkersMode,
   resolveLazySpawnMode,

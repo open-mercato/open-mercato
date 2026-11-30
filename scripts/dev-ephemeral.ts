@@ -13,11 +13,7 @@ import {
   redactPostgresUrl,
 } from '../packages/cli/src/lib/testing/runtime-utils'
 import { createDevSplashCodingFlow } from './dev-splash-coding-flow.mjs'
-<<<<<<< HEAD
-=======
-import { createEnvFileFromExample } from './dev-env-file.mjs'
 import { createEphemeralDatabaseGuard } from '../packages/cli/src/lib/testing/ephemeral-database-guard'
->>>>>>> b8bd148c3f (fix(cli): guard disposable initialization against fallback databases (#8808) (#8816))
 import { createEphemeralShutdownController } from './dev-ephemeral-shutdown.mjs'
 import { normalizeSplashDisplayState } from './dev-splash-state.mjs'
 import {
