@@ -37,7 +37,7 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 - Latest main CI run 46373287110 is still running; earlier runs 46368257315 and 46363705170 passed.
 - Snapshot run 46311301400 failed in standalone integration and canary checks. Later snapshot runs must be inspected before deciding whether a current defect remains.
 - Full-suite label and draft overrides already exist, so no duplicate workflow change is planned.
-- Local dependencies are absent in this worktree. Record the chosen runner and any validation limitations; do not represent missing checks as passes.
+- Runner: local. The interrupted session completed build/generate/rebuild, translation checks and typecheck, but its full unit and standalone runs were stopped before completion; they are not passes. Dependencies have been restored. End-to-end standalone and exact-head PR CI remain required.
 
 ## Findings and targeted verification
 
@@ -46,7 +46,7 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 - Password reset and magic link requests enqueue dedicated delivery queues; their tests wait for mail without draining them when automatic workers are disabled.
 - CRM-020 uses `lucide-trash2`, while the actual icon class is `lucide-trash-2`.
 - The clean-scaffold canary gives the container 7 GB but typecheck hardcodes an 8 GB V8 heap. A template wrapper now preserves the 8 GB host default and lets the CI gate select 5 GB, leaving memory for native allocations and Yarn. End-to-end memory proof remains pending.
-- PR CI 46377844120 passed all 15 integration shards but exposed a unit-test race: it retries before the first failed submit has settled. Targeted baseline reproduction passed all 22 cases; the test now awaits the failure banner before retrying.
+- PR CI 46377844120 passed all 15 integration shards but exposed a unit-test retry race. Waiting for banner text alone did not resolve CI 46398418971: `useRevealError` focuses the error banner on a later animation frame, stealing focus from the input before Enter. Commit 618a2b11cb waits for banner focus before refocusing the input. All 22 targeted tests passed both normally and with randomized order (seed 943).
 - Remaining bulk-operation and activity-editor failures are under investigation; no unproven application repair has been made.
 
 ## Progress
