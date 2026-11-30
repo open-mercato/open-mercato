@@ -39,15 +39,29 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 - Full-suite label and draft overrides already exist, so no duplicate workflow change is planned.
 - Local dependencies are absent in this worktree. Record the chosen runner and any validation limitations; do not represent missing checks as passes.
 
+## Findings and targeted verification
+
+- Independent investigation child `9103896c` made no tracked edits. Its evidence was checked against source and workflow logs; no child branch is merged. Snapshot runs 46311301400 and 46363705274 repeat standalone integration failures and a kernel OOM during typecheck.
+- The snapshot Playwright process lacks `OM_TEST_MODE`, although the server has it; its owned-database fixture guard correctly refuses to run. The disabled-worker lane also omits the CrudForm outbox worker that the local parity harness starts.
+- Password reset and magic link requests enqueue dedicated delivery queues; their tests wait for mail without draining them when automatic workers are disabled.
+- CRM-020 uses `lucide-trash2`, while the actual icon class is `lucide-trash-2`.
+- The clean-scaffold canary gives the container 7 GB but typecheck hardcodes an 8 GB V8 heap. A template wrapper now preserves the 8 GB host default and lets the CI gate select 5 GB, leaving memory for native allocations and Yarn. End-to-end memory proof remains pending.
+- PR CI 46377844120 passed all 15 integration shards but exposed a unit-test race: it retries before the first failed submit has settled. Targeted baseline reproduction passed all 22 cases; the test now awaits the failure banner before retrying.
+- Remaining bulk-operation and activity-editor failures are under investigation; no unproven application repair has been made.
+
 ## Progress
+
+PR: #11253
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Establish evidence
 
-- [ ] 1.1 Open a full-suite draft PR and independently investigate main and snapshot failures.
+- [x] 1.1 Open a full-suite draft PR and independently investigate main and snapshot failures. — 9982e145dd
 
 ### Phase 2: Repair and verify
+
+Confirmed harness, queue-drain, selector, memory-wrapper and unit-test synchronization repairs landed in b57a2912df. Targeted tests passed; standalone end-to-end and remaining failure diagnosis are pending. Local build/generate/rebuild and translation sync/usage checks passed (unused keys advisory); the rest of the configured gate is running.
 
 - [ ] 2.1 Repair reproducible root causes with regression coverage, or document superseded failures.
 - [ ] 2.2 Run appropriate local validation and the PR's complete 15-shard CI suite; iterate on failures.
