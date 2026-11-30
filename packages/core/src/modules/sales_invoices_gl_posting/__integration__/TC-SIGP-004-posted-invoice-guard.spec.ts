@@ -10,7 +10,7 @@ import {
   createAccountTypeFixture,
   createFiscalPeriodFixture,
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
-import { expectOperation, undoByToken, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness';
+import { expectOperation, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness';
 
 /**
  * TC-SIGP-004: once a sales invoice is posted, the module's command
@@ -165,7 +165,11 @@ test.describe('TC-SIGP-004: a posted sales invoice cannot be changed', () => {
       expect(await isDeleted(invoiceId), 'the posted invoice survives the refused delete').toBe(false);
 
       if (createOperation) {
-        const undo = await undoByToken(request, superadminToken, createOperation.undoToken);
+        const undo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+          token: superadminToken,
+          headers,
+          data: { undoToken: createOperation.undoToken },
+        });
         expect(undo.status(), `undo of the create: ${JSON.stringify(await readJsonSafe(undo))}`).toBe(409);
         expect(await readJsonSafe<{ code?: string }>(undo)).toMatchObject({ code: 'INVOICE_POSTED' });
         expect(await isDeleted(invoiceId), 'the posted invoice survives the refused undo').toBe(false);
