@@ -604,3 +604,7 @@ STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.m
 ## 2026-11-26 — Vector-index entity authorization (#10693)
 
 STABLE `GET /api/search/index` enforces entity view and org scope. A bridge leaks rows. [Migration](UPGRADE_NOTES.md#vector-index-entity-authorization-10693) · [Spec](.ai/specs/2026-11-26-vector-index-entity-authorization.md). Named waiver pending.
+
+## File-agent attachment read authorization (2026-11-10, #9117)
+
+STABLE call contract. Nonempty attachment inputs require the execution principal and owner read access. A bridge retaining unauthorized reads would preserve the disclosure. [Migration guidance](UPGRADE_NOTES.md#file-agent-attachment-inputs-enforce-read-permissions-9117). The [main-line waiver](https://github.com/open-mercato/open-mercato/pull/9127#issuecomment-6852864115) documents the original release decision. The v0.9 release requires its own maintainer acceptance and personal QA after the [required owner-policy support](https://github.com/open-mercato/open-mercato/issues/10762) is settled.
