@@ -60,8 +60,8 @@ export type IngestInboundMessageResult = {
    * Kept as before for compatibility, so its meaning depends on the branch:
    * the `ExternalConversation` row id on `created`, on a pre-check
    * `duplicate` and on a final-flush `duplicate`; the provider conversation
-   * id from the input on a sent-copy `duplicate`. Read `conversationId` for a
-   * value that is always the row id.
+   * id from the input on a sent-copy `duplicate`. On `duplicate`, read
+   * `conversationId` for a value that is always the row id.
    */
   externalConversationId?: string
   /**
@@ -78,10 +78,11 @@ export type IngestInboundMessageResult = {
   /** CRM person matched to the sender. Only on `created`; absent on `duplicate`. */
   contactPersonId?: string | null
   /**
-   * `ExternalConversation` row id, with the same name and meaning as in the
-   * `communication_channels.message.received` payload. Set on `created`. On
-   * `duplicate`, set only when a stored row in this organization matched;
-   * absent otherwise.
+   * Only on `duplicate` (since #11164): the `ExternalConversation` row id of
+   * the stored message, with the same name and meaning as in the
+   * `communication_channels.message.received` payload. Absent when no stored
+   * row in this organization matched. On `created`, read
+   * `externalConversationId`, which holds the same row id there.
    */
   conversationId?: string
   /**
@@ -612,10 +613,16 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
         { fields: ['id', 'organizationId'] },
         dscope,
       )
-      if (
-        !winningMapping ||
-        (winningMapping.organizationId ?? null) !== (input.scope.organizationId ?? null)
-      ) {
+      if (!winningMapping) {
+        // The index rejected our mapping, yet the winner's row is gone (or not
+        // visible yet). Nothing is stored for this message, so a `duplicate`
+        // would let the worker drop it; the next attempt finds the current
+        // mapping state and links the message.
+        throw transientIngestError('the winning thread mapping was not found', flushErr)
+      }
+      if ((winningMapping.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+        // A permanent clash: the mapping that holds this conversation belongs
+        // to another organization, so a retry would fail the same way.
         reportUnexplainedUniqueViolation(flushErr, input, violatedConstraint)
         return { status: 'duplicate', ...legacyIds }
       }
@@ -701,7 +708,6 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       channelLinkId: channelLink.id,
       threadMappingId: mapping.id,
       contactPersonId: matchedPersonId,
-      conversationId: conversation.id,
     }
   },
 }

@@ -781,4 +781,4 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 ## Inbound ingest duplicates (2026-11-29, #11164)
 
-ADDITIVE: optional `IngestInboundMessageResult` fields and `getUniqueViolationConstraint` in `@open-mercato/shared/lib/db/pg-errors`. A thread-mapping race whose single retry fails throws `transient: true` instead of returning `duplicate`. No bridge needed. [Guide](UPGRADE_NOTES.md#inbound-ingest-duplicates-identify-the-stored-message-11164).
+ADDITIVE: optional `IngestInboundMessageResult` fields and `getUniqueViolationConstraint` in `@open-mercato/shared/lib/db/pg-errors`. The `created` result is unchanged. A thread-mapping race whose single retry fails, or whose winning mapping cannot be read back, throws `transient: true` instead of returning `duplicate`. No bridge needed. [Guide](UPGRADE_NOTES.md#inbound-ingest-duplicates-identify-the-stored-message-11164).

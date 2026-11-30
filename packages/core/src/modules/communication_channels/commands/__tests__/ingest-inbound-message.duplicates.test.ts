@@ -364,7 +364,7 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
     })
   })
 
-  it('created: also carries conversationId', async () => {
+  it('created: keeps its result shape, with no duplicate-only fields', async () => {
     const store = createStore()
     seedChannel(store)
     const { ctx } = createRuntime(store)
@@ -372,8 +372,16 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
     const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
 
     expect(result.status).toBe('created')
-    expect(result.conversationId).toBe(store.table(ExternalConversation)[0].id)
-    expect(result.externalConversationId).toBe(result.conversationId)
+    expect(result.externalConversationId).toBe(store.table(ExternalConversation)[0].id)
+    expect(Object.keys(result).sort()).toEqual([
+      'channelLinkId',
+      'contactPersonId',
+      'externalConversationId',
+      'externalMessageId',
+      'messageId',
+      'status',
+      'threadMappingId',
+    ])
   })
 })
 
@@ -505,7 +513,7 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect(receivedEvents()).toHaveLength(0)
   })
 
-  it('reports a duplicate when the clashing mapping is gone by the time it is read back', async () => {
+  it('throws a transient error when the clashing mapping is gone by the time it is read back', async () => {
     const store = createStore()
     seedChannel(store)
     seedConversation(store)
@@ -526,12 +534,17 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
       return em
     }
 
-    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+    const failure = await ingestInboundMessageCommand
+      .execute(emailInput() as never, ctx)
+      .then(() => null, (err: unknown) => err)
 
-    expect(result.status).toBe('duplicate')
-    expect(result).not.toHaveProperty('messageId')
+    expect(failure).toBeInstanceOf(Error)
+    expect(classifyOutboundError(failure).transient).toBe(true)
+    expect((failure as Error & { cause?: unknown }).cause).toMatchObject({ constraint: 'channel_thread_mappings_ext_conv_uq' })
     expect(forks[1].persist).not.toHaveBeenCalled()
-    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(store.table(ExternalMessage)).toHaveLength(0)
+    expect(receivedEvents()).toHaveLength(0)
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 
   it('final flush: reports a stored outbound row as outbound', async () => {
