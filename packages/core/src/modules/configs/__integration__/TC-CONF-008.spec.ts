@@ -3,17 +3,19 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__inte
 import { modulesResponseSchema } from '../api/openapi'
 
 test.describe('TC-CONF-008: Deployment module inventory', () => {
-  test('rejects unsigned requests and users without the system status permission', async ({ request }) => {
+  test('rejects unsigned requests and default tenant roles', async ({ request }) => {
     const anonymous = await request.get('/api/configs/modules')
     expect(anonymous.status()).toBe(401)
 
-    const employee = await getAuthToken(request, 'employee')
-    const forbidden = await apiRequest(request, 'GET', '/api/configs/modules', { token: employee })
-    expect(forbidden.status()).toBe(403)
+    for (const role of ['employee', 'admin'] as const) {
+      const token = await getAuthToken(request, role)
+      const forbidden = await apiRequest(request, 'GET', '/api/configs/modules', { token })
+      expect(forbidden.status()).toBe(403)
+    }
   })
 
-  test('returns a consistent inventory of enabled modules to an admin', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
+  test('returns a consistent inventory of enabled modules to a superadmin', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin')
     const response = await apiRequest(request, 'GET', '/api/configs/modules', { token })
     expect(response.status()).toBe(200)
 

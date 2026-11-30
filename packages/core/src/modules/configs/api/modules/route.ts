@@ -7,7 +7,7 @@ import { buildModuleInventory } from '../../lib/module-inventory'
 import { configErrorSchema, configsTag, modulesResponseSchema } from '../openapi'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['configs.system_status.view'] },
+  GET: { requireAuth: true, requireFeatures: ['configs.modules.view'] },
 } as const
 
 export async function GET(request: Request) {

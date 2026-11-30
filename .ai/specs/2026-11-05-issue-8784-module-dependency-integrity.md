@@ -42,7 +42,7 @@ The Open Questions gate was answered with conservative defaults because this spe
 | Q3 | Where does the text "what is lost without the peer" live? | An i18n key `<moduleId>.optionalRequires.<peerId>` in the declaring module's locale files. The coupling check requires it for every `optionalRequires` entry. | No further change to `ModuleInfo`, the text is translatable, and the CLI reads the `en` value statically. | ok |
 | Q4 | Which rules block? | R1 (declaration) and R5 (direction) block from day one against a committed baseline. R2 (guard evidence) blocks from day one, because every `optionalRequires` entry is new. R4 (test metadata) blocks for modules in shipped presets once Phase 2 lands and is advisory elsewhere. | `yarn check:pagination-capped` and `yarn check:time-bombs:fail` are the precedents: a script, an allowlist file and a dedicated CI step. | ok |
 | Q5 | How are presets booted, and when? | A real standalone scaffold through Verdaccio, in a preset mode of `scripts/test-create-app-integration.ts`. A new workflow runs it nightly on `main`, on pull requests that touch preset definitions or module metadata, and on manual dispatch. | The failures happen in standalone apps built from compiled packages. Pull requests that change module code are covered by the static check; the boot suite is the behavioral backstop. | ok |
-| Q6 | Which permission guards the Modules page? | The existing `configs.system_status.view`. | No new FROZEN feature ID and no ACL sync for existing tenants. | ok |
+| Q6 | Which permission guards the Modules page? | A dedicated `configs.modules.view` feature, granted to superadmins by default. | This leaves System status access in place for tenant admins and allows explicit delegation through RBAC. | Confirmed by the maintainer on #11257. |
 | Q7 | Does anything name a module that is not enabled at request time? | No. Neither the API dispatcher nor `apiCall` changes. | A path-prefix guess is unreliable (`api_docs` serves `/api/version`), and the dispatcher has a byte-identical template mirror. `module doctor` covers the need. | ok |
 | Q8 | How does this relate to per-tenant module availability (PR #7148)? | This spec covers deployment-level enablement only. UI that depends on a peer module gates on one of the peer's features, which composes with #7148 because both mechanisms deny the peer's features. | A module can be enabled in the deployment and unavailable for one tenant. | ok |
 | Q9 | Who owns the module index, the resolver and the preset closure test? | The module-sets spec owns the index and the resolver. Whichever work lands first creates `packages/cli/src/lib/module-index.ts` in the shape that spec defines and replaces the regex closure test; the other extends it. Both specs carry a changelog note. | One enumeration of installed modules, one closure algorithm, one preset test. | ok |
@@ -301,7 +301,7 @@ The blocking form runs as its own step in `.github/workflows/ci.yml`, next to `y
 
 `GET /api/configs/modules` in `packages/core/src/modules/configs/api/modules/route.ts`.
 
-- `metadata`: `GET: { requireAuth: true, requireFeatures: ['configs.system_status.view'] }`. The route exports `openApi`.
+- `metadata`: `GET: { requireAuth: true, requireFeatures: ['configs.modules.view'] }`. The route exports `openApi`.
 - No query parameters and no request body.
 - `200` response, with its zod schema beside the other configs schemas in `configs/api/openapi.ts`:
 
@@ -342,7 +342,7 @@ export function useModuleEnabled(moduleId: string): boolean | null
 
 ## UI/UX
 
-**Modules page** — `/backend/config/modules`, in the System group of settings next to System status, guarded by `configs.system_status.view`.
+**Modules page** — `/backend/config/modules`, in the System group of settings next to System status, guarded by `configs.modules.view`. The default tenant admin and employee roles do not receive this permission.
 
 ```text
 Modules                                   [ ] Only modules with inactive integrations
@@ -350,7 +350,7 @@ Modules                                   [ ] Only modules with inactive integra
 | Module                | Requires                | Optional integrations      | Required by |
 +-----------------------+-------------------------+----------------------------+-------------+
 | Customers             | progress, dictionaries, | staff       (inactive)     | sales, wms  |
-| customers             | feature_toggles         | resources   (inactive)     |             |
+| customers             | feature_toggles         | ✓ communication_channels |             |
 | Communication channels| progress                | scheduler   (inactive)     | -           |
 +-----------------------+-------------------------+----------------------------+-------------+
   v Communication channels
@@ -359,7 +359,7 @@ Modules                                   [ ] Only modules with inactive integra
 ```
 
 - The list is a `DataTable` with `extensionTableId` `configs.modules`, declared as a host in `configs/extension-points.ts`. It is paginated on the client with a page size of 50, uses the table's expandable rows, and has no export, perspective or row actions.
-- Each optional peer is a `StatusBadge` (active or inactive) using semantic status tokens. The expanded row shows the capability text and a copyable command; the copy control is an `IconButton` with an `aria-label`.
+- Each optional peer is a `StatusBadge`. Active integrations show a check icon with a localized accessible name next to the module ID. Inactive integrations retain the localized Inactive text. The expanded row shows the capability text and a copyable command; the copy control is an `IconButton` with an `aria-label`.
 - Loading and failure use `LoadingMessage` and `ErrorMessage`. The filter with no match uses the table's empty state. The table itself is never empty.
 - The page has no write action and therefore no dialog, no `useGuardedMutation` and no optimistic locking.
 
@@ -418,7 +418,7 @@ All changes are additive except the E1 fix (#8801), which deprecates one import 
 | 4. Import paths (STABLE) | New `@open-mercato/ui/backend/modules/useModuleEnabled`. E1 (#8801): `backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` move to `@open-mercato/core/modules/customers/lib/dealLossReasons`. | New path. The old exports in `sales/lib/dictionaries` stay as `@deprecated` aliases since 0.10.0, removal no earlier than 0.12.0; recorded in `UPGRADE_NOTES.md`. |
 | 6. Widget injection spot IDs (FROZEN) | New spot ids: `data-table:configs.modules:*`, and the hosts added by the resolution table (link types, the two Translate hosts). | Additive; existing ids are unchanged. Each new id is frozen once shipped and is named in the PR that adds it. |
 | 7. API route URLs (STABLE) | New `GET /api/configs/modules`; one optional response field on `GET /api/auth/admin/nav`. | Additive. The dispatcher is unchanged. |
-| 10. ACL feature IDs (FROZEN) | None. | The page reuses `configs.system_status.view`. |
+| 10. ACL feature IDs (FROZEN) | Add `configs.modules.view` for the new page and API. | Superadmins receive access by default. Existing feature IDs and their default grants carry forward. |
 | 13. CLI commands (STABLE) | New `module list` and `module doctor`; one informational line in `mercato generate`. | Existing commands, flags and exit codes are unchanged. |
 | 14. Generated file contracts (STABLE) | Module facts gain content: the `optionalRequires` fact (PR #6863), new `requires` values, the new configs route and page, the new hosts. | No export or shape change. |
 | 1, 5, 8, 9, 11, 12 | No change. | — |
@@ -513,7 +513,7 @@ All specs are self-contained, create what they need through the API and clean up
 | `empty` and `wms` presets | one golden-path spec each | The preset's primary actions. |
 | Monorepo app, all modules enabled | additions to the existing customers, dictionaries and entities specs | The Offer link type and the Translate actions are still present when `sales` and `translations` are enabled. |
 | Preset apps, nightly | the discovered module suites, gated by `dependsOnModules` | Each enabled module's own flows on the preset's module set. |
-| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` without the feature, response shape, `requires` and `requiredBy` consistency. The stock CRM run reports inactive Staff and Resources capabilities. A custom CRM fixture with Scheduler removed reports inactive mailbox polling. |
+| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` for default tenant admins and employees, `200` for superadmins, response shape, `requires` and `requiredBy` consistency. The stock CRM run reports inactive Staff and Resources capabilities. A custom CRM fixture with Scheduler removed reports inactive mailbox polling. |
 | `/backend/config/modules` | `TC-CONF-009` | Route load and hydration, the filter, row expansion, the copy control. |
 | `mercato module list` / `doctor` | a CLI integration test beside `TC-INT-007` and `TC-INT-008` in `packages/cli/src/lib/__integration__/` | A fixture app produces a finding in each of the six groups; `--strict` and `--json` behave as specified. |
 | `create-mercato-app --preset crm` | an addition to `starter-preset-example-delivery.test.ts` | The inactive-capability list is printed and stored. |
@@ -586,10 +586,10 @@ The tooling, the endpoint and the page perform no writes and read no tenant data
 - **Residual risk**: Existing CRM-only tenants receive the default loss reasons on the next default seeding.
 
 #### The Modules page reveals deployment composition
-- **Scenario**: A user with `configs.system_status.view` learns which modules are enabled.
+- **Scenario**: A user with `configs.modules.view` learns which modules are enabled.
 - **Severity**: Low
 - **Affected area**: Admin settings.
-- **Mitigation**: The same permission already exposes the environment snapshot on System status. The enabled module ids already ship in the client bundle.
+- **Mitigation**: The same dedicated feature gates the navigation item, server-rendered page and API. Superadmins receive it by default. Explicit grants permit intentional delegation.
 - **Residual risk**: None beyond what is exposed today.
 
 #### Published packages without readable sources
@@ -664,6 +664,7 @@ None against AGENTS rules. The scope-cohesion review returned SPLIT (Q1); the sp
 
 ### 2026-11-30 — Preset verification and capability visibility
 
+- Give Modules its own permission with a superadmin-only default. Active integrations use a check icon and an accessible status label.
 - Run the reduced starter presets through the packed standalone runner. The workflow exercises the navigation crawl and golden paths on relevant PRs and adds the discovered module suites nightly. `TC-CONF-8784` identifies the crawl because the cache provider integration already uses `TC-CONF-007`.
 - Verify concrete preset requirements and connection-widget providers using the shared module index and scanner. Integration discovery recognizes required metadata before execution. The coupling scanner also recognizes `optionalModules` for explicit absence probes, which stay discoverable in reduced deployments.
 - Report inactive optional features in the scaffolder, the module CLI and the Modules settings page. The stock CRM preset enables Scheduler. The Scheduler omission case uses a custom module set.

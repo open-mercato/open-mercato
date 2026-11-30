@@ -3,7 +3,7 @@
 import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { Copy } from 'lucide-react'
+import { Check, Copy } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -110,9 +110,16 @@ export function ModulesTable() {
         const inactive = new Set(original.inactiveOptional.map(({ moduleId }) => moduleId))
         return (
           <div className="flex flex-wrap gap-1.5">
-            {original.optionalRequires.map((moduleId) => (
-              <StatusBadge key={moduleId} variant={inactive.has(moduleId) ? 'neutral' : 'success'}>
-                {moduleId} {t(inactive.has(moduleId) ? 'configs.modules.inactive' : 'configs.modules.active')}
+            {original.optionalRequires.map((moduleId) => inactive.has(moduleId) ? (
+              <StatusBadge key={moduleId} variant="neutral">
+                {moduleId} {t('configs.modules.inactive')}
+              </StatusBadge>
+            ) : (
+              <StatusBadge key={moduleId} variant="neutral" appearance="stroke">
+                <span className="inline-flex" title={t('configs.modules.active')}>
+                  <Check role="img" aria-label={t('configs.modules.active')} className="size-3 text-status-success-icon" />
+                </span>
+                {moduleId}
               </StatusBadge>
             ))}
           </div>

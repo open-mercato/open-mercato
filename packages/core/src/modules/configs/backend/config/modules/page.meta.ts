@@ -4,7 +4,7 @@ import type { PageMetadata } from '@open-mercato/shared/modules/registry'
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['configs.system_status.view'],
+  requireFeatures: ['configs.modules.view'],
   pageTitle: 'Modules',
   pageTitleKey: 'configs.modules.title',
   pageGroup: 'System',

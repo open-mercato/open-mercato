@@ -41,7 +41,10 @@ describe('ModulesTable', () => {
     expect(configs).not.toBeInTheDocument()
 
     const customers = screen.getByRole('row', { name: /customers/i })
-    expect(within(customers).getByText('progress Active')).toBeVisible()
+    const activeIntegration = within(customers).getByText('progress', { exact: true })
+    expect(activeIntegration).toBeVisible()
+    expect(within(activeIntegration).getByRole('img', { name: 'Active' })).toBeVisible()
+    expect(activeIntegration).toHaveTextContent(/^progress$/)
     expect(within(customers).getByText('staff Inactive')).toBeVisible()
     fireEvent.click(within(customers).getByRole('button', { name: 'Expand row' }))
     expect(screen.getByText('This capability requires staff.')).toBeVisible()
