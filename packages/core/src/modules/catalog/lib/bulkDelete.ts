@@ -2,7 +2,8 @@ import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { runWithCacheTenant } from '@open-mercato/cache'
-import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
+import type { ProgressServiceContext } from '../../progress/lib/progressService'
+import { requireCatalogProgressService } from './bulkProgress'
 
 export const CATALOG_PRODUCT_BULK_DELETE_QUEUE = 'catalog-product-bulk-delete'
 
@@ -60,7 +61,7 @@ export async function deleteCatalogProductsWithProgress(params: {
 }): Promise<CatalogProductBulkDeleteSummary> {
   const { container, progressJobId, ids, scope } = params
   const commandBus = container.resolve('commandBus') as CommandBus
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = requireCatalogProgressService(container, 'product bulk delete')
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,

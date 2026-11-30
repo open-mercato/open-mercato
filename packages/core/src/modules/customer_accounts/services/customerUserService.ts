@@ -3,6 +3,7 @@ import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
@@ -24,11 +25,11 @@ export class CustomerUserService {
 
   async createUser(
     email: string,
-    password: string,
+    password: string | null,
     displayName: string,
     scope: { tenantId: string; organizationId: string },
   ): Promise<CustomerUser> {
-    const passwordHash = await getPasswordHasher().hash(password)
+    const passwordHash = password === null ? null : await getPasswordHasher().hash(password)
     const emailHash = hashForLookup(email)
     const user = this.em.create(CustomerUser, {
       email: email.toLowerCase().trim(),
@@ -75,7 +76,7 @@ export class CustomerUserService {
   }
 
   async verifyPassword(user: CustomerUser, password: string): Promise<boolean> {
-    if (!user.passwordHash) return false
+    if (!user.passwordHash || isPublicExamplePortalCredential(user.email, password)) return false
     return getPasswordHasher().verify(password, user.passwordHash)
   }
 
