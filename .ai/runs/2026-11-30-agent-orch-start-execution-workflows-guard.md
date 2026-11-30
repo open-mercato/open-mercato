@@ -31,5 +31,5 @@ Detection choice: the worker detects availability via `container.hasRegistration
 
 ### Phase 1: Fail fast in startExecution
 
-- [ ] 1.1 Extract shared workflows availability helper and guard the command with a 503
-- [ ] 1.2 Document the 503 on the executions route and add unit tests
+- [x] 1.1 Extract shared workflows availability helper and guard the command with a 503 — 208e048565
+- [x] 1.2 Document the 503 on the executions route and add unit tests — ec80f3c81b
