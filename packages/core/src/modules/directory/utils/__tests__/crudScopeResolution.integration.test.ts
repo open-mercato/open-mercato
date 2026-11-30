@@ -53,6 +53,7 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
   let userId: string
   let tenantId: string
   let organizationId: string
+  let otherOrganizationId: string
   let recordId: string
   const queries: string[] = []
   const previousSecret = process.env.JWT_SECRET
@@ -97,6 +98,7 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
     userId = user.id
     tenantId = tenant.id
     organizationId = organization.id
+    otherOrganizationId = otherOrganization.id
     recordId = record.id
     token = signJwt({ sub: user.id, sid: session.id, tenantId, orgId: organizationId, roles: [] })
   }, 120_000)
@@ -117,15 +119,15 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
     await postgres?.stop()
   }, 30_000)
 
-  function request(method: 'GET' | 'POST' | 'PUT' | 'DELETE'): Request {
+  function request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', selectedOrganizationId = organizationId): Request {
     return new Request(`http://scope.test/api/scope-boundary?id=${recordId}`, {
-      method, headers: { authorization: `Bearer ${token}`, cookie: `om_selected_org=${organizationId}`, 'content-type': 'application/json' },
+      method, headers: { authorization: `Bearer ${token}`, cookie: `om_selected_org=${selectedOrganizationId}`, 'content-type': 'application/json' },
       ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify({ id: recordId, title: 'Must not persist' }) } : {}),
     })
   }
 
   it.each(['GET', 'POST', 'PUT', 'DELETE'] as const)('refuses %s before any fallback-organization data access', async (method) => {
-    const currentRequest = request(method)
+    const currentRequest = request(method, otherOrganizationId)
     await expect(getAuthFromRequest(currentRequest)).resolves.toMatchObject({ sub: userId, tenantId, orgId: organizationId })
     const em = orm.em.fork()
     const before = await em.find(ScopeFixture, {})
