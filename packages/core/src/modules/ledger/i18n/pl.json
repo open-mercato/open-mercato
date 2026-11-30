@@ -208,5 +208,12 @@
   "ledger.journal_entries.type.opening": "Otwarcia",
   "ledger.journal_entries.type.reversal": "Storno",
   "ledger.nav.group": "Księga główna",
+  "ledger.reports.errors.accountNotFound": "Nie znaleziono konta.",
+  "ledger.reports.errors.accountingPolicyUnavailable": "Nie można podać salda, ponieważ organizacja nie ma ustawionej dokładnie jednej waluty bazowej.",
+  "ledger.reports.errors.futureDateUnsupported": "Nie można podać salda na przyszłą datę.",
+  "ledger.reports.errors.hierarchyInvalid": "Saldo jest niedostępne, ponieważ plan kont jest niespójny. Skontaktuj się z administratorem księgowości.",
+  "ledger.reports.errors.invalidAccountId": "Identyfikator konta jest nieprawidłowy.",
+  "ledger.reports.errors.invalidAsOf": "Data salda musi być prawidłową datą (RRRR-MM-DD).",
+  "ledger.reports.errors.invalidInput": "Parametry żądania są nieprawidłowe.",
   "ledger.reversal.defaultDescription": "Storno zapisu księgowego nr {sequenceNumber}"
 }

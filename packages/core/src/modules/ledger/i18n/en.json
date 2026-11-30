@@ -208,5 +208,12 @@
   "ledger.journal_entries.type.opening": "Opening",
   "ledger.journal_entries.type.reversal": "Reversal",
   "ledger.nav.group": "General Ledger",
+  "ledger.reports.errors.accountNotFound": "Account not found.",
+  "ledger.reports.errors.accountingPolicyUnavailable": "The balance cannot be reported because the organization has no single base currency configured.",
+  "ledger.reports.errors.futureDateUnsupported": "Balances cannot be reported for a future date.",
+  "ledger.reports.errors.hierarchyInvalid": "The balance is unavailable because the chart of accounts is inconsistent. Contact an accounting administrator.",
+  "ledger.reports.errors.invalidAccountId": "The account id is not valid.",
+  "ledger.reports.errors.invalidAsOf": "The balance date must be a valid date (YYYY-MM-DD).",
+  "ledger.reports.errors.invalidInput": "The request parameters are not valid.",
   "ledger.reversal.defaultDescription": "Reversal of journal entry #{sequenceNumber}"
 }

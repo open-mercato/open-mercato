@@ -17,7 +17,7 @@ export const setup: ModuleSetupConfig = {
 
   defaultRoleFeatures: {
     admin: ['ledger.*'],
-    employee: ['ledger.accounts.view', 'ledger.entries.view', 'ledger.periods.view'],
+    employee: ['ledger.accounts.view', 'ledger.entries.view', 'ledger.periods.view', 'ledger.reports.view'],
   },
 }
 

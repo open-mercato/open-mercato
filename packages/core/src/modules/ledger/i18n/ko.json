@@ -208,5 +208,12 @@
   "ledger.journal_entries.type.opening": "개설",
   "ledger.journal_entries.type.reversal": "역분개",
   "ledger.nav.group": "총계정원장",
+  "ledger.reports.errors.accountNotFound": "계정을 찾을 수 없습니다.",
+  "ledger.reports.errors.accountingPolicyUnavailable": "조직에 기준 통화가 정확히 하나 설정되어 있지 않아 잔액을 보고할 수 없습니다.",
+  "ledger.reports.errors.futureDateUnsupported": "미래 날짜의 잔액은 보고할 수 없습니다.",
+  "ledger.reports.errors.hierarchyInvalid": "계정과목표가 일관되지 않아 잔액을 사용할 수 없습니다. 회계 관리자에게 문의하세요.",
+  "ledger.reports.errors.invalidAccountId": "계정 ID가 올바르지 않습니다.",
+  "ledger.reports.errors.invalidAsOf": "잔액 기준일은 올바른 날짜(YYYY-MM-DD)여야 합니다.",
+  "ledger.reports.errors.invalidInput": "요청 매개변수가 올바르지 않습니다.",
   "ledger.reversal.defaultDescription": "전표 #{sequenceNumber}의 역분개"
 }

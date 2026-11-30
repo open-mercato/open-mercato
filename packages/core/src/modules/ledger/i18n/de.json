@@ -208,5 +208,12 @@
   "ledger.journal_entries.type.opening": "Eröffnung",
   "ledger.journal_entries.type.reversal": "Storno",
   "ledger.nav.group": "Hauptbuch",
+  "ledger.reports.errors.accountNotFound": "Konto nicht gefunden.",
+  "ledger.reports.errors.accountingPolicyUnavailable": "Der Saldo kann nicht ausgewiesen werden, weil für die Organisation nicht genau eine Basiswährung eingerichtet ist.",
+  "ledger.reports.errors.futureDateUnsupported": "Für ein zukünftiges Datum kann kein Saldo ausgewiesen werden.",
+  "ledger.reports.errors.hierarchyInvalid": "Der Saldo ist nicht verfügbar, weil der Kontenplan inkonsistent ist. Wenden Sie sich an die Buchhaltungsadministration.",
+  "ledger.reports.errors.invalidAccountId": "Die Konto-ID ist ungültig.",
+  "ledger.reports.errors.invalidAsOf": "Das Stichtagsdatum muss ein gültiges Datum sein (JJJJ-MM-TT).",
+  "ledger.reports.errors.invalidInput": "Die Anfrageparameter sind ungültig.",
   "ledger.reversal.defaultDescription": "Storno des Buchungssatzes Nr. {sequenceNumber}"
 }

@@ -208,5 +208,12 @@
   "ledger.journal_entries.type.opening": "Apertura",
   "ledger.journal_entries.type.reversal": "Reversión",
   "ledger.nav.group": "Libro mayor",
+  "ledger.reports.errors.accountNotFound": "No se encontró la cuenta.",
+  "ledger.reports.errors.accountingPolicyUnavailable": "No se puede informar el saldo porque la organización no tiene configurada exactamente una moneda base.",
+  "ledger.reports.errors.futureDateUnsupported": "No se puede informar el saldo de una fecha futura.",
+  "ledger.reports.errors.hierarchyInvalid": "El saldo no está disponible porque el plan de cuentas es incoherente. Contacta con un administrador de contabilidad.",
+  "ledger.reports.errors.invalidAccountId": "El identificador de la cuenta no es válido.",
+  "ledger.reports.errors.invalidAsOf": "La fecha del saldo debe ser una fecha válida (AAAA-MM-DD).",
+  "ledger.reports.errors.invalidInput": "Los parámetros de la solicitud no son válidos.",
   "ledger.reversal.defaultDescription": "Reversión del asiento contable n.º {sequenceNumber}"
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ACCOUNT_NUMBER_MAX_LENGTH } from '../lib/accountNumbering'
+import { isIsoDate } from '../lib/accountBalances'
 
 // Numeric columns backing `debit`/`credit`/`amount_currency` are
 // `numeric(19,4)` — matches `JournalEntryLine`'s own column precision
@@ -296,3 +297,34 @@ export const ledgerAccountTypeDeleteSchema = z.object({
 })
 
 export type LedgerAccountTypeDeleteInput = z.infer<typeof ledgerAccountTypeDeleteSchema>
+
+// `GET /api/ledger/accounts/:id/balance` path and query input. Each check is a
+// `.refine()` so its issue carries `params.i18nKey` (see the note on
+// `moneyStringSchema` above); the route translates it before responding. The
+// raw `message` is never shown to a user, hence the `[internal]` prefix.
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export const accountBalanceParamsSchema = z.object({
+  id: z.string().refine((value) => UUID_PATTERN.test(value), {
+    message: '[internal] Account id must be a UUID.',
+    params: {
+      i18nKey: 'ledger.reports.errors.invalidAccountId',
+      i18nFallback: 'The account id is not valid.',
+    },
+  }),
+})
+
+export const accountBalanceQuerySchema = z.object({
+  asOf: z
+    .string()
+    .refine(isIsoDate, {
+      message: '[internal] asOf must be a calendar date in YYYY-MM-DD form.',
+      params: {
+        i18nKey: 'ledger.reports.errors.invalidAsOf',
+        i18nFallback: 'The balance date must be a valid date (YYYY-MM-DD).',
+      },
+    })
+    .optional(),
+})
+
+export type AccountBalanceQuery = z.infer<typeof accountBalanceQuerySchema>
