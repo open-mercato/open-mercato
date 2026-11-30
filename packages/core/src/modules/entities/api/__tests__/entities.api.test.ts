@@ -167,6 +167,7 @@ describe('POST /api/entities/entities — optimistic locking', () => {
   it.each([
     [{ label: 'Guarded' }, true],
     [{ accessRestricted: false }, false],
+    [{ accessRestricted: true }, true],
   ] as const)('preserves omitted and explicit restrictions in transformed input %#', async (modifiedPayload, expected) => {
     const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted: true }
     mockEm.findOne.mockResolvedValue(entity)
