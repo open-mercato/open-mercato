@@ -778,3 +778,7 @@ STABLE PATCH/DELETE. Backports need a named waiver.
 ## #10788 (2026-11-26)
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
+
+## 2026-11-30 — CRUD request-scope resolution (#9220)
+
+STABLE API (§7): an authenticated `makeCrudRoute` request whose directory/RBAC scope resolver rejects no longer succeeds against its unverified session/home-organization fallback. Existing error mappings apply before CRUD hooks or data access, including tenant-only routes. Retaining the catch through a bridge or toggle keeps the unverified read/write reachable; Emergency Security Exception steps 1–3 are requested. Named human maintainer acceptance is pending and cannot be supplied by automation. Restore the selected scope/dependency and retry; refusal codes are additive. [Client/operator migration](UPGRADE_NOTES.md#crud-request-scope-lookup-failures-no-longer-use-the-home-organization-9220) · [Spec](.ai/specs/2026-11-30-crud-scope-resolution-fail-closed.md#migration--backward-compatibility).

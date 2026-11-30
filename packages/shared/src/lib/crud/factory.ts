@@ -1720,9 +1720,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
   }
 
-  function organizationRequired(): Response {
+  async function organizationRequired(): Promise<Response> {
+    const { translate } = await resolveTranslations()
     return json(
-      { error: 'Organization context is required', code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      { error: translate('api.errors.organizationRequired', 'Organization context is required'), code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
       { status: 400 },
     )
   }

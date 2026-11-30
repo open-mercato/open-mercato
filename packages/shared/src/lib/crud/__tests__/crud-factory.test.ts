@@ -367,6 +367,7 @@ describe('CRUD Factory', () => {
       metadata: { GET: { requireAuth: true } },
       orm: { entity: Todo, orgField: null, tenantField: 'tenantId' },
       list: { schema: querySchema, entityId: 'example.todo', fields: ['id'] },
+      indexer: { entityType: 'example.todo' },
     })
 
     const response = await tenantRoute.GET(createScopeRequest('GET'))
@@ -398,11 +399,17 @@ describe('CRUD Factory', () => {
     mockOrganizationScopeOverride = {
       selectedId: null, filterIds: null, allowedIds: null, tenantId: defaultTenantId,
     }
+    mockTranslate.mockImplementation((key: string, fallback?: string) =>
+      key === 'api.errors.organizationRequired' ? 'Wymagany jest kontekst organizacji' : fallback ?? key,
+    )
 
     const response = await route[method](createScopeRequest(method))
 
     expect(response.status).toBe(400)
-    await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_scope_required', error: 'Wymagany jest kontekst organizacji',
+    })
+    mockTranslate.mockImplementation((key: string, fallback?: string) => fallback ?? key)
     expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
     expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
     expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
