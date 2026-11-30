@@ -10,7 +10,7 @@ export type ModuleRetentionTriggerKind =
 export interface ModuleRetentionEffectiveRule {
   labelKey: string
   valueKey: string
-  valueParams?: Record<string, string | number | boolean>
+  valueParams?: Record<string, string | number | boolean | undefined>
 }
 
 export interface ModuleRetentionPolicyDescriptor {
@@ -20,7 +20,7 @@ export interface ModuleRetentionPolicyDescriptor {
   triggerKind: ModuleRetentionTriggerKind
   policySourceKey: string
   summaryKey: string
-  summaryParams?: Record<string, string | number | boolean>
+  summaryParams?: Record<string, string | number | boolean | undefined>
   guidanceKeys: string[]
   operatorRoute?: string | null
   documentationSlug?: string | null

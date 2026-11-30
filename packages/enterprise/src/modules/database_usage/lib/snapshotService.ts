@@ -301,7 +301,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
 
     const runPromise = (async (): Promise<DatabaseUsageSnapshot> => {
       if (useAdvisoryLock) {
-        return withAdvisoryXactLock(
+        const locked = await withAdvisoryXactLock<DatabaseUsageSnapshot>(
           em,
           lockKey,
           async (txEm) => {
@@ -332,6 +332,10 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
             },
           },
         )
+        if (!locked) {
+          throw new DatabaseUsageUnavailableError()
+        }
+        return locked
       }
 
       const collected = await collectSnapshot({

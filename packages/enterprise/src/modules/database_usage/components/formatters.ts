@@ -98,3 +98,14 @@ export function resolveModuleChartColor(moduleId: string, orderedModuleIds: read
   }
   return CHART_SERIES_VARS[hash % CHART_SERIES_VARS.length]
 }
+
+export function toTranslateParams(
+  params?: Record<string, string | number | boolean>,
+): Record<string, string | number> | undefined {
+  if (!params) return undefined
+  const out: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(params)) {
+    out[key] = typeof value === 'boolean' ? String(value) : value
+  }
+  return out
+}

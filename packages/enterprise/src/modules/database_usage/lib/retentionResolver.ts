@@ -49,7 +49,7 @@ function buildUnavailablePolicy(entity: DatabaseUsageEntitySnapshot): DatabaseUs
 }
 
 function sanitizeParams(
-  raw: Record<string, string | number | boolean> | undefined,
+  raw: Record<string, string | number | boolean | undefined> | undefined,
 ): Record<string, string | number | boolean> | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const out: Record<string, string | number | boolean> = {}

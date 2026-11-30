@@ -21,6 +21,7 @@ import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
   formatSnapshotTimestamp,
+  toTranslateParams,
 } from './formatters'
 import type { DatabaseUsageEntityDetailDto, DatabaseUsageRetentionStatus } from './types'
 
@@ -242,7 +243,11 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                 </div>
                 <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-xs">
                   <p className="text-foreground">
-                    {t(detail.retention.summaryKey, detail.retention.summaryKey, detail.retention.summaryParams)}
+                    {t(
+                      detail.retention.summaryKey,
+                      detail.retention.summaryKey,
+                      toTranslateParams(detail.retention.summaryParams),
+                    )}
                   </p>
                   <div className="text-muted-foreground">
                     {t('database_usage.retention.sourceLabel', 'Source:')}{' '}
@@ -254,7 +259,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                         <div key={rule.labelKey} className="flex justify-between gap-2">
                           <dt className="text-muted-foreground">{t(rule.labelKey, rule.labelKey)}</dt>
                           <dd className="font-medium text-foreground">
-                            {t(rule.valueKey, rule.valueKey, rule.valueParams)}
+                            {t(rule.valueKey, rule.valueKey, toTranslateParams(rule.valueParams))}
                           </dd>
                         </div>
                       ))}

@@ -234,12 +234,18 @@ export async function generateModuleEntities(options: ModuleEntitiesOptions): Pr
           [
             arrowFunction({
               parameters: ['[exportName, value]'],
-              body: objectLiteral([
-                { name: 'moduleId', value: identifier('moduleId') },
-                { name: 'exportName', value: identifier('exportName') },
-                { name: 'entity', value: identifier('value') },
-                { name: 'source', value: identifier('source') },
-              ]),
+              body: (writer) => {
+                writer.block(() => {
+                  returnStatement(
+                    objectLiteral([
+                      { name: 'moduleId', value: identifier('moduleId') },
+                      { name: 'exportName', value: identifier('exportName') },
+                      { name: 'entity', value: identifier('value') },
+                      { name: 'source', value: identifier('source') },
+                    ]),
+                  )(writer)
+                })
+              },
             }),
           ],
         ),
