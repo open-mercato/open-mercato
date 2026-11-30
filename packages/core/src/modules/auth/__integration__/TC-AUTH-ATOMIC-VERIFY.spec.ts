@@ -8,6 +8,8 @@ import {
   deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'], optionalModules: ['staff'] }
+
 /**
  * TC-AUTH-ATOMIC-VERIFY: verifies the atomic-write refactor of auth / staff
  * (PR #2360 / issue #2339) is 100% backward-compatible and data-safe against a

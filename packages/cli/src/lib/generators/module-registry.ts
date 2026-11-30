@@ -80,6 +80,7 @@ import {
   resolveStandaloneSourceMirrorBase,
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
+import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
 import {
@@ -321,7 +322,7 @@ function scanDashboardWidgetEntries(options: {
     const importPath = sanitizeGeneratedModuleSpecifier(
       `${fromApp ? appImportBase : pkgImportBase}/widgets/dashboard/${[...segs, base].join('/')}`
     )
-    const key = [modId, ...segs, base].filter(Boolean).join(':')
+    const key = resolveDashboardWidgetKey(modId, roots, { relPath, fromApp })
     const source = fromApp ? 'app' : 'package'
     return { moduleId: modId, key, source, importPath }
   })
@@ -601,12 +602,15 @@ function findExportedMetadataSource(parsed: ts.SourceFile): ExportedMetadataSour
 }
 
 /**
- * Reads `metadata.requires` from a module `index` source purely syntactically — the file is parsed,
+ * Reads a module dependency declaration from its `index` source; the file is parsed,
  * never executed, so packaged TypeScript sources and module side effects are both safe. Only the
  * exported `metadata` object is consulted, and only string-literal entries are accepted: anything
  * computed is reported as unresolvable instead of being guessed.
  */
-export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequiresExtraction {
+export function extractModuleRequiresFromSource(
+  sourceFile: string,
+  propertyName: 'requires' | 'optionalRequires' = 'requires',
+): ModuleRequiresExtraction {
   let source = ''
   try {
     source = fs.readFileSync(sourceFile, 'utf8')
@@ -647,9 +651,9 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
       return { status: 'unresolvable', reason: 'exported metadata uses a computed key' }
     }
     const key = ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null
-    if (key !== 'requires') continue
+    if (key !== propertyName) continue
     if (!ts.isPropertyAssignment(property)) {
-      return { status: 'unresolvable', reason: 'metadata.requires is not a property assignment' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} is not a property assignment` }
     }
     requiresInitializer = property.initializer
   }
@@ -657,14 +661,14 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
 
   const requiresArray = unwrapExpression(requiresInitializer)
   if (!ts.isArrayLiteralExpression(requiresArray)) {
-    return { status: 'unresolvable', reason: 'metadata.requires is not an array literal' }
+    return { status: 'unresolvable', reason: `metadata.${propertyName} is not an array literal` }
   }
 
   const requires: string[] = []
   for (const element of requiresArray.elements) {
     const value = unwrapExpression(element)
     if (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value)) {
-      return { status: 'unresolvable', reason: 'metadata.requires contains a non-literal entry' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} contains a non-literal entry` }
     }
     requires.push(value.text)
   }
