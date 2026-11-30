@@ -636,10 +636,50 @@ export function syncCommunicationChannelsEnvExample(source: string, template: st
   return templateSections.join('')
 }
 
+type CommentedEnvOption = { key: string; start: number; end: number; lines: string[] }
+
+function commentedEnvOptions(lines: string[]): CommentedEnvOption[] {
+  const options: CommentedEnvOption[] = []
+  let start = 0
+  for (const [index, line] of lines.entries()) {
+    const assignment = /^#\s*([A-Z][A-Z0-9_]*)=/.exec(line)
+    if (assignment) {
+      options.push({ key: assignment[1], start, end: index + 1, lines: lines.slice(start, index + 1) })
+      start = index + 1
+    } else if (!line.startsWith('#') || /^# (?:--- |={4,})/.test(line)) {
+      start = index + 1
+    }
+  }
+  return options
+}
+
+export function syncSharedEnvExample(source: string, template: string): string {
+  const synchronized = syncCommunicationChannelsEnvExample(source, template)
+  const newline = synchronized.includes('\r\n') ? '\r\n' : '\n'
+  const sourceOptions = commentedEnvOptions(source.split(/\r?\n/))
+  const optionsByKey = new Map(sourceOptions.map((option) => [option.key, option]))
+  const templateLines = synchronized.split(/\r?\n/)
+  const templateOptions = commentedEnvOptions(templateLines)
+  const existingKeys = new Set(templateOptions.map((option) => option.key))
+  for (const line of templateLines) {
+    const assignment = /^([A-Z][A-Z0-9_]*)=/.exec(line)
+    if (assignment) existingKeys.add(assignment[1])
+  }
+  for (const option of [...templateOptions].reverse()) {
+    const expected = optionsByKey.get(option.key)
+    if (expected) templateLines.splice(option.start, option.end - option.start, ...expected.lines)
+  }
+  const missing = sourceOptions.filter((option) => !existingKeys.has(option.key))
+  const result = templateLines.join(newline)
+  if (!missing.length) return result
+  return result.trimEnd() + newline + newline
+    + missing.map((option) => option.lines.join(newline)).join(newline + newline) + newline
+}
+
 function getExpectedTemplateContent(rel: string, source: Buffer, template?: Buffer | null): Buffer {
   if (rel === '.env.example') {
     if (!template) failTemplateTransform(rel, 'the standalone environment example is missing')
-    return Buffer.from(syncCommunicationChannelsEnvExample(source.toString('utf8'), template.toString('utf8')))
+    return Buffer.from(syncSharedEnvExample(source.toString('utf8'), template.toString('utf8')))
   }
   const transform = TEMPLATE_CONTENT_TRANSFORMS[rel]
   if (!transform) return source
@@ -910,7 +950,7 @@ async function main() {
     process.exit(2)
   }
 
-  console.log(cyan('[template-sync] Checking template parity for synced src folders, mirrored dev scripts/assets, root files, the shared .env.example section, and package dependencies...'))
+  console.log(cyan('[template-sync] Checking template parity for synced src folders, mirrored dev scripts/assets, root files, shared .env.example optional settings and the Communication Channels section, and package dependencies...'))
   const drifts = computeDrift()
   const packageDrifts = computePackageDrift()
   printDrift(drifts)
