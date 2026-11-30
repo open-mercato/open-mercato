@@ -4,7 +4,16 @@ import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/c
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { Message } from '../data/entities'
 import { attachmentIdsPayloadSchema, unlinkAttachmentPayloadSchema } from '../data/validators'
+<<<<<<< HEAD
 import { linkAttachmentsToMessage } from '../lib/attachments'
+=======
+import {
+  deleteMessageAttachmentRows,
+  enqueueMessageAttachmentSectionCleanup,
+  linkAttachmentsToMessage,
+} from '../lib/attachments'
+import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { assertOrganizationAccess, getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
 
@@ -66,6 +75,7 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
       input.attachmentIds,
       input.organizationId,
       input.tenantId,
+      resolveAttachmentLinkAccess(ctx),
     )
     return { ok: true }
   },
