@@ -635,34 +635,8 @@ export async function resolveFeatureCheckContext({
       tenantId: scope.tenantId,
       organizationIds: scope.filterIds ?? null,
       requiredFeatures,
-<<<<<<< HEAD
-      { tenantId: scope.tenantId },
-    )
-    if (!featureAccess.unrestricted) {
-      const organizationFilter: FilterQuery<Organization> = {
-        tenant: scope.tenantId,
-        deletedAt: null,
-        ...(Array.isArray(scope.filterIds) ? { id: { $in: scope.filterIds } } : {}),
-      }
-      const organizations = await em.find(Organization, organizationFilter, {
-        fields: ['id', 'ancestorIds'],
-      })
-      const candidateOrganizationIds = new Set(
-        organizations.map((organization) => String(organization.id)),
-      )
-      const featureOrganizationIds = featureAccess.filterOrganizationIds(
-        organizations.map((organization) => ({
-          id: String(organization.id),
-          ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-        })),
-      )
-      const approvedOrganizationIds = Array.from(new Set(
-        featureOrganizationIds.filter((featureOrganizationId) => candidateOrganizationIds.has(featureOrganizationId)),
-      ))
-=======
     })
     if (approvedOrganizationIds) {
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       scope = {
         ...scope,
         selectedId: null,
