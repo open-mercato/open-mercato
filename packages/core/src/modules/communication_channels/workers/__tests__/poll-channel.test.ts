@@ -7,6 +7,11 @@ jest.mock('../../lib/inbound-sources-fence', () => {
   const actual = jest.requireActual('../../lib/inbound-sources-fence')
   return {
     ...actual,
+    readInboundSourcesStaleReason: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      return current && currentVersion !== version ? 'changed' : null
+    }),
     withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
       const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
       const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
@@ -457,6 +462,40 @@ describe('poll-channel worker behaviour', () => {
 
   // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
   // the channel: it lands in the dead-letter table and the cursor advances.
+  it('writes no dead-letter with the message content once the inbound sources changed during the page', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      channel.inboundSourcesUpdatedAt = new Date('2026-11-02T00:00:00.000Z')
+      throw new Error('malformed MIME body')
+    })
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }],
+        nextCursor: undefined,
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBeNull()
+  })
+
   it('writes a dead-letter and advances the cursor on a PERMANENT ingest failure', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {

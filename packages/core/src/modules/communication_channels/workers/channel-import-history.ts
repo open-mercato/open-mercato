@@ -30,7 +30,7 @@ import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
-const CHANNEL_REMOVED_REASON = 'the channel was removed during the import'
+const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during the import'
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
@@ -39,7 +39,7 @@ type FenceStopReason = 'channel_removed' | 'sources_changed'
 const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: string }> = {
   channel_removed: {
     key: 'communication_channels.importHistory.stopped.channelRemoved',
-    fallback: 'History import stopped because the channel was removed during the import. Messages imported before the stop: {count}.',
+    fallback: 'History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.',
   },
   sources_changed: {
     key: 'communication_channels.importHistory.stopped.sourcesChanged',

@@ -42,7 +42,7 @@
   "communication_channels.errors.threadNotFound": "Nie znaleziono wątku",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Inny kanał jest teraz głównym dla tego użytkownika. Ustaw go jako niegłówny, zanim przywrócisz rozłączony kanał jako główny.",
   "communication_channels.errors.undoRestoreDuplicate": "Ten kanał został ponownie połączony po usunięciu. Usuń nowsze połączenie, zanim cofniesz to usunięcie.",
-  "communication_channels.importHistory.stopped.channelRemoved": "Import historii zatrzymał się, bo kanał został usunięty w trakcie importu. Zaimportowane wiadomości przed zatrzymaniem: {count}.",
+  "communication_channels.importHistory.stopped.channelRemoved": "Import historii zatrzymał się, bo kanał został usunięty lub wyłączony w trakcie importu. Zaimportowane wiadomości przed zatrzymaniem: {count}.",
   "communication_channels.importHistory.stopped.sourcesChanged": "Import historii zatrzymał się, bo zmieniły się źródła przychodzące kanału. Zaimportowane wiadomości przed zatrzymaniem: {count}. Uruchom go ponownie, aby zaimportować wiadomości z nowych źródeł.",
   "communication_channels.inboundSources.errors.busy": "Kanał właśnie się synchronizuje; spróbuj ponownie za chwilę",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Źródła poczty przychodzącej zmieniono w międzyczasie; odśwież i spróbuj ponownie",

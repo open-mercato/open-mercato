@@ -62,8 +62,9 @@ function versionOf(value: Date | string | null | undefined): number | null {
 
 /**
  * Runs inside the caller's write transaction, before it writes. Throws
- * `InboundSourcesChangedError` when the channel is gone or its setting version
- * differs from `expectedVersion`; the caller's transaction then rolls back.
+ * `InboundSourcesChangedError` when the channel is gone or inactive (deleted,
+ * disconnected, paused for a rollback) or its setting version differs from
+ * `expectedVersion`; the caller's transaction then rolls back.
  */
 export async function assertInboundSourcesVersion(
   transaction: EntityManager,
@@ -71,12 +72,12 @@ export async function assertInboundSourcesVersion(
   expectedVersion: number | null,
 ): Promise<void> {
   await transaction.execute('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [advisoryKey(channel.id)])
-  const rows = await transaction.execute<Array<{ inbound_sources_updated_at: Date | string | null }>>(
-    'select inbound_sources_updated_at from communication_channels where id = ? and tenant_id = ? and deleted_at is null for share',
+  const rows = await transaction.execute<Array<{ inbound_sources_updated_at: Date | string | null; is_active: boolean }>>(
+    'select inbound_sources_updated_at, is_active from communication_channels where id = ? and tenant_id = ? and deleted_at is null for share',
     [channel.id, channel.tenantId],
   )
   const row = rows[0]
-  if (!row) throw new InboundSourcesChangedError('missing')
+  if (!row || row.is_active !== true) throw new InboundSourcesChangedError('missing')
   if (versionOf(row.inbound_sources_updated_at) !== expectedVersion) throw new InboundSourcesChangedError('changed')
 }
 
@@ -115,19 +116,33 @@ export type InboundSourcesFenceResult<T> =
  * `InboundSourcesChangedError` thrown by an ingest ends the page and becomes a
  * `{ current: false }` result, so the worker writes no cursor or error for it.
  */
+/**
+ * Unlocked read of the setting state a run started from: `null` while it is
+ * still current, otherwise why it is not. Used to skip work early; the locked
+ * check in each write stays authoritative.
+ */
+export async function readInboundSourcesStaleReason(
+  em: EntityManager,
+  channel: Pick<CommunicationChannel, 'id' | 'tenantId'>,
+  startingVersion: number | null,
+): Promise<InboundSourcesStaleReason | null> {
+  const rows = await em.fork({ clear: true }).execute<Array<{ inbound_sources_updated_at: Date | string | null; is_active: boolean }>>(
+    'select inbound_sources_updated_at, is_active from communication_channels where id = ? and tenant_id = ? and deleted_at is null',
+    [channel.id, channel.tenantId],
+  )
+  const row = rows[0]
+  if (!row || row.is_active !== true) return 'missing'
+  return versionOf(row.inbound_sources_updated_at) === startingVersion ? null : 'changed'
+}
+
 export async function withInboundSourcesFence<T>(
   em: EntityManager,
   channel: Pick<CommunicationChannel, 'id' | 'tenantId'>,
   startingVersion: number | null,
   work: () => Promise<T>,
 ): Promise<InboundSourcesFenceResult<T>> {
-  const rows = await em.fork({ clear: true }).execute<Array<{ inbound_sources_updated_at: Date | string | null }>>(
-    'select inbound_sources_updated_at from communication_channels where id = ? and tenant_id = ? and deleted_at is null',
-    [channel.id, channel.tenantId],
-  )
-  const row = rows[0]
-  if (!row) return { current: false, reason: 'missing' }
-  if (versionOf(row.inbound_sources_updated_at) !== startingVersion) return { current: false, reason: 'changed' }
+  const staleReason = await readInboundSourcesStaleReason(em, channel, startingVersion)
+  if (staleReason) return { current: false, reason: staleReason }
   try {
     return { current: true, value: await work() }
   } catch (error) {

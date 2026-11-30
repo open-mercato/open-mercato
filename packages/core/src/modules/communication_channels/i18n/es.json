@@ -42,7 +42,7 @@
   "communication_channels.errors.threadNotFound": "Hilo no encontrado",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Otro canal es ahora el principal para este usuario. Configúralo como no principal antes de restaurar el canal desconectado como principal.",
   "communication_channels.errors.undoRestoreDuplicate": "Este canal se volvió a conectar después de eliminarlo. Elimina la conexión más reciente antes de deshacer esta eliminación.",
-  "communication_channels.importHistory.stopped.channelRemoved": "La importación del historial se detuvo porque el canal se eliminó durante la importación. Mensajes importados antes de detenerse: {count}.",
+  "communication_channels.importHistory.stopped.channelRemoved": "La importación del historial se detuvo porque el canal se eliminó o desactivó durante la importación. Mensajes importados antes de detenerse: {count}.",
   "communication_channels.importHistory.stopped.sourcesChanged": "La importación del historial se detuvo porque cambiaron las fuentes de entrada del canal. Mensajes importados antes de detenerse: {count}. Iníciala de nuevo para importar desde las nuevas fuentes.",
   "communication_channels.inboundSources.errors.busy": "El canal se está sincronizando; inténtalo de nuevo en un momento",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Las fuentes de entrada se cambiaron mientras tanto; recarga e inténtalo de nuevo",

@@ -21,7 +21,7 @@ import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { isUniqueViolation } from '../lib/pg-errors'
-import { assertInboundSourcesVersion, isInboundSourcesChangedError } from '../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, assertInboundSourcesVersion } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'ingest-inbound-message' })
@@ -98,11 +98,17 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
             )
     // Writes that precede the message write run the version check in their own
     // transaction; without an expected version they flush exactly as before.
+    // Nothing pending means nothing to guard: a retry whose conversation is
+    // already in place reaches compose, whose own check (or its idempotent
+    // replay of a message accepted before a change) decides.
     const flushGuarded = async () => {
       if (!writeGuard) {
         await em.flush()
         return
       }
+      const unitOfWork = em.getUnitOfWork()
+      unitOfWork.computeChangeSets()
+      if (unitOfWork.getChangeSets().length === 0) return
       await em.begin()
       try {
         await writeGuard(em)
@@ -223,6 +229,9 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       )
     }
     if (!channel.isActive) {
+      // A run that started before the channel was paused or disconnected stops
+      // like any other stale run (no dead-letter with the message content).
+      if (writeGuard) throw new InboundSourcesChangedError('missing')
       throw new Error(`[internal] Channel ${input.channelId} is inactive; refusing to ingest`)
     }
 
@@ -232,6 +241,12 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
         `[internal] No ChannelAdapter registered for providerKey '${input.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
       )
+    }
+    if (!writeGuard && adapter.capabilities?.inboundSources === true) {
+      logger.warn('ingest of a channel with selectable inbound sources without an expected setting version; the inbound sources check is skipped', {
+        channelId: input.channelId,
+        providerKey: input.providerKey,
+      })
     }
 
     // (2) ExternalConversation upsert by (channel_id, externalConversationId).
@@ -278,9 +293,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
 
     // Last-activity bump on an existing conversation. Applied AFTER the mapping
     // lookup, immediately before the flush, so the scalar mutation and its flush
-    // stay adjacent with no query in between (core flush-ordering rule — a query
-    // between a scalar mutation and `em.flush()` can drop the change under some
-    // flush modes / subscriber configurations).
+    // stay adjacent with no ORM query in between (core flush-ordering rule — a
+    // query between a scalar mutation and `em.flush()` can drop the change under
+    // some flush modes / subscriber configurations). The guarded flush runs only
+    // raw SQL before it, which does not touch the identity map.
     if (
       !conversationCreated &&
       m.timestamp &&
@@ -291,20 +307,6 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     // We'll fill `messageThreadId` after composing the platform Message (since the
     // first inbound message becomes the thread root in the messages module).
     await flushGuarded()
-    // A stale check after this point leaves no message behind; drop the
-    // conversation this ingest created so it does not linger without one.
-    const discardCreatedConversationWhenStale = async (error: unknown) => {
-      if (!conversationCreated || !isInboundSourcesChangedError(error)) return
-      try {
-        await em.fork({ clear: true }).nativeDelete(ExternalConversation, {
-          id: conversation.id,
-          tenantId: input.scope.tenantId,
-          organizationId: input.scope.organizationId ?? null,
-        })
-      } catch (cleanupError) {
-        logger.warn('could not remove the conversation of an ingest stopped by an inbound sources change', { err: cleanupError })
-      }
-    }
 
     // (3b) Spec B — layered thread match.
     //
@@ -397,12 +399,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // same EntityManager. SPEC-018: a query between a scalar mutation and its
       // flush can silently discard the pending UPDATE (mirrors the lastMessageAt
       // bump above).
-      try {
-        await flushGuarded()
-      } catch (error) {
-        await discardCreatedConversationWhenStale(error)
-        throw error
-      }
+      await flushGuarded()
     }
 
     // (5) Compose the platform Message via the messages module command.
@@ -524,19 +521,13 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       ...passthroughCommandCtx(ctx, input.scope),
       ...(writeGuard ? { composeTransactionGuard: writeGuard } : {}),
     }
-    let composeResult: Awaited<ReturnType<typeof commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>>>
-    try {
-      composeResult = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
-        'messages.messages.compose',
-        {
-          input: composeInput,
-          ctx: composeCtx,
-        },
-      )
-    } catch (error) {
-      await discardCreatedConversationWhenStale(error)
-      throw error
-    }
+    const composeResult = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
+      'messages.messages.compose',
+      {
+        input: composeInput,
+        ctx: composeCtx,
+      },
+    )
     const message = composeResult.result
     if (!message?.id) {
       throw new Error('messages.messages.compose did not return a message id')

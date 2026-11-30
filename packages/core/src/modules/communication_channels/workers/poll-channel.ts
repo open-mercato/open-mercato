@@ -18,7 +18,12 @@ import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
-import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import {
+  InboundSourcesChangedError,
+  isInboundSourcesChangedError,
+  readInboundSourcesStaleReason,
+  withInboundSourcesFence,
+} from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -296,6 +301,10 @@ export default async function handle(
               transientIngestAbort = true
               return
             }
+            // A dead-letter keeps the message content: skip it for a run whose
+            // setting moved on (the page stops like any other stale page).
+            const staleReason = await readInboundSourcesStaleReason(em, channel, startingProgress.inboundSourcesUpdatedAt)
+            if (staleReason) throw new InboundSourcesChangedError(staleReason)
             // Permanent — write to dead-letter so an operator can replay later.
             // The shared helper is best-effort (never throws) and idempotent on
             // `(channelId, externalMessageId)`, so a replayed page that fails the
@@ -313,9 +322,9 @@ export default async function handle(
         }
       })
     } catch (err) {
-      // The fence check itself failed (pool acquire timeout, lock timeout):
-      // keep the cursor and handle it like any other poll failure, with backoff
-      // and the channel's error state.
+      // Reading the setting state failed (pool acquire timeout, statement
+      // timeout): keep the cursor and handle it like any other poll failure,
+      // with backoff and the channel's error state.
       await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
       return
     }

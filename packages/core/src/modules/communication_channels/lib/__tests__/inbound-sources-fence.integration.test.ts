@@ -238,6 +238,23 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
     }
   }, 30_000)
 
+  it('treats a channel paused since the run started as stale', async () => {
+    const em = orm!.em.fork() as EntityManager
+    const channel = await createChannel(em, STARTING_VERSION)
+    try {
+      await orm!.em.fork().execute('update communication_channels set is_active = false where id = ?', [channel.id])
+      await expect(
+        em.fork({ clear: true }).transactional(async (transaction) => {
+          await assertInboundSourcesVersion(transaction, channel, STARTING_VERSION.getTime())
+          await insertProbe(transaction, channel, 'written to a paused channel')
+        }),
+      ).rejects.toMatchObject({ code: 'inbound_sources_changed', reason: 'missing' })
+      expect(await probes(channel)).toEqual([])
+    } finally {
+      await cleanup(channel)
+    }
+  }, 30_000)
+
   it('turns a stale write inside a worker page into a stale result and skips a page that starts after the save', async () => {
     const em = orm!.em.fork() as EntityManager
     const channel = await createChannel(em, STARTING_VERSION)
@@ -278,10 +295,11 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
         },
       })
       await waitFor(() => order.includes('save in flight'))
-      const freeze = em.fork({ clear: true }).transactional(async (transaction) => {
-        await transaction.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [WRITES_FREEZE_KEY])
+      const freeze = em.fork({ clear: true }).transactional(async (session) => {
+        await session.execute('select pg_advisory_lock(hashtextextended(?, 0))', [WRITES_FREEZE_KEY])
         order.push('frozen')
         await releaseFreeze.promise
+        await session.execute('select pg_advisory_unlock(hashtextextended(?, 0))', [WRITES_FREEZE_KEY])
       })
       await sleep(200)
       expect(order).toEqual(['save in flight'])
