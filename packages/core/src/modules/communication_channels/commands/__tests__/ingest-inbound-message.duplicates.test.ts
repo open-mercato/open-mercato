@@ -362,6 +362,7 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
       externalConversationId: conversation.id,
       externalMessageId: 'gmail-message-1',
     })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
   })
 
   it('created: keeps its result shape, with no duplicate-only fields', async () => {
@@ -477,6 +478,40 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect((failure as Error & { cause?: unknown }).cause).toBe(retryFailure)
     expect(forks).toHaveLength(2)
     expect(store.table(ExternalMessage)).toHaveLength(0)
+    expect(receivedEvents()).toHaveLength(0)
+  })
+
+  it('throws a transient error when the single retry hits another unique violation', async () => {
+    const retryViolation = uniqueViolation('external_messages_channel_external_uq')
+    const store = createStore()
+    seedChannel(store)
+    const conversation = seedConversation(store)
+    const { ctx } = createRuntime(store, async () => {
+      store.table(ChannelThreadMapping).push({
+        id: randomUUID(),
+        externalConversationId: conversation.id,
+        messageThreadId: randomUUID(),
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+    })
+    const rootEm = ctx.container.resolve('em')
+    const originalFork = rootEm.fork
+    let forkCount = 0
+    rootEm.fork = () => {
+      const em = originalFork()
+      forkCount += 1
+      if (forkCount === 2) em.flush = jest.fn().mockRejectedValue(retryViolation)
+      return em
+    }
+
+    const failure = await ingestInboundMessageCommand
+      .execute(emailInput() as never, ctx)
+      .then(() => null, (err: unknown) => err)
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(classifyOutboundError(failure).transient).toBe(true)
+    expect((failure as Error & { cause?: unknown }).cause).toBe(retryViolation)
     expect(receivedEvents()).toHaveLength(0)
   })
 

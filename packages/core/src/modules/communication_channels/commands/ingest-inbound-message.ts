@@ -590,6 +590,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
         // its link. Returning (instead of throwing) keeps the job from being
         // dead-lettered and retried forever.
         if ((storedExternal.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+          reportUnexplainedUniqueViolation(flushErr, input, getUniqueViolationConstraint(flushErr))
           return { status: 'duplicate', ...legacyIds }
         }
         return describeStoredDuplicate(recoveryEm, input, storedExternal, legacyIds)
@@ -608,7 +609,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // inbound key, so `message` is the row to link. Known limit: it was
       // composed before the mapping existed, so it stays in the platform
       // thread it was composed into (its own, unless the thread matcher found
-      // one); `messages` has no re-thread command.
+      // one); `messages` has no re-thread command. A reply from that split
+      // thread finds no mapping for it and is refused by outbound routing.
+      // A transient throw below also loses `conversation.created` when this
+      // attempt created the conversation, as any failure after its flush does.
       // Read by the violated index's own key, so a mapping that clashes but
       // sits in another organization is seen and not retried forever.
       const winningMapping = await findOneWithDecryption(
