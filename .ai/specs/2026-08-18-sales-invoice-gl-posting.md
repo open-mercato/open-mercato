@@ -407,7 +407,10 @@ omits it — this document cannot assume every invoice in the database
 went through that exact path. `postSalesInvoiceToLedger` rejects with
 a readable error if `issueDate` is null, rather than substituting
 `postedAt` or any other date on the invoice's behalf (see Testing
-Strategy).
+Strategy). Which calendar day a non-null `issueDate` stands for is decided
+in Edge Cases & Failure Scenarios, "Operation date of an issue date with a
+time of day": the posting accepts an explicit `operationDate` and requires
+it whenever the stored issue moment is not exactly midnight UTC.
 
 **Aggregating every line's tax into one output-VAT credit loses the
 per-rate breakdown — a named Phase 1 limitation, not a solved
@@ -808,7 +811,10 @@ organization posts until an admin turns it on (see Migration & Deployment).
 - `postSalesInvoiceToLedger` — the only mutating command, registered as
   `sales_invoices_gl_posting.postSalesInvoiceToLedger` and not undoable (a
   correction is a credit memo or, later, a reversal). Input:
-  `{ salesInvoiceId: string, lineAccounts: { salesInvoiceLineId: string, accountId: string }[], contractorId?: string }`.
+  `{ salesInvoiceId: string, lineAccounts: { salesInvoiceLineId: string, accountId: string }[], contractorId?: string, operationDate?: string }`
+  (`operationDate` is a calendar day `YYYY-MM-DD`; a value that is not a real
+  calendar day is invalid input). The result carries the posting day as
+  `operationDate`.
   The tenant comes from the authenticated context and the organization from
   the selected organization (else the caller's own); without one the command
   answers 422 `ORGANIZATION_REQUIRED`.
@@ -835,6 +841,10 @@ organization posts until an admin turns it on (see Migration & Deployment).
   readable error on the first failure: `issueDate` is not null (422
   `ISSUE_DATE_MISSING`; see
   Design decisions, "`operationDate` requires a non-null `issueDate`");
+  the posting day resolves (an explicit `operationDate`, else the UTC day of
+  an issue date that is exactly midnight UTC, else 422
+  `OPERATION_DATE_REQUIRED`; see Edge Cases & Failure Scenarios, "Operation
+  date of an issue date with a time of day");
   `grandTotalGrossAmount === Σ(line.totalNetAmount) + Σ(line.taxAmount)`,
   compared using the shared decimal toolkit at the invoice's stored precision
   (422 `INVOICE_TOTALS_MISMATCH`; see Design decisions, "Header-level discounts are out of scope");
@@ -870,9 +880,10 @@ organization posts until an admin turns it on (see Migration & Deployment).
   to zero in base currency, and calculate any FX rounding remainder from
   the lines actually booked. Persist one account assignment per invoice
   line even when its revenue credit is omitted. Send the
-  resolved `currencyId`, `operationDate: invoice.issueDate`,
+  resolved `currencyId`, `operationDate` = the resolved posting day (UTC
+  midnight of that calendar day),
   `documentType: 'external_own'`, `documentNumber: invoice.invoiceNumber`,
-  `documentDate: invoice.issueDate`, the translated
+  `documentDate` = the same posting day, the translated
   `description` "Sales invoice {number}" (the ledger requires a description;
   type, number and description of the document belong to the entry, art. 23
   ust. 2 pkt 2–3 UoR), `type: 'NORMAL'`, `referenceType: 'sales:sales_invoice'`,
@@ -925,7 +936,7 @@ existing `ledger.journal_entry.posted` for its composed posting. Take
 `journalEntryId`, `sequenceNumber` and the complete serialized `lines` from
 the nested command's `PostJournalEntryResult` (the `result` of
 `commandBus.execute`). Use the same validated input for `type` (`NORMAL`),
-`operationDate` (ISO YYYY-MM-DD), `tenantId`, `organizationId`,
+`operationDate` (the resolved posting day, YYYY-MM-DD), `tenantId`, `organizationId`,
 `referenceType` and `referenceId`. Build the existing
 `LedgerJournalEntryPostedPayload` and call
 `emitLedgerEvent('ledger.journal_entry.posted', payload, { persistent: true })`
@@ -1114,12 +1125,16 @@ readers. No cache operation publishes uncommitted values.
   `POST /api/accounts_payable/invoices/:id/post` uses. Dispatches
   `postSalesInvoiceToLedger` via `commandBus.execute`; never called
   directly from the browser. **Body**:
-  `{ lineAccounts: { salesInvoiceLineId, accountId }[], contractorId?: string }`.
+  `{ lineAccounts: { salesInvoiceLineId, accountId }[], contractorId?: string, operationDate?: string }`,
+  where `operationDate` is a calendar day `YYYY-MM-DD` that becomes both the
+  operation date and the document date of the entry (Edge Cases & Failure
+  Scenarios, "Operation date of an issue date with a time of day"); a value
+  that is not a real calendar day answers 400.
   The route file exports `metadata` with `POST: { requireAuth: true,
   requireFeatures: ['sales_invoices_gl_posting.invoices.post'] }` (no
   top-level `export const requireAuth`), and is `openApi`-documented
   per File Manifest and Implementation Plan step 5. **Response 200**:
-  `{ salesInvoiceId, journalEntryId, postedAt }`. **Response 404**
+  `{ salesInvoiceId, journalEntryId, postedAt, operationDate }`. **Response 404**
   `INVOICE_NOT_FOUND`: no live invoice with that id in the selected
   organization. **Response 503**: another request holds the invoice's posting
   lock. **Response 409**
@@ -1128,7 +1143,8 @@ readers. No cache operation publishes uncommitted values.
   raised by the unique index under a concurrent duplicate (Commands). **Response 422**: the balance-identity
   check fails (`INVOICE_TOTALS_MISMATCH`), any line's `kind` is `'discount'`/`'adjustment'`
   (`UNSUPPORTED_LINE_KIND`),
-  `issueDate` is null (`ISSUE_DATE_MISSING`), `lineAccounts` does not assign each invoice line exactly
+  `issueDate` is null (`ISSUE_DATE_MISSING`), no `operationDate` was sent while the
+  issue date is not exactly midnight UTC (`OPERATION_DATE_REQUIRED`), `lineAccounts` does not assign each invoice line exactly
   once (`INVALID_LINE_ACCOUNTS`), the invoice amounts cannot produce a
   supported journal (`UNPOSTABLE_INVOICE_AMOUNTS`), `receivableAccountId`/
   `vatOutputAccountId` are not configured (`ACCOUNTS_NOT_CONFIGURED`), the
@@ -1274,6 +1290,7 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `lib/accounts.ts` | Create | Shared check that account ids are live `LedgerAccount`s of the organization (422 `ACCOUNT_OUT_OF_SCOPE`), used by settings and posting |
 | `lib/routeContext.ts` | Create | Shared route context (tenant, selected organization, 401/403/422) and error mapping (CrudHttpError, 400, interceptor rejection, 503, 500) |
 | `lib/postingAmounts.ts` | Create | Pure functions: balance identity, ledger scale check and journal lines built from the exact decimal strings |
+| `lib/postingDates.ts` | Create | Pure, time-zone-independent resolution of the posting day (explicit `operationDate`, UTC-midnight issue date, else `OPERATION_DATE_REQUIRED`) |
 | `acl.ts` | Create | Invoice posting and settings management features |
 | `setup.ts` | Create | `defaultRoleFeatures`, no seed data |
 | `index.ts` | Create | `requires: ['ledger', 'sales', 'currencies']` |
@@ -1366,7 +1383,7 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   one, and 403 for a caller without
   `sales_invoices_gl_posting.invoices.post`.
 - Assert `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`
-  returns 200 with `{ salesInvoiceId, journalEntryId, postedAt }` on a
+  returns 200 with `{ salesInvoiceId, journalEntryId, postedAt, operationDate }` on a
   valid first call, 409 on a second call against the same invoice
   (Invariant 1), and 422 with a discriminated error code for each of
   the rejection causes above (balance mismatch, null `issueDate`,
@@ -1504,6 +1521,39 @@ ledger, and no `sales` field is required to mark it.
 - **Not chosen:** posting imported invoices as a second copy of the source
   ledger. That counts revenue and VAT twice whenever both ledgers feed the same
   reports.
+
+### Operation date of an issue date with a time of day
+
+`sales_invoices.issue_date` is a `timestamptz`. The sales API takes
+`issueDate` through `z.coerce.date()`: a date-only value (`'2034-01-20'`) is
+stored as midnight UTC, a value with an offset keeps its moment, a value with
+a time and no offset is read in the server's time zone, and a missing value
+becomes the current moment. OM has no tenant or organization time zone (the
+`timezone` columns that exist belong to customers, planner, staff, warehouses,
+sync schedules and sales delivery windows). The ledger stores
+`operation_date`/`document_date` as `date` and compares fiscal periods on the
+UTC day of the instant it receives.
+
+Rule (resolved in `lib/postingDates.ts`, a pure function that uses UTC
+accessors only, so its result does not depend on the server's time zone):
+
+- **An explicit `operationDate`** (`YYYY-MM-DD`, a real calendar day) is the
+  posting day. It is sent to the ledger as UTC midnight of that day and used
+  as both the operation date and the document date.
+- **Without one, an issue date that is exactly midnight UTC** posts on that
+  UTC day (date-only values from the sales API keep working unchanged).
+- **Any other issue moment** answers 422 `OPERATION_DATE_REQUIRED` before any
+  write: its calendar day depends on a time zone this module does not know, so
+  it is never derived silently.
+
+The posting day is returned by the command and the route as
+`operationDate` and published in `ledger.journal_entry.posted`.
+
+> ⚠ NEEDS HUMAN CONFIRMATION (Mateusz, domain): whether the operation date
+> (art. 20 UoR) is the invoice issue date or the date of sale or delivery,
+> and whether one explicit day may serve as both the operation date and the
+> document date. Working decision: the issue date's day, or the explicit day,
+> fills both.
 
 ### Changes to a posted invoice
 
@@ -1643,25 +1693,23 @@ changes (#7202).
   > check inside the `sales` transaction (needs a `sales` hook, which the sales
   > maintainers declined to require), a re-read of the invoice after posting,
   > or a lock that the interceptor cannot hold past `beforeExecute`.
-- **The operation date is the UTC calendar day of the invoice's issue
-  instant.** `sales_invoices.issue_date` is a `timestamptz`; the ledger's
-  `operation_date` and `document_date` are `date` columns, and the ledger
-  takes the UTC day of the instant it receives (its own posted-event payload
-  does the same, and so does this module's). A date-only `issueDate` sent
-  through the sales API (`'2034-01-20'`) is stored as UTC midnight and posts on
-  that day. An instant that is not UTC midnight posts on its UTC day: an
-  invoice whose issue instant is local midnight in Warsaw
-  (`2034-01-15 00:00+01`, i.e. `2034-01-14T23:00Z`) posts on 2034-01-14, and
-  so does one created without `issueDate` (sales then uses the current
-  instant) in the first hour or two of the local day. Verified on PostgreSQL 16
-  on 2026-11-30. The day decides the fiscal period, so near a month end it can
-  pick the previous, possibly locked, period. This module does not change the
-  date semantics of either module.
-  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture; Mateusz for the
-  > accounting date): should the posting derive the calendar day in the
-  > organization's time zone instead of UTC, and where should that time zone
-  > come from? Working decision: keep the ledger's UTC-day behaviour and
-  > document it.
+- **The posting day of an invoice issued with a time of day.**
+  `sales_invoices.issue_date` is a `timestamptz`, while the ledger stores the
+  operation and document dates as `date` and takes the UTC day of the instant
+  it receives. Deriving the day silently would shift invoices whose issue
+  moment is not UTC midnight (local midnight in Warsaw, `2034-01-15 00:00+01`,
+  is `2034-01-14T23:00Z`; sales also defaults a missing `issueDate` to the
+  current moment), and near a month end that picks the wrong, possibly locked,
+  fiscal period. Mitigation: the posting never derives a day from such a
+  moment; it requires an explicit `operationDate` (422
+  `OPERATION_DATE_REQUIRED`) and posts a UTC-midnight issue date on its own day
+  (Edge Cases & Failure Scenarios, "Operation date of an issue date with a time
+  of day"). Residual risk: a caller can send a wrong explicit day; the entry
+  then carries that day as both operation and document date, as entered. OM
+  has no organization time zone, so the module cannot check the day itself.
+  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture): whether an
+  > organization time zone should later replace the explicit day for
+  > ambiguous issue moments. Working decision: explicit day, no time zone.
 - **An invoice imported from an external ledger can be booked twice:
   once at its source and once here.** The write path in
   [PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) makes
@@ -2316,3 +2364,10 @@ Not yet re-reviewed after these edits.
 - Risks: the interceptor/posting race, accepted for the first implementation and marked ⚠ NEEDS HUMAN CONFIRMATION for architecture.
 - File Manifest: `lib/accounts.ts`, `lib/routeContext.ts`, `lib/postingAmounts.ts` and the two integration tests.
 - Risks: the operation date is the UTC day of the issue instant (found on a real database); time-zone handling marked ⚠ NEEDS HUMAN CONFIRMATION.
+
+### 2026-11-30 — Explicit operation date for ambiguous issue dates (AR-3)
+
+- Commands and API Contracts: the posting input and body take an optional `operationDate` (`YYYY-MM-DD`, a real calendar day, else 400). It becomes both the operation date and the document date of the entry. Without it, an issue date that is exactly midnight UTC posts on that day and any other issue moment answers 422 `OPERATION_DATE_REQUIRED` before any write. The command, the route response and `ledger.journal_entry.posted` carry the posting day.
+- Edge Cases: new subsection "Operation date of an issue date with a time of day" with the sales, ledger and time-zone facts and the rule; the art. 20 UoR question (issue date or date of sale, one day for both dates) is ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
+- Risks: the UTC-day risk is replaced by the explicit-day mitigation; whether an organization time zone should replace it later stays ⚠ NEEDS HUMAN CONFIRMATION for architecture.
+- File Manifest: `lib/postingDates.ts`.
