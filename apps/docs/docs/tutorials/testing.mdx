@@ -232,6 +232,15 @@ Default test credentials come from initialization:
    - `getByPlaceholder`
 4. Keep each test independent (login and setup inside the test or `beforeEach`).
 5. If a markdown scenario exists, keep it in `.ai/qa/scenarios/TC-*.md` and align steps with the spec.
+6. When a test needs another module at runtime, declare it so discovery skips the test in apps where that module is disabled:
+
+   ```ts
+   export const integrationMeta = {
+     dependsOnModules: ['customers', 'catalog'],
+   }
+   ```
+
+   Declare a peer in `optionalModules` instead when the test checks behavior without that peer or mocks its routes. Discovery then still runs the test with the peer disabled, and the module coupling check recognizes the reference. Use `requiredEnvVars` for tests that only run when an environment variable is set, such as `OM_PRESET_BOOT` for standalone preset checks.
 
 Example skeleton:
 

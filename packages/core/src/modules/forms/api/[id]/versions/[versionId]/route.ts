@@ -151,14 +151,17 @@ export async function PATCH(req: Request) {
       operation: 'update',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? formVersionUpdateDraftCommandSchema.parse({ ...input, ...modifiedPayload, formId, versionId, organizationId, tenantId })
+          : input
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<
           FormVersionUpdateDraftCommandInput,
           { versionId: string; updatedAt: string }
         >(
           'forms.form_version.update_draft',
-          { input, ctx },
+          { input: commandInput, ctx },
         )
         const response = NextResponse.json({ ok: true, updatedAt: result?.updatedAt })
         return attachOperationMetadata(response, logEntry, FORM_VERSION_RESOURCE_KIND, result?.versionId ?? versionId)
