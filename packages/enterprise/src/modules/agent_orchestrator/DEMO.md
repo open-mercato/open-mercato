@@ -163,6 +163,12 @@ Open the proposal in the **Caseload**, then:
 
 ---
 
+### Update an existing demo definition
+
+If your tenant already had *Deal Health Check (Agent)* before this fix, edit it under **Backend → Workflows → Definitions**. In the `apply` step, change the **Set Deal Stage** activity’s `pipelineStage` input to `{{context.proposalPayload.options.0.actions.0.payload.stage}}`. Save the definition before starting a new instance. Seeding only creates missing example definitions.
+
+---
+
 ## What to look for
 
 | Surface | Path |
