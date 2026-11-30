@@ -15,7 +15,7 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
  * them in step with the spec so the documented procedure is what this test runs.
  */
 const ROLLBACK = {
-  lock: `lock table communication_channels in share row exclusive mode`,
+  lock: `lock table communication_channels in exclusive mode`,
   backup: `create table communication_channels_inbound_sources_backup as
     select id, tenant_id, organization_id, user_id, provider_key, is_active, inbound_sources, inbound_sources_updated_at, false as paused_by_rollback
       from communication_channels
@@ -336,7 +336,7 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     expect(await connection.execute(`select tgname from pg_trigger where tgname = 'communication_channels_inbound_sources_gate'`)).toEqual([])
   }, 60_000)
 
-  it('makes a delete and reconnect during the snapshot wait for the gate, so the successor of a channel live at the start stays paused', async () => {
+  it('makes a delete and reconnect during the snapshot wait for the gate, so the successor of a channel live at the start stays paused, and lets a poll cursor commit finish without a deadlock', async () => {
     if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
     const connection = orm.em.getConnection()
     await connection.execute('delete from communication_channels')
@@ -346,7 +346,23 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Live Offers',
       externalIdentifier: 'live@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
     })
+    const polled = em.create(CommunicationChannel, {
+      tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Polled Offers',
+      externalIdentifier: 'polled@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
+    })
     await em.flush()
+
+    let pollLocked: () => void = () => undefined
+    const pollHoldsRow = new Promise<void>((resolve) => { pollLocked = resolve })
+    const poll = orm.em.fork().transactional(async (pollTrx) => {
+      const pollConnection = pollTrx.getConnection()
+      const pollContext = pollTrx.getTransactionContext()
+      await pollConnection.execute('select id from communication_channels where id = ? for update', [polled.id], 'all', pollContext)
+      pollLocked()
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      await pollConnection.execute('update communication_channels set last_polled_at = now() where id = ?', [polled.id], 'all', pollContext)
+    })
+    await pollHoldsRow
 
     let concurrentDone = false
     let concurrent: Promise<CommunicationChannel> | undefined
@@ -378,7 +394,11 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       await inTransaction(ROLLBACK.gateTrigger)
       await inTransaction(ROLLBACK.pause)
     })
+    await poll
     const successor = await concurrent!
+    expect(await connection.execute('select is_active, last_error from communication_channels where id = ?', [polled.id])).toEqual([
+      { is_active: false, last_error: 'inbound_sources_paused_for_rollback' },
+    ])
     expect(successor.id).not.toBe(live.id)
     const rows = await connection.execute(
       'select id, is_active, last_error, deleted_at is not null as deleted from communication_channels where external_identifier = ? order by created_at',

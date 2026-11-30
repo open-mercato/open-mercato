@@ -43,7 +43,7 @@ const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during th
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
-type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable'
+type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable' | 'sources_unreadable_unnamed'
 
 const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: string }> = {
   channel_removed: {
@@ -58,6 +58,11 @@ const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: str
     key: 'communication_channels.importHistory.stopped.sourcesChanged',
     fallback:
       'History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.',
+  },
+  sources_unreadable_unnamed: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadableUnnamed',
+    fallback:
+      'History import finished, but some sources could not be read and were skipped. Messages imported: {count}. Start it again once the sources are available.',
   },
   sources_unreadable: {
     key: 'communication_channels.importHistory.stopped.sourcesUnreadable',
@@ -153,7 +158,9 @@ export default async function handle(
     guard: (transaction: EntityManager) => Promise<void>,
     detail: { errorMessage: string; errorStack?: string },
     failure: { errorName: string; code?: unknown },
+    options: { uncheckedReason?: ImportStopReason; reportError?: boolean } = {},
   ): Promise<'stored' | 'stale' | 'unchecked'> => {
+    const uncheckedReason = options.uncheckedReason ?? 'failed'
     let checkPassed = false
     try {
       if (typeof progressService.failJobGuarded !== 'function') {
@@ -179,7 +186,7 @@ export default async function handle(
           try {
             await progressService.failJob(
               progressJobId,
-              { errorMessage: await fenceStopMessage('failed', importedCount, payload.locale) },
+              { errorMessage: await fenceStopMessage(uncheckedReason, importedCount, payload.locale) },
               progressContext,
             )
           } catch (secondErr) {
@@ -195,20 +202,22 @@ export default async function handle(
           : 'could not check the inbound sources before storing an import error; storing a generic failure',
         { channelId, errorName: failure.errorName, code: failure.code },
       )
-      try {
-        const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
-          name: failure.errorName,
-          code: failure.code,
-        })
-        getTelemetryRuntime()?.reportError(reported, {
-          module: 'communication_channels',
-          code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
-          attributes: { channelId },
-        })
-      } catch {
-        logger.warn('could not report an import history failure', { channelId })
+      if (options.reportError !== false) {
+        try {
+          const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
+            name: failure.errorName,
+            code: failure.code,
+          })
+          getTelemetryRuntime()?.reportError(reported, {
+            module: 'communication_channels',
+            code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
+            attributes: { channelId },
+          })
+        } catch {
+          logger.warn('could not report an import history failure', { channelId })
+        }
       }
-      const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
+      const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : uncheckedReason
       try {
         await progressService.failJob(
           progressJobId,
@@ -474,6 +483,7 @@ export default async function handle(
           }),
         },
         { errorName: 'InboundSourcesUnreadable' },
+        { uncheckedReason: 'sources_unreadable_unnamed', reportError: false },
       )
       return
     }

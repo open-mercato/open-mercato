@@ -47,6 +47,7 @@
   "communication_channels.importHistory.stopped.failed": "La importación del historial falló. Mensajes importados antes del error: {count}.",
   "communication_channels.importHistory.stopped.sourcesChanged": "La importación del historial se detuvo porque cambiaron las fuentes de entrada del canal. Mensajes importados antes de detenerse: {count}. Iníciala de nuevo para importar desde las nuevas fuentes.",
   "communication_channels.importHistory.stopped.sourcesUnreadable": "La importación del historial terminó, pero estas fuentes no se pudieron leer y se omitieron: {sources}. Mensajes importados: {count}. Iníciala de nuevo cuando las fuentes estén disponibles.",
+  "communication_channels.importHistory.stopped.sourcesUnreadableUnnamed": "La importación del historial terminó, pero algunas fuentes no se pudieron leer y se omitieron. Mensajes importados: {count}. Iníciala de nuevo cuando las fuentes estén disponibles.",
   "communication_channels.inboundSources.errors.busy": "El canal se está sincronizando; inténtalo de nuevo en un momento",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Las fuentes de entrada se cambiaron mientras tanto; recarga e inténtalo de nuevo",
   "communication_channels.inboundSources.errors.frozen": "El cambio de las fuentes de entrada está en pausa por mantenimiento; inténtalo de nuevo más tarde",
