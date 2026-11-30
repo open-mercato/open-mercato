@@ -97,6 +97,24 @@ describe('module registry enforces metadata.requires', () => {
     exitSpy.mockRestore()
   })
 
+  it('generates the ecommerce registry with both optional customer modules disabled', async () => {
+    const ecommerceModule = path.resolve(__dirname, '../../../../../core/src/modules/ecommerce/index.ts')
+    touchFile(pkgModulePath('ecommerce', 'index.ts'), fs.readFileSync(ecommerceModule, 'utf8'))
+    for (const id of ['catalog', 'sales', 'customer_accounts', 'customer_groups']) {
+      touchFile(pkgModulePath(id, 'index.ts'), `export const metadata = { name: '${id}' }\n`)
+    }
+    const resolver = createMockResolver(
+      ['ecommerce', 'catalog', 'sales'].map((id) => ({ id, from: '@open-mercato/core' })),
+    )
+
+    const result = await generateModuleRegistry({ resolver, quiet: true })
+    const registry = fs.readFileSync(path.join(outputDir, 'modules.generated.ts'), 'utf8')
+
+    expect(result.errors).toEqual([])
+    expect(registry).toContain('@open-mercato/core/modules/ecommerce')
+    expect(registry).not.toMatch(/customer_accounts|customer_groups/)
+  })
+
   it('generates cleanly once the declared dependency is enabled', async () => {
     scaffoldDependentFixture()
     const resolver = createMockResolver([
