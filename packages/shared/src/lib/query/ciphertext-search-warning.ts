@@ -141,6 +141,7 @@ export async function warnOnQueryCiphertextEqualityFilters(params: ReturnType<ty
   }
   if (!fieldsByEntity.size || !isTenantDataEncryptionEnabled()) return
   const service = params.getService()
+  if (fieldsByEntity.size > 1 && typeof service?.getEncryptedFieldNamesBatch !== 'function') return
   let diagnosticService = service
   if (service?.getEncryptedFieldNamesBatch) {
     const getBatch = service.getEncryptedFieldNamesBatch.bind(service)

@@ -317,6 +317,20 @@ describe('encrypted equality diagnostics', () => {
     }
   })
 
+  it('omits multi-entity diagnostics for a legacy provider instead of adding serial policy reads', async () => {
+    const service = createService([])
+    const joinMap = new Map(resolveJoins('roles', [
+      { alias: 'member', entityId: 'auth:user', table: 'users', from: { field: 'id' }, to: { field: 'role_id' } },
+      { alias: 'customer', entityId: 'customers:customer_entity', table: 'customers', from: { field: 'id' }, to: { field: 'role_id' } },
+    ], () => null).map((join) => [join.alias, join]))
+    await warnOnQueryCiphertextEqualityFilters({
+      ...partitionFilters('roles', normalizeFilters({ id: 'synthetic', 'member.id': 'synthetic', 'customer.id': 'synthetic' }), joinMap),
+      joinMap, entity: 'auth:role', tenantId: 'legacy-tenant', getService: () => service,
+    })
+    expect(service.getEncryptedFieldNames).not.toHaveBeenCalled()
+    expect(loggerModule.__warn).not.toHaveBeenCalled()
+  })
+
   it('skips the production warning and encryption lookup', async () => {
     const environment = process.env.NODE_ENV
     process.env.NODE_ENV = 'production'

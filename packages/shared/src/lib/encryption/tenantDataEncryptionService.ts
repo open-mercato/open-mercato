@@ -587,6 +587,7 @@ export class TenantDataEncryptionService {
       const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
       const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, () => load(key), {
         memoizeNonTransactionalEntityManager: options?.em !== undefined,
+        cacheOnlyOnSuccess: true,
       })
       const policy = this.applyPolicyDefaults(entityId, rawPolicy)
       return [entityId, policy.fields.map((rule) => rule.field)] as const

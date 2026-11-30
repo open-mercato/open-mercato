@@ -2401,6 +2401,9 @@ describe('HybridQueryEngine encrypted-search response diagnostics', () => {
     const em = buildEm(db)
     const service = {
       getEncryptedFieldNames: async (entity: string) => entity === 'example:todo' ? ['notes'] : ['email'],
+      getEncryptedFieldNamesBatch: jest.fn(async (entities: readonly string[]) => new Map(
+        entities.map((entity) => [entity, entity === 'example:todo' ? ['notes'] : ['email']] as const),
+      )),
     }
     const fallback = new BasicQueryEngine(em)
     const fallbackQuery = jest.spyOn(fallback, 'query')
@@ -2417,6 +2420,8 @@ describe('HybridQueryEngine encrypted-search response diagnostics', () => {
     })
 
     expect(fallbackQuery).not.toHaveBeenCalled()
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledWith(['example:todo', 'auth:user'], 'synthetic-equality-tenant', null, { ignoreRuntimeHealth: true })
     expect(db._chains.filter(({ table }) => table === 'todos').flatMap(({ wheres }) => wheres))
       .toContainEqual(['b.notes', 'not in', ['synthetic-note']])
     expect(db._chains.some(({ table }) => table === 'search_tokens')).toBe(false)
