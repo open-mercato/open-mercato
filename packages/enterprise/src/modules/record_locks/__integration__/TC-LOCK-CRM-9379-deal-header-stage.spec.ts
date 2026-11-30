@@ -230,9 +230,11 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
             if (status === 503) return route.fulfill({ status });
             return route.fulfill({ status, json: { error: 'Unavailable' } });
           });
-          const failure = page.waitForEvent(status === null ? 'requestfailed' : 'requestfinished', {
-            predicate: (outgoing) => new URL(outgoing.url()).pathname === '/api/record_locks/validate',
-          });
+          const isValidation = (outgoing: Request) =>
+            new URL(outgoing.url()).pathname === '/api/record_locks/validate';
+          const failure = status === null
+            ? page.waitForEvent('requestfailed', isValidation)
+            : page.waitForEvent('requestfinished', isValidation);
           await save.click();
           await failure;
           await expect(page.getByText(message, { exact: true }).first()).toBeVisible();
