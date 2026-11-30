@@ -104,6 +104,7 @@ export async function warnOnEncryptedLikeFilter(params: {
     const likeFields = new Set(params.likeFields)
     const equalityFields = new Set<string>()
     walkFilter(params.where, null, likeFields, equalityFields)
+    if (params.em.isInTransaction?.()) equalityFields.clear()
     if (!likeFields.size && !equalityFields.size) return
     const entity = resolveEntityId(params.em, params.entityName)
     if (!entity) return

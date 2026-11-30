@@ -479,6 +479,49 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
 
+  it('shares diagnostic misses with canonical reads inside one request and refreshes on the next request', async () => {
+    let field = 'first'
+    const execute = jest.fn(async () => [{
+      entity_id: 'test:request_memo', tenant_id: 'memo-tenant', organization_id: null,
+      fields_json: [{ field }],
+    }])
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['first'])
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['first'])
+      expect(await service.getEncryptedFieldNames('test:request_memo', 'memo-tenant', null)).toEqual(['first'])
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+    field = 'second'
+    await runInOwnedRequestScope(async () => {
+      expect(await service.getEncryptedFieldNames('test:request_memo', 'memo-tenant', null)).toEqual(['second'])
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['second'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('batches only uncached entity policies and lets subsequent canonical reads reuse every result', async () => {
+    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => parameters.slice(0, -1).map((entityId) => ({
+      entity_id: entityId, tenant_id: 'partial-memo-tenant', organization_id: null,
+      fields_json: [{ field: 'secret' }],
+    })))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:cached', 'partial-memo-tenant', null)
+      const fields = await service.getEncryptedFieldNamesBatch(['test:cached', 'test:miss_a', 'test:miss_b'], 'partial-memo-tenant', null)
+      expect([...fields.keys()]).toEqual(['test:cached', 'test:miss_a', 'test:miss_b'])
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('entity_id in (?, ?)'), ['test:miss_a', 'test:miss_b', 'partial-memo-tenant'])
+      expect(await service.getEncryptedFieldNames('test:miss_a', 'partial-memo-tenant', null)).toEqual(['secret'])
+      expect(await service.getEncryptedFieldNames('test:miss_b', 'partial-memo-tenant', null)).toEqual(['secret'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('retains declared system defaults and skips empty or disabled diagnostic batches', async () => {
     const previous = process.env.TENANT_DATA_ENCRYPTION
     process.env.TENANT_DATA_ENCRYPTION = 'true'

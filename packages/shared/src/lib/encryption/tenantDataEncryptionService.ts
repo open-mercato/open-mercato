@@ -545,36 +545,52 @@ export class TenantDataEncryptionService {
     options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
   ): Promise<ReadonlyMap<string, readonly string[]>> {
     if (options?.ignoreRuntimeHealth ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) return new Map()
+    const lookupEm = options?.em ?? this.em
+    if (lookupEm.isInTransaction?.()) return new Map()
     const distinctIds = [...new Set(entityIds)]
     if (!distinctIds.length) return new Map()
-    const connection = getSqlExecutor(options?.em ?? this.em)
+    const connection = getSqlExecutor(lookupEm)
     if (!connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
-    const includeAllOrganizations = organizationId == null
-    const scopeClause = includeAllOrganizations
-      ? 'tenant_id is not distinct from ?'
-      : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
-    const placeholders = distinctIds.map(() => '?').join(', ')
-    const parameters = includeAllOrganizations
-      ? [...distinctIds, tenantId ?? null]
-      : [...distinctIds, tenantId ?? null, organizationId]
-    const rows = await connection.execute(`
-      select entity_id, tenant_id, organization_id, fields_json
-      from encryption_maps
-      where entity_id in (${placeholders})
-        and is_active = true
-        and deleted_at is null
-        and (${scopeClause} or (tenant_id is null and organization_id is null))
-      order by organization_id asc, created_at asc, id asc
-    `, parameters)
-    const records = Array.isArray(rows)
-      ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
-      : []
-    return new Map(distinctIds.map((entityId) => {
+    const missingIds = new Set<string>()
+    let pendingRows: Promise<Record<string, unknown>[]> | undefined
+    const load = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
+      missingIds.add(key.entityId)
+      pendingRows ??= Promise.resolve().then(async () => {
+        const candidates = [...missingIds]
+        const includeAllOrganizations = organizationId == null
+        const scopeClause = includeAllOrganizations
+          ? 'tenant_id is not distinct from ?'
+          : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
+        const placeholders = candidates.map(() => '?').join(', ')
+        const parameters = includeAllOrganizations
+          ? [...candidates, tenantId ?? null]
+          : [...candidates, tenantId ?? null, organizationId]
+        const rows = await connection.execute(`
+          select entity_id, tenant_id, organization_id, fields_json
+          from encryption_maps
+          where entity_id in (${placeholders})
+            and is_active = true
+            and deleted_at is null
+            and (${scopeClause} or (tenant_id is null and organization_id is null))
+          order by organization_id asc, created_at asc, id asc
+        `, parameters)
+        return Array.isArray(rows)
+          ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+          : []
+      })
+      return pendingRows.then((records) => this.resolvePolicyRecords(
+        key,
+        records.filter((record) => (record.entity_id ?? record.entityId) === key.entityId),
+      ))
+    }
+    return new Map(await Promise.all(distinctIds.map(async (entityId) => {
       const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
-      const entityRecords = records.filter((record) => (record.entity_id ?? record.entityId) === entityId)
-      const policy = this.applyPolicyDefaults(entityId, this.resolvePolicyRecords(key, entityRecords))
-      return [entityId, policy.fields.map((rule) => rule.field)]
-    }))
+      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, () => load(key), {
+        memoizeNonTransactionalEntityManager: options?.em !== undefined,
+      })
+      const policy = this.applyPolicyDefaults(entityId, rawPolicy)
+      return [entityId, policy.fields.map((rule) => rule.field)] as const
+    })))
   }
 
   async getLookupHashRules(

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
+import { EntitySchema } from '@mikro-orm/core'
+import { findOneWithDecryption } from '../find'
+import { registerEntityIds } from '../entityIds'
 import type { StartedTestContainer } from 'testcontainers'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { runInOwnedRequestScope } from '../../di/request-scope'
@@ -44,7 +47,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
       dbName: 'encryption_policy_test',
       user: 'postgres',
       password: 'test',
-      entities: [],
+      entities: [new EntitySchema({ name: 'DiagnosticRecord', tableName: 'diagnostic_records', properties: { id: { type: 'uuid', primary: true } } })],
       discovery: { warnWhenNoEntities: false },
     })
     await orm.em.getConnection().execute(`
@@ -64,6 +67,8 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
        values (?, ?, ?, ?, ?::jsonb)`,
       [randomUUID(), entityId, tenantId, organizationId, JSON.stringify([{ field: 'committed' }])],
     )
+    await orm.em.execute('create table diagnostic_records (id uuid primary key)')
+    registerEntityIds({ diagnostics: { diagnostic_record: 'diagnostics:diagnostic_record' } })
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '5000'
   }, 120_000)
@@ -124,6 +129,27 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
     } finally {
       await em.execute('delete from encryption_maps where entity_id in (?, ?)', [primaryEntity, secondEntity])
     }
+  })
+
+  it('keeps a missing-record transaction usable when an equality diagnostic policy SELECT would fail', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
+    await orm.em.fork().transactional(async (transactionEm) => {
+      const realExecute = transactionEm.execute.bind(transactionEm)
+      const execute = jest.spyOn(transactionEm, 'execute').mockImplementation(async (query, parameters, method, context) => {
+        if (typeof query === 'string' && query.includes('from encryption_maps')) {
+          return realExecute('select 1 / 0')
+        }
+        return realExecute(query, parameters, method, context)
+      })
+      try {
+        await expect(findOneWithDecryption(transactionEm, 'DiagnosticRecord', { id: randomUUID() }, undefined, { tenantId, organizationId, encryptionService: service(transactionEm) })).resolves.toBeNull()
+        expect((await service(transactionEm).getEncryptedFieldNamesBatch(['diagnostics:diagnostic_record'], tenantId, organizationId)).size).toBe(0)
+        await expect(realExecute('select 42 as value')).resolves.toEqual([{ value: 42 }])
+        expect(execute.mock.calls.some(([query]) => typeof query === 'string' && query.includes('from encryption_maps'))).toBe(false)
+      } finally {
+        execute.mockRestore()
+      }
+    })
   })
 
   it('keeps an uncommitted policy inside its transaction and exposes it after commit', async () => {

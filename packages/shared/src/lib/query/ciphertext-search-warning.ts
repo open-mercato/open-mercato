@@ -178,13 +178,12 @@ async function warnOnCiphertextFields(params: CiphertextFilterTarget & {
     if (typeof service.getEncryptedFieldNames !== 'function') return
     // `organizationId: null` resolves the global map plus every per-organization
     // override, so a field encrypted for any organization is reported.
-    const encrypted = new Set(
-      (await (equality
+    const encryptedFields = equality && service.getEncryptedFieldNamesBatch
+      ? (await service.getEncryptedFieldNamesBatch([entity], tenantId, null, { ignoreRuntimeHealth: true })).get(entity) ?? []
+      : await (equality
         ? service.getEncryptedFieldNames(entity, tenantId, null, { ignoreRuntimeHealth: true })
-        : service.getEncryptedFieldNames(entity, tenantId, null))).map((field) =>
-        normalizeColumnName(String(field)),
-      ),
-    )
+        : service.getEncryptedFieldNames(entity, tenantId, null))
+    const encrypted = new Set(encryptedFields.map((field) => normalizeColumnName(String(field))))
     for (const field of candidates) {
       if (!encrypted.has(field)) continue
       const hint = REASON_HINTS[reason]
