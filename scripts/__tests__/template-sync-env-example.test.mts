@@ -49,3 +49,13 @@ test('adds a missing optional setting without replacing active standalone defaul
   assert.equal(syncSharedEnvExample(source, template), expected)
   assert.equal(syncSharedEnvExample(source, expected), expected)
 })
+
+
+test('preserves distinct examples when several options use the same environment key', () => {
+  const options = '# --- Providers ---\n# Resend provider\n# SYSTEM_EMAIL_PROVIDER=resend\n# SES provider\n# SYSTEM_EMAIL_PROVIDER=ses\n# SMTP provider\n# SYSTEM_EMAIL_PROVIDER=smtp\n'
+  const source = appOnly + shared + '\n' + options
+  const expected = templateOnly + shared + '\n' + options
+
+  assert.equal(syncSharedEnvExample(source, expected), expected)
+  assert.equal(syncSharedEnvExample(source, syncSharedEnvExample(source, expected)), expected)
+})

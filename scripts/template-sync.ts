@@ -657,19 +657,36 @@ export function syncSharedEnvExample(source: string, template: string): string {
   const synchronized = syncCommunicationChannelsEnvExample(source, template)
   const newline = synchronized.includes('\r\n') ? '\r\n' : '\n'
   const sourceOptions = commentedEnvOptions(source.split(/\r?\n/))
-  const optionsByKey = new Map(sourceOptions.map((option) => [option.key, option]))
+  const optionsByKey = new Map<string, CommentedEnvOption[]>()
+  for (const option of sourceOptions) {
+    const candidates = optionsByKey.get(option.key) ?? []
+    candidates.push(option)
+    optionsByKey.set(option.key, candidates)
+  }
   const templateLines = synchronized.split(/\r?\n/)
   const templateOptions = commentedEnvOptions(templateLines)
-  const existingKeys = new Set(templateOptions.map((option) => option.key))
+  const activeKeys = new Set<string>()
   for (const line of templateLines) {
     const assignment = /^([A-Z][A-Z0-9_]*)=/.exec(line)
-    if (assignment) existingKeys.add(assignment[1])
+    if (assignment) activeKeys.add(assignment[1])
   }
-  for (const option of [...templateOptions].reverse()) {
-    const expected = optionsByKey.get(option.key)
-    if (expected) templateLines.splice(option.start, option.end - option.start, ...expected.lines)
+  const usedOptions = new Set<CommentedEnvOption>()
+  const replacements: Array<{ current: CommentedEnvOption; expected: CommentedEnvOption }> = []
+  const declaration = (option: CommentedEnvOption) => option.lines.at(-1)?.replace(/^#\s*/, '')
+  for (const option of templateOptions) {
+    const candidates = optionsByKey.get(option.key) ?? []
+    const expected = candidates.length === 1 ? candidates[0] : candidates.find((candidate) =>
+      !usedOptions.has(candidate) && declaration(candidate) === declaration(option),
+    )
+    if (expected) {
+      usedOptions.add(expected)
+      replacements.push({ current: option, expected })
+    }
   }
-  const missing = sourceOptions.filter((option) => !existingKeys.has(option.key))
+  for (const { current, expected } of replacements.reverse()) {
+    templateLines.splice(current.start, current.end - current.start, ...expected.lines)
+  }
+  const missing = sourceOptions.filter((option) => !activeKeys.has(option.key) && !usedOptions.has(option))
   const result = templateLines.join(newline)
   if (!missing.length) return result
   return result.trimEnd() + newline + newline
