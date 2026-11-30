@@ -59,3 +59,45 @@ test('preserves distinct examples when several options use the same environment 
   assert.equal(syncSharedEnvExample(source, expected), expected)
   assert.equal(syncSharedEnvExample(source, syncSharedEnvExample(source, expected)), expected)
 })
+
+const providersHeader = '# --- Outbound system email provider examples ---'
+const routingHeader = '# --- Outbound system email routing ---'
+const resend = '# Resend provider\n# SYSTEM_EMAIL_PROVIDER=resend\n# RESEND_API_KEY=\n'
+const ses = '# SES provider\n# SYSTEM_EMAIL_PROVIDER=ses\n# AWS_SES_REGION=eu-west-2\n'
+const smtp = '# SMTP provider\n# SYSTEM_EMAIL_PROVIDER=smtp\n# SMTP_PORT=587\n'
+const standaloneProvider = routingHeader + '\nSYSTEM_EMAIL_PROVIDER=standalone\n'
+  + '\n# --- Standalone provider examples ---\n# Local mail catcher\n# SYSTEM_EMAIL_PROVIDER=mailcatcher\n'
+
+test('removes a stale provider example and its settings while preserving standalone providers', () => {
+  const source = appOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + smtp + '\n' + routingHeader + '\n'
+  const template = templateOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + ses + '#\n' + smtp + '\n' + standaloneProvider
+  const expected = templateOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + smtp + '\n' + standaloneProvider
+
+  assert.equal(syncSharedEnvExample(source, template), expected)
+  assert.equal(syncSharedEnvExample(source, expected), expected)
+})
+
+test('replaces a changed provider example without duplicating it', () => {
+  const renamedSes = '# Updated SES provider\n# SYSTEM_EMAIL_PROVIDER=aws-ses\n# AWS_SES_REGION=eu-west-1\n'
+  const source = appOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + renamedSes + '#\n' + smtp + '\n' + routingHeader + '\n'
+  const template = templateOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + ses + '#\n' + smtp + '\n' + standaloneProvider
+  const expected = templateOnly + shared + '\n' + providersHeader + '\n' + resend + '#\n' + renamedSes + '#\n' + smtp + '\n' + standaloneProvider
+
+  assert.equal(syncSharedEnvExample(source, template), expected)
+  assert.equal(syncSharedEnvExample(source, expected), expected)
+})
+
+test('preserves standalone OpenCode guidance while synchronizing the adjacent shared setting', () => {
+  const section = '\n# --- OpenCode ---\n'
+  const url = '# OPENCODE_URL=http://localhost:4096\n'
+  const sourceGuidance = '# Put Compose values in the repository root .env for starters/docker.\n'
+  const standaloneGuidance = '# Compose reads this file at the standalone app root.\n'
+  const oldTimeout = '# Old timeout example\n# OPENCODE_REQUEST_TIMEOUT_MS=10000\n'
+  const newTimeout = '# New timeout example\n# OPENCODE_REQUEST_TIMEOUT_MS=30000\n'
+  const source = appOnly + shared + section + sourceGuidance + url + newTimeout
+  const template = templateOnly + shared + section + standaloneGuidance + url + oldTimeout
+  const expected = templateOnly + shared + section + standaloneGuidance + url + newTimeout
+
+  assert.equal(syncSharedEnvExample(source, template), expected)
+  assert.equal(syncSharedEnvExample(source, expected), expected)
+})

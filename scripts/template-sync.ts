@@ -31,6 +31,8 @@ const APP_PACKAGE_FILE = path.join(ROOT, 'apps', 'mercato', 'package.json')
 const TEMPLATE_PACKAGE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', 'package.json.template')
 const TEMPLATE_ENV_EXAMPLE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', '.env.example')
 const COMMUNICATION_CHANNELS_ENV_HEADER = '# --- Email / Communication Channels (per-user email integration) ---'
+const SYSTEM_EMAIL_PROVIDERS_ENV_HEADER = '# --- Outbound system email provider examples ---'
+const STANDALONE_ENV_OPTION_KEYS = new Set(['OPENCODE_URL'])
 export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules', 'providers'] as const
 const SYNC_ROOT_FILES = ['bootstrap.ts', 'modules.ts', 'official-modules.generated.ts'] as const
 const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
@@ -612,18 +614,26 @@ function collectTemplateFiles(): string[] {
   return [...folderFiles, ...rootFiles].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-export function syncCommunicationChannelsEnvExample(source: string, template: string): string {
+function syncCommentOnlyEnvExampleSection(
+  source: string,
+  template: string,
+  header: string,
+  name: string,
+  required = true,
+): string {
   const sectionBoundary = /(?=^# (?:--- |={4,}))/m
-  const hasCommunicationChannelsHeader = (section: string) =>
-    section.split(/\r?\n/, 1)[0] === COMMUNICATION_CHANNELS_ENV_HEADER
-  const sourceSection = source.split(sectionBoundary).find(hasCommunicationChannelsHeader)
-  if (!sourceSection) failTemplateTransform('.env.example', 'could not find the source Communication Channels section')
+  const hasHeader = (section: string) => section.split(/\r?\n/, 1)[0] === header
+  const sourceSection = source.split(sectionBoundary).find(hasHeader)
+  if (!sourceSection) {
+    if (required) failTemplateTransform('.env.example', `could not find the source ${name} section`)
+    return template
+  }
 
   const templateSections = template.split(sectionBoundary)
-  const templateIndex = templateSections.findIndex(hasCommunicationChannelsHeader)
+  const templateIndex = templateSections.findIndex(hasHeader)
   const currentSection = templateSections[templateIndex] ?? ''
   if ([sourceSection, currentSection].some((section) => /^[ \t]*[^\r\n# \t]/m.test(section))) {
-    failTemplateTransform('.env.example', 'the shared Communication Channels section must contain only comments')
+    failTemplateTransform('.env.example', `the shared ${name} section must contain only comments`)
   }
   const newline = template.includes('\r\n') ? '\r\n' : '\n'
   const expectedSection = sourceSection.trimEnd().replace(/\r?\n/g, newline)
@@ -636,17 +646,31 @@ export function syncCommunicationChannelsEnvExample(source: string, template: st
   return templateSections.join('')
 }
 
+export function syncCommunicationChannelsEnvExample(source: string, template: string): string {
+  return syncCommentOnlyEnvExampleSection(source, template, COMMUNICATION_CHANNELS_ENV_HEADER, 'Communication Channels')
+}
+
 type CommentedEnvOption = { key: string; start: number; end: number; lines: string[] }
 
 function commentedEnvOptions(lines: string[]): CommentedEnvOption[] {
   const options: CommentedEnvOption[] = []
   let start = 0
+  let inSystemEmailProviders = false
   for (const [index, line] of lines.entries()) {
+    if (/^# (?:--- |={4,})/.test(line)) {
+      inSystemEmailProviders = line === SYSTEM_EMAIL_PROVIDERS_ENV_HEADER
+      start = index + 1
+      continue
+    }
+    if (inSystemEmailProviders) continue
     const assignment = /^#\s*([A-Z][A-Z0-9_]*)=/.exec(line)
     if (assignment) {
-      options.push({ key: assignment[1], start, end: index + 1, lines: lines.slice(start, index + 1) })
+      const key = assignment[1]
+      if (!STANDALONE_ENV_OPTION_KEYS.has(key)) {
+        options.push({ key, start, end: index + 1, lines: lines.slice(start, index + 1) })
+      }
       start = index + 1
-    } else if (!line.startsWith('#') || /^# (?:--- |={4,})/.test(line)) {
+    } else if (!line.startsWith('#')) {
       start = index + 1
     }
   }
@@ -654,7 +678,10 @@ function commentedEnvOptions(lines: string[]): CommentedEnvOption[] {
 }
 
 export function syncSharedEnvExample(source: string, template: string): string {
-  const synchronized = syncCommunicationChannelsEnvExample(source, template)
+  const channels = syncCommunicationChannelsEnvExample(source, template)
+  const synchronized = syncCommentOnlyEnvExampleSection(
+    source, channels, SYSTEM_EMAIL_PROVIDERS_ENV_HEADER, 'outbound system email provider examples', false,
+  )
   const newline = synchronized.includes('\r\n') ? '\r\n' : '\n'
   const sourceOptions = commentedEnvOptions(source.split(/\r?\n/))
   const optionsByKey = new Map<string, CommentedEnvOption[]>()
