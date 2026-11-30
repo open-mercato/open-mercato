@@ -310,6 +310,31 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     context: BuyerPricingContext,
     scope: BuyerPricingScope,
   ): Promise<ResolvedLinePrice> {
+    try {
+      return await this.resolvePrice(em, rows, context, scope)
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
+      return {
+        priceRow: null,
+        amountNet: null,
+        amountGross: null,
+        amountNetExact: null,
+        amountGrossExact: null,
+        taxRatePercent: null,
+        priceIsPromotional: false,
+        currentTier: null,
+        nextTier: null,
+        tiers: [],
+      }
+    }
+  }
+
+  private async resolvePrice(
+    em: EntityManager,
+    rows: PriceRow[],
+    context: BuyerPricingContext,
+    scope: BuyerPricingScope,
+  ): Promise<ResolvedLinePrice> {
     const fallbackRate = createFallbackTaxRateLoader(em, scope, context)
     const decimalPlaces = resolveAmountDecimalPlaces(
       context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
