@@ -143,7 +143,9 @@ describe('ScheduledJobSubscriber with deferred schedules', () => {
     const deferredEntity = txEm.persist.mock.calls[0][0] as object
     const regular = Object.assign(Object.create(ScheduledJob.prototype), { ...registration, id: 'regular', isEnabled: true })
 
+    const transaction = {}
     await subscriber.afterFlush({
+      em: { isInTransaction: () => true, getTransactionContext: () => transaction },
       uow: {
         getChangeSets: () => [
           { entity: deferredEntity, type: 'create', payload: { name: 'x' } },
@@ -152,6 +154,8 @@ describe('ScheduledJobSubscriber with deferred schedules', () => {
       },
     } as never)
 
+    expect(bullmq.register).not.toHaveBeenCalled()
+    await subscriber.afterTransactionCommit({ transaction } as never)
     expect(bullmq.register).toHaveBeenCalledTimes(1)
     expect(bullmq.register).toHaveBeenCalledWith(regular, { skipNextRunUpdate: true })
   })

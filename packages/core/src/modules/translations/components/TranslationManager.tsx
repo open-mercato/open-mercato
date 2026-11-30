@@ -7,6 +7,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Tabs, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -17,6 +18,8 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Save, Plus, X } from 'lucide-react'
+import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
+import { readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { defaultLocale, locales as defaultLocales } from '@open-mercato/shared/lib/i18n/config'
@@ -57,6 +60,15 @@ type TranslationLocales = {
   servable: string[]
 }
 
+function readTranslationRequestScopeKey(): string {
+  const cookies = typeof document === 'undefined' ? null : document.cookie
+  return JSON.stringify([
+    parseSelectedTenantCookie(cookies),
+    parseSelectedOrganizationCookie(cookies),
+    readRequestOrganizationScope() !== null,
+  ])
+}
+
 function useTranslationLocales() {
   return useQuery<TranslationLocales>({
     queryKey: ['translation-locales'],
@@ -87,6 +99,15 @@ export function TranslationManager({
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const isEmbedded = mode === 'embedded'
+  const [openedScopeKey] = React.useState(readTranslationRequestScopeKey)
+  const hasEditorScopeChanged = () => isEmbedded && readTranslationRequestScopeKey() !== openedScopeKey
+  const scopeChangedMessage = t(
+    'translations.manager.errors.organizationChanged',
+    'The organization selection changed. Close and reopen the translation editor to continue.',
+  )
+  const assertEditorScope = () => {
+    if (hasEditorScopeChanged()) throw new Error(scopeChangedMessage)
+  }
 
   const [selectedEntityType, setSelectedEntityType] = React.useState(propEntityType ?? '')
   const [selectedRecordId, setSelectedRecordId] = React.useState(propRecordId ?? '')
@@ -202,9 +223,10 @@ export function TranslationManager({
     isError: translationError,
     refetch: refetchTranslation,
   } = useQuery<TranslationsResponse | null>({
-    queryKey: ['entity-translation', entityType, recordId, scopeVersion],
+    queryKey: ['entity-translation', entityType, recordId, scopeVersion, isEmbedded ? openedScopeKey : null],
     enabled: !!entityType && !!recordId,
     queryFn: async () => {
+      assertEditorScope()
       const res = await apiCall<TranslationsResponse>(
         `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
       )
@@ -267,6 +289,15 @@ export function TranslationManager({
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: TRANSLATION_MUTATION_CONTEXT_ID })
 
+  const retryInEditorScope = async () => {
+    if (!hasEditorScopeChanged()) {
+      const succeeded = await retryLastMutation()
+      if (succeeded || !hasEditorScopeChanged()) return succeeded
+    }
+    flash(scopeChangedMessage, 'error')
+    return false
+  }
+
   const mutation = useMutation({
     mutationFn: async () => {
       if (!entityType || !recordId) {
@@ -288,18 +319,22 @@ export function TranslationManager({
         logger.warn('Save skipped: payload is empty — no locale contains any non-empty field')
         throw new Error(t('translations.manager.errors.nothingToSave', 'Nothing to save — enter a translation first'))
       }
+      assertEditorScope()
       return runMutation({
         operation: async () => {
           const res = await withScopedApiRequestHeaders(
             buildOptimisticLockHeader(translationRowUpdatedAt),
-            () => apiCall(
-              `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
-              {
-                method: 'PUT',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body),
-              },
-            ),
+            () => {
+              assertEditorScope()
+              return apiCall(
+                `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
+                {
+                  method: 'PUT',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(body),
+                },
+              )
+            },
           )
           if (!res.ok) {
             await raiseCrudError(res.response, t('translations.manager.errors.save', 'Failed to save translations'))
@@ -313,7 +348,7 @@ export function TranslationManager({
           resourceKind: 'translation',
           resourceId: recordId,
           data: translationData ?? null,
-          retryLastMutation,
+          retryLastMutation: isEmbedded ? retryInEditorScope : retryLastMutation,
         },
         mutationPayload: body,
       })
@@ -325,6 +360,10 @@ export function TranslationManager({
       await refetchTranslation()
     },
     onError: (err: unknown) => {
+      if (hasEditorScopeChanged()) {
+        flash(scopeChangedMessage, 'error')
+        return
+      }
       if (surfaceRecordConflict(err, t)) return
       const message = err instanceof Error ? err.message : t('translations.manager.errors.save', 'Failed to save translations')
       flash(message, 'error')
@@ -409,6 +448,7 @@ export function TranslationManager({
       )
     }
     if (translationError) {
+      if (hasEditorScopeChanged()) return <ErrorMessage label={scopeChangedMessage} />
       return (
         <ErrorMessage
           label={t('translations.manager.errors.loadTranslation', 'Failed to load translations')}
@@ -429,13 +469,14 @@ export function TranslationManager({
     }
 
     const localeTranslations = editedTranslations[activeLocale] ?? {}
+    const translationLabel = `${t('translations.manager.fields.translation', 'Translation')} (${activeLocale.toUpperCase()})`
 
     return (
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[480px] text-sm">
-          <thead>
+      <div className="min-w-0">
+        <table className="block w-full table-fixed text-sm sm:table">
+          <thead className="sr-only sm:not-sr-only sm:table-header-group">
             <tr className="text-xs uppercase tracking-wide text-muted-foreground">
-              <th className="px-3 py-2 text-left w-[140px]">
+              <th className="w-1/4 px-3 py-2 text-left">
                 {t('translations.manager.fields.field', 'Field')}
               </th>
               {!compact && (
@@ -443,12 +484,12 @@ export function TranslationManager({
                   {t('translations.manager.fields.baseValue', 'Base value')}
                 </th>
               )}
-              <th className="px-3 py-2 text-left">
-                {t('translations.manager.fields.translation', 'Translation')} ({activeLocale.toUpperCase()})
+              <th className="w-1/2 px-3 py-2 text-left">
+                {translationLabel}
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="block sm:table-row-group">
             {fieldList.map((field) => {
               const baseVal = field.baseValue ?? getBaseValue(field.key)
               const translatedVal = localeTranslations[field.key] ?? ''
@@ -458,14 +499,15 @@ export function TranslationManager({
                 : isPropertyTranslation && field.key === 'description'
                   ? t('translations.manager.fields.description', 'Description')
                   : field.label
+              const inputLabel = `${fieldLabel} — ${translationLabel}`
 
               return (
-                <tr key={field.key} className="border-t">
-                  <td className="px-3 py-2 align-top text-xs font-medium text-muted-foreground">
+                <tr key={field.key} className="block border-t py-2 sm:table-row sm:py-0">
+                  <td className="block break-words px-3 py-1 text-xs font-medium text-muted-foreground sm:table-cell sm:py-2 sm:align-top">
                     {fieldLabel}
                   </td>
                   {!compact && (
-                    <td className="px-3 py-2 align-top text-xs text-muted-foreground max-w-[200px]">
+                    <td className="block break-words px-3 py-1 text-xs text-muted-foreground sm:table-cell sm:py-2 sm:align-top">
                       {baseVal ? (
                         <span className="line-clamp-3">{baseVal}</span>
                       ) : (
@@ -473,10 +515,10 @@ export function TranslationManager({
                       )}
                     </td>
                   )}
-                  <td className="px-3 py-2 align-top">
+                  <td className="block px-3 py-1 sm:table-cell sm:py-2 sm:align-top">
                     {field.multiline ? (
-                      <textarea
-                        className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      <Textarea
+                        aria-label={inputLabel}
                         rows={3}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
@@ -484,6 +526,7 @@ export function TranslationManager({
                       />
                     ) : (
                       <Input
+                        aria-label={inputLabel}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
                         placeholder={baseVal || field.label}

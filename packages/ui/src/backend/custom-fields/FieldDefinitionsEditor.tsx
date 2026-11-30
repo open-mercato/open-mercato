@@ -190,6 +190,8 @@ export function FieldDefinitionsEditor({
 }: FieldDefinitionsEditorProps) {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const dragIndex = React.useRef<number | null>(null)
+  const definitionRowKeys = React.useRef(new WeakMap<FieldDefinition, number>())
+  const nextDefinitionRowKey = React.useRef(0)
   const hasFieldsets = fieldsets.length > 0
   const contextT = useOptionalT()
   const t = React.useCallback<TranslateFn>(
@@ -467,13 +469,15 @@ export function FieldDefinitionsEditor({
         </div>
       )}
       {filteredDefinitions.map(({ definition, index }) => {
+        const rowKey = definitionRowKeys.current.get(definition) ?? nextDefinitionRowKey.current++
+        definitionRowKeys.current.set(definition, rowKey)
         const assignedFieldset = typeof definition.configJson?.fieldset === 'string' ? definition.configJson.fieldset : null
         const groupOptions = assignedFieldset
           ? fieldsets.find((fs) => fs.code === assignedFieldset)?.groups ?? []
           : availableGroups
         return (
         <div
-          key={definition.key || `def-${index}`}
+          key={rowKey}
           className="group"
           draggable
           onDragStart={() => { dragIndex.current = index }}
@@ -502,7 +506,10 @@ export function FieldDefinitionsEditor({
             definition={definition}
             error={errors?.[index]}
             kindOptions={resolvedKindOptions}
-            onChange={(next) => onDefinitionChange(index, next)}
+            onChange={(next) => {
+              definitionRowKeys.current.set(next, rowKey)
+              onDefinitionChange(index, next)
+            }}
             onRemove={() => onRemoveField(index)}
             allowFieldsetSelection={hasFieldsets}
             fieldsets={fieldsets}
@@ -588,6 +595,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
   const [optionValueDraft, setOptionValueDraft] = React.useState('')
   const [optionLabelDraft, setOptionLabelDraft] = React.useState('')
   const [optionDialogOpen, setOptionDialogOpen] = React.useState(false)
+  const optionDialogTriggerRef = React.useRef<HTMLButtonElement>(null)
   const [optionFormError, setOptionFormError] = React.useState<string | null>(null)
   const [groupDialogOpen, setGroupDialogOpen] = React.useState(false)
   const [groupDraft, setGroupDraft] = React.useState({ code: '', title: '', hint: '' })
@@ -1023,6 +1031,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
                 variant="outline"
                 size="sm"
                 className="text-xs"
+                ref={optionDialogTriggerRef}
                 onClick={handleOpenOptionDialog}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -1363,7 +1372,15 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
         if (!open) resetOptionDialog()
       }}
     >
-      <DialogContent className="max-w-sm">
+      <DialogContent
+        className="max-w-sm"
+        onCloseAutoFocus={(event) => {
+          const trigger = optionDialogTriggerRef.current
+          if (!trigger) return
+          event.preventDefault()
+          trigger.focus()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('entities.customFields.editor.addOption', 'Add option')}</DialogTitle>
           <DialogDescription>{t('entities.customFields.editor.addOptionDescription', 'Provide the stored value and optional label shown to users.')}</DialogDescription>

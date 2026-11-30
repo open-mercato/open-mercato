@@ -15,10 +15,10 @@ import {
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { activityCreateSchema, activityUpdateSchema } from '../../data/validators'
+import { activityCreateSchema, activityUpdateSchema, interactionBodyFormatSchema, type InteractionBodyFormat } from '../../data/validators'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import {
   mapInteractionRecordToActivitySummary,
@@ -93,6 +93,7 @@ type ActivityItem = {
   activityType: string
   subject?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
   appearanceIcon?: string | null
@@ -358,8 +359,8 @@ async function listCanonicalActivities(
 
   const rows =
     options?.paginate === false
-      ? await em.find(CustomerInteraction, where, findOptions)
-      : (await em.findAndCount(CustomerInteraction, where, findOptions))[0]
+      ? await findWithDecryption(em, CustomerInteraction, where, findOptions, { tenantId, organizationId: selectedOrganizationId ?? null })
+      : (await findAndCountWithDecryption(em, CustomerInteraction, where, findOptions, { tenantId, organizationId: selectedOrganizationId ?? null }))[0]
   const total =
     options?.paginate === false
       ? rows.filter((row) => !row.deletedAt).length
@@ -422,8 +423,8 @@ async function listLegacyActivities(
 
   const rows =
     options?.paginate === false
-      ? await em.find(CustomerActivity, where, findOptions)
-      : (await em.findAndCount(CustomerActivity, where, findOptions))[0]
+      ? await findWithDecryption(em, CustomerActivity, where, findOptions, { tenantId, organizationId: selectedOrganizationId ?? null })
+      : (await findAndCountWithDecryption(em, CustomerActivity, where, findOptions, { tenantId, organizationId: selectedOrganizationId ?? null }))[0]
   const total =
     options?.paginate === false
       ? rows.length
@@ -819,6 +820,7 @@ const activityListItemSchema = z
     activityType: z.string(),
     subject: z.string().nullable().optional(),
     body: z.string().nullable().optional(),
+    bodyFormat: interactionBodyFormatSchema.nullish(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
     appearanceIcon: z.string().nullable().optional(),
