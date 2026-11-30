@@ -13,12 +13,13 @@ export const integrationMeta = {
 
 test('the WMS preset assigns an order for a catalog product to a warehouse', async ({ request }) => {
   test.skip(process.env.OM_PRESET_BOOT !== 'wms', 'Covers the WMS starter preset')
-  const token = await getAuthToken(request, 'superadmin')
+  const token = await getAuthToken(request, 'admin')
+  const superadminToken = await getAuthToken(request, 'superadmin')
   const scope = getTokenContext(token)
   const stamp = randomUUID().slice(0, 8)
   const productTitle = `QA WMS Product ${stamp}`
   const restoreToggle = await ensureBooleanFeatureToggle(
-    request, token, 'wms_integration_sales_order_inventory', 'Sales Order Inventory Reservation',
+    request, superadminToken, 'wms_integration_sales_order_inventory', 'Sales Order Inventory Reservation',
     'Allows WMS to reserve and release inventory from sales order lifecycle events.', 'wms',
   )
   let warehouseId: string | null = null
