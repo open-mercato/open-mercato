@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { z } from 'zod'
 import type {
   SearchEntityConfig,
@@ -464,7 +465,9 @@ const searchGetTool: AiToolDefinition = {
     // Build URL based on entity type
     let url: string | null = null
     const id = record.id ?? record.entity_id ?? input.recordId
-    if (input.entityType.includes('person')) {
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
+      url = null
+    } else if (input.entityType.includes('person')) {
       url = `/backend/customers/people/${id}`
     } else if (input.entityType.includes('company')) {
       url = `/backend/customers/companies/${id}`
