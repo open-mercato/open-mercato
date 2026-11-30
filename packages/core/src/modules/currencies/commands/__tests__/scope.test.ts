@@ -86,17 +86,29 @@ function buildExchangeCreateEm() {
   return em
 }
 
-function buildCtx(em: Record<string, jest.Mock>) {
+type OrganizationRow = { id: string; tenantId: string }
+
+function buildCtx(
+  em: Record<string, jest.Mock>,
+  organizations: OrganizationRow[] = [{ id: ACTOR_ORG, tenantId: ACTOR_TENANT }],
+) {
   const dataEngine = {
     markOrmEntityChange: jest.fn(),
     emitEvent: jest.fn(),
   }
+  const organizationHierarchyService = {
+    resolveAncestorIds: jest.fn(async (input: { tenantId: string; organizationId: string }) =>
+      organizations.some((row) => row.id === input.organizationId && row.tenantId === input.tenantId) ? [] : null,
+    ),
+  }
   return {
+    organizationHierarchyService,
     ctx: {
       container: {
         resolve: jest.fn((token: string) => {
           if (token === 'em') return em
           if (token === 'dataEngine') return dataEngine
+          if (token === 'organizationHierarchyService') return organizationHierarchyService
           return undefined
         }),
       },
@@ -266,8 +278,8 @@ describe('currency command tenant and organization scope', () => {
 
   it('rejects creating a currency in another tenant\'s organization for an admin with unrestricted org access (#7668)', async () => {
     const command = loadCommand('currencies', 'currencies.currencies.create')
-    const em = buildEm({ id: FOREIGN_ORG, tenant: { id: FOREIGN_TENANT } })
-    const { ctx } = buildCtx(em)
+    const em = buildEm()
+    const { ctx, organizationHierarchyService } = buildCtx(em, [{ id: FOREIGN_ORG, tenantId: FOREIGN_TENANT }])
     ctx.organizationScope = {
       tenantId: ACTOR_TENANT,
       selectedId: ACTOR_ORG,
@@ -286,7 +298,33 @@ describe('currency command tenant and organization scope', () => {
         ctx,
       ),
     ).rejects.toMatchObject({ status: 403 })
+    expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledWith({
+      tenantId: ACTOR_TENANT,
+      organizationId: FOREIGN_ORG,
+    })
     expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('creates a currency once the organization host contract confirms it lives in the target tenant', async () => {
+    const command = loadCommand('currencies', 'currencies.currencies.create')
+    const em = buildEm()
+    const { ctx, organizationHierarchyService } = buildCtx(em)
+
+    await expect(
+      command.execute(
+        {
+          organizationId: ACTOR_ORG,
+          tenantId: ACTOR_TENANT,
+          code: 'USD',
+          name: 'US Dollar',
+        },
+        ctx,
+      ),
+    ).resolves.toEqual({ currencyId: RECORD_ID })
+    expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledWith({
+      tenantId: ACTOR_TENANT,
+      organizationId: ACTOR_ORG,
+    })
   })
 
   it('rejects creating a currency in a nonexistent organization for an admin with unrestricted org access (#7668)', async () => {
