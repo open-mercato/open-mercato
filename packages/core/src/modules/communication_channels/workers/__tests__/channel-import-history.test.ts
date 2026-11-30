@@ -77,6 +77,7 @@ function buildCtx(args: {
     updateProgress: jest.fn().mockResolvedValue(undefined),
     completeJob: jest.fn().mockResolvedValue(undefined),
     failJob: jest.fn().mockResolvedValue(undefined),
+    failJobGuarded: jest.fn().mockResolvedValue(undefined) as jest.Mock | undefined,
     markCancelled: jest.fn().mockResolvedValue(undefined),
     isCancellationRequested: jest.fn(args.isCancelled ?? (() => Promise.resolve(false))),
   }
@@ -295,9 +296,9 @@ describe('channel-import-history worker', () => {
       hasMore: false,
     })
     const { ctx, progressService } = buildCtx({ importHistory, commandExecute })
-    ;(progressService.failJob as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
+    ;(progressService.failJobGuarded as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('connection reset')
-    expect((progressService.failJob as jest.Mock).mock.calls[1][1]).toEqual({
+    expect((progressService.failJob as jest.Mock).mock.calls[0][1]).toEqual({
       errorMessage: 'History import failed. Messages imported before the failure: 1.',
     })
   })
@@ -355,51 +356,52 @@ describe('channel-import-history worker', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
     const importHistory = jest.fn().mockRejectedValueOnce(new Error('Mailbox "Offers" does not exist'))
     const { ctx, progressService } = buildCtx({ importHistory })
-    ;(progressService.failJob as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
+    ;(progressService.failJobGuarded as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
     await expect(handler(buildJob(), ctx as never)).resolves.toBeUndefined()
+    expect(progressService.failJobGuarded).toHaveBeenCalledWith('progress-1', expect.objectContaining({ errorMessage: expect.stringContaining('Offers') }), expect.any(Object), expect.any(Function))
     const calls = (progressService.failJob as jest.Mock).mock.calls
-    expect(calls[0][3]).toEqual({ transactionGuard: expect.any(Function) })
-    const stored = calls[1][1] as { errorMessage: string; errorStack?: string }
+    expect(calls).toHaveLength(1)
+    const stored = calls[0][1] as { errorMessage: string; errorStack?: string }
     expect(stored.errorMessage).toContain('inbound sources changed')
     expect(stored.errorMessage).not.toContain('Offers')
     expect(stored.errorStack).toBeUndefined()
-    expect(calls[1][3]).toBeUndefined()
   })
 
   it('does not overwrite a stored error when marking the job failed breaks after its check passed', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
     const importHistory = jest.fn().mockRejectedValueOnce(new Error('imap connection reset'))
     const { ctx, progressService } = buildCtx({ importHistory })
-    ;(progressService.failJob as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, options: { transactionGuard: (trx: unknown) => Promise<void> }) => {
-      await options.transactionGuard({})
+    ;(progressService.failJobGuarded as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, transactionGuard: (trx: unknown) => Promise<void>) => {
+      await transactionGuard({})
       throw new Error('event bus down')
     })
     ;(progressService as unknown as { getJob: jest.Mock }).getJob = jest.fn(async () => ({ status: 'failed' }))
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
-    expect(progressService.failJob).toHaveBeenCalledTimes(1)
+    expect(progressService.failJobGuarded).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).not.toHaveBeenCalled()
   })
 
   it('stores a generic failure when the failure write breaks after its check and the job is still running', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
     const importHistory = jest.fn().mockRejectedValueOnce(new Error('imap connection reset'))
     const { ctx, progressService } = buildCtx({ importHistory })
-    ;(progressService.failJob as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, options: { transactionGuard: (trx: unknown) => Promise<void> }) => {
-      await options.transactionGuard({})
+    ;(progressService.failJobGuarded as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, transactionGuard: (trx: unknown) => Promise<void>) => {
+      await transactionGuard({})
       throw new Error('terminating connection due to administrator command')
     })
     ;(progressService as unknown as { getJob: jest.Mock }).getJob = jest.fn(async () => ({ status: 'running' }))
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
-    expect(progressService.failJob).toHaveBeenCalledTimes(2)
-    expect((progressService.failJob as jest.Mock).mock.calls[1][1]).toEqual({ errorMessage: 'History import failed. Messages imported before the failure: 0.' })
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
+    expect((progressService.failJob as jest.Mock).mock.calls[0][1]).toEqual({ errorMessage: 'History import failed. Messages imported before the failure: 0.' })
   })
 
   it('stores a generic failure without provider text when the check before the error cannot run', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
     const importHistory = jest.fn().mockRejectedValueOnce(new Error('Mailbox "Offers" does not exist'))
     const { ctx, progressService } = buildCtx({ importHistory })
-    ;(progressService.failJob as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
+    ;(progressService.failJobGuarded as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('Mailbox "Offers" does not exist')
-    const stored = (progressService.failJob as jest.Mock).mock.calls[1][1] as { errorMessage: string; errorStack?: string }
+    const stored = (progressService.failJob as jest.Mock).mock.calls[0][1] as { errorMessage: string; errorStack?: string }
     expect(stored.errorMessage).toBe('History import failed. Messages imported before the failure: 0.')
     expect(stored.errorStack).toBeUndefined()
   })
@@ -482,12 +484,27 @@ describe('channel-import-history worker', () => {
     const importHistory = jest.fn().mockRejectedValue(new Error('imap connection reset'))
     const { ctx, progressService } = buildCtx({ importHistory })
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
-    expect((progressService.failJob as jest.Mock).mock.calls[0][3]).toEqual({ transactionGuard: expect.any(Function) })
-    expect(progressService.failJob).toHaveBeenCalledWith(
+    expect(progressService.failJobGuarded).toHaveBeenCalledWith(
       'progress-1',
       expect.objectContaining({ errorMessage: expect.stringContaining('imap connection reset') }),
       expect.any(Object),
-      expect.anything(),
+      expect.any(Function),
     )
+    expect(progressService.failJob).not.toHaveBeenCalled()
+  })
+
+  it('stores a generic failure without provider text when a legacy progress service cannot guard the write', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockRejectedValueOnce(new Error('Mailbox "Offers" does not exist'))
+    const { ctx, progressService } = buildCtx({ importHistory })
+    const legacyFailJob = jest.fn(async (_id: string, _input: unknown, _ctx: unknown) => undefined)
+    progressService.failJob = legacyFailJob
+    delete progressService.failJobGuarded
+    await expect(handler(buildJob(), ctx as never)).rejects.toThrow('Mailbox "Offers" does not exist')
+    expect(legacyFailJob).toHaveBeenCalledTimes(1)
+    const stored = legacyFailJob.mock.calls[0][1] as { errorMessage: string; errorStack?: string }
+    expect(stored.errorMessage).toBe('History import failed. Messages imported before the failure: 0.')
+    expect(stored.errorMessage).not.toContain('Offers')
+    expect(stored.errorStack).toBeUndefined()
   })
 })

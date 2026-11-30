@@ -2,16 +2,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
 
-export interface FailJobOptions {
-  /**
-   * Runs first inside the transaction that marks the job failed; throwing
-   * aborts that write and is rethrown, so a caller can bind a precondition
-   * (a lock and a version check) to the stored error. Not run when the job is
-   * already terminal (nothing is written then). Implementations MUST run it in
-   * the same transaction as the write, or throw.
-   */
-  transactionGuard?: (em: EntityManager) => Promise<void>
-}
+/**
+ * Precondition bound to a progress write: it runs first inside the transaction
+ * that writes, and a throw aborts that write and is rethrown.
+ */
+export type ProgressTransactionGuard = (em: EntityManager) => Promise<void>
 
 export interface ProgressServiceContext {
   tenantId: string
@@ -26,7 +21,22 @@ export interface ProgressService {
   updateProgress(jobId: string, input: UpdateProgressInput, ctx: ProgressServiceContext): Promise<ProgressJob>
   incrementProgress(jobId: string, delta: number, ctx: ProgressServiceContext): Promise<ProgressJob>
   completeJob(jobId: string, input: CompleteJobInput | undefined, ctx: ProgressServiceContext): Promise<ProgressJob>
-  failJob(jobId: string, input: FailJobInput, ctx: ProgressServiceContext, options?: FailJobOptions): Promise<ProgressJob>
+  failJob(jobId: string, input: FailJobInput, ctx: ProgressServiceContext): Promise<ProgressJob>
+  /**
+   * Marks the job failed like `failJob`, but only if `transactionGuard` passes:
+   * the guard runs first in the same transaction as the write, and a throw
+   * writes nothing and is rethrown. Not run when the job is already terminal
+   * (nothing is written then). Optional so existing implementations keep
+   * compiling; a caller whose stored error depends on the precondition MUST
+   * detect it (`typeof service.failJobGuarded === 'function'`) and, when it is
+   * absent, store only text that is safe without the check.
+   */
+  failJobGuarded?(
+    jobId: string,
+    input: FailJobInput,
+    ctx: ProgressServiceContext,
+    transactionGuard: ProgressTransactionGuard,
+  ): Promise<ProgressJob>
   cancelJob(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   markCancelled(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   isCancellationRequested(jobId: string, tenantId: string, organizationId?: string | null, organizationIds?: string[] | null): Promise<boolean>

@@ -392,19 +392,21 @@ export default async function handle(
     if (failureGuard) {
       // The provider error is stored only together with a check, in the same
       // transaction, that the setting is unchanged; otherwise the job keeps a
-      // message without provider text (spec D7).
+      // message without provider text (spec D7). A progress service that
+      // cannot run the check in its write is treated as a check that cannot run.
       let checkPassed = false
       const guard = failureGuard
       try {
-        await progressService.failJob(
+        if (typeof progressService.failJobGuarded !== 'function') {
+          throw new Error('[internal] the progress service cannot guard the failure write')
+        }
+        await progressService.failJobGuarded(
           progressJobId,
           { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
           progressContext,
-          {
-            transactionGuard: async (transaction) => {
-              await guard(transaction)
-              checkPassed = true
-            },
+          async (transaction) => {
+            await guard(transaction)
+            checkPassed = true
           },
         )
       } catch (failErr) {

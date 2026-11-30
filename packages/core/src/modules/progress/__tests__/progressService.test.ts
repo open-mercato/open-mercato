@@ -619,7 +619,7 @@ describe('progress service', () => {
     )
   })
 
-  it('failJob — runs the transaction guard first and writes the failure in the same transaction', async () => {
+  it('failJobGuarded — runs the transaction guard first and writes the failure in the same transaction', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
     const job = { id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob
@@ -630,7 +630,7 @@ describe('progress service', () => {
     const guard = jest.fn(async () => undefined)
 
     const service = createProgressService(em as never, eventBus)
-    const result = await service.failJob('job-1', { errorMessage: 'provider error' }, baseCtx, { transactionGuard: guard })
+    const result = await service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, guard)
 
     expect(result.status).toBe('failed')
     expect(em.fork).toHaveBeenCalledWith({ clear: true })
@@ -639,7 +639,7 @@ describe('progress service', () => {
     expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('failJob — writes nothing and rethrows when the transaction guard throws', async () => {
+  it('failJobGuarded — writes nothing and rethrows when the transaction guard throws', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
     em.findOne.mockResolvedValue({ id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob)
@@ -649,10 +649,8 @@ describe('progress service', () => {
 
     const service = createProgressService(em as never, eventBus)
     await expect(
-      service.failJob('job-1', { errorMessage: 'provider error' }, baseCtx, {
-        transactionGuard: async () => {
-          throw refused
-        },
+      service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, async () => {
+        throw refused
       }),
     ).rejects.toBe(refused)
     expect(transaction.nativeUpdate).not.toHaveBeenCalled()

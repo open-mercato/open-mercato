@@ -9,7 +9,8 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 
 /**
  * The statements of the rollback procedure in
- * .ai/specs/2026-11-29-channel-inbound-sources.md (steps 1, 2, 4 and 6); keep
+ * .ai/specs/2026-11-29-channel-inbound-sources.md (steps 1, 2, 4 and 6, with the
+ * reactivation gate of step 2); keep
  * them in step with the spec so the documented procedure is what this test runs.
  */
 const ROLLBACK = {
@@ -38,6 +39,39 @@ const ROLLBACK = {
      where c.id = b.id and b.paused_by_rollback
        and c.inbound_sources is not null and c.last_error = 'inbound_sources_paused_for_rollback'`,
   drop: `drop table communication_channels_inbound_sources_backup`,
+  gateTable: `create table communication_channels_inbound_sources_gate as
+    select c.id, c.tenant_id, c.user_id, c.provider_key, c.external_identifier
+      from communication_channels c
+      join communication_channels_inbound_sources_backup b on b.id = c.id
+     where not (b.inbound_sources @> '["INBOX"]'::jsonb)`,
+  gateFunction: `create function communication_channels_inbound_sources_gate() returns trigger language plpgsql as $$
+    begin
+      if new.is_active and exists (
+        select 1 from communication_channels_inbound_sources_gate g
+         where g.id = new.id
+            or (g.external_identifier is not null and g.tenant_id = new.tenant_id
+                and g.user_id is not distinct from new.user_id and g.provider_key = new.provider_key
+                and g.external_identifier = new.external_identifier)
+      ) then
+        new.is_active := false;
+        new.last_error := 'inbound_sources_paused_for_rollback';
+      end if;
+      return new;
+    end $$`,
+  gateTrigger: `create trigger communication_channels_inbound_sources_gate before insert or update of is_active on communication_channels
+    for each row execute function communication_channels_inbound_sources_gate()`,
+  liftRestored: `delete from communication_channels_inbound_sources_gate g using communication_channels c
+     where c.id = g.id and c.inbound_sources is not null`,
+  listHeld: `select b.id from communication_channels_inbound_sources_backup b join communication_channels c on c.id = b.id
+      where b.paused_by_rollback and c.is_active = false
+     union select id from communication_channels
+      where is_active = false and last_error = 'inbound_sources_paused_for_rollback' and deleted_at is null
+     union select id from communication_channels_inbound_sources_gate`,
+  dropGate: [
+    `drop trigger communication_channels_inbound_sources_gate on communication_channels`,
+    `drop function communication_channels_inbound_sources_gate()`,
+    `drop table communication_channels_inbound_sources_gate`,
+  ],
 }
 
 describeWithPostgres('Migration20261129120000_communication_channels against PostgreSQL', () => {
@@ -165,5 +199,76 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     expect(undeleted).toMatchObject({ is_active: true, inbound_sources: ['Offers'] })
     expect(byId[inactive.id]).toMatchObject({ is_active: false, last_error: 'disconnected by its owner', inbound_sources: ['Offers'] })
     expect(byId[defaults.id]).toMatchObject({ is_active: true, inbound_sources: null, inbound_sources_updated_at: null })
+  }, 60_000)
+
+  it('keeps narrowed channels paused across reconnects during the rollback until their selection is restored or the owner accepts INBOX', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const connection = orm.em.getConnection()
+    await connection.execute('delete from communication_channels')
+    const em = orm.em.fork()
+    const tenantId = randomUUID()
+    const version = new Date('2026-11-01T00:00:00.000Z')
+    const make = (displayName: string, mailbox: string, inboundSources: string[] | null, isActive: boolean) =>
+      em.create(CommunicationChannel, {
+        tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName,
+        externalIdentifier: mailbox, inboundSources, inboundSourcesUpdatedAt: inboundSources ? version : null, isActive,
+        lastError: isActive ? null : 'disconnected by its owner',
+      })
+    const paused = make('Offers only', 'offers@example.com', ['Offers'], true)
+    const alreadyInactive = make('Inactive Offers', 'inactive@example.com', ['Offers'], false)
+    const mixed = make('Offers and INBOX', 'mixed@example.com', ['INBOX', 'Offers'], true)
+    const deleted = make('Deleted Offers', 'deleted@example.com', ['Offers'], true)
+    deleted.deletedAt = new Date()
+    const unrestored = make('Unrestored Offers', 'unrestored@example.com', ['Offers'], true)
+    await em.flush()
+
+    await connection.execute(ROLLBACK.backup)
+    await connection.execute(ROLLBACK.gateTable)
+    await connection.execute(ROLLBACK.gateFunction)
+    await connection.execute(ROLLBACK.gateTrigger)
+    await connection.execute(ROLLBACK.pause)
+    const gated = await connection.execute('select id from communication_channels_inbound_sources_gate order by id')
+    expect(gated.map((row: { id: string }) => row.id).sort()).toEqual([paused.id, alreadyInactive.id, deleted.id, unrestored.id].sort())
+
+    const reconnect = `update communication_channels set is_active = true, status = 'connected', last_error = null, connected_at = now() where id = ?`
+    for (const id of [paused.id, alreadyInactive.id, mixed.id]) await connection.execute(reconnect, [id])
+    const reinserted = orm.em.fork()
+    const replacement = reinserted.create(CommunicationChannel, {
+      tenantId, organizationId: null, userId: deleted.userId, providerKey: 'imap', channelType: 'email', displayName: 'Deleted Offers',
+      externalIdentifier: 'deleted@example.com', isActive: true,
+    })
+    await reinserted.flush()
+    const state = async (id: string) =>
+      (await connection.execute('select is_active, last_error from communication_channels where id = ?', [id]))[0]
+    expect(await state(paused.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    expect(await state(alreadyInactive.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    expect(await state(replacement.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    expect(await state(mixed.id)).toEqual({ is_active: true, last_error: null })
+
+    await connection.execute(ROLLBACK.clear)
+    await run('down')
+    await run('up')
+    await connection.execute('delete from communication_channels_inbound_sources_backup where id = ?', [unrestored.id])
+    await connection.execute(ROLLBACK.restore)
+    await connection.execute(ROLLBACK.liftRestored)
+    await connection.execute(ROLLBACK.resume)
+
+    expect(await state(paused.id)).toEqual({ is_active: true, last_error: null })
+    expect(await state(alreadyInactive.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    await connection.execute(reconnect, [unrestored.id])
+    expect(await state(unrestored.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    const held = await connection.execute(ROLLBACK.listHeld)
+    expect(held.map((row: { id: string }) => row.id).sort()).toEqual([alreadyInactive.id, unrestored.id, replacement.id].sort())
+
+    await connection.execute('delete from communication_channels_inbound_sources_gate where id = ?', [unrestored.id])
+    await connection.execute(reconnect, [unrestored.id])
+    expect(await state(unrestored.id)).toEqual({ is_active: true, last_error: null })
+    await connection.execute(reconnect, [alreadyInactive.id])
+    expect(await state(alreadyInactive.id)).toEqual({ is_active: true, last_error: null })
+
+    expect(await connection.execute('select id from communication_channels_inbound_sources_gate')).toEqual([])
+    for (const statement of ROLLBACK.dropGate) await connection.execute(statement)
+    await connection.execute(ROLLBACK.drop)
+    expect(await connection.execute(`select tgname from pg_trigger where tgname = 'communication_channels_inbound_sources_gate'`)).toEqual([])
   }, 60_000)
 })
