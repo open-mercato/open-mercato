@@ -23,8 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
+import { useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
 import { RuleFieldInput } from './RuleFieldInput'
 import { BENEFIT_FIELD_SPECS } from './ruleFieldSpecs'
 import {
@@ -295,10 +294,10 @@ function LabelsEditor({
   const entries = Object.entries(labels)
   const [newLocale, setNewLocale] = React.useState('')
   // Only offer locales this benefit does not already carry a row for — the
-  // app's real supported-locale set (`getSupportedLocales()`) replaces the
-  // former free-text locale `Input`, which silently accepted a typo like
-  // `eng` with no validation against anything.
-  const availableLocales = getSupportedLocales().filter(
+  // locale set the server resolved for this request (`useSupportedLocales()`)
+  // replaces the former free-text locale `Input`, which silently accepted a
+  // typo like `eng` with no validation against anything.
+  const availableLocales = useSupportedLocales().filter(
     (locale) => !Object.prototype.hasOwnProperty.call(labels, locale),
   )
 
