@@ -43,25 +43,33 @@ export type IngestInboundMessageInput = z.infer<typeof ingestInputSchema>
  * Outcome of `communication_channels.message.ingest_inbound`. `status` is the
  * discriminator; every other field is optional.
  *
- * `status: 'duplicate'` means this channel already holds the message (a poll
- * re-reading a page, a poll racing a push or a history import, a webhook
- * redelivery, or the user's own sent message coming back). No row is written
- * and no event is emitted on that path.
+ * `status: 'duplicate'` normally means this channel already holds the message
+ * (a poll re-reading a page, a poll racing a push or a history import, a
+ * webhook redelivery, or the user's own sent message coming back). A
+ * `duplicate` adds no hub link and emits no event. On a final-flush
+ * `duplicate` the platform message was already composed (idempotent on the
+ * inbound key). A unique violation that no stored row explains, including a
+ * thread mapping held by another organization, is also returned as
+ * `duplicate` and reported as
+ * `communication_channels.ingest_unexplained_unique_violation`.
  */
 export type IngestInboundMessageResult = {
   status: 'created' | 'duplicate'
   /**
    * Platform `messages` row id. On `duplicate` (since #11164): the message of
    * the stored hub link, or of the matched outbound link for a sent copy.
-   * Absent when the stored rows belong to another organization.
+   * Absent on a `duplicate` when the stored rows belong to another
+   * organization, when the stored message has no link, or when no stored row
+   * explains the violation.
    */
   messageId?: string
   /**
    * Kept as before for compatibility, so its meaning depends on the branch:
-   * the `ExternalConversation` row id on `created`, on a pre-check
-   * `duplicate` and on a final-flush `duplicate`; the provider conversation
-   * id from the input on a sent-copy `duplicate`. On `duplicate`, read
-   * `conversationId` for a value that is always the row id.
+   * the `ExternalConversation` row id on `created` and on a pre-check
+   * `duplicate`; on a final-flush `duplicate`, the row id of this attempt's
+   * conversation, which can differ from the stored message's; the provider
+   * conversation id from the input on a sent-copy `duplicate`. On
+   * `duplicate`, read `conversationId` for the stored message's row id.
    */
   externalConversationId?: string
   /**
@@ -71,7 +79,7 @@ export type IngestInboundMessageResult = {
    * a final-flush `duplicate`.
    */
   externalMessageId?: string
-  /** `MessageChannelLink` row id. On `duplicate` (since #11164): the stored link, or the matched outbound link for a sent copy. */
+  /** `MessageChannelLink` row id. On `duplicate` (since #11164): the stored link, or the matched outbound link for a sent copy; absent in the same cases as `messageId`. */
   channelLinkId?: string
   /** `ChannelThreadMapping` row id. Only on `created`; absent on `duplicate`. */
   threadMappingId?: string
