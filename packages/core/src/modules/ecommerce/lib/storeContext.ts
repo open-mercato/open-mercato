@@ -3,7 +3,7 @@ import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibilit
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
+import { secretEqual } from '@open-mercato/shared/lib/security/secretCompare'
 import {
   ECOMMERCE_STORE_SLUG_PATTERN,
   ecommercePriceSortFallbackSchema,

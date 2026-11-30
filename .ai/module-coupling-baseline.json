@@ -67,6 +67,7 @@
     "R1:documents:customers",
     "R1:documents:sales",
     "R1:ecommerce:availability",
+    "R1:ecommerce:customer_accounts",
     "R1:ecommerce:notifications",
     "R1:ecommerce:translations",
     "R1:eudr:customers",
