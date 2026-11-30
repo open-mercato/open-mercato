@@ -417,11 +417,25 @@ describe('catalog.products.update redo — offers', () => {
 
   it('replays a scalar-only update without requiring offer snapshots', async () => {
     const harness = createHarness([editedBefore, deletedByUpdate])
-    await expect(redoUpdate(harness, {}, { id: productId, title: 'New title' }))
-      .resolves.toEqual({ productId, updatedAt: expect.any(String) })
+    const handler = loadUpdateCommand()
+    const ctx = harness.ctx as unknown as CommandRuntimeContext
+    const replayInput = { id: productId, title: 'New title' }
+    const result = await handler.redo?.({ input: replayInput, ctx, logEntry: {} })
+    expect(result).toEqual({ productId, updatedAt: expect.any(String) })
+    if (!result) throw new Error('Expected a redo result')
     expect(harness.em.find).not.toHaveBeenCalled()
     expect(harness.byId('edited')).toEqual(editedBefore)
     expect(harness.removed).toHaveLength(0)
+
+    const later = offer('later', 'independent-channel')
+    const before = productSnapshot([editedBefore, deletedByUpdate])
+    const after = productSnapshot([editedBefore, deletedByUpdate, later], 'New title')
+    const redoLog = await handler.buildLog?.({ input: replayInput, ctx, result, snapshots: { before, after } })
+    expect(redoLog?.snapshotBefore).toEqual(before)
+    expect(redoLog?.snapshotAfter).toEqual(after)
+    const undoHarness = createHarness(after.offers)
+    await handler.undo({ logEntry: redoLog, ctx: undoHarness.ctx })
+    expect(undoHarness.removed).toHaveLength(0)
   })
 
   it('rejects a replay-time rewrite of offers before writing the saved delta', async () => {
@@ -433,6 +447,51 @@ describe('catalog.products.update redo — offers', () => {
       snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
     }, { ...input, offers: rewrittenOffers })).rejects.toThrow('offer input was modified during product update redo')
     expect(harness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a command interceptor that edits the stored offer input in place', async () => {
+    const { CommandBus } = jest.requireActual<typeof import('@open-mercato/shared/lib/commands/command-bus')>(
+      '@open-mercato/shared/lib/commands/command-bus',
+    )
+    const { commandRegistry } = jest.requireActual<typeof import('@open-mercato/shared/lib/commands/registry')>(
+      '@open-mercato/shared/lib/commands/registry',
+    )
+    const { registerCommandInterceptors } = jest.requireActual<typeof import('@open-mercato/shared/lib/commands/command-interceptor-store')>(
+      '@open-mercato/shared/lib/commands/command-interceptor-store',
+    )
+    const handler = loadUpdateCommand()
+    const harness = createHarness([editedBefore, deletedByUpdate])
+    const replayInput: ProductUpdateInput = structuredClone(input)
+    commandRegistry.register(handler as unknown as CommandHandler)
+    registerCommandInterceptors([{
+      moduleId: 'catalog',
+      interceptors: [{
+        id: 'catalog.test.offer-rewrite',
+        targetCommand: handler.id,
+        beforeExecute: async (currentInput) => {
+          const offers = (currentInput as typeof replayInput).offers
+          if (!offers?.length) throw new Error('Expected an offer to rewrite')
+          offers[0].isActive = false
+          return { ok: true, modifiedInput: { offers } }
+        },
+      }],
+    }])
+
+    try {
+      await expect(new CommandBus().execute(handler.id, {
+        input: replayInput,
+        ctx: harness.ctx as unknown as CommandRuntimeContext,
+        redoLogEntry: {
+          commandPayload: { __redoInput: replayInput },
+          snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
+          snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
+        },
+      })).rejects.toThrow('offer input was modified during product update redo')
+      expect(harness.em.flush).not.toHaveBeenCalled()
+    } finally {
+      registerCommandInterceptors([])
+      commandRegistry.unregister(handler.id)
+    }
   })
 
   it.each([true, false])('keeps an independent offer out of the next undo delta (present during replay: %s)', async (presentDuringReplay) => {

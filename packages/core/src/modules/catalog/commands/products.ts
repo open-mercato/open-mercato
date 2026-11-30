@@ -783,6 +783,11 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
 }
 
 type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
+const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
+
+function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
+  return parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
+}
 
 async function restoreOffersFromSnapshot(
   em: EntityManager,
@@ -902,7 +907,7 @@ function resolveOfferReplay(
   product: CatalogProduct,
   offers: OfferInput[],
 ): OfferReplaySnapshots {
-  const sourceInput = parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
+  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
   if (sourceInput) {
     const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
     if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
@@ -1883,6 +1888,12 @@ const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapsh
 const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
+  authorizeReplay({ operation, input, logEntry }) {
+    if (operation === "redo") {
+      const sourceInput = readStoredRedoInput(logEntry) ?? input;
+      originalRedoOfferInputs.set(logEntry, { offers: cloneJson(sourceInput?.offers) });
+    }
+  },
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
     const em = ctx.container.resolve("em") as EntityManager;
@@ -2274,14 +2285,10 @@ const updateProductCommand = {
     return loadProductSnapshot(em, result.productId);
   },
   buildLog: async ({ snapshots, result }) => {
-    let before = snapshots.before as ProductSnapshot | undefined;
-    let after = snapshots.after as ProductSnapshot | undefined;
+    const before = snapshots.before as ProductSnapshot | undefined;
+    const after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
     const replayedOffers = replayedProductOffers.get(result);
-    if (replayedOffers) {
-      before = { ...before, offers: replayedOffers.before };
-      after = { ...after, offers: replayedOffers.after };
-    }
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.
@@ -2351,8 +2358,8 @@ const updateProductCommand = {
       snapshotAfter: after,
       payload: {
         undo: {
-          before,
-          after,
+          before: replayedOffers ? { ...before, offers: replayedOffers.before } : before,
+          after: replayedOffers ? { ...after, offers: replayedOffers.after } : after,
         } satisfies ProductUndoPayload,
       },
       context: { cacheAliases: [...PRODUCT_OFFER_CACHE_ALIASES] },
