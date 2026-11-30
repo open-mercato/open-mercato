@@ -437,7 +437,7 @@ export async function resolveBackendChromePayload({
     }
   }
 
-  const isInstallationSuperAdmin = allowNavigation
+  const isInstallationSuperAdmin = allowNavigation && modules.some((module) => module.id === 'database_usage')
     ? await isLiveInstallationSuperAdmin(em, auth)
     : false
   const ctxAuth = {
