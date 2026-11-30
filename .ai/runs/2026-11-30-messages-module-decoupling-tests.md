@@ -23,8 +23,14 @@ Cover `messages` running without the optional `attachments` and `notifications` 
 
 ## Progress
 
+PR: #11299
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Decoupling tests
 
 - [x] 1.1 Add messages-without-attachments and messages-without-notifications cases to module-decoupling.test.ts — ccda5c50b3
+
+### Phase 2: Review fixes
+
+- [x] 2.1 Apply om-auto-review-pr minor findings — b20274262d
