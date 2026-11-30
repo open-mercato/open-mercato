@@ -1999,6 +1999,7 @@
   "customers.notifications.deal.won.body": "{dealTitle} se ha marcado como ganado{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Negocio ganado",
   "customers.optionalRequires.communication_channels": "Conexiones de buzones y respuestas por correo en CRM",
+  "customers.optionalRequires.example": "Enlaces a tareas de ejemplo heredadas",
   "customers.optionalRequires.resources": "Selección de recursos en el calendario CRM",
   "customers.optionalRequires.staff": "Plantilla y disponibilidad del personal en CRM",
   "customers.optionalRequires.translations": "Traducción de entradas del diccionario de clientes",

@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { dependsOnModules: ['configs'] }
+export const integrationMeta = { optionalModules: ['attachments', 'customers'], dependsOnModules: ['configs'] }
 
 type UpgradeActionsList = { version?: unknown; actions?: Array<{ id?: unknown }> }
 type UpgradeActionError = { error?: unknown; details?: unknown }

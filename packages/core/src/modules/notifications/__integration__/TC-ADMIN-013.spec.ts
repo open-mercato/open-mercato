@@ -6,6 +6,8 @@ import {
   installOmEventCollector,
 } from '@open-mercato/core/modules/core/__integration__/helpers/sseEventCollector'
 
+export const integrationMeta = { dependsOnModules: ['events'] }
+
 type JwtClaims = {
   sub: string
 }

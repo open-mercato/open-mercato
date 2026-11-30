@@ -135,5 +135,6 @@
   "integrations.marketplace.sort.title": "Título",
   "integrations.marketplace.title": "Integraciones",
   "integrations.nav.title": "Integraciones",
+  "integrations.optionalRequires.data_sync": "Programaciones y detalles de ejecución de sincronización",
   "integrations.optionalRequires.scheduler": "Comprobaciones programadas de integraciones y reintentos de envío"
 }

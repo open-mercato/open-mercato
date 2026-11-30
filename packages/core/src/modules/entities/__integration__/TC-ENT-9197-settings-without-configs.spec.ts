@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 
-export const integrationMeta = { dependsOnModules: ['entities'] }
+export const integrationMeta = { optionalModules: ['configs'], dependsOnModules: ['entities'] }
 
 type EntitySettings = { newEntitiesRestrictedByDefault?: unknown; updatedAt?: unknown }
 

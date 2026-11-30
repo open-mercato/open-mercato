@@ -62,18 +62,6 @@ jobs:
           name: preset-playwright-${{ matrix.preset }}
           path: .ai/qa/test-results
           include-hidden-files: true
-      - name: Record nightly result
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        env:
-          PRESET: ${{ matrix.preset }}
-          OUTCOME: ${{ job.status }}
-        run: printf '%s\n' "$OUTCOME" > "preset-${PRESET}.txt"
-      - name: Publish nightly result
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: preset-status-${{ matrix.preset }}
-          path: preset-${{ matrix.preset }}.txt
 
   report:
     name: Reconcile nightly preset issues
@@ -85,29 +73,22 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: preset-boot-nightly-issues
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: preset-status-*
-          merge-multiple: true
-          path: preset-results
       - uses: actions/github-script@v9
         with:
           script: |
-            const fs = require('node:fs/promises')
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              ...context.repo, run_id: context.runId, filter: 'latest', per_page: 100,
+            })
             const openIssues = await github.paginate(github.rest.issues.listForRepo, {
               ...context.repo, state: 'open', creator: 'github-actions[bot]', per_page: 100,
             })
             for (const preset of ['empty', 'crm', 'wms']) {
-              const outcome = await fs.readFile(`preset-results/preset-${preset}.txt`, 'utf8')
-                .then(value => value.trim(), error => {
-                  if (error.code === 'ENOENT') return null
-                  throw error
-                })
+              const outcome = jobs.find(job => job.name === `Boot ${preset}`)?.conclusion
               const title = `Preset boot suite failing: ${preset}`
               const marker = `<!-- preset-boot:${preset} -->`
               const issue = openIssues.find(item => !item.pull_request && item.title === title && item.body?.includes(marker))
               const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-              if (outcome === 'failure') {
+              if (outcome === 'failure' || outcome === 'timed_out') {
                 const body = `${marker}\n\nThe nightly standalone boot suite failed for **${preset}**. [Workflow run](${run}).`
                 if (issue) {
                   await github.rest.issues.update({ ...context.repo, issue_number: issue.number, body })

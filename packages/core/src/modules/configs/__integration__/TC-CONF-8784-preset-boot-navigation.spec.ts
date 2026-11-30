@@ -84,7 +84,7 @@ test('opens every enabled sidebar, settings, and profile destination on the pres
   const nav = await apiRequest(request, 'GET', '/api/auth/admin/nav', { token })
   expect(nav.status()).toBe(200)
   const chrome = await nav.json() as BackendChromePayload
-  const items = [...chrome.groups, ...chrome.settingsSections, ...chrome.profileSections].flatMap((group) => group.items)
+  const items = [...chrome.groups, ...chrome.settingsSections, ...chrome.profileSections].flatMap<NavigationItem>((group) => group.items)
   const paths = [...new Set(navigationPaths(items, appOrigin))]
   expect(paths.length).toBeGreaterThan(0)
   await login(page, 'admin')

@@ -13,7 +13,7 @@ import {
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['communication_channels', 'channel_imap'],
+  dependsOnModules: ['communication_channels', 'channel_imap', 'dashboards'],
   requiredEnvVars: ['OM_PRESET_BOOT'],
 }
 
@@ -72,4 +72,15 @@ test('the CRM preset offers a mailbox provider on the communication channels pag
   await page.goto('/backend/profile/communication-channels')
   await page.getByRole('button', { name: 'Connect channel', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Connect IMAP', exact: true })).toBeVisible()
+})
+
+test('the CRM preset lists analytics widgets contributed by Customers', async ({ request }) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const response = await apiRequest(request, 'GET', '/api/dashboards/widgets/catalog', { token })
+  expect(response.status()).toBe(200)
+  const { items } = await response.json() as { items: Array<{ id: string; moduleId: string }> }
+  expect(items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'dashboards.analytics.pipelineSummary', moduleId: 'customers' }),
+  ]))
+  expect(items.map((item) => item.id)).not.toContain('dashboards.analytics.revenueKpi')
 })

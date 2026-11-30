@@ -75,11 +75,15 @@ test('TC-CRM-8802: schedule link types follow enabled modules and built-in types
       expect(response.ok()).toBe(true)
       const body = await response.json() as { id?: string }
       activityId = expectId(body.id, 'Created task has an id')
-      expect(response.request().postDataJSON()).toMatchObject({
-        title: activityTitle,
-        linkedEntities: [{ id: companyId, type: 'company' }, { id: dealId, type: 'deal' }],
-      })
       await expect(dialog).toBeHidden()
+
+      const query = new URLSearchParams({ entityId: parentCompanyId ?? '', search: activityTitle })
+      const saved = await apiRequest(request, 'GET', `/api/customers/interactions?${query}`, { token })
+      expect(saved.status()).toBe(200)
+      const { items } = await saved.json() as { items: Array<{ id: string; linkedEntities: unknown }> }
+      expect(items.find((item) => item.id === activityId)?.linkedEntities).toMatchObject([
+        { id: companyId, type: 'company' }, { id: dealId, type: 'deal' },
+      ])
     }
   } finally {
     await deleteEntityIfExists(request, token, '/api/customers/interactions', activityId)
