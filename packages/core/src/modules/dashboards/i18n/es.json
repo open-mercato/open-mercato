@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Válido desde",
   "dashboards.catalog.fields.validUntil": "Válido hasta",
   "dashboards.catalog.fields.valueAmount": "Valor",
+  "dashboards.cli.analytics.exampleDataUnavailable": "Los datos de ejemplo de analítica no están disponibles. Activa el módulo que los proporciona.",
   "dashboards.cli.repairRoleWidgets.applied": "Asignaciones a roles de otros inquilinos eliminadas ({removed}) y valores predeterminados locales restaurados ({restored}).",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "La organización no pertenece al inquilino seleccionado o se ha eliminado.",
   "dashboards.cli.repairRoleWidgets.invalidTenant": "El inquilino no existe o se ha eliminado.",
