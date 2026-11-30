@@ -8,7 +8,8 @@ import {
   acceptAllActions,
   getRequiredFeature,
 } from '../executionEngine'
-import type { InboxProposalAction } from '../../data/entities'
+import type { InboxActionType, InboxProposalAction } from '../../data/entities'
+import { REQUIRED_FEATURES_MAP } from '../constants'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
@@ -454,6 +455,174 @@ describe('executionEngine', () => {
       expect(result.success).toBe(true)
       expect(result.createdEntityId).toBe('existing-contact-1')
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('executeAction — create_contact permissions follow the normalized contact type', () => {
+    const PEOPLE_FEATURE = 'customers.people.manage'
+    const COMPANIES_FEATURE = 'customers.companies.manage'
+
+    function grantFeatures(...granted: string[]) {
+      const grantedSet = new Set(granted)
+      mockRbacService.userHasAllFeatures.mockImplementation(
+        async (_userId: string, features: string[]) => features.every((feature) => grantedSet.has(feature)),
+      )
+    }
+
+    function makeContactAction(type: unknown, overrides?: Partial<InboxProposalAction>) {
+      return makeAction({
+        id: 'a-contact-type',
+        actionType: 'create_contact',
+        payload: { type, name: 'Acme Wholesale', source: 'inbox_ops' },
+        ...overrides,
+      })
+    }
+
+    it.each(['Company', 'COMPANY', 'company'])(
+      'denies type %p to a user with people access only, without claiming or creating a company',
+      async (type) => {
+        grantFeatures(PEOPLE_FEATURE)
+        const em = createMockEm()
+
+        const result = await executeAction(makeContactAction(type), makeCtx(em))
+
+        expect(result.success).toBe(false)
+        expect(result.statusCode).toBe(403)
+        expect(result.error).toContain(COMPANIES_FEATURE)
+        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith(
+          'user-1',
+          [COMPANIES_FEATURE],
+          { tenantId: 'tenant-1', organizationId: 'org-1' },
+        )
+        expect(em.nativeUpdate).not.toHaveBeenCalled()
+        expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(['Company', 'COMPANY'])('creates a company for type %p when the user has company access', async (type) => {
+      grantFeatures(COMPANIES_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction(type, { status: 'processing' }))
+      mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'company-1' } })
+
+      const result = await executeAction(makeContactAction(type), makeCtx(em))
+
+      expect(result.success).toBe(true)
+      expect(result.createdEntityType).toBe('customer_company')
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.companies.create', expect.anything())
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(1)
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith(
+        'user-1',
+        [COMPANIES_FEATURE],
+        expect.anything(),
+      )
+    })
+
+    it.each(['person', 'Person'])('keeps requiring only people access for type %p', async (type) => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction(type, { status: 'processing' }))
+      mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'person-1' } })
+
+      const result = await executeAction(makeContactAction(type), makeCtx(em))
+
+      expect(result.success).toBe(true)
+      expect(result.createdEntityType).toBe('customer_person')
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(1)
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [PEOPLE_FEATURE], expect.anything())
+    })
+
+    it.each([' company ', 'organization', '', undefined, 42])(
+      'keeps rejecting an unrecognized type %p as an invalid payload without creating a company',
+      async (type) => {
+        grantFeatures(PEOPLE_FEATURE)
+        const em = createMockEm()
+        em.nativeUpdate.mockResolvedValue(1)
+        const claimedAction = makeContactAction(type, { status: 'processing' })
+        mockFindOneWithDecryption.mockResolvedValueOnce(claimedAction)
+
+        const result = await executeAction(makeContactAction(type), makeCtx(em))
+
+        expect(result.success).toBe(false)
+        expect(result.statusCode).toBe(400)
+        expect(result.error).toContain('Invalid create_contact payload')
+        expect(claimedAction.status).toBe('failed')
+        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(1)
+        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [PEOPLE_FEATURE], expect.anything())
+        expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      },
+    )
+
+    it('checks the claimed action when its contact type changed after the first read', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const claimedAction = makeContactAction('Company', { status: 'processing', executionError: null })
+      mockFindOneWithDecryption.mockResolvedValueOnce(claimedAction)
+
+      const result = await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(403)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenLastCalledWith('user-1', [COMPANIES_FEATURE], expect.anything())
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(claimedAction.status).toBe('failed')
+      expect(claimedAction.executionError).toBe('earlier error')
+      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(mockEventBus.emit).not.toHaveBeenCalled()
+    })
+
+    it('still refuses the claimed action when releasing the claim fails', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      em.flush.mockRejectedValueOnce(new Error('[internal] flush failed'))
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+
+      const result = await executeAction(makeContactAction('person'), makeCtx(em))
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(403)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
+      expect(em.nativeUpdate).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ id: 'a-contact-type', status: 'processing', tenantId: 'tenant-1', organizationId: 'org-1' }),
+        { status: 'pending' },
+      )
+    })
+
+    it('executes the claimed company action when the user has access to the changed type', async () => {
+      grantFeatures(PEOPLE_FEATURE, COMPANIES_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+      mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'company-1' } })
+
+      const result = await executeAction(makeContactAction('person'), makeCtx(em))
+
+      expect(result.success).toBe(true)
+      expect(result.createdEntityType).toBe('customer_company')
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(2)
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(
+      (Object.entries(REQUIRED_FEATURES_MAP) as Array<[InboxActionType, string]>).filter(
+        ([actionType]) => actionType !== 'create_contact',
+      ),
+    )('checks exactly the mapped feature for built-in type %p', async (actionType, feature) => {
+      mockRbacService.userHasAllFeatures.mockResolvedValue(false)
+      const em = createMockEm()
+
+      const result = await executeAction(makeAction({ actionType, payload: { type: 'Company' } }), makeCtx(em))
+
+      expect(result.statusCode).toBe(403)
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], expect.anything())
+      expect(getRequiredFeature(actionType)).toBe(feature)
     })
   })
 

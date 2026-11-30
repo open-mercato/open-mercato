@@ -10,6 +10,7 @@ import {
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
+import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -62,7 +63,10 @@ export async function PATCH(req: Request) {
       throw err
     }
 
-    const mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+    const mergedPayload = normalizeContactTypeFields({
+      ...action.payload as Record<string, unknown>,
+      ...parsed.data.payload,
+    })
     const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
     const definition = getInboxAction(action.actionType)
     const payloadValidation = validateActionPayloadForType(

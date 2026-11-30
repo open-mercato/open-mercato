@@ -4,17 +4,22 @@ import type { AwilixContainer } from 'awilix'
 import type { EventBus } from '@open-mercato/events/types'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { InboxActionExecutionContext } from '@open-mercato/shared/modules/inbox-actions'
 import { InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../data/entities'
 import type { InboxActionStatus, InboxActionType, InboxProposalStatus } from '../data/entities'
 import { REQUIRED_FEATURES_MAP } from './constants'
 import { formatZodErrors } from './validation'
+import { normalizeContactTypeFields } from './contactValidation'
 import {
   clearLatestCommandLogEntry,
   ExecutionError,
   executeCommand,
   readLatestCommandLogEntry,
 } from './executionHelpers'
+
+const logger = createLogger('inbox_ops').child({ component: 'execution-engine' })
 
 interface CommonEntityFields {
   tenantId?: string
@@ -76,12 +81,11 @@ export async function executeAction(
 ): Promise<ExecutionResult> {
   const em = ctx.em.fork()
 
+  let checkedFeatures: string[]
   try {
-    await ensureUserCanExecuteAction(action, ctx)
+    checkedFeatures = await ensureUserCanExecuteAction(action, ctx)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unable to verify permissions'
-    const statusCode = err instanceof ExecutionError ? err.statusCode : 503
-    return { success: false, error: message, statusCode }
+    return toPermissionFailure(err)
   }
 
   const claimed = await em.nativeUpdate(
@@ -113,6 +117,15 @@ export async function executeAction(
   )
   if (!freshAction) {
     return { success: false, error: 'Action not found', statusCode: 404 }
+  }
+
+  if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(freshAction))) {
+    try {
+      await ensureUserCanExecuteAction(freshAction, ctx)
+    } catch (err) {
+      await releaseClaim(em, action, freshAction, ctx)
+      return toPermissionFailure(err)
+    }
   }
 
   try {
@@ -323,16 +336,10 @@ export async function acceptAllActions(
  * Normalize common LLM payload issues before action-specific normalization.
  */
 function normalizeCommonPayloadFields(
-  payload: Record<string, unknown>,
+  rawPayload: Record<string, unknown>,
   actionType: string,
 ): Record<string, unknown> {
-  // Lowercase contact type fields (LLM often outputs "Person" / "Company")
-  if (typeof payload.type === 'string') {
-    payload.type = payload.type.toLowerCase()
-  }
-  if (typeof payload.contactType === 'string') {
-    payload.contactType = payload.contactType.toLowerCase()
-  }
+  const payload = normalizeContactTypeFields(rawPayload)
 
   // Normalize link_contact field names (LLM may use various alternatives)
   if (actionType === 'link_contact') {
@@ -450,9 +457,9 @@ async function resolveUnknownContactDiscrepanciesInProposal(
   }
 }
 
-async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<void> {
-  const requiredFeature = getRequiredFeatureForAction(action)
-  if (!requiredFeature || requiredFeature.trim().length === 0) {
+async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
+  const requiredFeatures = getRequiredFeaturesForAction(action)
+  if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
     throw new ExecutionError(
       `No required feature is mapped for action type "${action.actionType}"; refusing to execute`,
       403,
@@ -473,13 +480,72 @@ async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: Exec
 
   const hasFeature = await rbacService.userHasAllFeatures(
     ctx.userId,
-    [requiredFeature],
+    requiredFeatures,
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
   )
 
   if (!hasFeature) {
-    throw new ExecutionError(`Insufficient permissions: ${requiredFeature} required`, 403)
+    throw new ExecutionError(`Insufficient permissions: ${requiredFeatures.join(', ')} required`, 403)
   }
+
+  return requiredFeatures
+}
+
+function toPermissionFailure(err: unknown): ExecutionResult {
+  const message = err instanceof Error ? err.message : 'Unable to verify permissions'
+  const statusCode = err instanceof ExecutionError ? err.statusCode : 503
+  return { success: false, error: message, statusCode }
+}
+
+function haveSameFeatures(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) return false
+  const rightSet = new Set(right)
+  return left.every((feature) => rightSet.has(feature))
+}
+
+async function releaseClaim(
+  em: EntityManager,
+  action: InboxProposalAction,
+  claimedAction: InboxProposalAction,
+  ctx: ExecutionContext,
+): Promise<void> {
+  const previousStatus: InboxActionStatus = ACTION_EXECUTABLE_STATUSES.includes(action.status)
+    ? action.status
+    : 'pending'
+  claimedAction.status = previousStatus
+  claimedAction.executionError = action.executionError ?? null
+  try {
+    await em.flush()
+    return
+  } catch (error) {
+    reportClaimReleaseFailure(error, action.id)
+  }
+  try {
+    await em.nativeUpdate(
+      InboxProposalAction,
+      {
+        id: action.id,
+        proposalId: action.proposalId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        status: 'processing',
+        deletedAt: null,
+      },
+      { status: previousStatus },
+    )
+  } catch (error) {
+    reportClaimReleaseFailure(error, action.id)
+  }
+}
+
+function reportClaimReleaseFailure(error: unknown, actionId: string): void {
+  getTelemetryRuntime()?.reportError(error, {
+    module: 'inbox_ops', code: 'inbox_ops.action_claim_release_failed',
+  })
+  logger.error('[internal] Failed to release an action claim after a permission check', {
+    actionId,
+    errorType: error instanceof Error ? error.name : typeof error,
+  })
 }
 
 function resolveEntityClassInternal(
@@ -568,12 +634,14 @@ export function getRequiredFeature(actionType: InboxActionType): string {
   return REQUIRED_FEATURES_MAP[actionType]
 }
 
-function getRequiredFeatureForAction(action: InboxProposalAction): string {
-  if (action.actionType === 'create_contact') {
-    const payload = action.payload as Record<string, unknown> | null
-    if (payload?.type === 'company') {
-      return 'customers.companies.manage'
-    }
-  }
-  return REQUIRED_FEATURES_MAP[action.actionType]
+const COMPANY_CONTACT_FEATURE = 'customers.companies.manage'
+
+function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
+  const baseFeature = REQUIRED_FEATURES_MAP[action.actionType]
+  const baseFeatures = baseFeature ? [baseFeature] : []
+  if (action.actionType !== 'create_contact') return baseFeatures
+
+  const rawPayload = (action.payload as Record<string, unknown> | null) ?? {}
+  const { type } = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  return type === 'company' ? [COMPANY_CONTACT_FEATURE] : baseFeatures
 }

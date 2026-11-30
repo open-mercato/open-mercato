@@ -104,6 +104,31 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     expect(mockEm.flush).toHaveBeenCalled()
   })
 
+  it.each(['Company', 'COMPANY'])('stores the edited contact type %p in its normalized form', async (type) => {
+    const action = {
+      id: 'action-1',
+      proposalId: 'proposal-1',
+      actionType: 'create_contact',
+      status: 'pending',
+      payload: { type: 'person', name: 'Acme Wholesale', source: 'inbox_ops' },
+    } as unknown as InboxProposalAction
+
+    const proposal = {
+      id: 'proposal-1',
+      isActive: true,
+    } as unknown as InboxProposal
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(proposal)
+
+    const response = await PATCH(makeRequest({ payload: { type } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' })
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
   it('returns 409 when action is already executed', async () => {
     const action = {
       id: 'action-1',
