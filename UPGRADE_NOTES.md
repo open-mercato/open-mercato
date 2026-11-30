@@ -1,5 +1,21 @@
 # Upgrade Notes
 
+## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
+
+- **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)
+  adds an optional `resolveForBuyer?(input): Promise<ResolveForBuyerResult>` method
+  to the DI-replaceable service interface. Existing `StoreContextService`
+  overrides keep compiling unchanged. **Module authors providing a custom
+  override** should implement `resolveForBuyer` to support trusted buyer
+  resolution (cart reprice, proposals, pay-link seeding); when it is absent,
+  callers treat the identity refresh as unavailable and fail closed (the
+  storefront assortment scope is not resolved and the operation is refused or
+  runs without a buyer-scoped refresh, as each caller documents). **Callers**
+  must check `service.resolveForBuyer` before invoking it.
+- **`StorefrontResolutionErrorCode`** (`packages/core/src/modules/ecommerce/lib/storeContext.ts`)
+  gains two members, `store_out_of_scope` and `buyer_out_of_scope`. Code with an
+  exhaustive `switch` over this union needs a case or a `default` branch for them.
+
 ## MCP tool calls no longer block on key derivation (#8994)
 
 Without Vault, the derived-key KMS (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY`) now derives tenant keys with async `crypto.pbkdf2`, shares in-flight derivations and reuses results within the configured cache limits. It used to run a synchronous 310k-iteration PBKDF2 on every `getTenantDek` call, and the MCP server built a new KMS for every session-token tool call, so each call blocked the event loop. The derived keys are byte-for-byte the same, so existing ciphertext stays readable. A derived key is kept for `OM_KMS_DERIVED_KEY_CACHE_TTL_MS` (default 15 minutes) and at most `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` keys (default 1000) are kept; the cache holds no copy of the fallback secret or its root digest. `createSessionApiKey` and `findSessionApiKeyWithSecret` accept an optional `{ kms }` argument, and the MCP HTTP server passes the process `kmsService`. `KmsService` gains an optional `getCachedTenantDek(tenantId)`: a Vault key fetched before a transient Vault failure stays usable while the circuit breaker cools down. MCP retries with a fresh KMS if the shared provider cannot open a session secret, allowing an uncached Vault key to be read after Vault recovers.
