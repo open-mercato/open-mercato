@@ -9,12 +9,14 @@ Extends: .ai/specs/GDPR/2026-11-16-audit-snapshot-redaction.md
 
 Tenant security administrators need an in-app alert for a spike in staff sign-in failures, a new staff device, or unusual export volume. This proposal evaluates the Enterprise sign-in log and the `data.export` action log with tenant-editable thresholds. Organization-scoped alerts also emit an event that same-organization integrations can subscribe to.
 
-## Resolved assumptions (autonomous defaults)
+## Design decisions
+
+The maintainer confirmed the threshold defaults and recipient permissions in Q1 and Q2 for this PR.
 
 | # | Decision | Proposal | Rationale |
 |---|---|---|---|
-| Q1 | Starting thresholds | 10 account failures or 25 IP failures in 5 minutes. Over 5,000 export rows per actor per UTC day. | Keeps the account threshold in #10181. The IP rule tolerates more failures from shared networks. A daily export total detects repeated smaller exports. ⚠ NEEDS HUMAN CONFIRMATION |
-| Q2 | Who receives alerts | Add `security.alerts.receive` and `security.alerts.manage`. Existing `security.*` grants match these features. Apply effective tenant and organization permissions at delivery. | Separates receipt from policy edits and makes grants delegable. Confirm that existing wildcard holders should receive the new notifications. ⚠ NEEDS HUMAN CONFIRMATION |
+| Q1 | Starting thresholds | 10 account failures or 25 IP failures in 5 minutes. Over 5,000 export rows per actor per UTC day. | Keeps the account threshold in #10181. The IP rule tolerates more failures from shared networks. A daily export total detects repeated smaller exports. |
+| Q2 | Who receives alerts | Add `security.alerts.receive` and `security.alerts.manage`. Existing `security.*` grants match these features. Apply effective tenant and organization permissions at delivery. | Separates receipt from policy edits and makes grants delegable. |
 | Q3 | One feature or several | Ship one alert policy and delivery mechanism, with independently testable adapters for sign-ins and exports. | Administrators have one place to tune thresholds. Source availability is independent. |
 | Q4 | Country detection | Limit sign-in geography to the existing sign-in log capabilities. | The scoped issue asks for new devices and the log has no country signal. GeoIP would need a separate source and privacy design. |
 | Q5 | Aggregation scope | Keep each organization separate. Treat authenticated sources with no organization as a distinct tenant-wide scope. | An alert should reveal only counts from the scope the recipient can inspect. A tenant-wide aggregate across organizations would require a distinct rule and audience. |
@@ -125,7 +127,7 @@ flowchart LR
 
 ### Phase 1 — Settings and ingestion contract
 
-1. Confirm Q1 and Q2. Verify both owner signals on the base branch, including actual tenant and organization projection for exports and sign-ins. Establish availability and replay limits before scheduling evaluation.
+1. Verify both owner signals on the base branch, including actual tenant and organization projection for exports and sign-ins. Establish availability and replay limits before scheduling evaluation.
 2. Add the Enterprise settings migration, snapshots, validated settings API, ACL grants and standard Security form. Exercise authorization, tenant scope, first-write conflict and stale-update conflict before exposing the setting.
 
 ### Phase 2 — Evaluation and delivery
@@ -149,7 +151,7 @@ Use self-contained Enterprise Playwright fixtures and clean up records in teardo
 
 | Risk | Control and residual impact |
 |---|---|
-| An alert reveals activity from another organization | Exact organization partitions, effective recipient checks and no tenant-wide webhook fan-out. Existing wildcard entitlement and integration routing require policy review before rollout. |
+| An alert reveals activity from another organization | Exact organization partitions, effective recipient checks and no tenant-wide webhook fan-out. Verify effective wildcard entitlement and integration routing before rollout. |
 | Real activity is missing upstream | Treat missing logs and rejected audit writes as missing coverage and make worker health visible to operators. Alerting cannot recover occurrences the source never committed. |
 | Duplicate or missed alerts around retries or time boundaries | Persist receipts and delivery state with scope-specific uniqueness. Prove late-commit recovery and cross-boundary threshold cases at integration level. External subscribers must deduplicate by alert ID. |
 | Sensitive data persists after source retention | Keep only scoped identifiers and counts, bounded replay state, and documented notification and external destination retention. |
@@ -160,8 +162,8 @@ The proposed module additions are additive. Existing sign-in responses, personal
 
 ## Final Compliance Report
 
-The design places evaluation in Enterprise, gates scope through the owning inputs and effective ACLs, proposes additive HTTP and event contracts, and uses the existing form and notification primitives. Implementation readiness requires both source contracts on base and confirmation of Q1 and Q2. Verify migration output, access checks, source recovery, delivery deduplication and integration coverage on the implementation diff.
+The design places evaluation in Enterprise, gates scope through the owning inputs and effective ACLs, proposes additive HTTP and event contracts, and uses the existing form and notification primitives. Implementation readiness requires both source contracts on the base branch. Verify migration output, access checks, source recovery, delivery deduplication and integration coverage on the implementation diff.
 
 ## Changelog
 
-- 2026-11-30 — Proposed the narrowed design for #10181, with source rollout dependencies and two product decisions awaiting confirmation.
+- 2026-11-30 — Proposed the narrowed design for #10181 and recorded maintainer confirmation of the threshold defaults and recipient permissions.
