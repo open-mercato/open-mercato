@@ -28,19 +28,21 @@ Related design: #9678 and .ai/specs/2026-11-23-module-owned-upgrade-actions.md.
 
 ## Progress
 
+PR: #11257
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Prerequisites
 
 - [ ] 1.1 Implement optional dependency verification and module diagnostics
 - [ ] 1.2 Add the packed kernel-only validation target
-- [ ] 1.3 Refresh the ownership inventory and assign remaining work by owner
+- [x] 1.3 Refresh the ownership inventory and assign remaining work by owner — 0764117f3c
 - [ ] 1.4 Move Sales document entity access behind owner contracts
-- [ ] 1.5 Document the optional Upgrade Actions package and migration path
+- [x] 1.5 Document the optional Upgrade Actions package and migration path — 770be8ce09
 - [ ] 1.6 Move Upgrade Actions behind explicit activation
 
 ### Phase 2: Verification and handoff
 
-- [ ] 2.1 Verify the Workflows merge sequence
+- [x] 2.1 Verify the Workflows merge sequence — 0764117f3c
 - [ ] 2.2 Combine changes and run targeted and repository validation
 - [ ] 2.3 Complete independent review and publish the verification evidence
