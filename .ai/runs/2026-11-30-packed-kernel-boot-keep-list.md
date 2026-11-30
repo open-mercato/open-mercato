@@ -40,8 +40,8 @@ Excluded: `widgets` (library directory, no module index), `ledger` and `assisted
 
 ### Phase 1: Kernel module set
 
-- [ ] 1.1 Extract kernel module entries and extend them to the spec keep list
-- [ ] 1.2 Add a unit test classifying every core module directory
+- [x] 1.1 Extract kernel module entries and extend them to the spec keep list — 4ee10c7788
+- [x] 1.2 Add a unit test classifying every core module directory — 4ee10c7788
 
 ### Phase 2: Proof
 
