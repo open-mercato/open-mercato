@@ -388,13 +388,16 @@ describe('wms inventory reserve command', () => {
   })
 
   it.each([
-    { identity: 'lot', first: { lotId: LOT_A }, second: { lotId: LOT_B }, quantity: 5 },
-    { identity: 'serial', first: { serialNumber: 'unit|1' }, second: { serialNumber: 'unit|2' }, quantity: 1 },
-  ])('reserves each explicit $identity separately and replays identical requests', async ({ first, second, quantity }) => {
+    { case: 'different lots', first: { lotId: LOT_A }, second: { lotId: LOT_B }, quantity: 5 },
+    { case: 'different serials', first: { serialNumber: 'unit|1' }, second: { serialNumber: 'unit|2' }, quantity: 1 },
+    { case: 'untargeted and explicit requests for a lot', first: {}, second: { lotId: LOT_A }, quantity: 5, sharedBalance: true },
+  ])('reserves $case separately and replays identical requests', async ({ first, second, quantity, sharedBalance }) => {
     const em = createEm()
     const reservations: ReturnType<typeof makeReservation>[] = []
-    const balances = [first, second].map(({ lotId, serialNumber }, index) => ({
-      ...makeBalance({ id: `balance-${index}`, quantityOnHand: String(quantity) }),
+    const targets = sharedBalance ? [second] : [first, second]
+    const quantityOnHand = sharedBalance ? 2 * quantity : quantity
+    const balances = targets.map(({ lotId, serialNumber }, index) => ({
+      ...makeBalance({ id: `balance-${index}`, quantityOnHand: String(quantityOnHand) }),
       lot: lotId ? { id: lotId, status: 'available' } : null,
       serialNumber: serialNumber ?? null,
     }))
@@ -438,7 +441,7 @@ describe('wms inventory reserve command', () => {
     await expect(handler!.execute!(firstInput, createCtx(em))).resolves.toEqual(firstResult)
     await expect(handler!.execute!(secondInput, createCtx(em))).resolves.toEqual(secondResult)
     expect(reservations).toHaveLength(2)
-    expect(balances.map((balance) => balance.quantityReserved)).toEqual([String(quantity), String(quantity)])
+    expect(balances.map((balance) => balance.quantityReserved)).toEqual(targets.map(() => String(quantityOnHand)))
     expect(em.flush).toHaveBeenCalledTimes(2)
   })
 

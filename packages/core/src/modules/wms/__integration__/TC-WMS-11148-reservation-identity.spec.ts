@@ -99,7 +99,14 @@ for (const targetField of ['lotId', 'serialNumber'] as const) {
       )
 
       const reservations = await fetchReservations(request, adminToken, { warehouseId, sourceId, status: 'active' })
-      expect(reservations.map(({ id }) => id).sort()).toEqual([first.reservationId, second.reservationId].sort())
+      const targetColumn = targetField === 'lotId' ? 'lot_id' : 'serial_number'
+      expect(reservations).toHaveLength(2)
+      expect(reservations).toEqual(expect.arrayContaining(
+        [first, second].map(({ reservationId }, index) => expect.objectContaining({
+          id: reservationId,
+          [targetColumn]: targets[index],
+        })),
+      ))
       const balances = await fetchBalancesAtLocation(request, adminToken, locationId)
       expect(balances.map((balance) => toNumber(balance.quantity_reserved))).toEqual([1, 1])
     } finally {

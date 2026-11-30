@@ -98,6 +98,7 @@ type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 type ReservationMetadata = {
@@ -988,8 +989,9 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         if (legacyReservation) {
           const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
           if (Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
-            (bucket) => (!targetLotId || bucket?.lotId === targetLotId) &&
-              (!serialNumber || bucket?.serialNumber === serialNumber),
+            (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+              (!targetLotId || bucket.lotId === targetLotId) &&
+              (!serialNumber || bucket.serialNumber === serialNumber),
           )) {
             existingReservation = legacyReservation
           }
@@ -1065,6 +1067,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           lotId,
           serialNumber: balance.serialNumber ?? null,
           quantity,
+          idempotencyKeyVersion: 2,
         })
         remaining -= quantity
       }
