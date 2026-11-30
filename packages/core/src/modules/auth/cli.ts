@@ -928,16 +928,31 @@ const syncRoleAcls: ModuleCli = {
       }
     }
 
+    const failedTenants: Array<{ tenantId: string; message: string }> = []
     for (const tenantId of targetTenantIds) {
-      await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-      await ensureCustomRoleAcls(em, tenantId, modules)
-      const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-      console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
-      if (portal && portal.addedFeatures.length) {
-        console.log(
-          `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
-        )
+      try {
+        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
+        await ensureCustomRoleAcls(em, tenantId, modules)
+        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+        console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
+        if (portal && portal.addedFeatures.length) {
+          console.log(
+            `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
+          )
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failedTenants.push({ tenantId, message })
+        console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
+        em.clear()
       }
+    }
+    if (failedTenants.length) {
+      console.error(`❌ Role ACL sync failed for ${failedTenants.length} of ${targetTenantIds.length} tenant(s):`)
+      for (const failure of failedTenants) {
+        console.error(`   ↳ ${failure.tenantId}: ${failure.message}`)
+      }
+      process.exitCode = 1
     }
   },
 }
