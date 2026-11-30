@@ -973,6 +973,7 @@ jobs:
         run: yarn check:module-coupling --fail
 
       - name: Boot packed standalone kernel
+        timeout-minutes: 30
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] \
             && git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null \

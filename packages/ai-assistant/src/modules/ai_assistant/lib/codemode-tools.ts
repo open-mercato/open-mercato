@@ -32,7 +32,7 @@ import {
   incrementToolCallCount,
 } from './session-memory'
 import { fetchWithTimeout, resolveTimeoutMs } from '@open-mercato/shared/lib/http/fetchWithTimeout'
-import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const logger = createLogger('ai_assistant').child({ component: 'codemode' })
 
@@ -316,10 +316,11 @@ async function generateCommonTypes(): Promise<string> {
   const rawSpec = await getRawOpenApiSpec()
   if (!rawSpec?.paths) return ''
 
+  const registryAvailable = hasEnabledModulesRegistry()
   const enabledModules: Record<CommonExampleModule, boolean> = {
-    catalog: isModuleEnabled('catalog'),
-    customers: isModuleEnabled('customers'),
-    sales: isModuleEnabled('sales'),
+    catalog: !registryAvailable || isModuleEnabled('catalog'),
+    customers: !registryAvailable || isModuleEnabled('customers'),
+    sales: !registryAvailable || isModuleEnabled('sales'),
   }
   const moduleKey = JSON.stringify(enabledModules)
   if (cachedCommonTypes?.moduleKey === moduleKey && cachedCommonTypes.paths === rawSpec.paths) {

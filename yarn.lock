@@ -10088,6 +10088,7 @@ __metadata:
     typescript: "npm:7.0.2"
   peerDependencies:
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"

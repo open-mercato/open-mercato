@@ -16,7 +16,7 @@ Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in t
 
 Existing API callers can continue using `GET` and `POST` at `/api/configs/upgrade-actions` through Configs for at least one minor release. The operations are deprecated in OpenAPI during the bridge. The URL, permission `configs.manage`, request and response format, and completion history carry forward. API-only installations can enable the optional module ahead of a later transfer of the route to the package. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
 
-The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import remains available during the bridge.
+The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
 
 ## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
 
