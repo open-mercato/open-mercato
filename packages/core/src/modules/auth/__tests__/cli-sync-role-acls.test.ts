@@ -105,6 +105,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   }),
 }))
 
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (em: any, Entity: any, where: any) => em.findOne(Entity, where),
   findWithDecryption: async (em: any, Entity: any, where: any) => em.find(Entity, where),
@@ -360,6 +365,11 @@ describe('auth CLI sync-role-acls', () => {
     expect(invalidateCustomerTenantCache).toHaveBeenCalledWith('t-1')
     expect(warnSpy).toHaveBeenCalledTimes(1)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('the RBAC cache could not be invalidated'), expect.any(Error))
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'auth',
+      code: 'auth.sync_role_acls_cache_invalidation_failed',
+      attributes: { tenantId: 't-1', cache: 'RBAC' },
+    })
     warnSpy.mockRestore()
   })
 
