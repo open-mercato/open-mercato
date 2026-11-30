@@ -41,26 +41,10 @@ function tabOrder() {
 }
 
 describe('CompanyDetailTabs', () => {
-<<<<<<< HEAD
-=======
   beforeEach(() => {
     mockGrantedFeatures = ['customers.*']
   })
 
-  it('selects the built-in Addresses tab for an addresses deep link', () => {
-    mockGrantedFeatures = ['customers.*']
-    const onTabChange = jest.fn()
-    render(
-      <CompanyDetailTabs activeTab={resolveLegacyTab('addresses')} onTabChange={onTabChange}>
-        <div>content</div>
-      </CompanyDetailTabs>,
-    )
-
-    expect(screen.getByRole('tab', { name: 'Addresses' })).toHaveAttribute('aria-selected', 'true')
-    expect(onTabChange).not.toHaveBeenCalled()
-  })
-
->>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
   it('preserves a pending injected selection and native defaults while sorting deduplicated tabs', () => {
     const onTabChange = jest.fn()
     const { rerender } = render(

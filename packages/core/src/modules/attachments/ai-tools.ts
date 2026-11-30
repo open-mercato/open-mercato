@@ -4,12 +4,8 @@ import type {
   AiToolDefinition,
   McpToolContext,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
-<<<<<<< HEAD
 import { emitCitations } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/citations'
-=======
-import { emitCitations } from '@open-mercato/shared/lib/ai/citations'
 import { buildAttachmentAccessAuth } from './lib/access-rows'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { buildDocumentSectionHref } from './lib/documentStructure/sectionLink'
 import {
   ATTACHMENT_DOCUMENT_STRUCTURE_SERVICE_DI_KEY,
