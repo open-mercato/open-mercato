@@ -7,8 +7,10 @@ import type {
   IndexableRecord,
   SearchResultPresenter,
   SearchResultLink,
+  SearchStrategyId,
 } from '../types'
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
+import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { Queue } from '@open-mercato/queue'
@@ -147,6 +149,7 @@ export type IndexRecordsByIdParams = {
   items: Array<{ entityId: EntityId; recordId: string }>
   tenantId: string
   organizationId?: string | null
+  strategyId?: SearchStrategyId
 }
 
 /**
@@ -427,10 +430,12 @@ export class SearchIndexer {
     let url: string | undefined
     let links: SearchResultLink[] | undefined
     let checksumSource: unknown | undefined
+    let vectorSourceExcluded = false
 
     if (config.buildSource) {
       try {
         const source = await config.buildSource(buildContext)
+        vectorSourceExcluded = source === null
         if (source) {
           text = source.text ?? []
           if (source.presenter) presenter = source.presenter
@@ -502,6 +507,7 @@ export class SearchIndexer {
       links,
       text,
       checksumSource,
+      ...(vectorSourceExcluded ? { [VECTOR_SOURCE_EXCLUDED]: true } : {}),
     }
   }
 
@@ -587,7 +593,7 @@ export class SearchIndexer {
    * record, at the bounded concurrency SearchService applies.
    */
   async indexRecordsById(params: IndexRecordsByIdParams): Promise<{ indexed: number; skipped: number }> {
-    const { items, tenantId, organizationId } = params
+    const { items, tenantId, organizationId, strategyId } = params
     if (!this.queryEngine || items.length === 0) {
       return { indexed: 0, skipped: items.length }
     }
@@ -649,7 +655,11 @@ export class SearchIndexer {
     }
 
     if (allRecords.length > 0) {
-      await this.searchService.bulkIndex(allRecords)
+      if (strategyId === undefined) {
+        await this.searchService.bulkIndex(allRecords)
+      } else {
+        await this.searchService.bulkIndex(allRecords, strategyId)
+      }
     }
 
     return { indexed: allRecords.length, skipped }
@@ -755,6 +765,14 @@ export class SearchIndexer {
             await this.searchService.bulkIndex(records)
             result.recordsIndexed += records.length
           } catch (error) {
+            if (result.success) {
+              result.success = false
+              result.errors.push({
+                entityId: params.entityId,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+            reportSearchError('SearchIndexer', error, 'search.reindex_write_failed', { entityId: params.entityId })
             searchDebugWarn('SearchIndexer', 'Failed to bulk index records', {
               entityId: params.entityId,
               recordCount: records.length,
@@ -1232,6 +1250,14 @@ export class SearchIndexer {
                 }, exclusions)
                 totalProcessed++
               } catch (error) {
+                if (result.success) {
+                  result.success = false
+                  result.errors.push({
+                    entityId,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                }
+                reportSearchError('SearchIndexer', error, 'search.reindex_write_failed', { entityId, strategy: 'vector' })
                 searchDebugWarn('SearchIndexer', 'Failed to index record to vector', {
                   entityId,
                   recordId,
@@ -1362,10 +1388,13 @@ export class SearchIndexer {
         }
       }
 
+      const recordOrganizationId = typeof item.organization_id === 'string' || item.organization_id === null
+        ? item.organization_id
+        : organizationId
       const buildContext: SearchBuildContext = {
         record: withoutExcludedRecordCustomFields(item, exclusion),
         customFields: withoutExcludedCustomFields(customFields, exclusion),
-        organizationId,
+        organizationId: recordOrganizationId,
         tenantId,
         queryEngine: buildQueryEngine,
       }
@@ -1382,10 +1411,12 @@ export class SearchIndexer {
       let url: string | undefined
       let links: SearchResultLink[] | undefined
       let checksumSource: unknown | undefined
+      let vectorSourceExcluded = false
 
       if (config.buildSource) {
         try {
           const source = await config.buildSource(buildContext)
+          vectorSourceExcluded = source === null
           if (source) {
             text = source.text ?? []
             if (source.presenter) presenter = source.presenter
@@ -1437,7 +1468,7 @@ export class SearchIndexer {
         entityId,
         recordId,
         tenantId,
-        organizationId,
+        organizationId: recordOrganizationId,
         fields: item,
         plaintextExcludedCustomFields,
         presenter,
@@ -1445,6 +1476,7 @@ export class SearchIndexer {
         links,
         text,
         checksumSource,
+        ...(vectorSourceExcluded ? { [VECTOR_SOURCE_EXCLUDED]: true } : {}),
       })
     }
 

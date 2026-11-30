@@ -48,6 +48,7 @@ import {
   CatalogProductTagAssignment,
 } from "../data/entities";
 import { SalesTaxRate } from "@open-mercato/core/modules/sales/data/entities";
+import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
 import {
   productCreateSchema,
   productUpdateSchema,
@@ -403,7 +404,7 @@ async function resolveScopedTaxRate(
   if (!taxRateId) {
     return { taxRateId: null, taxRate: normalizedRate };
   }
-  const record = em.getMetadata().has(SalesTaxRate)
+  const record = isSalesModuleAvailable(em, SalesTaxRate)
     ? await findOneWithDecryption(em, SalesTaxRate, {
         id: taxRateId,
         organizationId,
@@ -963,7 +964,10 @@ async function syncOffers(
   }
 }
 
-async function syncCategoryAssignments(
+// Exported for catalog.category_suggestions.accept (commands/categorySuggestions.ts),
+// which writes the category-only D5 merge through the same assignment-writing
+// core used by product create/update/undo. Pure extraction: no behavior change.
+export async function syncCategoryAssignments(
   em: EntityManager,
   product: CatalogProduct,
   categoryIds: string[] | undefined,
