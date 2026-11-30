@@ -6,7 +6,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-import { requireResolvedTenantScope } from '../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -25,7 +25,7 @@ const auditActionQuerySchema = z.object({
   organizationId: z.string().uuid().describe('Limit results to a specific organization').optional(),
   actorUserId: z
     .string()
-    .describe('Filter logs created by specific actor IDs (tenant administrators only). Accepts a single UUID or a comma-separated UUID list.')
+    .describe('Filter logs created by specific actor IDs (honored only for callers holding `audit_logs.view_tenant` for the organization being read). Accepts a single UUID or a comma-separated UUID list.')
     .optional(),
   resourceKind: z.string().describe('Filter by resource kind (e.g., "order", "product")').optional(),
   resourceId: z.string().describe('Filter by resource ID (UUID of the specific record)').optional(),
@@ -94,7 +94,7 @@ const auditActionItemSchema = z.object({
 
 const auditActionResponseSchema = z.object({
   items: z.array(auditActionItemSchema),
-  canViewTenant: z.boolean(),
+  canViewTenant: z.boolean().describe('Whether the caller holds `audit_logs.view_tenant` for the organization this request read'),
   page: z.number().int(),
   pageSize: z.number().int(),
   total: z.number().int(),
@@ -165,12 +165,6 @@ export async function GET(req: Request) {
   const actionLogs = (container.resolve('actionLogService') as ActionLogService)
   const em = (container.resolve('em') as EntityManager)
 
-  const canViewTenant = await rbac.userHasAllFeatures(
-    auth.sub,
-    ['audit_logs.view_tenant'],
-    { tenantId: auth.tenantId ?? null, organizationId: defaultOrganizationId ?? null },
-  )
-
   const url = new URL(req.url)
   const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
@@ -196,6 +190,8 @@ export async function GET(req: Request) {
       organizationId = queryOrgId
     }
   }
+
+  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
   const actorSubject = canViewTenant ? undefined : canonicalAuthSubject.subject
   let actorUserId: string | undefined
