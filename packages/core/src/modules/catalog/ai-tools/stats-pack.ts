@@ -10,14 +10,11 @@
  * Read-only — no `prepareMutation` gate, no DB writes.
  */
 
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CatalogProduct, CatalogProductCategory, CatalogProductTag } from '../data/entities'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-
-function resolveEm(ctx: CatalogToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
+import type { CatalogAiToolDefinition } from './types'
+import { resolveEm } from './_shared'
 
 const showStatsInput = z
   .object({
@@ -41,7 +38,7 @@ const showStatsTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'stats', 'ui'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = showStatsInput.parse(rawInput)
     const em = resolveEm(ctx)
 
@@ -49,15 +46,13 @@ const showStatsTool: CatalogAiToolDefinition = {
     // filter (used for products + categories which DO have it) would throw
     // `Trying to query by not existing property CatalogProductTag.deletedAt`.
     // Build per-entity scopes that only include the fields that actually exist.
-    const tenantScope: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) tenantScope.organizationId = ctx.organizationId
-    const softDeleteScope: Record<string, unknown> = { ...tenantScope, deletedAt: null }
+    const softDeleteScope = { ...scope.where, deletedAt: null }
 
     const [products, activeProducts, categories, tags] = await Promise.all([
-      em.count(CatalogProduct, softDeleteScope as never),
-      em.count(CatalogProduct, { ...softDeleteScope, isActive: true } as never),
-      em.count(CatalogProductCategory, softDeleteScope as never),
-      em.count(CatalogProductTag, tenantScope as never),
+      em.count(CatalogProduct, softDeleteScope),
+      em.count(CatalogProduct, { ...softDeleteScope, isActive: true }),
+      em.count(CatalogProductCategory, softDeleteScope),
+      em.count(CatalogProductTag, scope.where),
     ])
 
     return {

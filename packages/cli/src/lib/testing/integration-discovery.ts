@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
 
@@ -29,9 +29,13 @@ const DISCOVERY_IGNORED_DIRS = new Set([
 ])
 const INTEGRATION_META_FILE_NAMES = ['meta.ts', 'index.ts'] as const
 const INTEGRATION_META_DEPENDENCY_KEYS = ['dependsOnModules', 'requiredModules', 'requiresModules'] as const
+const INTEGRATION_META_ALL_DEPENDENCY_KEYS = [...INTEGRATION_META_DEPENDENCY_KEYS, 'optionalModules'] as const
 const INTEGRATION_META_REQUIRED_ENV_KEYS = ['requiredEnvVars', 'requiresEnvVars'] as const
 const INTEGRATION_META_REQUIRED_ANY_ENV_KEYS = ['requiredAnyEnvVars', 'requiresAnyEnvVars'] as const
 const DEFAULT_OVERLAY_ROOT = 'packages/enterprise'
+export const APP_ONLY_INTEGRATION_ENV_VAR = 'OM_INTEGRATION_APP_ONLY'
+export const SKIP_METADATA_FILTERS_INTEGRATION_ENV_VAR = 'OM_INTEGRATION_SKIP_METADATA_FILTERS'
+export const DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR = 'OM_INTEGRATION_DISCOVERY_SELECTION_REPORT'
 
 export function normalizePath(filePath: string): string {
   return filePath.split(path.sep).join('/')
@@ -44,6 +48,26 @@ function normalizeModuleId(moduleId: string): string {
 function isEnterpriseModulesEnabled(): boolean {
   const rawValue = process.env.OM_ENABLE_ENTERPRISE_MODULES?.trim().toLowerCase()
   return rawValue === 'true' || rawValue === '1' || rawValue === 'yes' || rawValue === 'on'
+}
+
+function isAppOnlyDiscoveryEnabled(): boolean {
+  const rawValue = process.env[APP_ONLY_INTEGRATION_ENV_VAR]?.trim().toLowerCase()
+  return rawValue === 'true' || rawValue === '1' || rawValue === 'yes' || rawValue === 'on'
+}
+
+function isMetadataFilteringDisabled(): boolean {
+  const rawValue = process.env[SKIP_METADATA_FILTERS_INTEGRATION_ENV_VAR]?.trim().toLowerCase()
+  return rawValue === 'true' || rawValue === '1' || rawValue === 'yes' || rawValue === 'on'
+}
+
+export function isAppOwnedIntegrationSpecPath(relativePath: string): boolean {
+  return !normalizePath(relativePath).split('/').includes('node_modules')
+}
+
+function writeDiscoverySelectionReport(projectRoot: string, files: readonly IntegrationSpecDiscoveryItem[]): void {
+  const reportFile = process.env[DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR]?.trim()
+  if (!reportFile) return
+  writeFileSync(reportFile, JSON.stringify({ projectRoot, paths: files.map((file) => file.path) }))
 }
 
 function collectNamedDirectories(rootPath: string, directoryName: string): string[] {
@@ -292,8 +316,9 @@ function extractStringArrayFromSource(source: string, keys: readonly string[]): 
   return Array.from(collected)
 }
 
-function extractDependencyListFromSource(source: string): string[] {
-  return extractStringArrayFromSource(source, INTEGRATION_META_DEPENDENCY_KEYS).map(normalizeModuleId)
+function extractDependencyListFromSource(source: string, includeOptional: boolean): string[] {
+  const keys = includeOptional ? INTEGRATION_META_ALL_DEPENDENCY_KEYS : INTEGRATION_META_DEPENDENCY_KEYS
+  return extractStringArrayFromSource(source, keys).map(normalizeModuleId)
 }
 
 function extractRequiredEnvVarsFromSource(source: string): string[] {
@@ -304,9 +329,9 @@ function extractRequiredAnyEnvVarsFromSource(source: string): string[] {
   return extractStringArrayFromSource(source, INTEGRATION_META_REQUIRED_ANY_ENV_KEYS)
 }
 
-function readDependenciesFromMetadataFile(absolutePath: string): string[] {
+function readDependenciesFromMetadataFile(absolutePath: string, includeOptional: boolean): string[] {
   try {
-    return extractDependencyListFromSource(readFileSync(absolutePath, 'utf8'))
+    return extractDependencyListFromSource(readFileSync(absolutePath, 'utf8'), includeOptional)
   } catch {
     return []
   }
@@ -337,7 +362,11 @@ function resolveIntegrationRootDirectory(relativeSpecPath: string): string | nul
   return segments.slice(0, integrationDirectoryIndex + 1).join('/')
 }
 
-function resolveRequiredModulesForSpec(projectRoot: string, relativeSpecPath: string): string[] {
+export function resolveModuleDependenciesForSpec(
+  projectRoot: string,
+  relativeSpecPath: string,
+  { includeOptional = false }: { includeOptional?: boolean } = {},
+): string[] {
   const requiredModules = new Set<string>()
   const normalizedSpecPath = normalizePath(relativeSpecPath)
   const absoluteSpecPath = path.join(projectRoot, normalizedSpecPath)
@@ -361,15 +390,15 @@ function resolveRequiredModulesForSpec(projectRoot: string, relativeSpecPath: st
     for (const directoryPath of traversal) {
       for (const metadataFileName of INTEGRATION_META_FILE_NAMES) {
         const metadataPath = path.join(directoryPath, metadataFileName)
-        readDependenciesFromMetadataFile(metadataPath).forEach((dependency) => requiredModules.add(dependency))
+        readDependenciesFromMetadataFile(metadataPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
       }
     }
   }
 
-  readDependenciesFromMetadataFile(absoluteSpecPath).forEach((dependency) => requiredModules.add(dependency))
+  readDependenciesFromMetadataFile(absoluteSpecPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
   const specFileName = path.basename(normalizedSpecPath, '.spec.ts')
   const perTestMetadataPath = path.join(path.dirname(absoluteSpecPath), `${specFileName}.meta.ts`)
-  readDependenciesFromMetadataFile(perTestMetadataPath).forEach((dependency) => requiredModules.add(dependency))
+  readDependenciesFromMetadataFile(perTestMetadataPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
 
   return Array.from(requiredModules)
 }
@@ -457,11 +486,12 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
   const discoveredByPath = new Map<string, IntegrationSpecDiscoveryItem>()
   const overlayRoot = resolveOverlayRootPath()
   const enterpriseEnabled = isEnterpriseModulesEnabled()
+  const appOnly = isAppOnlyDiscoveryEnabled()
   const discoveryRoots = [
     path.join(projectRoot, 'src', 'modules'),
     path.join(projectRoot, 'apps'),
     path.join(projectRoot, 'packages'),
-    path.join(projectRoot, 'node_modules', '@open-mercato'),
+    ...(appOnly ? [] : [path.join(projectRoot, 'node_modules', '@open-mercato')]),
   ]
 
   for (const specFile of collectSpecFilesFromDirectory(legacyIntegrationRoot)) {
@@ -470,7 +500,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
       path: relativePath,
       moduleName: extractModuleNameFromIntegrationPath(relativePath),
       isOverlay: isOverlayIntegrationPath(relativePath, overlayRoot),
-      requiredModules: resolveRequiredModulesForSpec(projectRoot, relativePath),
+      requiredModules: resolveModuleDependenciesForSpec(projectRoot, relativePath),
       requiredEnvVars: resolveRequiredEnvVarsForSpec(projectRoot, relativePath),
       requiredAnyEnvVars: resolveRequiredAnyEnvVarsForSpec(projectRoot, relativePath),
     })
@@ -484,7 +514,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
           path: relativePath,
           moduleName: extractModuleNameFromIntegrationPath(relativePath),
           isOverlay: isOverlayIntegrationPath(relativePath, overlayRoot),
-          requiredModules: resolveRequiredModulesForSpec(projectRoot, relativePath),
+          requiredModules: resolveModuleDependenciesForSpec(projectRoot, relativePath),
           requiredEnvVars: resolveRequiredEnvVarsForSpec(projectRoot, relativePath),
           requiredAnyEnvVars: resolveRequiredAnyEnvVarsForSpec(projectRoot, relativePath),
         })
@@ -493,6 +523,12 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
   }
 
   const discovered = Array.from(discoveredByPath.values())
+    .filter((file) => !appOnly || isAppOwnedIntegrationSpecPath(file.path))
+  if (isMetadataFilteringDisabled()) {
+    const selected = discovered.sort((left, right) => left.path.localeCompare(right.path))
+    writeDiscoverySelectionReport(projectRoot, selected)
+    return selected
+  }
   const enabledModules = resolveEnabledModuleIds(projectRoot)
   const testAppRoot = resolveTestAppRoot()
   const testAppModules = testAppRoot ? resolvePossiblyEnabledTestAppModuleIds(testAppRoot) : null
@@ -503,7 +539,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     }
   }
 
-  return discovered
+  const selected = discovered
     .filter((file) => {
       if (file.requiredModules.some((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))) {
         return false
@@ -538,4 +574,6 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
       return enabledModules.has(normalizeModuleId(file.moduleName))
     })
     .sort((left, right) => left.path.localeCompare(right.path))
+  writeDiscoverySelectionReport(projectRoot, selected)
+  return selected
 }
