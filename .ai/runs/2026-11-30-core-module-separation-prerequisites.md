@@ -34,8 +34,8 @@ PR: #11257
 
 ### Phase 1: Prerequisites
 
-- [ ] 1.1 Implement optional dependency verification and module diagnostics
-- [ ] 1.2 Add the packed kernel-only validation target
+- [x] 1.1 Implement optional dependency verification and module diagnostics — ca6c0ff026
+- [x] 1.2 Add the packed kernel-only validation target — ca6c0ff026
 - [x] 1.3 Refresh the ownership inventory and assign remaining work by owner — 0764117f3c
 - [x] 1.4 Move Sales document entity access behind owner contracts — 05ef9180e4
 - [x] 1.5 Document the optional Upgrade Actions package and migration path — 770be8ce09
