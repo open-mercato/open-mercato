@@ -110,10 +110,11 @@ it('keeps company KPIs visible without showing deal tiles when deal viewing is d
   expect(screen.queryByText(LTV)).not.toBeInTheDocument()
 })
 
+beforeEach(() => {
+  mockUseDealStatusVocabulary.mockReturnValue({ vocabulary: mockVocabulary, isLoading: false, isError: false })
+})
+
 describe('CompanyKpiBar — deal status vocabulary (#4667)', () => {
-  beforeEach(() => {
-    mockUseDealStatusVocabulary.mockReturnValue({ vocabulary: mockVocabulary, isLoading: false, isError: false })
-  })
   it('keeps a win deal out of the active total and counts it as won', () => {
     renderBar([CLOSED_WON_DEAL, OPEN_DEAL])
 
@@ -174,7 +175,7 @@ it('renders server KPIs for company-only viewers when the vocabulary request is 
   mockUseDealStatusVocabulary.mockReturnValue({ vocabulary: mockVocabulary, isLoading: false, isError: true })
   const overview = buildOverview([OPEN_DEAL])
   overview.kpis = {
-    activeDealsValue: 1200, activeDealsCount: 1, dealCurrency: 'PLN', ltvValue: 3400,
+    activeDealsValue: 1200, activeDealsCount: 1, dealCurrency: 'PLN', ltvValue: 3400, ltvCurrency: 'PLN',
     activityCount: 0, activityTrend: null, clientTenureYears: 2, completedDealsCount: 3,
   }
   renderWithProviders(<CompanyKpiBar data={overview} />, { locale: EN })

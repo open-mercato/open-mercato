@@ -297,6 +297,8 @@ describe('GET /api/customers/companies/[id] — deal KPI status vocabulary (#466
 describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#8242)', () => {
   beforeEach(() => {
     jest.resetModules()
+    mockGetGrantedFeatures.mockReset().mockResolvedValue(['customers.*'])
+    mockGetConfigRecord.mockReset().mockResolvedValue(null)
     mockGetAuthFromRequest.mockReset()
     mockFindWithDecryption.mockReset()
     mockFindOneWithDecryption.mockReset()
