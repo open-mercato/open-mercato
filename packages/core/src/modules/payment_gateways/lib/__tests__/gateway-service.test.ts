@@ -211,13 +211,16 @@ describe('payment gateway service — scoped missing transactions', () => {
 })
 
 describe('payment gateway service — status-machine guard (#3271)', () => {
+  const emit = jest.fn(async () => {})
+
   beforeAll(() => {
-    setGlobalEventBus({ emit: async () => {} })
+    setGlobalEventBus({ emit })
   })
 
   beforeEach(() => {
     clearGatewayAdapters()
     findOneMock.mockReset()
+    emit.mockClear()
   })
 
   afterEach(() => {
@@ -301,6 +304,11 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     expect(result.status).toBe('captured')
     expect(transaction.unifiedStatus).toBe('captured')
     expect(flush).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'payment_gateways.payment.captured',
+      expect.objectContaining({ paymentId: transaction.paymentId }),
+      scope,
+    )
   })
 
   it('rejects a capture above the authorized transaction amount before calling the adapter', async () => {

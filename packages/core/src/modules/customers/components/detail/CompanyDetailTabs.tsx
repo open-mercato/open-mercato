@@ -16,6 +16,7 @@ import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { useDealsAccess } from './useDealsAccess'
+import { usePeopleAccess } from './usePeopleAccess'
 
 export type CompanyTabId =
   | 'people'
@@ -82,15 +83,20 @@ function DefaultCompanyDetailTabs({
 }: CompanyDetailTabsProps) {
   const t = useT()
   const { canViewDeals } = useDealsAccess()
+  const { canViewPeople } = usePeopleAccess()
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
-      {
-        id: 'people',
-        label: t('customers.companies.detail.tabs.people', 'People'),
-        icon: <Users className="size-4" />,
-        count: formatTabCount(peopleCount),
-      },
+      ...(canViewPeople
+        ? [
+            {
+              id: 'people' as CompanyTabId,
+              label: t('customers.companies.detail.tabs.people', 'People'),
+              icon: <Users className="size-4" />,
+              count: formatTabCount(peopleCount),
+            },
+          ]
+        : []),
       ...(canViewDeals
         ? [
             {
@@ -120,7 +126,7 @@ function DefaultCompanyDetailTabs({
         count: formatTabCount(filesCount),
       },
     ],
-    [t, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
+    [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
   )
 
   const allTabs: TabDef[] = React.useMemo(() => {
