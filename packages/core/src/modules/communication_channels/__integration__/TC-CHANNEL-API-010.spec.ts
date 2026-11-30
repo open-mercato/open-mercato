@@ -15,6 +15,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CHANNEL-API-010 — undoing a channel delete never revives a second live
  * connection next to the one the user reconnected in the meantime.
@@ -33,7 +35,7 @@ import {
 const UNDO_PATH = '/api/audit_logs/audit-logs/actions/undo'
 const DUPLICATE_MESSAGE =
   'This channel was connected again after it was deleted. Delete the newer connection before undoing this delete.'
-const PASSWORD = 'Valid1!Pass'
+const PASSWORD = 'QaValid1!Pass'
 
 type Fixture = {
   adminToken: string | null
