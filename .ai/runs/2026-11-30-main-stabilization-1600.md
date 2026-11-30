@@ -1,0 +1,56 @@
+# Main CI stabilization — 2026-11-30 afternoon
+
+## Goal
+
+Fix demonstrated main CI root causes on one stabilization branch, verify the complete PR suite, and apply `automerge` only after independent review approves and all current-head workflows pass.
+
+## Scope
+
+Base: `origin/main` at `4f223f15407a62a7e7090817e9886faa00916697`. Branch: `stabilize/main-2026-11-30-1600`. The unsuffixed branch already shipped as PR #11238; the morning PR #11253 is actively owned, so this occurrence uses a new suffix and tracking plan. Existing `ci-full` and same-repository stabilization-draft routing already select 15 shards and full unit/type checks.
+
+Non-goals: merging into main, changing QA or release policy, waiving checks, rewriting history, modifying another active stabilization PR, or adding unrelated features.
+
+Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
+
+## Implementation Plan
+
+### Phase 1: Establish evidence
+
+1.1 Open a watchable draft PR and independently investigate recent main CI failures.
+
+### Phase 2: Repair and validate
+
+2.1 Repair demonstrated root causes with regression coverage and run targeted checks.
+
+2.2 Run the configured validation gate and complete the current-head 15-shard PR CI suite, fixing failures until green.
+
+### Phase 3: Review and finalize
+
+3.1 Dispatch one final independent review task against the finished branch and resolve actionable findings.
+
+3.2 Publish evidence, release the claim, mark ready, and add `automerge` only after all current-head workflows pass.
+
+## Risks
+
+- Main moves while CI runs; evidence must identify the tested SHA.
+- Latest completed main CI 46444189996 failed module coupling: `R1:ecommerce:customer_accounts`, `R1:maintenance:customer_accounts`, and `R4:messages:attachments`. Reproduce against this base before editing.
+- Local dependencies are initially absent; runner selection is local because no compose app is running. Provision dependencies as needed; disclose infrastructure blockers rather than weakening checks.
+- At most two child tasks: one read-only CI investigation, one final independent review. Coupled implementation and validation stay with the parent.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Establish evidence
+
+- [ ] 1.1 Open a watchable draft PR and independently investigate recent main CI failures.
+
+### Phase 2: Repair and validate
+
+- [ ] 2.1 Repair demonstrated root causes with regression coverage and run targeted checks.
+- [ ] 2.2 Run the configured validation gate and complete the current-head 15-shard PR CI suite, fixing failures until green.
+
+### Phase 3: Review and finalize
+
+- [ ] 3.1 Dispatch one final independent review task against the finished branch and resolve actionable findings.
+- [ ] 3.2 Publish evidence, release the claim, mark ready, and add `automerge` only after all current-head workflows pass.
