@@ -1,4 +1,4 @@
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { randomBytes } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -617,7 +617,7 @@ function hashProvisionedPassword(password: string): Promise<string> {
   if (!isWithinPasswordByteLimit(password)) {
     throw new Error('[internal] Provisioned password exceeds the bcrypt UTF-8 input limit')
   }
-  return hash(password, 10)
+  return getPasswordHasher().hash(password)
 }
 
 export async function ensureDefaultRoleAcls(

@@ -21,10 +21,13 @@ import {
 } from '@open-mercato/enterprise/modules/record_locks/notifications.handlers'
 import {
   ChangedFieldsTable,
-  type ChangeRow,
+  humanizeField,
+  normalizeChangeField,
+  type ChangedFieldsTableProps,
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
 import {
   clearRecordLockFormState,
+  getLockedOperationRetry,
   getRecordLockFormState,
   setRecordLockFormState,
   subscribeRecordLockFormState,
@@ -32,7 +35,12 @@ import {
   type RecordLockUiConflict,
   type RecordLockUiView,
 } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
-import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
+import {
+  isUuid,
+  resolveConflictId,
+  retryAfterKeepMine,
+  runAcceptIncoming,
+} from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -1363,15 +1371,17 @@ export default function RecordLockingWidget({
         const guardedRetry = recordedRetry?.formId === formId && recordedRetry.conflictId === state.conflict?.id
           ? recordedRetry
           : null
-        if (!guardedRetry && submitCrudForm(formId)) return
-
         const sourceFormId = guardedRetry?.sourceFormId
         const sourceConflict = sourceFormId && sourceFormId !== formId
           ? getRecordLockFormState(sourceFormId)?.conflict
           : null
         const retried = guardedRetry
           ? await guardedRetry.retry(formId)
-          : await Promise.resolve(context.retryLastMutation?.()).catch(() => false)
+          : await retryAfterKeepMine({
+            operationRetry: getLockedOperationRetry(formId),
+            submitForm: () => submitCrudForm(formId),
+            fallbackRetry: context.retryLastMutation,
+          })
         if (retried && sourceFormId && sourceConflict?.id === conflictId
           && getRecordLockFormState(sourceFormId)?.conflict === sourceConflict
           && (!ownerKey || getRecordLockOwnerMap().get(ownerKey)?.formId !== sourceFormId)) {
@@ -1401,9 +1411,11 @@ export default function RecordLockingWidget({
   }, [])
 
   const noneLabel = t('audit_logs.common.none')
-  const conflictChangeRows = React.useMemo<ChangeRow[]>(
+  const conflictChangeRows = React.useMemo<ChangedFieldsTableProps['changeRows']>(
     () => (state?.conflict?.changes ?? []).map((change) => ({
       field: change.field,
+      label: humanizeField(normalizeChangeField(change.field).replaceAll('.', ' / ')),
+      base: change.displayValue,
       from: change.incomingValue,
       to: change.mineValue,
     })),
@@ -1453,8 +1465,9 @@ export default function RecordLockingWidget({
             changeRows={conflictChangeRows}
             noneLabel={noneLabel}
             t={t}
+            baseLabel={t('audit_logs.actions.details.before')}
             beforeLabel={t('record_locks.conflict.incoming_label', 'Incoming')}
-            afterLabel={t('record_locks.conflict.current_label', 'Current')}
+            afterLabel={t('record_locks.conflict.mine_value', 'Your value')}
           />
           ) : null}
           {(state?.conflict?.changes?.length ?? 0) === 0 ? (

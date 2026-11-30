@@ -88,6 +88,16 @@ const EMPTY_FORM: MoveFormValues = {
   notes: '',
 }
 
+type SourceLot = {
+  catalogVariantId: string
+  lotId: string
+}
+
+function resolveSourceLotId(sourceLot: SourceLot | null, catalogVariantId: string): string | undefined {
+  if (!sourceLot || sourceLot.catalogVariantId.toLowerCase() !== catalogVariantId.trim().toLowerCase()) return undefined
+  return sourceLot.lotId
+}
+
 function parseQuantityInputForSubmit(value: string): number | null {
   const trimmed = value.trim()
   if (!trimmed || trimmed === '-' || trimmed === '+') return null
@@ -112,7 +122,7 @@ export function MoveInventoryDialog({
 }: MoveInventoryDialogProps) {
   const t = useT()
   const queryClient = useQueryClient()
-  const lotIdRef = React.useRef<string | undefined>(undefined)
+  const sourceLotRef = React.useRef<SourceLot | null>(null)
   const serialNumberRef = React.useRef<string | undefined>(undefined)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
@@ -215,7 +225,7 @@ export function MoveInventoryDialog({
     setLoadingPreview(false)
     setSubmitting(false)
     setOptionLabelByValue({})
-    lotIdRef.current = undefined
+    sourceLotRef.current = null
     serialNumberRef.current = undefined
   }, [])
 
@@ -239,7 +249,7 @@ export function MoveInventoryDialog({
     const warehouseId = initialWarehouseId?.trim() ?? ''
     const fromLocationId = initialFromLocationId?.trim() ?? ''
     const lotId = initialLotId?.trim()
-    lotIdRef.current = lotId || undefined
+    sourceLotRef.current = lotId ? { catalogVariantId, lotId } : null
     serialNumberRef.current = initialSerialNumber?.trim() || undefined
     if (!catalogVariantId && !warehouseId && !fromLocationId) return
 
@@ -328,7 +338,7 @@ export function MoveInventoryDialog({
       warehouseId: form.warehouseId.trim(),
       locationId: form.fromLocationId.trim(),
       catalogVariantId: form.catalogVariantId.trim(),
-      lotId: lotIdRef.current,
+      lotId: resolveSourceLotId(sourceLotRef.current, form.catalogVariantId),
       serialNumber: serialNumberRef.current,
     })
       .then((value) => {
@@ -529,7 +539,8 @@ export function MoveInventoryDialog({
           performedBy: access.userId,
           type: movementType,
         }
-        if (lotIdRef.current) payload.lotId = lotIdRef.current
+        const lotId = resolveSourceLotId(sourceLotRef.current, parsed.data.catalogVariantId)
+        if (lotId) payload.lotId = lotId
         if (serialNumberRef.current) payload.serialNumber = serialNumberRef.current
         if (notes) payload.metadata = { notes }
 
