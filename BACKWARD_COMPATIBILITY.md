@@ -613,6 +613,12 @@ STABLE call contract. Nonempty attachment inputs require the execution principal
 
 STABLE superadmin reset and invite email uses the instance provider. Tenant fallback retains exposure. Named waiver pending. [Migration](.ai/specs/2026-06-03-pluggable-email-providers.md).
 
+## Fullapp development agent authentication (2026-11-22, #9116)
+
+The development Compose configuration changes optional `OPENCODE_PASSWORD` to required, anonymous direct OpenCode clients to HTTP Basic authentication, and default published service bindings to loopback. Keeping anonymous agent access as a bridge retains the exposure. Clients configure Basic credentials as `opencode`; operators generate a password, recreate app and agent together on rotation, and explicitly control remote publication with `INFRA_BIND_HOST`. Production and hybrid startup are unchanged. See the fullapp security sections in `.ai/specs/2026-07-17-hybrid-dev-runtime-and-starters.md` and `UPGRADE_NOTES.md`.
+
+Emergency steps 1–3 waiver: **pending named human maintainer acceptance for this release backport**. The merged origin's automation-only approval does not supply that acceptance. Protected personal QA must verify refusal, authorized client access and rotation on the final release head.
+
 ## Workflow events (2026-11-20, #9134)
 
 **STABLE contract:** Stored workflow configurations targeting undeclared events or
