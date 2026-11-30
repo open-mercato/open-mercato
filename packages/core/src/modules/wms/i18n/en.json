@@ -444,7 +444,7 @@
   "wms.backend.inventory.cycleCount.form.lot": "Lot",
   "wms.backend.inventory.cycleCount.form.lotPlaceholder": "Select lot (optional)",
   "wms.backend.inventory.cycleCount.form.reason": "Reason",
-  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Required for variances — auditor context",
+  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Optional — leave empty to record “Cycle count”",
   "wms.backend.inventory.cycleCount.form.schedule": "Schedule",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "Immediate start",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "Pick date and time",

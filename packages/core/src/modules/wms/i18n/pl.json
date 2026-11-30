@@ -444,7 +444,7 @@
   "wms.backend.inventory.cycleCount.form.lot": "Partia",
   "wms.backend.inventory.cycleCount.form.lotPlaceholder": "Wybierz partię (opcjonalnie)",
   "wms.backend.inventory.cycleCount.form.reason": "Powód",
-  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Wymagane przy rozbieżnościach — kontekst audytowy",
+  "wms.backend.inventory.cycleCount.form.reasonPlaceholder": "Opcjonalne — pozostaw puste, aby zapisać „Inwentaryzacja”",
   "wms.backend.inventory.cycleCount.form.schedule": "Harmonogram",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "Start natychmiastowy",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "Wybierz datę i godzinę",
