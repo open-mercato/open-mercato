@@ -153,9 +153,9 @@ describe('cross-module upgrade action gating', () => {
   it.each([
     ['customers.seed-interaction-statuses', ['customers']],
     ['attachments.reconcile-organization', ['attachments']],
-    ['devices.seed-push-token-encryption-map', ['devices']],
-    ['phone_calls.seed-call-encryption-maps', ['phone_calls']],
-  ])('gates %s on its owning module', (actionId, expectedModules) => {
+    ['devices.seed-push-token-encryption-map', ['devices', 'entities']],
+    ['phone_calls.seed-call-encryption-maps', ['phone_calls', 'entities']],
+  ])('gates %s on the modules it needs', (actionId, expectedModules) => {
     const action = upgradeActions.find((candidate) => candidate.id === actionId)
     expect(action?.requiredModules).toEqual(expectedModules)
   })

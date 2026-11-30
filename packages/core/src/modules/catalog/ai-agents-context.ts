@@ -29,12 +29,15 @@
  * hydration fault MUST NEVER break the chat request.
  */
 import type { AwilixContainer } from 'awilix'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import catalogAiTools from './ai-tools'
 import type {
   CatalogAiToolDefinition,
   CatalogToolContext,
 } from './ai-tools/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -63,23 +66,6 @@ function findTool(name: string): CatalogAiToolDefinition | null {
   )
 }
 
-function buildToolContext(
-  container: AwilixContainer,
-  tenantId: string,
-  organizationId: string | null,
-): CatalogToolContext {
-  return {
-    tenantId,
-    organizationId,
-    userId: null,
-    container,
-    userFeatures: [],
-    isSuperAdmin: true,
-    apiKeySecret: undefined,
-    sessionId: undefined,
-  }
-}
-
 function renderContextBlock(label: string, payload: unknown): string {
   return `## Page context — ${label}\n${JSON.stringify(payload, null, 2)}`
 }
@@ -90,6 +76,7 @@ export interface HydrateCatalogContextInput {
   container: AwilixContainer
   tenantId: string | null
   organizationId: string | null
+  userId?: string | null
 }
 
 const SINGLE_PRODUCT_ENTITY_TYPES = new Set([
@@ -108,19 +95,38 @@ const PRODUCTS_LIST_ENTITY_TYPES = new Set([
 async function invokeTool(
   toolName: string,
   args: Record<string, unknown>,
-  toolContext: CatalogToolContext,
+  input: HydrateCatalogContextInput,
   reasonPrefix: string,
 ): Promise<unknown | null> {
+  const { tenantId, organizationId, userId, container } = input
+  if (!tenantId || !userId) return null
   const tool = findTool(toolName)
   if (!tool) {
     logger.warn('resolvePageContext tool not registered', { reasonPrefix, toolName })
     return null
   }
   try {
+    const rbac = container.resolve<Pick<RbacService, 'loadAcl'>>('rbacService', { allowUnregistered: true })
+    if (!rbac) return null
+    const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
+    if (!authorizeFeatures(tool.requiredFeatures ?? [], {
+      grantedFeatures: acl.features,
+      unrestricted: acl.isSuperAdmin,
+    })) return null
+    const toolContext: CatalogToolContext & { tool: CatalogAiToolDefinition } = {
+      tenantId,
+      organizationId,
+      userId,
+      container,
+      userFeatures: acl.features,
+      isSuperAdmin: acl.isSuperAdmin,
+      tool,
+    }
     const result = await tool.handler(args as never, toolContext)
     return result ?? null
   } catch (error) {
     logger.warn('resolvePageContext tool failed; skipping', { reasonPrefix, toolName, reason: 'hydration_error', err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'catalog', code: 'catalog.ai_page_context_failed' })
     return null
   }
 }
@@ -132,18 +138,15 @@ async function invokeTool(
 export async function hydrateCatalogAssistantContext(
   input: HydrateCatalogContextInput,
 ): Promise<string | null> {
-  const tenantId = input.tenantId
-  if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
-  const toolContext = buildToolContext(input.container, tenantId, input.organizationId)
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null
     const result = await invokeTool(
       'catalog.get_product',
       { productId: input.recordId },
-      toolContext,
+      input,
       'catalog.catalog_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -161,7 +164,7 @@ export async function hydrateCatalogAssistantContext(
     const result = await invokeTool(
       'catalog.list_selected_products',
       { productIds: ids },
-      toolContext,
+      input,
       'catalog.catalog_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -191,18 +194,15 @@ export async function hydrateCatalogAssistantContext(
 export async function hydrateMerchandisingAssistantContext(
   input: HydrateCatalogContextInput,
 ): Promise<string | null> {
-  const tenantId = input.tenantId
-  if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
-  const toolContext = buildToolContext(input.container, tenantId, input.organizationId)
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null
     const result = await invokeTool(
       'catalog.get_product_bundle',
       { productId: input.recordId },
-      toolContext,
+      input,
       'catalog.merchandising_assistant',
     )
     if (!result || typeof result !== 'object') return null
@@ -216,7 +216,7 @@ export async function hydrateMerchandisingAssistantContext(
     const result = await invokeTool(
       'catalog.list_selected_products',
       { productIds: ids },
-      toolContext,
+      input,
       'catalog.merchandising_assistant',
     )
     if (!result || typeof result !== 'object') return null
