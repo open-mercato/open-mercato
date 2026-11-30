@@ -42,9 +42,9 @@ const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during th
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
-type FenceStopReason = 'channel_removed' | 'sources_changed' | 'failed'
+type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable'
 
-const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: string }> = {
+const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: string }> = {
   channel_removed: {
     key: 'communication_channels.importHistory.stopped.channelRemoved',
     fallback: 'History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.',
@@ -58,17 +58,27 @@ const FENCE_STOP_MESSAGES: Record<FenceStopReason, { key: string; fallback: stri
     fallback:
       'History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.',
   },
+  sources_unreadable: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadable',
+    fallback:
+      'History import finished, but these sources could not be read and were skipped: {sources}. Messages imported: {count}. Start it again once the sources are available.',
+  },
 }
 
-async function fenceStopMessage(reason: FenceStopReason, importedCount: number, locale: string | undefined): Promise<string> {
+async function fenceStopMessage(
+  reason: ImportStopReason,
+  importedCount: number,
+  locale: string | undefined,
+  extra: Record<string, string> = {},
+): Promise<string> {
   const { key, fallback } = FENCE_STOP_MESSAGES[reason]
   const normalized = typeof locale === 'string' && locale.length > 0 ? normalizeLocaleCode(locale) : ''
   const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
   try {
-    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { count: importedCount })
+    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { ...extra, count: importedCount })
   } catch (error) {
     logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
-    return createFallbackTranslator({})(key, fallback, { count: importedCount })
+    return createFallbackTranslator({})(key, fallback, { ...extra, count: importedCount })
   }
 }
 
@@ -226,7 +236,8 @@ export default async function handle(
     const maxPages = resolveImportHistoryPageBudget(maxMessages)
     let consecutiveEmptyPages = 0
     let truncationReason: string | null = null
-    let fenceStop: FenceStopReason | null = null
+    let fenceStop: ImportStopReason | null = null
+    const unreadableSources = new Set<string>()
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       if (await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)) {
         await progressService.markCancelled(progressJobId, progressContext)
@@ -251,6 +262,10 @@ export default async function handle(
         cursor,
         ...(inboundSources ? { inboundSources } : {}),
       })
+
+      for (const issue of page.sourceIssues ?? []) {
+        if (typeof issue?.source === 'string' && issue.source.length > 0) unreadableSources.add(issue.source)
+      }
 
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
@@ -349,9 +364,25 @@ export default async function handle(
       return
     }
 
+    if (unreadableSources.size > 0) {
+      // Skipped sources leave the backlog incomplete, so the operator sees a
+      // failed job naming them rather than a clean summary.
+      logger.warn('history import skipped unreadable sources', { channelId: channel.id, sources: Array.from(unreadableSources), processedCount })
+      await progressService.failJob(
+        progressJobId,
+        {
+          errorMessage: await fenceStopMessage('sources_unreadable', importedCount, payload.locale, {
+            sources: Array.from(unreadableSources).join(', '),
+          }),
+        },
+        progressContext,
+      )
+      return
+    }
+
     await progressService.completeJob(
       progressJobId,
-      { resultSummary: { importedCount: processedCount, channelId } },
+      { resultSummary: { importedCount, processedCount, channelId } },
       progressContext,
     )
   } catch (err) {
@@ -420,7 +451,7 @@ export default async function handle(
         } catch {
           logger.warn('could not report an import history failure', { channelId })
         }
-        const stop: FenceStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
+        const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
         try {
           await progressService.failJob(
             progressJobId,

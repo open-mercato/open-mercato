@@ -36,10 +36,14 @@ export async function loadInboundSourcesUserFeatures(
     return Array.isArray(acl?.features) ? acl.features : []
   } catch (error) {
     logger.warn('could not load the caller ACL for inbound sources; denying shared-channel access', { err: error })
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'communication_channels',
-      code: 'communication_channels.inbound_sources_acl_load_failed',
-    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_sources_acl_load_failed',
+      })
+    } catch {
+      logger.warn('could not report an inbound sources ACL load failure')
+    }
     return []
   }
 }

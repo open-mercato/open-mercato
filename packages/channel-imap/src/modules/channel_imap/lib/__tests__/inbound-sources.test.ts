@@ -532,15 +532,36 @@ describe('IMAP history import over selected mailboxes', () => {
       const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: first.nextCursor })
       expect(second.messages).toEqual([])
       expect(second.hasMore).toBe(true)
+      expect(second.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable' }])
       statuses[0] = { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } }
       const third = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: second.nextCursor })
       expect(third.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
       expect(third.hasMore).toBe(false)
+      expect(third.sourceIssues).toBeUndefined()
       expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Offers', 'Invoices'])
     } finally {
       if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
       else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
     }
+  })
+
+  it('reports a folder that cannot be read when the import starts and imports the others', async () => {
+    const { fetchCalls } = fakeClient({
+      statuses: [
+        { path: 'Offers', error: { code: 'not_found', message: 'NONEXISTENT' } },
+        { path: 'Invoices', state: { uidValidity: 4, uidNext: 10 } },
+      ],
+      search: { Invoices: [2] },
+      messages: { Invoices: [{ uid: 2, messageId: 'i2@x' }] },
+    })
+    const page = await getImapChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'] })
+    expect(page.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
+    expect(page.sourceIssues).toEqual([{ source: 'Offers', code: 'not_found' }])
+    expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Invoices'])
+
+    fakeClient({ statuses: [{ path: 'Offers', error: { code: 'unavailable', message: 'NO [UNAVAILABLE]' } }] })
+    const empty = await getImapChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'] })
+    expect(empty).toMatchObject({ messages: [], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'unavailable' }] })
   })
 
   it('skips a folder rebuilt between its STATUS and its search when the import starts', async () => {

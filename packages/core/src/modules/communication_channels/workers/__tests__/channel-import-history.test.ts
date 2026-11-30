@@ -80,7 +80,7 @@ function buildCtx(args: {
     markCancelled: jest.fn().mockResolvedValue(undefined),
     isCancellationRequested: jest.fn(args.isCancelled ?? (() => Promise.resolve(false))),
   }
-  const commandBus = { execute: args.commandExecute ?? jest.fn().mockResolvedValue({}) }
+  const commandBus = { execute: args.commandExecute ?? jest.fn().mockResolvedValue({ result: { status: 'created' } }) }
   const adapterRegistry = {
     get: () =>
       args.importHistory
@@ -177,7 +177,7 @@ describe('channel-import-history worker', () => {
     expect(progressService.completeJob).toHaveBeenCalledWith(
       'progress-1',
       expect.objectContaining({
-        resultSummary: expect.objectContaining({ importedCount: 3, channelId: CHANNEL }),
+        resultSummary: expect.objectContaining({ importedCount: 3, processedCount: 3, channelId: CHANNEL }),
       }),
       expect.any(Object),
     )
@@ -300,6 +300,41 @@ describe('channel-import-history worker', () => {
     expect((progressService.failJob as jest.Mock).mock.calls[1][1]).toEqual({
       errorMessage: 'History import failed. Messages imported before the failure: 1.',
     })
+  })
+
+  it('reports only created messages as imported in the completed summary', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    const commandExecute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) =>
+      args.input.message.externalMessageId === 'm1' ? { result: { status: 'duplicate' } } : { result: { status: 'created' } },
+    )
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }, { externalMessageId: 'm2' }], hasMore: false })
+    const { ctx, progressService } = buildCtx({ importHistory, commandExecute })
+    await handler(buildJob(), ctx as never)
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      'progress-1',
+      { resultSummary: { importedCount: 1, processedCount: 2, channelId: CHANNEL } },
+      expect.any(Object),
+    )
+  })
+
+  it('fails the job naming the sources the adapter skipped as unreadable, after importing the rest', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers', 'Invoices'] })
+    const importHistory = jest
+      .fn()
+      .mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], nextCursor: 'p2', hasMore: true })
+      .mockResolvedValueOnce({ messages: [{ externalMessageId: 'm2' }], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'unavailable' }] })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(commandBus.execute).toHaveBeenCalledTimes(2)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import finished, but these sources could not be read and were skipped: Offers. Messages imported: 2. Start it again once the sources are available.',
+      },
+      expect.any(Object),
+    )
   })
 
   it('reads no further page from the old sources once the setting moved', async () => {

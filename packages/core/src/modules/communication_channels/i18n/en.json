@@ -45,6 +45,7 @@
   "communication_channels.importHistory.stopped.channelRemoved": "History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.",
   "communication_channels.importHistory.stopped.failed": "History import failed. Messages imported before the failure: {count}.",
   "communication_channels.importHistory.stopped.sourcesChanged": "History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.",
+  "communication_channels.importHistory.stopped.sourcesUnreadable": "History import finished, but these sources could not be read and were skipped: {sources}. Messages imported: {count}. Start it again once the sources are available.",
   "communication_channels.inboundSources.errors.busy": "The channel is busy syncing; try again in a moment",
   "communication_channels.inboundSources.errors.changedMeanwhile": "The inbound sources were changed in the meantime; reload and try again",
   "communication_channels.inboundSources.errors.frozen": "Changing inbound sources is paused for maintenance; try again later",

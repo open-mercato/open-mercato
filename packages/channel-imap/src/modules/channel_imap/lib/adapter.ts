@@ -591,6 +591,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     const limits = getImportHistoryLimits(this.providerKey)
     const pageSize = clampHardCap(undefined)
 
+    const issues: InboundSourceIssue[] = []
     let cursor = decodeFolderImportCursor(input.cursor)
     if (!cursor) {
       const sinceDaysRaw = Number.isFinite(input.sinceDays) ? Math.trunc(input.sinceDays) : limits.defaultSinceDays
@@ -607,6 +608,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         if (budget <= 0) break
         if ('error' in status) {
           logger.warn('skipping an unreadable mailbox during history import', { mailbox: status.path, code: status.error.code })
+          issues.push({ source: status.path, code: status.error.code })
           continue
         }
         const uidSet = new Set<number>()
@@ -627,6 +629,7 @@ class ImapChannelAdapter implements ChannelAdapter {
             logger.warn('skipping a mailbox whose UIDVALIDITY changed while it was searched during history import', { mailbox: status.path })
           } else {
             logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
+            issues.push({ source: status.path, code: 'unavailable' })
           }
           continue
         }
@@ -641,7 +644,9 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const totalCandidates = cursor.total
-    if (cursor.remaining.length === 0) return { messages: [], hasMore: false, totalCandidates }
+    if (cursor.remaining.length === 0) {
+      return { messages: [], hasMore: false, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
+    }
 
     const batches: Array<{ folder: number; uids: number[] }> = []
     const rest: FolderImportCursor['remaining'] = []
@@ -675,6 +680,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (!currentValidity.has(folder.path)) {
         logger.warn('skipping an unreadable mailbox during history import', { mailbox: folder.path })
         droppedFolders.add(batch.folder)
+        issues.push({ source: folder.path, code: 'unavailable' })
         continue
       }
       const current = currentValidity.get(folder.path)
@@ -714,7 +720,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
     const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
     const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
-    return { messages, nextCursor, hasMore, totalCandidates }
+    return { messages, nextCursor, hasMore, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
   }
 
   async resolveContact(input: ResolveContactInput): Promise<ContactHint | null> {

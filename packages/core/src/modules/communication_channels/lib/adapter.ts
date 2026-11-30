@@ -500,6 +500,11 @@ export interface ImportHistoryPage {
    * the first page so the operator sees an accurate progress bar.
    */
   totalCandidates?: number
+  /**
+   * Configured inbound sources the adapter skipped on this page because it
+   * could not read them. The hub reports the import as incomplete.
+   */
+  sourceIssues?: InboundSourceIssue[]
 }
 
 // ── Contact resolution ───────────────────────────────────────

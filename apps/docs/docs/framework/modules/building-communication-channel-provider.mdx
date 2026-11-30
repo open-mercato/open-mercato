@@ -604,8 +604,9 @@ A mailbox-style provider can let its owners pick the folders or labels the chann
   `channelState` under the row lock).
 - honour `inboundSources` on `fetchHistory`, `applyPushNotification`, `importHistory` and
   `registerPush`. `undefined` / `null` (or exactly `['INBOX']`) MUST keep the calls and cursor shape
-  your provider made before; report an unreadable source in `HistoryPage.sourceIssues` instead of
-  failing the whole page.
+  your provider made before; report an unreadable source in `HistoryPage.sourceIssues` (or
+  `ImportHistoryPage.sourceIssues` for an import, without provider text) instead of failing the
+  whole page. An import that reports one ends as a failed job naming the skipped sources.
 
 The hub owns the rest: the `GET` / `PUT /api/communication_channels/channels/{id}/inbound-sources`
 route (the owner of a personal channel, or a holder of `communication_channels.channel.inbound_sources.manage`
