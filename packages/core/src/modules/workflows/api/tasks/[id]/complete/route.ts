@@ -13,7 +13,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { TaskHandlerService } from '../../../../lib/task-handler'
-import { gateTaskAction } from '../../../../lib/task-visibility-request'
+import { readInvalidFormFields } from '../../../../lib/task-form-schema'
+import { gateTaskAction, TASK_NOT_FOUND_BODY } from '../../../../lib/task-visibility-request'
+import { userTaskIdParamSchema } from '../../../../data/validators'
 import {
   workflowsTag,
   completeTaskRequestSchema as openApiCompleteTaskSchema,
@@ -99,6 +101,10 @@ export async function POST(
 
     const { formData, comments, decisionId } = parseResult.data
 
+    if (!userTaskIdParamSchema.safeParse(params.id).success) {
+      return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
+    }
+
     // §6.4 replaces the bare tenant/organization check that used to stand here.
     // The narrowing D-1 keeps `workflows.tasks.complete` on the route and still
     // demands: holding it no longer completes anyone ELSE's task. Refusals are
@@ -150,9 +156,13 @@ export async function POST(
 
     // Handle specific error codes from task-handler
     if (error instanceof Error) {
-      if ((error as { code?: unknown }).code === 'UNKNOWN_DECISION') {
+      if (
+        (error as { code?: unknown }).code === 'UNKNOWN_DECISION' ||
+        (error as { code?: unknown }).code === 'FORM_VALIDATION_FAILED'
+      ) {
+        const invalidFields = readInvalidFormFields(error)
         return NextResponse.json(
-          { error: error.message },
+          { error: error.message, ...(invalidFields ? { invalidFields } : {}) },
           { status: 400 }
         )
       }
@@ -206,7 +216,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Complete a task with form data',
-      description: 'Validates form data against task schema, updates task with completion data, merges form data into workflow context, and resumes workflow execution.',
+      description: 'Validates form data against task schema, refuses any key the schema does not declare (and every engine-reserved key) with 400 and `invalidFields`, updates task with completion data, merges the declared fields into workflow context, and resumes workflow execution.',
       requestBody: {
         contentType: 'application/json',
         schema: openApiCompleteTaskSchema,

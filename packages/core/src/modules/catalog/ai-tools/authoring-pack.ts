@@ -44,11 +44,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { E } from '#generated/entities.ids.generated'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
 import {
   buildProductBundle,
-  buildScope,
   listPriceKindsCore,
   resolveAttributeSchema,
   resolveEm,
@@ -278,30 +279,26 @@ type UserMediaEntry = {
 async function loadUserMedia(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
   attachmentIds: string[],
 ): Promise<UserMediaEntry[]> {
   if (!attachmentIds.length) return []
+  const scope = await resolveAiToolScope(ctx)
+  if (scope.denyAll) return []
   const unique = Array.from(new Set(attachmentIds))
-  const where: Record<string, unknown> = {
-    tenantId,
-    id: { $in: unique },
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
   const rows = await findWithDecryption<Attachment>(
     em,
     Attachment,
-    where as any,
-    { limit: unique.length } as any,
-    buildScope(ctx, tenantId),
+    { ...scope.where, id: { $in: unique } },
+    { limit: unique.length },
+    scope,
   )
-  const tenantScoped = rows.filter((row) => (row.tenantId ?? null) === tenantId)
+  const scopedRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
   for (const dropped of unique) {
-    if (!tenantScoped.find((row) => row.id === dropped)) {
+    if (!scopedRows.some((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })
     }
   }
-  return tenantScoped.map((row) => ({
+  return scopedRows.map((row) => ({
     attachmentId: row.id,
     fileName: row.fileName,
     mediaType: row.mimeType ?? null,
@@ -327,7 +324,7 @@ const draftDescriptionFromMediaTool: CatalogAiToolDefinition = {
       return { found: false as const, productId: input.productId }
     }
     const em = resolveEm(ctx)
-    const userMedia = await loadUserMedia(em, ctx, tenantId, input.userUploadedAttachmentIds ?? [])
+    const userMedia = await loadUserMedia(em, ctx, input.userUploadedAttachmentIds ?? [])
     const productMedia = hit.bundle.media.map((entry) => ({
       attachmentId: entry.attachmentId,
       fileName: entry.fileName,
