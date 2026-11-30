@@ -85,4 +85,24 @@ describe('deals-health-check demo workflow definition', () => {
     expect(effector?.config?.commandId).toBe('customers.deals.update')
     expect(effector?.config?.input?.id).toBe('{{deal.id}}')
   })
+
+  it('documents enabling the effector command when it ships disabled for new tenants', async () => {
+    await import('@open-mercato/core/modules/customers/workflows')
+    const { getWorkflowSafeCommand } = await import(
+      '@open-mercato/core/modules/workflows/lib/workflow-safe-commands'
+    )
+    const effector = (stepById('apply')?.activities ?? []).find(
+      (activity: Record<string, any>) => activity.activityType === 'UPDATE_ENTITY',
+    )
+    const commandId = effector?.config?.commandId as string
+    const command = getWorkflowSafeCommand(commandId)
+    expect(command).toBeTruthy()
+    if (command?.defaultEnabled === true) return
+
+    const demoGuide = fs.readFileSync(path.join(__dirname, '..', 'DEMO.md'), 'utf8')
+    const enableSection = demoGuide.split('### Enable the effector command')[1]?.split('\n### ')[0] ?? ''
+    expect(enableSection).toContain('/backend/config/workflows')
+    expect(enableSection).toContain(commandId)
+    expect(demoGuide).toContain('UPDATE_ENTITY command is not enabled for this tenant')
+  })
 })

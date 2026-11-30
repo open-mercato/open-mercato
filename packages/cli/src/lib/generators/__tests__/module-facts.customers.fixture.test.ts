@@ -62,6 +62,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'seed-stresstest',
       'seed-perf',
       'interactions:backfill',
+      'phone-digests:backfill',
     ])
     expect(facts.hostTokens.tableIds).toEqual([
       'customers.companies.list',
