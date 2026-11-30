@@ -1,0 +1,46 @@
+# Queue provider implementation
+
+Source doc: .ai/specs/enterprise/2026-11-24-enterprise-queue-providers.md
+Spec PR: #10510
+
+Open Mercato runs its existing Local and BullMQ strategies from default npm packages. An explicit npm strategy can route qualified queues to a separately installed driver while other queues use the selected stock baseline. Deliver all six first-party providers, reusable QA scripts, and screenshots for the OSS routes.
+
+## Implementation plan
+
+1. Characterize the stock API and on-disk and Redis formats. Move the Local and BullMQ implementations to separate npm packages and preserve the legacy namespace, options, behavior, and imports.
+2. Add stock settings, the generated app-owned registry, external driver validation, and routing across producers, workers, probes, and operators. Verify a packed independent OSS provider.
+3. Package and qualify RabbitMQ, SQS Standard, Azure Queue Storage, and Pub/Sub independently. Record hosted qualification separately from container or emulator results. Unqualified profiles remain unavailable for release.
+4. Re-run the OSS flows in Testcontainers and capture app screenshots. Publish the executable QA setup, rerun commands, support matrix, migration notes, and capability archive.
+
+## Risks
+
+Existing queued jobs must remain readable on upgrade and rollback. Workers and producers must agree on the resource mapping. Cloud qualification requires explicitly authorized sandbox resources and identities.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Stock packages
+
+- [ ] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
+- [ ] 1.2 Package Local and BullMQ and validate default and standalone consumers
+
+### Phase 2: Provider host
+
+- [ ] 2.1 Add the public driver contract and validation
+- [ ] 2.2 Wire stock settings and the generated app registry
+- [ ] 2.3 Route qualified producers, workers, and operator commands
+- [ ] 2.4 Pack and verify an independent OSS provider
+
+### Phase 3: Enterprise brokers
+
+- [ ] 3.1 Implement and verify RabbitMQ with a real broker
+- [ ] 3.2 Implement SQS Standard and record local and hosted qualification
+- [ ] 3.3 Implement Azure Queue Storage and record local and hosted qualification
+- [ ] 3.4 Implement Pub/Sub and record local and hosted qualification
+
+### Phase 4: QA and handoff
+
+- [ ] 4.1 Verify OSS routes with Testcontainers and publish screenshots and rerun scripts
+- [ ] 4.2 Document supported profiles and archive the capability delta
+- [ ] 4.3 Run the validation gate and review the implementation
