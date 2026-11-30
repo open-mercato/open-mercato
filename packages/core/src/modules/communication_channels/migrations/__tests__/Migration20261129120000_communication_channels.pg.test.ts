@@ -65,11 +65,17 @@ const ROLLBACK = {
     for each row execute function communication_channels_inbound_sources_gate()`,
   liftRestored: `delete from communication_channels_inbound_sources_gate g using communication_channels c
      where c.id = g.id and c.inbound_sources is not null and (c.deleted_at is null or not g.match_mailbox)`,
-  listHeld: `select b.id from communication_channels_inbound_sources_backup b join communication_channels c on c.id = b.id
-      where b.paused_by_rollback and c.is_active = false
-     union select id from communication_channels
-      where is_active = false and last_error = 'inbound_sources_paused_for_rollback' and deleted_at is null
-     union select id from communication_channels_inbound_sources_gate`,
+  listHeld: `select c.id as channel_id, g.id as gate_entry
+      from communication_channels c
+      left join communication_channels_inbound_sources_gate g
+        on g.id = c.id
+        or (g.match_mailbox and g.external_identifier is not null and g.tenant_id = c.tenant_id
+            and g.organization_id is not distinct from c.organization_id and g.user_id is not distinct from c.user_id
+            and g.provider_key = c.provider_key and g.external_identifier = c.external_identifier)
+     where c.is_active = false
+       and (c.last_error = 'inbound_sources_paused_for_rollback'
+            or c.id in (select id from communication_channels_inbound_sources_backup where paused_by_rollback))
+     union select g.id, g.id from communication_channels_inbound_sources_gate g`,
   dropGate: [
     `drop trigger communication_channels_inbound_sources_gate on communication_channels`,
     `drop function communication_channels_inbound_sources_gate()`,
@@ -282,8 +288,12 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
 
     await connection.execute(ROLLBACK.clear)
     await run('down')
+    await connection.execute(reconnect, [paused.id])
+    await connection.execute(reconnect, [unrestored.id])
+    expect(await state(paused.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    expect(await state(unrestored.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
     await run('up')
-    await connection.execute('delete from communication_channels_inbound_sources_backup where id = ?', [unrestored.id])
+    await connection.execute(`update communication_channels set inbound_sources_updated_at = now() where id = ?`, [unrestored.id])
     await connection.execute(`update communication_channels set inbound_sources = null, inbound_sources_updated_at = now() where id = ?`, [mixed.id])
     await connection.execute(ROLLBACK.restore)
     await connection.execute(ROLLBACK.liftRestored)
@@ -295,8 +305,16 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     expect(await state(alreadyInactive.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
     await connection.execute(reconnect, [unrestored.id])
     expect(await state(unrestored.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
-    const held = await connection.execute(ROLLBACK.listHeld)
-    expect(held.map((row: { id: string }) => row.id).sort()).toEqual([alreadyInactive.id, unrestored.id, replacement.id, deletedDuring.id].sort())
+    const [unrestoredBackup] = await connection.execute('select paused_by_rollback from communication_channels_inbound_sources_backup where id = ?', [unrestored.id])
+    expect(unrestoredBackup).toEqual({ paused_by_rollback: true })
+    expect(await state(unrestored.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
+    const held = (await connection.execute(ROLLBACK.listHeld)) as Array<{ channel_id: string; gate_entry: string | null }>
+    const holders = new Map<string, Array<string | null>>()
+    for (const row of held) holders.set(row.channel_id, [...(holders.get(row.channel_id) ?? []), row.gate_entry])
+    expect(Array.from(holders.keys()).sort()).toEqual([alreadyInactive.id, unrestored.id, replacement.id, deletedDuring.id].sort())
+    expect(holders.get(replacement.id)).toEqual([deletedDuring.id])
+    expect(holders.get(unrestored.id)).toEqual([unrestored.id])
+    expect(holders.get(alreadyInactive.id)).toEqual([null])
     await connection.execute(reconnect, [replacement.id])
     expect(await state(replacement.id)).toEqual({ is_active: false, last_error: 'inbound_sources_paused_for_rollback' })
 
