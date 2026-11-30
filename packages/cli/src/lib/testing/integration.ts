@@ -507,9 +507,11 @@ function resolveYarnBinary(): string {
   return process.platform === 'win32' ? 'yarn.cmd' : 'yarn'
 }
 
+const EPHEMERAL_OAUTH_STATE_KEY = randomBytes(32).toString('base64url')
+
 function ephemeralOAuthStateKeyEnvironment(): NodeJS.ProcessEnv {
   if (process.env.OM_HUB_OAUTH_STATE_KEY || process.env.KMS_MASTER_KEY) return {}
-  return { OM_HUB_OAUTH_STATE_KEY: 'om-ephemeral-integration-oauth-state-key' }
+  return { OM_HUB_OAUTH_STATE_KEY: EPHEMERAL_OAUTH_STATE_KEY }
 }
 
 function buildEnvironment(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
