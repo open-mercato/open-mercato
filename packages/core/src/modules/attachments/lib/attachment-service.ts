@@ -3,10 +3,7 @@ import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access
 import { ATTACHMENT_ROW_WRITE_LOCK, moveAttachmentOwnerAssignments } from './access-rows'
 import type { AttachmentAccessAction } from './access-types'
 import { throwAttachmentAccessError } from './access-errors'
-<<<<<<< HEAD
-=======
 import { ensureAttachmentPartitionProtection } from './access-protection'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -188,8 +185,6 @@ export type DescribeManyScopedAttachmentsInput = {
   items: Array<Omit<DescribeScopedAttachmentInput, 'auth'>>
 }
 
-<<<<<<< HEAD
-=======
 type ListScopedOwnerAttachmentIdsInput = {
   auth: NonNullable<AuthContext>
   expectedOwner: AttachmentOwner
@@ -204,7 +199,6 @@ type ReassignScopedAttachmentsInput = {
   moveAssignments?: boolean
 }
 
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 export type ReleaseScopedAttachmentInput = {
   attachmentId: string
   tenantId: string
@@ -243,6 +237,8 @@ export interface AttachmentService {
    * first item's refusal, as a loop over `describeScoped` would.
    */
   describeManyScoped?(input: DescribeManyScopedAttachmentsInput): Promise<DescribedScopedAttachment[]>
+  listScopedOwnerAttachmentIds?(input: ListScopedOwnerAttachmentIdsInput): Promise<string[]>
+  reassignScopedAttachments?(input: ReassignScopedAttachmentsInput, em: EntityManager): Promise<boolean>
   /**
    * Permanently deletes an attachment row and its stored object once no other row references it,
    * then emits `attachments.attachment.deleted` (with its query-index side effect) after commit.
@@ -473,8 +469,6 @@ export class DefaultAttachmentService implements AttachmentService {
     return toDescribedScopedAttachment(await this.findReadableScoped(input, describeAccessActions(input.access)))
   }
 
-<<<<<<< HEAD
-=======
   async listScopedOwnerAttachmentIds(input: ListScopedOwnerAttachmentIdsInput): Promise<string[]> {
     const { auth, expectedOwner } = input
     if (!auth.tenantId || !auth.orgId) return throwAttachmentAccessError(403)
@@ -514,16 +508,13 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitions = await findWithDecryption(
       em,
       AttachmentPartition,
-      { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(scope) },
+      { code: { $in: partitionCodes } },
       undefined,
       scope,
     )
-    const resolvePartition = indexAttachmentPartitions(partitions)
-    const partitionsByCode = new Map<string, AttachmentPartition>()
+    const partitionsByCode = new Map(partitions.map((partition) => [partition.code, partition]))
     for (const code of partitionCodes) {
-      const partition = resolvePartition(code, scope)
-      if (!partition) return throwAttachmentAccessError(404)
-      partitionsByCode.set(code, partition)
+      if (!partitionsByCode.has(code)) return throwAttachmentAccessError(404)
     }
     for (const partition of partitionsByCode.values()) await ensureAttachmentPartitionProtection(em, partition)
 
@@ -552,7 +543,6 @@ export class DefaultAttachmentService implements AttachmentService {
     return true
   }
 
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   async describeManyScoped(input: DescribeManyScopedAttachmentsInput): Promise<DescribedScopedAttachment[]> {
     if (input.items.length === 0) return []
     const { auth } = input
