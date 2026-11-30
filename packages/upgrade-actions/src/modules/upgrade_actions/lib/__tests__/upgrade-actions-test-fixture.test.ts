@@ -26,17 +26,17 @@ function createEm(row: { valueJson: unknown } | null) {
 
 const context = { tenantId: 't', organizationId: 'o', container: {} as never }
 
-describe('configs test-only reversible upgrade action', () => {
+describe('test-only reversible upgrade action', () => {
   it('is not registered unless OM_UPGRADE_ACTION_TEST_FIXTURES is on', () => {
     expect(loadManifest(undefined)).toEqual([])
     expect(loadManifest('0')).toEqual([])
-    expect(loadManifest('1').map((action) => action.id)).toEqual(['configs.test-reversible-fixture'])
+    expect(loadManifest('1').map((action) => action.id)).toEqual(['upgrade_actions.test-reversible-fixture'])
   })
 
   it('registers the schedule rollback fixture only under its own flag', () => {
     expect(loadManifest(undefined, 'OM_UPGRADE_ACTION_ROLLBACK_FIXTURE')).toEqual([])
     expect(loadManifest('1', 'OM_UPGRADE_ACTION_ROLLBACK_FIXTURE').map((action) => action.id)).toEqual([
-      'configs.test-schedule-rollback-fixture',
+      'upgrade_actions.test-schedule-rollback-fixture',
     ])
   })
 

@@ -123,7 +123,7 @@ describe('runUpgradeActionsCli', () => {
     const { deps, lines, openScope } = harness()
     await expect(runUpgradeActionsCli(['--help'], deps)).resolves.toBe(0)
     await expect(runUpgradeActionsCli([], deps)).resolves.toBe(0)
-    expect(lines[0]).toContain('Usage: yarn mercato configs upgrade-actions')
+    expect(lines[0]).toContain('Usage: yarn mercato upgrade_actions actions')
     expect(openScope).not.toHaveBeenCalled()
   })
 

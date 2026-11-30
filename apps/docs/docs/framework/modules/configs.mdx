@@ -79,7 +79,7 @@ export default setup
 
 ## Upgrade actions
 
-Upgrade actions are one-time data changes a module ships with a release, such as seeding a dictionary that older tenants lack. `configs` records completion in `upgrade_action_runs` for the selected tenant and organization. The server API and CLI require `UPGRADE_ACTIONS_ENABLED`.
+Upgrade actions are one-time data changes a module ships with a release, such as seeding a dictionary that older tenants lack. The optional upgrade-actions module records completion in `upgrade_action_runs` for the selected tenant and organization. The server API and CLI require `UPGRADE_ACTIONS_ENABLED`.
 
 ### Declaring an action
 
@@ -116,7 +116,7 @@ export const upgradeActions: ModuleUpgradeActions = [seedReasonCodes]
 
 ### Showing the banner
 
-The upgrade-action banner lives in the optional `@open-mercato/upgrade-actions` package. The default app does not include it. To show the banner, install the package at the platform version and register it in `src/modules.ts` with `configs` and `directory` enabled:
+Install the optional `@open-mercato/upgrade-actions` package at the platform version to enable the banner, API and CLI. Register it in `src/modules.ts` with `configs` and `directory` enabled.
 
 ```ts
 { id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
@@ -124,17 +124,17 @@ The upgrade-action banner lives in the optional `@open-mercato/upgrade-actions` 
 
 Keep `UPGRADE_ACTIONS_ENABLED=true` for the server and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build, then run `yarn generate` and rebuild. The banner is shown to operators with `configs.manage`.
 
-During the compatibility bridge, Configs keeps serving `GET` and `POST` at `/api/configs/upgrade-actions` with the same permission, payloads and completion history. Both operations are deprecated in OpenAPI, and the route moves to the optional package after at least one minor release. The `canManageUpgradeActions` AppShell prop and the direct `UpgradeActionBanner` import are deprecated. They render the banner only when the `upgrade_actions` module is enabled. An explicit `canManageUpgradeActions={false}` still hides it.
+Use `GET` and `POST` at `/api/upgrade_actions/actions`. The deprecated Configs URL forwards both operations when the module is enabled. With the module disabled, the Configs URL returns an empty list for GET and HTTP 403 for POST. Both URLs use the same permission, payloads and completion history. The `canManageUpgradeActions` AppShell prop and the direct `UpgradeActionBanner` import are deprecated. They render the banner only when the `upgrade_actions` module is enabled. An explicit `canManageUpgradeActions={false}` still hides it.
 
 ### Running actions from the CLI
 
-The CLI is available through Configs, including on deployments where the optional banner is disabled. Pass the UUIDs of an active tenant and one of its active organizations:
+The CLI is registered by the optional module. Pass the UUIDs of an active tenant and one of its active organizations.
 
 ```bash
-yarn mercato configs upgrade-actions list --tenant <uuid> --organization <uuid>
-yarn mercato configs upgrade-actions up --tenant <uuid> --organization <uuid>
-yarn mercato configs upgrade-actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
-yarn mercato configs upgrade-actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
+yarn mercato upgrade_actions actions list --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
+yarn mercato upgrade_actions actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
 ```
 
 `list` shows each action's module, state, scope and whether it can be reverted. `up` applies pending organization-scoped actions in version order, commits each one separately and stops at the first failure. It skips tenant-wide actions and names them; run those one at a time with `--action`, `--version` and `--allow-tenant-wide`. `down` reverts one applied action that declares `down` and makes it pending again. Every command exits nonzero on failure.

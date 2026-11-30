@@ -10,8 +10,8 @@ import { dirname, join, relative, resolve } from 'node:path'
  * the compiler still follows. Lazy-imported helpers must therefore stay registry-free.
  */
 
-const coreSrcRoot = resolve(__dirname, '..', '..', '..', '..')
-const configsEntryFiles = [
+const coreSrcRoot = resolve(__dirname, '../../../../../../core/src')
+const runtimeEntryFiles = [
   resolve(__dirname, '..', 'upgrade-actions.ts'),
   resolve(__dirname, '..', 'upgrade-action-catalog.ts'),
   resolve(__dirname, '..', '..', 'services', 'upgradeActionsService.ts'),
@@ -64,11 +64,11 @@ function collectReachableCoreFiles(entries: string[]): Map<string, string[]> {
   return reachable
 }
 
-describe('configs upgrade-action catalog optional-module compile boundary', () => {
-  it('keeps the configs facade, catalog, runner and CLI free of business-module code', () => {
+describe('upgrade action catalog optional-module compile boundary', () => {
+  it('keeps the catalog, runner and CLI free of business-module code', () => {
     const kernelModules = new Set(['configs', 'directory'])
-    const reachable = collectReachableCoreFiles(configsEntryFiles)
-    const reachedModules = new Set(Array.from(reachable.keys(), moduleOf))
+    const reachable = collectReachableCoreFiles(runtimeEntryFiles)
+    const reachedModules = new Set(Array.from(reachable.keys()).filter((file) => file.startsWith(coreSrcRoot + '/')).map(moduleOf))
     expect([...reachedModules].filter((moduleId) => !kernelModules.has(moduleId))).toEqual([])
   })
 

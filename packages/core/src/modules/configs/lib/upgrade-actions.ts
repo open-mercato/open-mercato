@@ -1,12 +1,8 @@
 import * as semver from 'semver'
 import type { UpgradeActionDefinition } from '@open-mercato/shared/modules/upgrade-actions'
-import { createUpgradeActionCatalog } from './upgrade-action-catalog'
+import { getUpgradeActionsCompatibility, legacyUpgradeActions } from '@open-mercato/shared/modules/upgrade-actions-compatibility'
 
-export type {
-  UpgradeActionContext,
-  UpgradeActionDefinition,
-  UpgradeActionScope,
-} from '@open-mercato/shared/modules/upgrade-actions'
+export type { UpgradeActionContext, UpgradeActionDefinition, UpgradeActionScope } from '@open-mercato/shared/modules/upgrade-actions'
 
 /**
  * Compare two semantic version strings.
@@ -26,31 +22,15 @@ export function compareVersions(a: string, b: string): number {
   return semver.compare(cleanA, cleanB)
 }
 
-/**
- * Every enabled upgrade action. Module-owned actions are declared in each module's
- * `upgrades.ts` and synced in from the registered modules; this array reflects them
- * after bootstrap. Pushing a definition into this array is a deprecated legacy
- * registration path kept for one minor release; declare actions in the owning
- * module's `upgrades.ts` instead.
- */
-export const upgradeActions: UpgradeActionDefinition[] = []
+/** @deprecated Declare actions in the owning module's upgrades.ts. */
+export const upgradeActions = legacyUpgradeActions
 
-const catalog = createUpgradeActionCatalog(upgradeActions)
-
-/** Owning module of a manifest-declared action; `null` for manual legacy registrations. */
-export function getUpgradeActionOwner(action: UpgradeActionDefinition): string | null {
-  return catalog.ownerOf(action)
-}
-
+/** @deprecated Use the upgrade-actions package catalog. */
 export function actionsUpToVersion(version: string): UpgradeActionDefinition[] {
-  return catalog
-    .list()
-    .filter((action) => compareVersions(action.version, version) <= 0)
-    .sort((a, b) => compareVersions(a.version, b.version) || a.id.localeCompare(b.id))
+  return getUpgradeActionsCompatibility()?.actionsUpToVersion(version) ?? []
 }
 
+/** @deprecated Use the upgrade-actions package catalog. */
 export function findUpgradeAction(actionId: string, maxVersion: string): UpgradeActionDefinition | undefined {
-  const matches = actionsUpToVersion(maxVersion).filter((action) => action.id === actionId)
-  if (!matches.length) return undefined
-  return matches[matches.length - 1]
+  return getUpgradeActionsCompatibility()?.findUpgradeAction(actionId, maxVersion)
 }

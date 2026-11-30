@@ -102,6 +102,7 @@ export interface ModuleRegistryOptions {
 interface ModuleRegistryDiscovery {
   enabled: ModuleEntry[]
   modules: ModuleRegistryDiscoveryEntry[]
+  hasUpgradeActionsModule: boolean
   identities: ReturnType<typeof getEnabledModuleIdentities>
   getStructureChecksum: () => string
   getCrudFormSections: () => ReturnType<typeof prepareCrudFormSectionRegistries>
@@ -2230,6 +2231,7 @@ async function createModuleRegistryDiscovery(
   return {
     enabled,
     modules,
+    hasUpgradeActionsModule: enabled.some((entry) => entry.id === 'upgrade_actions'),
     identities,
     getStructureChecksum: () => structureChecksum ??= calculateStructureChecksum(Array.from(trackedRoots)),
     getCrudFormSections,
@@ -3995,7 +3997,9 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       if (encryption) encryptionImportName = encryption.importName
     }
 
-    const upgradeActionsImportName = resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
+      : null
 
     // 11b. Integration manifest: integration.ts
     {
@@ -4611,7 +4615,9 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (encryption) encryptionImportName = encryption.importName
     }
 
-    const upgradeActionsImportName = resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
+      : null
 
     {
       const resolved = discovered.resolve('integration.ts')
@@ -5013,7 +5019,9 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
       if (encryption) encryptionImportName = encryption.importName
     }
 
-    const upgradeActionsImportName = resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports])
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports])
+      : null
 
     // Integration manifest: integration.ts
     {

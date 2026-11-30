@@ -1,7 +1,7 @@
 import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-actions'
-import { ModuleConfig } from '../data/entities'
+import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
 
-export const TEST_FIXTURE_ACTION_ID = 'configs.test-reversible-fixture'
+export const TEST_FIXTURE_ACTION_ID = 'upgrade_actions.test-reversible-fixture'
 export const TEST_FIXTURE_CONFIG_NAME = 'upgrade_action_test_fixture'
 
 function fixtureConfigName(organizationId: string): string {

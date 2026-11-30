@@ -2,31 +2,30 @@ import { expect, test } from '@playwright/test'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { createOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { requireUpgradeActionsModule } from './helpers/requireUpgradeActionsModule'
 
-export const integrationMeta = { dependsOnModules: ['configs'] }
+export const integrationMeta = { dependsOnModules: ['configs', 'scheduler', 'upgrade_actions'] }
 
 /**
- * TC-CONF-011: `mercato configs upgrade-actions list|up|down`
- * Spec: .ai/specs/2026-11-23-module-owned-upgrade-actions.md (Phase 2)
+ * TC-CONF-011: `mercato upgrade_actions actions list|up|down`
+ * Spec: .ai/specs/2026-11-30-optional-upgrade-actions-runtime.md
  *
  * Runs the installed CLI entry point against the same database as the app, in a
  * fixture tenant with two fixture organizations, so every effect — including the
  * tenant-wide schedule registrations — stays inside that tenant. The CLI process
- * enables upgrade actions and the configs test-only reversible action through its
+ * enables upgrade actions and the test-only reversible action through its
  * own environment; the app server's configuration is untouched. Cleanup removes
  * every row of the fixture tenant in `afterAll`.
  */
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url))
-const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
-const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js')
-const appDir = path.join(repoRoot, 'apps', 'mercato')
+const appDir = resolveAppRoot()
+const cliBin = path.join(appDir, 'scripts', 'mercato-cli.mjs')
 
-const FIXTURE_ACTION = 'configs.test-reversible-fixture'
+const FIXTURE_ACTION = 'upgrade_actions.test-reversible-fixture'
 const FIXTURE_VERSION = '0.0.1'
 const FIXTURE_TARGET = ['--action', FIXTURE_ACTION, '--version', FIXTURE_VERSION]
 const CLI_ENV = {
@@ -40,7 +39,7 @@ type CliResult = { status: number | null; stdout: string; stderr: string }
 type ListedState = { module: string; id: string; version: string; state: 'applied' | 'pending'; scope: string; detail: string }
 
 function cliArgs(args: string[]): string[] {
-  return [cliBin, 'configs', 'upgrade-actions', ...args]
+  return [cliBin, 'upgrade_actions', 'actions', ...args]
 }
 
 function runCli(args: string[], extraEnv: Record<string, string> = {}): CliResult {
@@ -143,7 +142,7 @@ async function deleteTenantEverywhere(tenantId: string | null): Promise<void> {
   })
 }
 
-test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
+test.describe.serial('TC-CONF-011: upgrade actions CLI', () => {
   test.describe.configure({ timeout: 300_000 })
 
   let tenantId: string | null = null
@@ -153,6 +152,7 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
 
   test.beforeAll(async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
+    await requireUpgradeActionsModule(request, token)
     foreignOrganizationId = getTokenContext(token).organizationId
     tenantId = await createTenantInDb()
     organizationA = await createOrganizationInDb({ name: 'QA upgrade CLI A', tenantId })
@@ -166,7 +166,7 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
   test('prints help without a scope', () => {
     const result = runCli(['--help'])
     expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toContain('Usage: yarn mercato configs upgrade-actions')
+    expect(result.stdout).toContain('Usage: yarn mercato upgrade_actions actions')
   })
 
   test('refuses a malformed, unknown, foreign or inactive scope before any write', async () => {
@@ -194,7 +194,7 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
     const tenant = tenantId as string
     const pending = parseList(runCli(['list', ...scope(tenant, organizationA)]).stdout)
     expect(pending.find((entry) => entry.id === FIXTURE_ACTION)).toMatchObject({
-      module: 'configs',
+      module: 'upgrade_actions',
       state: 'pending',
       scope: 'organization',
       detail: 'reversible',
@@ -202,26 +202,26 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
 
     const applied = runCli(['up', ...scope(tenant, organizationA), ...FIXTURE_TARGET])
     expect(applied.status, applied.stderr).toBe(0)
-    expect(applied.stdout).toContain(' configs: 1 upgrade action applied')
+    expect(applied.stdout).toContain(' upgrade_actions: 1 upgrade action applied')
     expect(await fixtureConfigRows(tenant, organizationA)).toHaveLength(1)
     expect((await ledger(tenant, organizationA)).filter((row) => row.action_id === FIXTURE_ACTION)).toHaveLength(1)
 
     const again = runCli(['up', ...scope(tenant, organizationA), ...FIXTURE_TARGET])
     expect(again.status, again.stderr).toBe(0)
-    expect(again.stdout).toContain(' configs: no pending upgrade actions')
+    expect(again.stdout).toContain(' upgrade_actions: no pending upgrade actions')
 
     const listed = parseList(runCli(['list', ...scope(tenant, organizationA)]).stdout)
     expect(listed.find((entry) => entry.id === FIXTURE_ACTION)?.state).toBe('applied')
 
     const reverted = runCli(['down', ...scope(tenant, organizationA), ...FIXTURE_TARGET])
     expect(reverted.status, reverted.stderr).toBe(0)
-    expect(reverted.stdout).toContain(' configs: 1 upgrade action reverted')
+    expect(reverted.stdout).toContain(' upgrade_actions: 1 upgrade action reverted')
     expect(await fixtureConfigRows(tenant, organizationA)).toHaveLength(0)
     expect((await ledger(tenant, organizationA)).filter((row) => row.action_id === FIXTURE_ACTION)).toHaveLength(0)
 
     const reapplied = runCli(['up', ...scope(tenant, organizationA), ...FIXTURE_TARGET])
     expect(reapplied.status, reapplied.stderr).toBe(0)
-    expect(reapplied.stdout).toContain(' configs: 1 upgrade action applied')
+    expect(reapplied.stdout).toContain(' upgrade_actions: 1 upgrade action applied')
   })
 
   test('keeps the action applied when the compensation rejects changed data', async () => {
@@ -275,14 +275,14 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
 
     const result = runCli(['up', ...scope(tenant, organizationB), ...FIXTURE_TARGET])
     expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toContain(' configs: no pending upgrade actions')
+    expect(result.stdout).toContain(' upgrade_actions: no pending upgrade actions')
     expect(await fixtureConfigRows(tenant, organizationB)).toHaveLength(0)
   })
 
   test('rolls back a schedule written by a failing action together with its ledger row', async () => {
     const tenant = tenantId as string
     const organizationId = await createOrganizationInDb({ name: 'QA upgrade CLI rollback', tenantId: tenant })
-    const action = 'configs.test-schedule-rollback-fixture'
+    const action = 'upgrade_actions.test-schedule-rollback-fixture'
     const result = runCli(['up', ...scope(tenant, organizationId), '--action', action, '--version', '0.0.1'], {
       OM_UPGRADE_ACTION_ROLLBACK_FIXTURE: '1',
     })
@@ -309,7 +309,7 @@ test.describe.serial('TC-CONF-011: configs upgrade-actions CLI', () => {
     ])
     const transcript = results.map((result) => `${result.stdout}\n${result.stderr}`).join('\n----\n')
     for (const result of results) expect(result.status, transcript).toBe(0)
-    expect(results.filter((result) => result.stdout.includes(' configs: 1 upgrade action applied')), transcript).toHaveLength(1)
+    expect(results.filter((result) => result.stdout.includes(' upgrade_actions: 1 upgrade action applied')), transcript).toHaveLength(1)
     expect((await ledger(tenant, organizationId)).filter((row) => row.action_id === FIXTURE_ACTION)).toHaveLength(1)
     expect(await fixtureConfigRows(tenant, organizationId)).toHaveLength(1)
   })

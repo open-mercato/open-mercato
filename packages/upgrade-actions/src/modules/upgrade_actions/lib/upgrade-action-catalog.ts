@@ -5,7 +5,7 @@ import { onModulesRegistered, tryGetModules } from '@open-mercato/shared/lib/mod
 import { getEnabledModuleIds } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
-const logger = createLogger('configs').child({ component: 'upgrade-actions' })
+const logger = createLogger('upgrade_actions').child({ component: 'upgrade-actions' })
 
 const ACTION_SCOPES: ReadonlySet<string> = new Set<UpgradeActionScope>(['organization', 'tenant'])
 

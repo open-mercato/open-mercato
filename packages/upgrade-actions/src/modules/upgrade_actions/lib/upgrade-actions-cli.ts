@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import * as semver from 'semver'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -18,7 +18,7 @@ import {
 } from '../services/upgradeActionsService'
 
 export const UPGRADE_ACTIONS_CLI_HELP = [
-  'Usage: yarn mercato configs upgrade-actions <list|up|down> --tenant <uuid> --organization <uuid> [options]',
+  'Usage: yarn mercato upgrade_actions actions <list|up|down> --tenant <uuid> --organization <uuid> [options]',
   '',
   '  list                         Show every upgrade action and whether it is applied in this scope.',
   '  up                           Apply pending organization-scoped actions in version order.',
@@ -70,7 +70,7 @@ export type UpgradeActionsCliIo = {
 }
 
 export type UpgradeActionsCliScope = {
-  container: AwilixContainer
+  container: AppContainer
   em: EntityManager
 }
 
@@ -296,7 +296,7 @@ export async function runUpgradeActionsCli(tokens: readonly string[], deps: Upgr
   const parsed = parseUpgradeActionsCliArgs(tokens)
   if ('error' in parsed) {
     io.error(parsed.error)
-    io.error('Run "yarn mercato configs upgrade-actions --help" for usage.')
+    io.error('Run "yarn mercato upgrade_actions actions --help" for usage.')
     return 1
   }
   if (!isUpgradeActionsEnabled()) {

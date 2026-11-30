@@ -26,17 +26,19 @@ The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODU
 
 Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
 
-## The upgrade-action banner moves to an optional module (#2071)
+## Upgrade actions move to an optional module (#2071)
 
-Apps that use the banner now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:
+Apps that use upgrade actions now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:
 
 ```ts
 { id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
 ```
 
-Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in the server environment and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build. Run `yarn generate` before rebuilding. The default app no longer includes the banner.
+Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in the server environment and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build. Run `yarn generate` before rebuilding. The default app boots with the optional module disabled.
 
-Existing API callers can continue using `GET` and `POST` at `/api/configs/upgrade-actions` through Configs for at least one minor release. The operations are deprecated in OpenAPI during the bridge. The URL, permission `configs.manage`, request and response format, and completion history carry forward. API-only installations can enable the optional module ahead of a later transfer of the route to the package. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
+The canonical endpoint is `/api/upgrade_actions/actions`. Existing API callers can keep using the deprecated Configs URL during the bridge after enabling the optional module. The permission `configs.manage`, request and response format, and completion history carry forward. When the module is disabled, the Configs URL returns an empty list for GET and HTTP 403 for POST. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
+
+The persisted ledger keeps its schema and contents. Code that imports its ORM class directly now uses `@open-mercato/upgrade-actions/modules/upgrade_actions/data/entities`.
 
 The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
 
@@ -467,7 +469,7 @@ configuration is required. What changes when a peer is disabled:
 - **Translate actions** on dictionary entries and custom-field definitions appear only when the
   `translations` module is enabled and the user holds `translations.manage`.
 
-## Module-owned upgrade actions and `configs upgrade-actions` CLI
+## Module-owned upgrade actions and operator CLI
 
 Upgrade actions now live in the module that owns them. A module declares them in a server-only
 `upgrades.ts` manifest (`export const upgradeActions = [...]`), with one action per file under
@@ -499,15 +501,13 @@ not import them. Types come from `@open-mercato/shared/modules/upgrade-actions`.
   upgrade action started by an older binary finish before running the new CLI against the same
   database.
 
-Operators can inspect and run the same actions from a deployment shell with Configs enabled.
-The optional banner package is only needed for the backoffice banner. Set
-`UPGRADE_ACTIONS_ENABLED=true` and pass the UUIDs of an active tenant and one of its active organizations:
+Operators can inspect and run the same actions from a deployment shell with `upgrade_actions` enabled. Set `UPGRADE_ACTIONS_ENABLED=true` and pass the UUIDs of an active tenant and one of its active organizations.
 
 ```bash
-yarn mercato configs upgrade-actions list --tenant <uuid> --organization <uuid>
-yarn mercato configs upgrade-actions up --tenant <uuid> --organization <uuid>
-yarn mercato configs upgrade-actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
-yarn mercato configs upgrade-actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
+yarn mercato upgrade_actions actions list --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
+yarn mercato upgrade_actions actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
 ```
 
 `up` without `--action` applies pending organization-scoped actions and lists the tenant-wide
