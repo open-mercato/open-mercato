@@ -27,6 +27,8 @@ Detection choice: the worker detects availability via `container.hasRegistration
 
 ## Progress
 
+PR: #11295
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fail fast in startExecution
