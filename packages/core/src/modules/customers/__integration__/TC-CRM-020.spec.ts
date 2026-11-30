@@ -148,7 +148,7 @@ test.describe('TC-CRM-020: Deal Note And Activity Creation', () => {
           expect(concurrentSave.status()).toBe(200);
         }
 
-        await page.locator('div.group').filter({ has: editedNote }).locator('button:has(svg.lucide-trash2)').click();
+        await page.locator('div.group').filter({ has: editedNote }).locator('button:has(svg.lucide-trash-2)').click();
         const deleted = waitForNoteWrite('DELETE');
         await page.getByRole('alertdialog').getByRole('button', { name: 'Confirm', exact: true }).click();
         const deleteResponse = await deleted;
