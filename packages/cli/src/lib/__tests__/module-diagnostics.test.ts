@@ -86,6 +86,21 @@ it('checks import, route and DI ownership, optional guards, and integration decl
   ])
 })
 
+it('exempts kernel references from declaration rules but detects reverse edges from non-kernel modules', () => {
+  register('auth', 'directory', 'plugin')
+  descriptor('auth', "requires: ['directory', 'plugin']")
+  descriptor('directory')
+  descriptor('plugin')
+  moduleSource('directory', 'runtime.ts', "export const internal = () => import('../auth/index')")
+  moduleSource('plugin', 'runtime.ts', "export const internal = () => import('../auth/index')")
+  moduleSource('plugin', '__integration__/TC-TEST-003.spec.ts', "test('kernel', () => import('../auth/index'))")
+
+  const facts = analyzeModuleCoupling(buildModuleIndex(createResolver(root)))
+  expect(facts.findings.map(({ rule, module, target }) => ({ rule, module, target }))).toEqual([
+    { rule: 'R5', module: 'plugin', target: 'auth' },
+  ])
+})
+
 it('prints all six doctor groups, supports JSON, and only blocks optional drift in strict mode', () => {
   register('auth', 'directory', 'reader')
   descriptor('auth')

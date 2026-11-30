@@ -394,15 +394,15 @@ export function analyzeModuleCoupling(
           }
           continue
         }
-        if (target === module || kernel.has(target) || structural.has(target)) continue
+        if (target === module || structural.has(target)) continue
         const context = { module, target, file: file.absolute, line: reference.line, kind: reference.kind }
         if (integration) {
-          if (!knownHard?.has(target) && !declaresIntegrationDependency(file, target)) {
+          if (!kernel.has(target) && !knownHard?.has(target) && !declaresIntegrationDependency(file, target)) {
             findings.push({ ...context, rule: 'R4', message: `Integration spec must declare dependsOnModules: ['${target}']` })
           }
           continue
         }
-        if (!knownHard?.has(target) && !optional.has(target)) {
+        if (!kernel.has(target) && !knownHard?.has(target) && !optional.has(target)) {
           findings.push({ ...context, rule: 'R1', message: `'${module}' references '${target}' without a dependency declaration` })
         }
         if (optional.has(target)) {
@@ -411,7 +411,7 @@ export function analyzeModuleCoupling(
             findings.push({ ...context, rule: 'R2', message: `Optional reference to '${target}' has no module guard` })
           }
         }
-        if (dependencies.get(target)?.has(module)) {
+        if (!(kernel.has(module) && kernel.has(target)) && dependencies.get(target)?.has(module)) {
           findings.push({ ...context, rule: 'R5', message: `'${module}' references its consumer '${target}'` })
         }
       }

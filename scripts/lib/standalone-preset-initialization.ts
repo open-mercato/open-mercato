@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
 import { generateModulesTs, resolvePreset } from '../../packages/create-app/src/lib/apply-starter-preset'
-import { assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
+import { assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
@@ -78,6 +78,7 @@ export async function runStandalonePresetInitialization(
             OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'false',
             OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'false',
             OM_TENANT_RLS: 'off',
+            SELF_SERVICE_ONBOARDING_ENABLED: 'false',
             AUTO_SPAWN_WORKERS: 'false',
             AUTO_SPAWN_SCHEDULER: 'false',
           } : {}),
@@ -97,9 +98,10 @@ export async function runStandalonePresetInitialization(
         }
         console.log(`Preset ${preset} initialized successfully`)
         if (kernelOnly) {
+          assertKernelPackages(appDir)
           await assertKernelRegistration(appDir, kernelModules.map((module) => module.id))
           runCommand('yarn', ['typecheck'], { cwd: appDir, env })
-          runCommand('yarn', ['build'], { cwd: appDir, env: { ...env, NODE_OPTIONS: '--max-old-space-size=8192' } })
+          runCommand('yarn', ['build'], { cwd: appDir, env: { ...env, NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192' } })
           await probePackedKernelApp(appDir, env)
         }
       } catch (error) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
 import { createServer, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -45,6 +46,21 @@ export async function withPackedKernelRegistry(rootDir: string, callback: (regis
   }
 }
 
+const separateBusinessPackages = [
+  'availability', 'business-rules', 'cart', 'catalog', 'communication-channels',
+  'currencies', 'customer-accounts', 'customer-groups', 'customers', 'dashboards',
+  'devices', 'ecommerce', 'eudr', 'inbox-ops', 'phone-calls', 'planner', 'portal',
+  'promotions', 'push-notifications', 'resources', 'sales', 'shipping-carriers',
+  'staff', 'sync-excel', 'upgrade-actions', 'warranty-claims', 'wms', 'workflows',
+]
+
+export function assertKernelPackages(appDir: string): void {
+  const installed = separateBusinessPackages.filter((name) =>
+    fs.existsSync(path.join(appDir, 'node_modules', '@open-mercato', name)),
+  )
+  assert.deepEqual(installed, [], 'Kernel app must not install separately distributed business packages')
+}
+
 export async function assertKernelRegistration(appDir: string, expected: string[]): Promise<void> {
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
@@ -56,7 +72,7 @@ export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEn
   const baseUrl = `http://127.0.0.1:${port}`
   const child = spawn('yarn', ['start'], {
     cwd: appDir,
-    env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1', APP_URL: baseUrl, NEXT_PUBLIC_APP_URL: baseUrl },
+    env: { ...env, NODE_ENV: 'production', PORT: String(port), HOSTNAME: '127.0.0.1', APP_URL: baseUrl, NEXT_PUBLIC_APP_URL: baseUrl },
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'inherit', 'inherit'],
   })
