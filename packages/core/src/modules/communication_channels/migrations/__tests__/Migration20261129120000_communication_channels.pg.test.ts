@@ -5,6 +5,7 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { CommunicationChannel } from '../../data/entities'
 import { Migration20261129120000_communication_channels } from '../Migration20261129120000_communication_channels'
 import { createConnectedChannelRow } from '../../lib/connect-channel'
+import { assertInboundSourcesVersion, isInboundSourcesChangedError } from '../../lib/inbound-sources-fence'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -16,6 +17,11 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
  */
 const ROLLBACK = {
   lock: `lock table communication_channels in exclusive mode`,
+  freezeHeld: `do $$ begin
+      if pg_try_advisory_xact_lock_shared(hashtextextended('communication_channels:inbound_sources:writes', 0)) then
+        raise exception 'the inbound sources freeze of step 0 is not held';
+      end if;
+    end $$`,
   backup: `create table communication_channels_inbound_sources_backup as
     select id, tenant_id, organization_id, user_id, provider_key, is_active, inbound_sources, inbound_sources_updated_at, false as paused_by_rollback
       from communication_channels
@@ -342,15 +348,37 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     await connection.execute('delete from communication_channels')
     const em = orm.em.fork()
     const tenantId = randomUUID()
+    const polledVersion = new Date('2026-11-01T00:00:00.000Z')
     const live = em.create(CommunicationChannel, {
       tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Live Offers',
       externalIdentifier: 'live@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
     })
     const polled = em.create(CommunicationChannel, {
       tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Polled Offers',
-      externalIdentifier: 'polled@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
+      externalIdentifier: 'polled@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: polledVersion, isActive: true,
     })
     await em.flush()
+
+    await expect(
+      orm.em.fork().transactional(async (trx) => {
+        await trx.getConnection().execute(ROLLBACK.freezeHeld, [], 'all', trx.getTransactionContext())
+      }),
+    ).rejects.toThrow(/freeze of step 0 is not held/)
+
+    let releaseFreeze: () => void = () => undefined
+    let freezeTaken: () => void = () => undefined
+    const freezeHeld = new Promise<void>((resolve) => { freezeTaken = resolve })
+    const freeze = orm.em.fork().transactional(async (freezeTrx) => {
+      await freezeTrx.getConnection().execute(
+        `select pg_advisory_xact_lock(hashtextextended('communication_channels:inbound_sources:writes', 0))`,
+        [],
+        'all',
+        freezeTrx.getTransactionContext(),
+      )
+      freezeTaken()
+      await new Promise<void>((resolve) => { releaseFreeze = resolve })
+    })
+    await freezeHeld
 
     let pollLocked: () => void = () => undefined
     const pollHoldsRow = new Promise<void>((resolve) => { pollLocked = resolve })
@@ -366,11 +394,20 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
 
     let concurrentDone = false
     let concurrent: Promise<CommunicationChannel> | undefined
+    let ingestDone = false
+    let ingest: Promise<unknown> | undefined
     await orm.em.fork().transactional(async (trx) => {
       const trxConnection = trx.getConnection()
       const context = trx.getTransactionContext()
       const inTransaction = (sql: string) => trxConnection.execute(sql, [], 'all', context)
       await inTransaction(ROLLBACK.lock)
+      await inTransaction(ROLLBACK.freezeHeld)
+      ingest = orm!.em.fork().transactional(async (ingestTrx) => {
+        await assertInboundSourcesVersion(ingestTrx as never, polled, polledVersion.getTime())
+      }).then(
+        () => { ingestDone = true; return null },
+        (error: unknown) => { ingestDone = true; return error },
+      )
       concurrent = (async () => {
         await connection.execute('update communication_channels set deleted_at = now() where id = ?', [live.id])
         const successor = await createConnectedChannelRow({
@@ -388,13 +425,19 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       })()
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(concurrentDone).toBe(false)
+      expect(ingestDone).toBe(false)
       await inTransaction(ROLLBACK.backup)
       await inTransaction(ROLLBACK.gateTable)
       await inTransaction(ROLLBACK.gateFunction)
       await inTransaction(ROLLBACK.gateTrigger)
       await inTransaction(ROLLBACK.pause)
     })
+    releaseFreeze()
+    await freeze
     await poll
+    const ingestError = await ingest!
+    expect(isInboundSourcesChangedError(ingestError)).toBe(true)
+    expect((ingestError as { reason?: string }).reason).toBe('missing')
     const successor = await concurrent!
     expect(await connection.execute('select is_active, last_error from communication_channels where id = ?', [polled.id])).toEqual([
       { is_active: false, last_error: 'inbound_sources_paused_for_rollback' },
