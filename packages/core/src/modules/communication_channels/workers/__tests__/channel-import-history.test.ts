@@ -287,8 +287,23 @@ describe('channel-import-history worker', () => {
       await options.transactionGuard({})
       throw new Error('event bus down')
     })
+    ;(progressService as unknown as { getJob: jest.Mock }).getJob = jest.fn(async () => ({ status: 'failed' }))
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
     expect(progressService.failJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores a generic failure when the failure write breaks after its check and the job is still running', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockRejectedValueOnce(new Error('imap connection reset'))
+    const { ctx, progressService } = buildCtx({ importHistory })
+    ;(progressService.failJob as jest.Mock).mockImplementationOnce(async (_id: string, _input: unknown, _ctx: unknown, options: { transactionGuard: (trx: unknown) => Promise<void> }) => {
+      await options.transactionGuard({})
+      throw new Error('terminating connection due to administrator command')
+    })
+    ;(progressService as unknown as { getJob: jest.Mock }).getJob = jest.fn(async () => ({ status: 'running' }))
+    await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
+    expect(progressService.failJob).toHaveBeenCalledTimes(2)
+    expect((progressService.failJob as jest.Mock).mock.calls[1][1]).toEqual({ errorMessage: 'History import failed. Messages imported before the failure: 0.' })
   })
 
   it('stores a generic failure without provider text when the check before the error cannot run', async () => {

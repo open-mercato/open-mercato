@@ -376,6 +376,25 @@ export default async function handle(
       } catch (failErr) {
         if (checkPassed) {
           logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+          // The check passed but the write may not have committed (the update
+          // or COMMIT failed): make sure the job does not stay running.
+          let stored: Awaited<ReturnType<typeof progressService.getJob>> = null
+          try {
+            stored = await progressService.getJob(progressJobId, progressContext)
+          } catch (readErr) {
+            logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
+          }
+          if (!stored || stored.status === 'running' || stored.status === 'pending') {
+            try {
+              await progressService.failJob(
+                progressJobId,
+                { errorMessage: await fenceStopMessage('failed', processedSoFar, payload.locale) },
+                progressContext,
+              )
+            } catch (secondErr) {
+              logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+            }
+          }
           throw err
         }
         const stale = isInboundSourcesChangedError(failErr)
