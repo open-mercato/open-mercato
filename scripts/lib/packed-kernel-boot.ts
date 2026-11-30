@@ -88,7 +88,8 @@ export function assertKernelPackages(appDir: string): void {
 export async function assertPackedModuleRegistration(appDir: string, expected: string[]): Promise<void> {
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
-  assert.deepEqual([...enabledModuleIds].sort(), [...expected].sort(), 'Packed app must register exactly the expected modules')
+  const compareModuleId = (left: string, right: string) => left.localeCompare(right)
+  assert.deepEqual([...enabledModuleIds].sort(compareModuleId), [...expected].sort(compareModuleId), 'Packed app must register exactly the expected modules')
 }
 
 export async function withPackedStandaloneApp(

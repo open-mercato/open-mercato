@@ -19,6 +19,9 @@ let mockForm: {
 } | null = null
 
 jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => null }))
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ taxRatesPath: '/api/sales/tax-rates' }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
