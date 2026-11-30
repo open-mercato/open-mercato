@@ -24,9 +24,9 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 
 ### Phase 3: Independent review and handoff
 
-3.1 Dispatch one final read-only review against the finished branch and address actionable findings.
+3.1 Dispatch one final read-only review against the finished branch and address actionable findings. — bc7828e378
 
-3.2 Publish verification and review evidence, release claims, and mark ready with `automerge` only when every current-head check is green.
+3.2 Publish verification and review evidence, release claims, and mark ready with `automerge` only when every current-head check is green. — bc7828e378
 
 ## Risks
 
@@ -45,6 +45,8 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 - The attempted independent investigation child failed before starting because restricted tool grants are unsupported for its runner. No child output was accepted as evidence. The parent inspected main workflows, code and tests directly; the second and final child is reserved for independent final review without a restricted tool grant.
 - Main Snapshot Release run 46315601219 was still running when inspected; publishing is outside this PR's code-validation gate and has not been represented as passing.
 - After the final plan-record updates, recheck the exact current head's checks and workflows before applying `automerge`.
+- Final [independent content review](https://github.com/open-mercato/open-mercato/pull/11238#pullrequestreview-6105631685) approved `bc7828e378b8ad378f13896da2e369f1ff06e3e1` with zero findings and independently reproduced all 226 passing routing tests. Checkbox/review-link follow-up is expressly covered by its administrative boundary; native approval remains required because GitHub rejected self-approval by the author App.
+- Reviewed-head [CI 46325965285](https://github.com/open-mercato/open-mercato/actions/runs/46325965285) completed successfully: all 15 shards, rate-limit verification, merged coverage and applicable jobs passed. All exact-head workflows/checks were checked before applying `automerge` and marking ready. This final documentation checkpoint receives fresh CI; final status and claim release are recorded in the PR run summary.
 
 ## Progress
 
@@ -62,5 +64,5 @@ PR: #11238
 
 ### Phase 3: Independent review and handoff
 
-- [ ] 3.1 Dispatch one final read-only review against the finished branch and address actionable findings.
-- [ ] 3.2 Publish verification and review evidence, release claims, and mark ready with `automerge` only when every current-head check is green.
+- [x] 3.1 Dispatch one final read-only review against the finished branch and address actionable findings. — bc7828e378
+- [x] 3.2 Publish verification and review evidence, release claims, and mark ready with `automerge` only when every current-head check is green. — bc7828e378
