@@ -29,8 +29,7 @@ adds a language with `registerLocales`, and a tenant narrows the switcher throug
 - `registerLocales` only appends and has no inverse.
 - `registerSupportedLocalesResolver` can narrow, but it is one global slot that the `translations`
   module already claims, and it only reaches `resolveSupportedLocalesForRequest()`. `detectLocale()`
-  without options, `resolveTranslations()` in every route handler and the client fallback in
-  `I18nProvider` all read the un-narrowed set.
+  without options and `resolveTranslations()` in every route handler read the un-narrowed set.
 - `OM_FORCE_LOCALE` pins a single locale; it cannot select a subset.
 
 An app serving only `en` + `pl` therefore answers API requests in German when the browser sends
@@ -155,9 +154,14 @@ mirroring `getRegisteredLocales()`.
 
 Nothing is required of existing applications. Without a `restrictLocales` call, `getSupportedLocales()`
 returns exactly what it returned before (shipped plus app-registered locales; the `locales` instance
-itself when nothing is registered). Every touched call site keeps its previous result: onboarding and
-the translations default selection stay limited to shipped locales, so an app that only calls
-`registerLocales` sees no change there either.
+itself when nothing is registered). Onboarding and the translations default selection keep their previous result: they stay limited
+to shipped locales, so an app that only calls `registerLocales` sees no change there either.
+
+One deliberate exception: the promotions `BenefitCard` locale picker now reads the request's served
+set from the i18n context instead of the browser registry, which only ever saw the shipped
+locales. Even without `restrictLocales` it therefore follows a tenant's
+`translations.supported_locales` selection and includes app-registered locales, as noted in
+`UPGRADE_NOTES.md`.
 
 | Surface | Category (`BACKWARD_COMPATIBILITY.md`) | Change |
 |---------|----------------------------------------|--------|
@@ -176,7 +180,7 @@ Nothing is deprecated.
 | `GET /api/translations/locales` | API | TC-TRANS-023: `servable` contains every shipped locale | `locales-scope.test.ts` |
 | Locale negotiation (`detectLocale` via the root layout, `Accept-Language`) | API/UI | TC-TRANS-023: `Accept-Language: de` renders `<html lang="de">` | `locale-restriction.test.ts` |
 | `POST /api/auth/locale` | API | TC-TRANS-023: `de` → 200, unserved `fr` → 400 | `auth/api/__tests__/locale.route.test.ts` |
-| Language selector (`ProfileDropdown` via `I18nProvider`) | UI | TC-TRANS-023: every shipped locale offered | `locale-restriction.test.ts` → `resolveSupportedLocalesForRequest`, the set the layouts hand to the provider |
+| Language selector (`ProfileDropdown` via `I18nProvider`) | UI | TC-TRANS-023: every shipped locale offered | `ProfileDropdown.test.tsx` (renders a narrowed `supportedLocales`), `locale-restriction.test.ts` → `resolveSupportedLocalesForRequest`, the set the layouts hand to the provider |
 | `POST /api/onboarding` verification email, workspace-ready email | API | — (self-service onboarding is off in the integration app) | `onboarding-start-account-privacy.test.ts`, `ready-email.test.ts` |
 | `BenefitCard` benefit label locales | UI | — | `BenefitCard.test.tsx` |
 
@@ -202,7 +206,8 @@ source of truth (see Alternatives Considered).
 - Tenant scoping: unaffected; the allow-list is process-level, the tenant resolver still narrows per request.
 - No new dependencies, entities, migrations, events, ACL features or API routes.
 - No hard-coded user-facing strings; the warning is a developer log.
-- Backward compatible: additive exports only; no behavior change without the call.
+- Backward compatible: additive exports only; no behavior change without the call, except the
+  `BenefitCard` locale picker following the request's served set (see Migration & Backward Compatibility).
 
 ## Changelog
 
