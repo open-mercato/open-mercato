@@ -32,5 +32,5 @@ Make `yarn check:module-coupling --fail` pass on `main` again. It blocks the CI 
 
 ### Phase 1: Fix
 
-- [ ] 1.1 Declare the attachments dependency in TC-API-MSG-ATTACH-OWNER-001
+- [x] 1.1 Declare the attachments dependency in TC-API-MSG-ATTACH-OWNER-001 — 0d2ec98b54
 - [ ] 1.2 Verify the coupling check and validation gate
