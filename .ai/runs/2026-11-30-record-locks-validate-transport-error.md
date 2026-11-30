@@ -37,5 +37,5 @@ When `/api/record_locks/validate` fails with a server error (status >= 500) or a
 
 ### Phase 1: Classify and surface validate outages
 
-- [ ] 1.1 Classify validate outages and surface translated error
-- [ ] 1.2 Unit tests for 5xx, network error, and genuine conflict
+- [x] 1.1 Classify validate outages and surface translated error — a098aed01d
+- [x] 1.2 Unit tests for 5xx, network error, and genuine conflict — 5f93a48033
