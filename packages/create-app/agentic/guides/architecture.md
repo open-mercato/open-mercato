@@ -78,8 +78,8 @@ For the complete current convention-file catalog, load `om-module-scaffold` → 
 - Put API handlers under `api/**/route.ts`. Export HTTP handlers, per-method `metadata`, and `openApi`; do not organize routes in HTTP-method directories.
 - Put subscribers and workers in their named directories with `metadata` plus a default handler.
 - Keep convention files at the module root. Root files such as `events.ts`, `search.ts`, `ai-agents.ts`, and `ai-tools.ts` are exact discovery names.
-- Run `yarn generate` after changes to `src/modules.ts` or discovery files such as routes, pages, events, widgets, agents, tools, and workflows. Never repair a registry by hand.
-- Run `yarn mercato module list --all` to inspect enabled and installed modules, and `yarn mercato module doctor` to diagnose missing dependencies, inactive optional capabilities, and extension gaps. For non-classic presets, `.mercato/starter-preset.json` records the scaffold-time capability list. Use doctor for the app's current module set.
+- Run `yarn generate` after any structural/discovered change; never repair a registry by hand.
+- Use `yarn mercato module doctor` to diagnose the active module set.
 
 ## Installed Framework Context
 
