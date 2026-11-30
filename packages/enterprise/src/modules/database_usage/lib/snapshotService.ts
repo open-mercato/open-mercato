@@ -1,0 +1,477 @@
+import crypto from 'node:crypto'
+import type { AsyncLocalStorage } from 'node:async_hooks'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { collectDatabaseUsageSnapshot, type CollectorOptions } from './collector'
+import { buildDatabaseUsageInventory, type DatabaseUsageInventory } from './inventory'
+import { projectDatabaseUsageOverview } from './projection'
+import {
+  DATABASE_USAGE_FRESH_TTL_MS,
+  DATABASE_USAGE_REFRESH_COOLDOWN_MS,
+  DATABASE_USAGE_STALE_MAX_AGE_MS,
+  type DatabaseUsageEntityDetailResponse,
+  type DatabaseUsageEntitySnapshot,
+  type DatabaseUsageMetric,
+  type DatabaseUsageOverviewResponse,
+  type DatabaseUsageRefreshResponse,
+  type DatabaseUsageRetentionPolicyDto,
+  type DatabaseUsageSnapshot,
+  type DatabaseUsageSnapshotFreshness,
+} from './types'
+
+const logger = createLogger('database_usage').child({ component: 'snapshot-service' })
+
+const TENANT_STORAGE_KEY = Symbol.for('@open-mercato/cache/tenant-context')
+const IN_FLIGHT_KEY = Symbol.for('@open-mercato/enterprise/database-usage-in-flight')
+const LOCAL_COOLDOWN_KEY = Symbol.for('@open-mercato/enterprise/database-usage-local-cooldown')
+
+export interface DatabaseUsageCacheLike {
+  get<T = unknown>(key: string): Promise<T | null | undefined>
+  set<T = unknown>(key: string, value: T, options?: { ttl?: number; tags?: string[] }): Promise<void>
+  delete?(key: string): Promise<void>
+}
+
+interface CooldownRecord {
+  lastRefreshAtMs: number
+}
+
+export class DatabaseUsageUnavailableError extends Error {
+  readonly code = 'DATABASE_USAGE_UNAVAILABLE'
+  constructor(message = 'Database usage snapshot is currently unavailable.') {
+    super(message)
+    this.name = 'DatabaseUsageUnavailableError'
+  }
+}
+
+export class DatabaseUsageCooldownError extends Error {
+  readonly code = 'DATABASE_USAGE_COOLDOWN'
+  readonly retryAfterSeconds: number
+  constructor(retryAfterSeconds: number) {
+    super('A database usage refresh was recently completed. Please wait before refreshing again.')
+    this.name = 'DatabaseUsageCooldownError'
+    this.retryAfterSeconds = Math.max(1, Math.ceil(retryAfterSeconds))
+  }
+}
+
+export class DatabaseUsageRefreshDisabledError extends Error {
+  readonly code = 'DATABASE_USAGE_REFRESH_DISABLED'
+  readonly retryAfterSeconds: number
+  constructor(retryAfterSeconds: number) {
+    super('Forced database usage refresh is disabled in uncoordinated multi-replica mode.')
+    this.name = 'DatabaseUsageRefreshDisabledError'
+    this.retryAfterSeconds = Math.max(1, Math.ceil(retryAfterSeconds))
+  }
+}
+
+function runInGlobalCacheScope<T>(fn: () => Promise<T>): Promise<T> {
+  const scope = globalThis as Record<symbol, unknown>
+  const storage = scope[TENANT_STORAGE_KEY] as AsyncLocalStorage<string | null> | undefined
+  if (storage && typeof storage.run === 'function') {
+    return storage.run(null, fn)
+  }
+  return fn()
+}
+
+function getInFlightMap(): Map<string, Promise<DatabaseUsageSnapshot>> {
+  const scope = globalThis as Record<symbol, unknown>
+  let map = scope[IN_FLIGHT_KEY] as Map<string, Promise<DatabaseUsageSnapshot>> | undefined
+  if (!map) {
+    map = new Map<string, Promise<DatabaseUsageSnapshot>>()
+    scope[IN_FLIGHT_KEY] = map
+  }
+  return map
+}
+
+function getLocalCooldownMap(): Map<string, number> {
+  const scope = globalThis as Record<symbol, unknown>
+  let map = scope[LOCAL_COOLDOWN_KEY] as Map<string, number> | undefined
+  if (!map) {
+    map = new Map<string, number>()
+    scope[LOCAL_COOLDOWN_KEY] = map
+  }
+  return map
+}
+
+export function resetDatabaseUsageRuntimeStateForTests(): void {
+  getInFlightMap().clear()
+  getLocalCooldownMap().clear()
+}
+
+export function deriveDeploymentCacheId(em: EntityManager, env: NodeJS.ProcessEnv = process.env): string {
+  const config = (em as unknown as { config?: { getClientUrl?: () => string; get?: (k: string) => unknown } }).config
+  const rawUrl =
+    (typeof config?.getClientUrl === 'function' ? config.getClientUrl() : null)
+    || env.DATABASE_URL
+    || 'default-database'
+  return crypto.createHash('sha256').update(`db:${rawUrl}`).digest('hex').slice(0, 20)
+}
+
+export function isUncoordinatedMultiReplica(env: NodeJS.ProcessEnv = process.env): boolean {
+  const multiReplica =
+    parseBooleanWithDefault(env.OM_MULTI_REPLICA, false)
+    || parseBooleanWithDefault(env.DATABASE_USAGE_MULTI_REPLICA, false)
+  if (!multiReplica) return false
+  const strategy = (env.CACHE_STRATEGY || 'memory').trim().toLowerCase()
+  return strategy === 'memory'
+}
+
+export interface DatabaseUsageServiceOptions {
+  em: EntityManager
+  cache?: DatabaseUsageCacheLike | null
+  env?: NodeJS.ProcessEnv
+  now?: () => number
+  freshTtlMs?: number
+  staleMaxAgeMs?: number
+  cooldownMs?: number
+  useAdvisoryLock?: boolean
+  collectorOptions?: CollectorOptions
+  buildInventory?: () => DatabaseUsageInventory
+  collectSnapshot?: (params: {
+    em: EntityManager
+    inventory: DatabaseUsageInventory
+    inExistingTransaction: boolean
+  }) => Promise<DatabaseUsageSnapshot>
+  resolveRetentionPolicy?: (
+    entity: DatabaseUsageEntitySnapshot,
+  ) => Promise<DatabaseUsageRetentionPolicyDto>
+}
+
+export interface DatabaseUsageService {
+  getOverview(params: {
+    metric: DatabaseUsageMetric
+    q: string
+    module: string
+    page: number
+    pageSize: number
+  }): Promise<DatabaseUsageOverviewResponse>
+  getEntityDetail(entityId: string): Promise<DatabaseUsageEntityDetailResponse | null>
+  refresh(): Promise<DatabaseUsageRefreshResponse>
+}
+
+function buildDefaultUnsupportedRetention(
+  entity: DatabaseUsageEntitySnapshot,
+): DatabaseUsageRetentionPolicyDto {
+  return {
+    status: 'unsupported',
+    moduleId: entity.moduleId,
+    canonicalEntityId: entity.entityName,
+    triggerKind: 'none',
+    policySourceKey: 'database_usage.retention.source.none',
+    summaryKey: 'database_usage.retention.unsupported.summary',
+    guidanceKeys: ['database_usage.retention.guidance.spaceReuse'],
+    operatorRoute: null,
+    documentationSlug: null,
+  }
+}
+
+function isValidSnapshot(value: unknown, expectedFingerprint: string): value is DatabaseUsageSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<DatabaseUsageSnapshot>
+  return (
+    candidate.version === 1
+    && candidate.inventoryFingerprint === expectedFingerprint
+    && typeof candidate.collectedAt === 'string'
+    && typeof candidate.databaseBytes === 'string'
+    && typeof candidate.trackedBytes === 'string'
+    && Array.isArray(candidate.entities)
+    && Array.isArray(candidate.modules)
+    && Boolean(candidate.coverage)
+  )
+}
+
+export function createDatabaseUsageService(options: DatabaseUsageServiceOptions): DatabaseUsageService {
+  const {
+    em,
+    cache = null,
+    env = process.env,
+    now = () => Date.now(),
+    freshTtlMs = DATABASE_USAGE_FRESH_TTL_MS,
+    staleMaxAgeMs = DATABASE_USAGE_STALE_MAX_AGE_MS,
+    cooldownMs = DATABASE_USAGE_REFRESH_COOLDOWN_MS,
+    useAdvisoryLock = true,
+    collectorOptions = {},
+  } = options
+
+  const buildInventory = options.buildInventory ?? (() => buildDatabaseUsageInventory({ em }))
+  const collectSnapshot =
+    options.collectSnapshot
+    ?? ((args: { em: EntityManager; inventory: DatabaseUsageInventory; inExistingTransaction: boolean }) =>
+      collectDatabaseUsageSnapshot({
+        em: args.em,
+        inventory: args.inventory,
+        inExistingTransaction: args.inExistingTransaction,
+        options: {
+          ...collectorOptions,
+          now: () => new Date(now()),
+        },
+      }))
+
+  const resolveRetentionPolicy =
+    options.resolveRetentionPolicy ?? (async (entity) => buildDefaultUnsupportedRetention(entity))
+
+  const deploymentCacheId = deriveDeploymentCacheId(em, env)
+  const cooldownCacheKey = `database_usage:cooldown:v1:${deploymentCacheId}`
+  const lockKey = `database_usage:collect_${deploymentCacheId}`
+
+  function snapshotCacheKey(fingerprint: string): string {
+    return `database_usage:snapshot:v1:${deploymentCacheId}:${fingerprint}`
+  }
+
+  async function readCachedSnapshot(fingerprint: string): Promise<{
+    snapshot: DatabaseUsageSnapshot
+    ageMs: number
+  } | null> {
+    if (!cache) return null
+    try {
+      const raw = await runInGlobalCacheScope(() => cache.get<unknown>(snapshotCacheKey(fingerprint)))
+      if (!isValidSnapshot(raw, fingerprint)) return null
+      const collectedMs = Date.parse(raw.collectedAt)
+      if (!Number.isFinite(collectedMs)) return null
+      const ageMs = Math.max(0, now() - collectedMs)
+      if (ageMs > staleMaxAgeMs) return null
+      return { snapshot: raw, ageMs }
+    } catch (error) {
+      logger.warn('Failed to read database usage snapshot cache', { err: error })
+      return null
+    }
+  }
+
+  async function writeCachedSnapshot(snapshot: DatabaseUsageSnapshot): Promise<void> {
+    if (!cache) return
+    try {
+      await runInGlobalCacheScope(() =>
+        cache.set(snapshotCacheKey(snapshot.inventoryFingerprint), snapshot, {
+          ttl: staleMaxAgeMs,
+          tags: ['database_usage:snapshot'],
+        }),
+      )
+    } catch (error) {
+      logger.warn('Failed to write database usage snapshot cache', { err: error })
+    }
+  }
+
+  async function readLastRefreshMs(): Promise<number | null> {
+    const localMs = getLocalCooldownMap().get(deploymentCacheId) ?? null
+    let sharedMs: number | null = null
+    if (cache) {
+      try {
+        const record = await runInGlobalCacheScope(() => cache.get<CooldownRecord>(cooldownCacheKey))
+        if (record && typeof record.lastRefreshAtMs === 'number' && Number.isFinite(record.lastRefreshAtMs)) {
+          sharedMs = record.lastRefreshAtMs
+        }
+      } catch {
+        // Fallback to local cooldown record
+      }
+    }
+    if (localMs !== null && sharedMs !== null) return Math.max(localMs, sharedMs)
+    return sharedMs ?? localMs
+  }
+
+  async function writeLastRefreshMs(timestampMs: number): Promise<void> {
+    getLocalCooldownMap().set(deploymentCacheId, timestampMs)
+    if (!cache) return
+    try {
+      await runInGlobalCacheScope(() =>
+        cache.set<CooldownRecord>(
+          cooldownCacheKey,
+          { lastRefreshAtMs: timestampMs },
+          { ttl: cooldownMs, tags: ['database_usage:cooldown'] },
+        ),
+      )
+    } catch (error) {
+      logger.warn('Failed to write database usage cooldown marker', { err: error })
+    }
+  }
+
+  async function executeCoalescedCollection(
+    inventory: DatabaseUsageInventory,
+  ): Promise<{ snapshot: DatabaseUsageSnapshot; coalesced: boolean }> {
+    const key = snapshotCacheKey(inventory.fingerprint)
+    const inFlight = getInFlightMap()
+    const existingPromise = inFlight.get(key)
+    if (existingPromise) {
+      const snapshot = await existingPromise
+      return { snapshot, coalesced: true }
+    }
+
+    let waitedAndUsedSharedCache = false
+
+    const runPromise = (async (): Promise<DatabaseUsageSnapshot> => {
+      if (useAdvisoryLock) {
+        return withAdvisoryXactLock(
+          em,
+          lockKey,
+          async (txEm) => {
+            // Re-check cache once lock is acquired in case another replica just wrote a fresh snapshot.
+            const freshCheck = await readCachedSnapshot(inventory.fingerprint)
+            if (freshCheck && freshCheck.ageMs < Math.min(freshTtlMs, cooldownMs)) {
+              waitedAndUsedSharedCache = true
+              return freshCheck.snapshot
+            }
+            const collected = await collectSnapshot({
+              em: txEm,
+              inventory,
+              inExistingTransaction: true,
+            })
+            await writeCachedSnapshot(collected)
+            return collected
+          },
+          {
+            waitDeadlineMs: 2500,
+            maxConcurrentHolders: 1,
+            onWait: async () => {
+              const freshCheck = await readCachedSnapshot(inventory.fingerprint)
+              if (freshCheck && freshCheck.ageMs < Math.min(freshTtlMs, cooldownMs)) {
+                waitedAndUsedSharedCache = true
+                return { done: true, value: freshCheck.snapshot }
+              }
+              return { done: false }
+            },
+          },
+        )
+      }
+
+      const collected = await collectSnapshot({
+        em,
+        inventory,
+        inExistingTransaction: false,
+      })
+      await writeCachedSnapshot(collected)
+      return collected
+    })()
+
+    inFlight.set(key, runPromise)
+    try {
+      const snapshot = await runPromise
+      return { snapshot, coalesced: waitedAndUsedSharedCache }
+    } finally {
+      if (inFlight.get(key) === runPromise) {
+        inFlight.delete(key)
+      }
+    }
+  }
+
+  async function resolveUsableSnapshot(): Promise<{
+    snapshot: DatabaseUsageSnapshot
+    freshness: DatabaseUsageSnapshotFreshness
+    ageSeconds: number
+  }> {
+    const inventory = buildInventory()
+    const cached = await readCachedSnapshot(inventory.fingerprint)
+    if (cached && cached.ageMs <= freshTtlMs) {
+      return {
+        snapshot: cached.snapshot,
+        freshness: 'fresh',
+        ageSeconds: Math.floor(cached.ageMs / 1000),
+      }
+    }
+
+    try {
+      const { snapshot } = await executeCoalescedCollection(inventory)
+      const ageMs = Math.max(0, now() - Date.parse(snapshot.collectedAt))
+      return {
+        snapshot,
+        freshness: 'fresh',
+        ageSeconds: Math.floor(ageMs / 1000),
+      }
+    } catch (error) {
+      if (cached && cached.ageMs <= staleMaxAgeMs) {
+        return {
+          snapshot: cached.snapshot,
+          freshness: 'stale',
+          ageSeconds: Math.floor(cached.ageMs / 1000),
+        }
+      }
+      logger.error('No usable database usage snapshot available after collection failure', { err: error })
+      reportTelemetryError(error, { module: 'database_usage', code: 'database_usage.snapshot_unavailable' })
+      throw new DatabaseUsageUnavailableError()
+    }
+  }
+
+  return {
+    async getOverview(params) {
+      const { snapshot, freshness, ageSeconds } = await resolveUsableSnapshot()
+      return projectDatabaseUsageOverview({
+        snapshot,
+        freshness,
+        ageSeconds,
+        metric: params.metric,
+        q: params.q,
+        module: params.module,
+        page: params.page,
+        pageSize: params.pageSize,
+      })
+    },
+
+    async getEntityDetail(entityId: string) {
+      const { snapshot, freshness, ageSeconds } = await resolveUsableSnapshot()
+      const entity = snapshot.entities.find((item) => item.id === entityId)
+      if (!entity) return null
+      const retention = await resolveRetentionPolicy(entity)
+      return {
+        collectedAt: snapshot.collectedAt,
+        freshness,
+        ageSeconds,
+        coverage: snapshot.coverage,
+        entity,
+        retention,
+      }
+    },
+
+    async refresh() {
+      if (isUncoordinatedMultiReplica(env)) {
+        throw new DatabaseUsageRefreshDisabledError(Math.ceil(freshTtlMs / 1000))
+      }
+
+      const currentMs = now()
+      const lastRefreshMs = await readLastRefreshMs()
+      if (lastRefreshMs !== null) {
+        const elapsedMs = currentMs - lastRefreshMs
+        if (elapsedMs >= 0 && elapsedMs < cooldownMs) {
+          const remainingSeconds = Math.ceil((cooldownMs - elapsedMs) / 1000)
+          throw new DatabaseUsageCooldownError(remainingSeconds)
+        }
+      }
+
+      const inventory = buildInventory()
+      const previousCached = await readCachedSnapshot(inventory.fingerprint)
+
+      try {
+        const { snapshot, coalesced } = await executeCoalescedCollection(inventory)
+        await writeLastRefreshMs(now())
+        const ageMs = Math.max(0, now() - Date.parse(snapshot.collectedAt))
+        return {
+          collectedAt: snapshot.collectedAt,
+          freshness: 'fresh',
+          ageSeconds: Math.floor(ageMs / 1000),
+          coalesced,
+          coverage: snapshot.coverage,
+          databaseBytes: snapshot.databaseBytes,
+          trackedBytes: snapshot.trackedBytes,
+          trackedEstimatedRows: snapshot.trackedEstimatedRows,
+          cooldownSeconds: Math.ceil(cooldownMs / 1000),
+        }
+      } catch (error) {
+        if (previousCached && previousCached.ageMs <= staleMaxAgeMs) {
+          return {
+            collectedAt: previousCached.snapshot.collectedAt,
+            freshness: 'stale',
+            ageSeconds: Math.floor(previousCached.ageMs / 1000),
+            coalesced: false,
+            coverage: previousCached.snapshot.coverage,
+            databaseBytes: previousCached.snapshot.databaseBytes,
+            trackedBytes: previousCached.snapshot.trackedBytes,
+            trackedEstimatedRows: previousCached.snapshot.trackedEstimatedRows,
+            cooldownSeconds: Math.ceil(cooldownMs / 1000),
+          }
+        }
+        logger.error('Database usage refresh failed with no fallback snapshot', { err: error })
+        reportTelemetryError(error, { module: 'database_usage', code: 'database_usage.refresh_failed' })
+        throw new DatabaseUsageUnavailableError()
+      }
+    },
+  }
+}

@@ -10,7 +10,7 @@ import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { reportError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('database_usage').child({ component: 'authorization' })
 
@@ -86,7 +86,7 @@ export async function authorizeDatabaseUsagePrincipal(params: {
     }
   } catch (error) {
     logger.error('Failed to authorize database usage access', { err: error })
-    reportError(error, { module: 'database_usage', code: 'database_usage.authorization_failed' })
+    reportTelemetryError(error, { module: 'database_usage', code: 'database_usage.authorization_failed' })
     return { ok: false, status: 403, reason: 'forbidden' }
   }
 }

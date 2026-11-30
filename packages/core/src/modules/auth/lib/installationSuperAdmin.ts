@@ -3,7 +3,7 @@ import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modul
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { reportError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('auth').child({ component: 'installation-super-admin' })
 
@@ -117,7 +117,7 @@ export async function isLiveInstallationSuperAdmin(
     )
   } catch (error) {
     logger.error('Failed to verify live installation superadmin status', { err: error })
-    reportError(error, { module: 'auth', code: 'auth.installation_super_admin_check_failed' })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.installation_super_admin_check_failed' })
     return false
   }
 }
