@@ -117,11 +117,14 @@ describe('sales quote update cache + snapshot refresh', () => {
 
     await handler?.execute({ id: quoteId, customerEntityId: customerId }, ctx)
 
-    expect(findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'CustomerEntity' }),
-      { id: customerId, organizationId, tenantId },
-      { populate: ['personProfile', 'companyProfile'] }
+    const customerRead = findOne.mock.calls.find(
+      ([entity]) => typeof entity === 'function' && entity.name === 'CustomerEntity',
     )
+    expect(customerRead).toEqual([
+      expect.any(Function),
+      { id: customerId, organizationId, tenantId },
+      { populate: ['personProfile', 'companyProfile'] },
+    ])
     expect(quote.customerSnapshot?.customer?.primaryEmail).toBe('new@example.com')
 
     expect(invalidateMock).toHaveBeenCalledWith(

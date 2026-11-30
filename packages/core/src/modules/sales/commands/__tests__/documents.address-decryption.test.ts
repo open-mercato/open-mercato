@@ -196,12 +196,15 @@ describe('#3038 — sales document shipping address is decrypted before snapshot
 
     // The encrypted entity must be read through the decryption helper with the
     // document's tenant/org scope (the platform rule for encrypted reads).
-    expect(jest.mocked(findOneWithDecryption)).toHaveBeenCalledWith(
+    const addressRead = jest.mocked(findOneWithDecryption).mock.calls.find(
+      ([, entity]) => typeof entity === 'function' && entity.name === 'CustomerAddress',
+    )
+    expect(addressRead).toEqual([
       em,
-      expect.objectContaining({ name: 'CustomerAddress' }),
+      expect.any(Function),
       expect.objectContaining({ id: ADDRESS_ID }),
       undefined,
-      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID }),
-    )
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    ])
   })
 })

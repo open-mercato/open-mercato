@@ -193,7 +193,9 @@ it('updates a quote using snapshots when Catalog and Customers are not registere
     shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
     shippingAddressSnapshot: providedAddress,
   })
-  expect(em.findOne).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'CustomerEntity' }), expect.anything(), expect.anything())
+  expect(em.findOne).not.toHaveBeenCalledWith(
+    expect.any(Function), expect.objectContaining({ id: OTHER_CUSTOMER_ID }), expect.anything(),
+  )
 })
 
 const KEPT_ADDRESSES = {
