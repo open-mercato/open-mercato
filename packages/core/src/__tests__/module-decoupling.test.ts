@@ -86,15 +86,14 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   resolveCrudCache: jest.fn(),
 }))
 
-// Queue + notification service doubles consumed by the messages decoupling section
-const mockEnqueue = jest.fn(async () => 'job-1')
-const mockCreateBatch = jest.fn(async () => [])
-const mockResolveNotificationService = jest.fn(() => ({ createBatch: mockCreateBatch }))
+const mockEnqueue = jest.fn(async (_job: unknown) => 'job-1')
+const mockCreateBatch = jest.fn(async (_input: unknown, _scope: unknown) => [])
+const mockResolveNotificationService = jest.fn((_container: unknown) => ({ createBatch: mockCreateBatch }))
 jest.mock('@open-mercato/queue', () => ({
-  createQueue: jest.fn(() => ({ enqueue: (...args: unknown[]) => mockEnqueue(...(args as [])) })),
+  createQueue: jest.fn(() => ({ enqueue: (job: unknown) => mockEnqueue(job) })),
 }))
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
-  resolveNotificationService: (...args: unknown[]) => mockResolveNotificationService(...(args as [])),
+  resolveNotificationService: (container: unknown) => mockResolveNotificationService(container),
 }))
 
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
