@@ -105,10 +105,16 @@ async function errorResponse(err: unknown, method: string) {
   if (isCrudHttpError(err)) {
     return NextResponse.json(err.body, { status: err.status })
   }
-  if (err instanceof z.ZodError) {
-    return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
-  }
   const { translate } = await resolveTranslations()
+  if (err instanceof z.ZodError) {
+    return NextResponse.json(
+      {
+        error: translate('sales_invoices_gl_posting.errors.invalidRequest', 'The settings request is invalid.'),
+        details: err.issues,
+      },
+      { status: 400 },
+    )
+  }
   if (err instanceof AdvisoryLockUnavailableError) {
     return NextResponse.json(
       {

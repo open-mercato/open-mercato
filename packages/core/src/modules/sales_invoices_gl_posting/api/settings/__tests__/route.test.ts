@@ -149,6 +149,7 @@ describe('PUT /api/sales_invoices_gl_posting/settings', () => {
     const { PUT } = await import('../route')
     const response = await PUT(put({ ...body, receivableAccountId: 'not-a-uuid' }))
     expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'The settings request is invalid.' })
     expect(mockSave).not.toHaveBeenCalled()
   })
 

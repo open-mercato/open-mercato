@@ -1,6 +1,7 @@
 {
   "sales_invoices_gl_posting.errors.accountOutOfScope": "Każde konto musi być aktywnym kontem księgi wybranej organizacji.",
   "sales_invoices_gl_posting.errors.forbidden": "Brak dostępu",
+  "sales_invoices_gl_posting.errors.invalidRequest": "Żądanie zapisu ustawień jest nieprawidłowe.",
   "sales_invoices_gl_posting.errors.organizationRequired": "Wybierz organizację, aby zarządzać jej ustawieniami księgowania faktur sprzedaży.",
   "sales_invoices_gl_posting.errors.settingsBusy": "Ustawienia zapisuje teraz ktoś inny. Spróbuj ponownie.",
   "sales_invoices_gl_posting.errors.unauthorized": "Brak autoryzacji",

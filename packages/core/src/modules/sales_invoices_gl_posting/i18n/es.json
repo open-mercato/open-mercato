@@ -1,6 +1,7 @@
 {
   "sales_invoices_gl_posting.errors.accountOutOfScope": "Cada cuenta debe ser una cuenta activa del libro mayor de la organización seleccionada.",
   "sales_invoices_gl_posting.errors.forbidden": "Prohibido",
+  "sales_invoices_gl_posting.errors.invalidRequest": "La solicitud de configuración no es válida.",
   "sales_invoices_gl_posting.errors.organizationRequired": "Seleccione una organización para gestionar su configuración de contabilización de facturas de venta.",
   "sales_invoices_gl_posting.errors.settingsBusy": "Otra persona está guardando la configuración. Inténtelo de nuevo.",
   "sales_invoices_gl_posting.errors.unauthorized": "No autorizado",
