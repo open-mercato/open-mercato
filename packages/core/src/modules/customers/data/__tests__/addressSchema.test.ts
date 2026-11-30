@@ -1,4 +1,4 @@
-import { addressCreateSchema, addressUpdateSchema } from '../validators'
+import { addressCreateSchema, addressUpdateCommandSchema, addressUpdateSchema } from '../validators'
 
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -51,5 +51,23 @@ describe('address coordinate validation — server-side range bounds', () => {
   it('accepts an in-range coordinate update', () => {
     const parsed = addressUpdateSchema.safeParse({ id: ADDRESS_ID, latitude: -33.875, longitude: 18.4375 })
     expect(parsed.success).toBe(true)
+  })
+})
+
+describe('address update expected owner — command-only input', () => {
+  const EXPECTED_ENTITY_ID = '66666666-6666-4666-8666-666666666666'
+
+  it('drops expectedEntityId from the HTTP update schema, so a route caller cannot send it', () => {
+    const parsed = addressUpdateSchema.parse({ id: ADDRESS_ID, city: 'Leeds', expectedEntityId: EXPECTED_ENTITY_ID })
+    expect(parsed).toEqual({ id: ADDRESS_ID, city: 'Leeds' })
+  })
+
+  it('keeps expectedEntityId in the command schema', () => {
+    const parsed = addressUpdateCommandSchema.parse({ id: ADDRESS_ID, city: 'Leeds', expectedEntityId: EXPECTED_ENTITY_ID })
+    expect(parsed).toEqual({ id: ADDRESS_ID, city: 'Leeds', expectedEntityId: EXPECTED_ENTITY_ID })
+  })
+
+  it('rejects an expectedEntityId that is not a uuid', () => {
+    expect(addressUpdateCommandSchema.safeParse({ id: ADDRESS_ID, expectedEntityId: 'company-1' }).success).toBe(false)
   })
 })

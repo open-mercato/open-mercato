@@ -873,6 +873,9 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 | `apps/docs/docs/user-guide/xero.mdx`, `apps/docs/sidebars.ts` | Create, modify | Setup guide (like `akeneo-pim.mdx`) |
 | `apps/docs/docs/architecture/module-dependencies.mdx`, `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx` | Modify | `sync_xero` row and its dependencies; the note that a provider's own test seam is not a contract |
 | `packages/cli/src/lib/testing/integration.ts` | Modify | Throwaway `OM_HUB_OAUTH_STATE_KEY` for the test app (A7) |
+| `packages/core/src/modules/customers/commands/addresses.ts`, `packages/core/src/modules/customers/data/validators.ts`, `packages/core/src/modules/customers/i18n/*.json` | Modify | The command-only `expectedEntityId` of `customers.addresses.update` and its 409 (§ Xero-owned addresses) |
+| `packages/core/src/modules/customers/commands/__tests__/addresses.update.expected-owner.integration.test.ts`, `packages/core/package.json` | Create, modify | The real-Postgres regression of that check and its `test:pg-integration` pattern |
+| `.github/workflows/ci.yml`, `.github/ci-scope.json` | Modify | The sync-xero real-Postgres step and the package's CI scope |
 | `yarn.lock` | Modify | Workspace entry |
 
 ## Risks & Impact Review
@@ -1046,7 +1049,7 @@ None.
 
 ### Verdict
 
-Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3); the `search` change of issue #7872 merged as #8410.
+Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3); the `search` change of issue #7872 merged as #8410. The `customers.addresses.update` expected-owner input is an additive core surface this phase adds (§ Migration & Backward Compatibility).
 
 ## Implementation Status
 
