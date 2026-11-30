@@ -19,7 +19,9 @@ export function createAuditLogsRetentionProvider(
     resolvePolicy({ canonicalEntityId }) {
       if (canonicalEntityId === 'audit_logs.AccessLog') {
         const config = resolveAccessLogRetentionConfig(env)
-        const intervalSeconds = Math.round(config.rotateIntervalMs / 1000)
+        const intervalSeconds = config.rotateIntervalMs === 0
+          ? 0
+          : Math.max(1, Math.round(config.rotateIntervalMs / 1000))
         return {
           status: 'active',
           moduleId: 'audit_logs',

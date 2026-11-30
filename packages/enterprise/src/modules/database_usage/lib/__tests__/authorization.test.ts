@@ -9,14 +9,17 @@ import {
   DATABASE_USAGE_PRIVATE_NO_STORE_HEADERS,
 } from '../authorization'
 
+const USER_ID = '11111111-1111-4111-8111-111111111111'
+const TENANT_ID = '22222222-2222-4222-8222-222222222222'
+
 function createContainer(options: {
   isSuperAdminInDb: boolean
   hasRbacFeatures?: boolean
 }): AppContainer {
   const fork = {
     findOne: jest.fn(async (entity: unknown) => {
-      if (entity === User) return { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true }
-      if (entity === Tenant) return { id: 'tenant-1', isActive: true, deletedAt: null }
+      if (entity === User) return { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' }
+      if (entity === Tenant) return { id: TENANT_ID, isActive: true, deletedAt: null }
       if (entity === UserAcl) {
         return options.isSuperAdminInDb
           ? { isSuperAdmin: true, organizationsJson: null }
@@ -44,9 +47,9 @@ function createContainer(options: {
 }
 
 const staffSuperAdmin: AuthContext = {
-  sub: 'user-1',
-  tenantId: 'tenant-1',
-  actorTenantId: 'tenant-1',
+  sub: USER_ID,
+  tenantId: TENANT_ID,
+  actorTenantId: TENANT_ID,
   roles: ['superadmin'],
   isSuperAdmin: true,
 }
@@ -105,7 +108,7 @@ describe('authorizeDatabaseUsagePrincipal', () => {
     })
     expect(result.ok).toBe(true)
     if (result.ok) {
-      expect(result.ownerTenantId).toBe('tenant-1')
+      expect(result.ownerTenantId).toBe(TENANT_ID)
     }
   })
 })

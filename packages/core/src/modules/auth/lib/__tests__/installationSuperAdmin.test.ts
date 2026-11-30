@@ -31,11 +31,15 @@ function createMockEm(state: MockDbState): EntityManager {
   } as unknown as EntityManager
 }
 
+const USER_ID = '11111111-1111-4111-8111-111111111111'
+const TENANT_ID = '22222222-2222-4222-8222-222222222222'
+const OTHER_TENANT_ID = '33333333-3333-4333-8333-333333333333'
+
 const baseAuth: AuthContext = {
-  sub: 'user-1',
-  tenantId: 'tenant-1',
-  actorTenantId: 'tenant-1',
-  orgId: 'org-1',
+  sub: USER_ID,
+  tenantId: TENANT_ID,
+  actorTenantId: TENANT_ID,
+  orgId: '44444444-4444-4444-8444-444444444444',
   roles: ['superadmin'],
   isSuperAdmin: true,
 }
@@ -43,8 +47,8 @@ const baseAuth: AuthContext = {
 describe('isLiveInstallationSuperAdmin', () => {
   it('allows an active interactive user with unrestricted role superadmin grant', async () => {
     const em = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: null,
       userRoles: [{ role: { id: 'role-1' } }],
       roleAcls: [{ isSuperAdmin: true, organizationsJson: null }],
@@ -55,22 +59,22 @@ describe('isLiveInstallationSuperAdmin', () => {
 
   it('allows installation superadmin even when viewing another selected tenant/org', async () => {
     const em = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: { isSuperAdmin: true, organizationsJson: ['__all__'] },
       userRoles: [],
       roleAcls: [],
     })
 
     await expect(
-      isLiveInstallationSuperAdmin(em, { ...baseAuth, tenantId: 'tenant-2', orgId: 'org-9' }),
+      isLiveInstallationSuperAdmin(em, { ...baseAuth, tenantId: OTHER_TENANT_ID, orgId: 'org-9' }),
     ).resolves.toBe(true)
   })
 
-  it('rejects API keys, portal principals, and impersonated sessions', async () => {
+  it('rejects API keys, portal principals, impersonated sessions, non-human User.kind, and non-UUID subs', async () => {
     const em = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: { isSuperAdmin: true, organizationsJson: null },
       userRoles: [],
       roleAcls: [],
@@ -78,6 +82,7 @@ describe('isLiveInstallationSuperAdmin', () => {
 
     await expect(isLiveInstallationSuperAdmin(em, { ...baseAuth, isApiKey: true, keyId: 'k-1' })).resolves.toBe(false)
     await expect(isLiveInstallationSuperAdmin(em, { ...baseAuth, sub: 'api_key:k-1' })).resolves.toBe(false)
+    await expect(isLiveInstallationSuperAdmin(em, { ...baseAuth, sub: 'not-a-uuid' })).resolves.toBe(false)
     await expect(
       isLiveInstallationSuperAdmin(em, { ...baseAuth, type: 'customer' } as unknown as AuthContext),
     ).resolves.toBe(false)
@@ -87,12 +92,29 @@ describe('isLiveInstallationSuperAdmin', () => {
     await expect(
       isLiveInstallationSuperAdmin(em, { ...baseAuth, actorUserId: 'admin-other' }),
     ).resolves.toBe(false)
+
+    const agentEm = createMockEm({
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'agent' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
+      userAcl: { isSuperAdmin: true, organizationsJson: null },
+      userRoles: [],
+      roleAcls: [],
+    })
+    const serviceEm = createMockEm({
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'service' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
+      userAcl: { isSuperAdmin: true, organizationsJson: null },
+      userRoles: [],
+      roleAcls: [],
+    })
+    await expect(isLiveInstallationSuperAdmin(agentEm, baseAuth)).resolves.toBe(false)
+    await expect(isLiveInstallationSuperAdmin(serviceEm, baseAuth)).resolves.toBe(false)
   })
 
   it('rejects spoofed role names and non-superadmin tenant admins with wildcard features', async () => {
     const em = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: null,
       userRoles: [{ role: { id: 'role-spoof' } }],
       roleAcls: [{ isSuperAdmin: false, featuresJson: ['*'], organizationsJson: null }],
@@ -103,15 +125,15 @@ describe('isLiveInstallationSuperAdmin', () => {
 
   it('rejects org-restricted or empty-org superadmin role grants', async () => {
     const restrictedEm = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: null,
       userRoles: [{ role: { id: 'role-1' } }],
       roleAcls: [{ isSuperAdmin: true, organizationsJson: ['org-1'] }],
     })
     const emptyOrgEm = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: null,
       userRoles: [{ role: { id: 'role-1' } }],
       roleAcls: [{ isSuperAdmin: true, organizationsJson: [] }],
@@ -123,8 +145,8 @@ describe('isLiveInstallationSuperAdmin', () => {
 
   it('honors per-user ACL downgrade over role superadmin grant', async () => {
     const em = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: { isSuperAdmin: false, organizationsJson: null },
       userRoles: [{ role: { id: 'role-1' } }],
       roleAcls: [{ isSuperAdmin: true, organizationsJson: null }],
@@ -135,14 +157,14 @@ describe('isLiveInstallationSuperAdmin', () => {
 
   it('rejects unconfirmed/suspended users and inactive tenants', async () => {
     const unconfirmedEm = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: false },
-      tenant: { id: 'tenant-1', isActive: true, deletedAt: null },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: false, kind: 'human' },
+      tenant: { id: TENANT_ID, isActive: true, deletedAt: null },
       userAcl: { isSuperAdmin: true, organizationsJson: null },
       userRoles: [],
       roleAcls: [],
     })
     const inactiveTenantEm = createMockEm({
-      user: { id: 'user-1', tenantId: 'tenant-1', isConfirmed: true },
+      user: { id: USER_ID, tenantId: TENANT_ID, isConfirmed: true, kind: 'human' },
       tenant: null,
       userAcl: { isSuperAdmin: true, organizationsJson: null },
       userRoles: [],

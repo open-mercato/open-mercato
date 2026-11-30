@@ -5,7 +5,11 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { collectDatabaseUsageSnapshot, type CollectorOptions } from './collector'
+import {
+  collectDatabaseUsageSnapshot,
+  isCollectorAlreadyReportedError,
+  type CollectorOptions,
+} from './collector'
 import { buildDatabaseUsageInventory, type DatabaseUsageInventory } from './inventory'
 import { projectDatabaseUsageOverview } from './projection'
 import {
@@ -182,6 +186,16 @@ function isValidSnapshot(value: unknown, expectedFingerprint: string): value is 
   )
 }
 
+function getSanitizedErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(code)) return code
+    const name = (error as { name?: unknown }).name
+    if (typeof name === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(name)) return name
+  }
+  return 'unknown'
+}
+
 export function createDatabaseUsageService(options: DatabaseUsageServiceOptions): DatabaseUsageService {
   const {
     em,
@@ -234,7 +248,9 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
       if (ageMs > staleMaxAgeMs) return null
       return { snapshot: raw, ageMs }
     } catch (error) {
-      logger.warn('Failed to read database usage snapshot cache', { err: error })
+      logger.warn('Failed to read database usage snapshot cache', {
+        errorCode: getSanitizedErrorCode(error),
+      })
       return null
     }
   }
@@ -249,7 +265,9 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
         }),
       )
     } catch (error) {
-      logger.warn('Failed to write database usage snapshot cache', { err: error })
+      logger.warn('Failed to write database usage snapshot cache', {
+        errorCode: getSanitizedErrorCode(error),
+      })
     }
   }
 
@@ -282,12 +300,15 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
         ),
       )
     } catch (error) {
-      logger.warn('Failed to write database usage cooldown marker', { err: error })
+      logger.warn('Failed to write database usage cooldown marker', {
+        errorCode: getSanitizedErrorCode(error),
+      })
     }
   }
 
   async function executeCoalescedCollection(
     inventory: DatabaseUsageInventory,
+    options?: { allowPreexistingFresh?: boolean },
   ): Promise<{ snapshot: DatabaseUsageSnapshot; coalesced: boolean }> {
     const key = snapshotCacheKey(inventory.fingerprint)
     const inFlight = getInFlightMap()
@@ -297,7 +318,19 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
       return { snapshot, coalesced: true }
     }
 
+    const startedAtMs = now()
+    const allowPreexistingFresh = options?.allowPreexistingFresh ?? true
     let waitedAndUsedSharedCache = false
+
+    const canReuseFromLockWait = (candidate: { snapshot: DatabaseUsageSnapshot; ageMs: number } | null): boolean => {
+      if (!candidate) return false
+      const collectedMs = Date.parse(candidate.snapshot.collectedAt)
+      if (!Number.isFinite(collectedMs)) return false
+      if (allowPreexistingFresh) {
+        return candidate.ageMs < Math.min(freshTtlMs, cooldownMs)
+      }
+      return collectedMs >= startedAtMs
+    }
 
     const runPromise = (async (): Promise<DatabaseUsageSnapshot> => {
       if (useAdvisoryLock) {
@@ -305,9 +338,8 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
           em,
           lockKey,
           async (txEm) => {
-            // Re-check cache once lock is acquired in case another replica just wrote a fresh snapshot.
             const freshCheck = await readCachedSnapshot(inventory.fingerprint)
-            if (freshCheck && freshCheck.ageMs < Math.min(freshTtlMs, cooldownMs)) {
+            if (freshCheck && canReuseFromLockWait(freshCheck)) {
               waitedAndUsedSharedCache = true
               return freshCheck.snapshot
             }
@@ -324,7 +356,7 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
             maxConcurrentHolders: 1,
             onWait: async () => {
               const freshCheck = await readCachedSnapshot(inventory.fingerprint)
-              if (freshCheck && freshCheck.ageMs < Math.min(freshTtlMs, cooldownMs)) {
+              if (freshCheck && canReuseFromLockWait(freshCheck)) {
                 waitedAndUsedSharedCache = true
                 return { done: true, value: freshCheck.snapshot }
               }
@@ -389,8 +421,17 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
           ageSeconds: Math.floor(cached.ageMs / 1000),
         }
       }
-      logger.error('No usable database usage snapshot available after collection failure', { err: error })
-      reportTelemetryError(error, { module: 'database_usage', code: 'database_usage.snapshot_unavailable' })
+      const errorCode = getSanitizedErrorCode(error)
+      logger.error('No usable database usage snapshot available after collection failure', {
+        errorCode,
+      })
+      if (!isCollectorAlreadyReportedError(error)) {
+        reportTelemetryError(new Error(`Database usage snapshot unavailable (${errorCode})`), {
+          module: 'database_usage',
+          code: 'database_usage.snapshot_unavailable',
+          attributes: { errorCode },
+        })
+      }
       throw new DatabaseUsageUnavailableError()
     }
   }
@@ -444,7 +485,9 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
       const previousCached = await readCachedSnapshot(inventory.fingerprint)
 
       try {
-        const { snapshot, coalesced } = await executeCoalescedCollection(inventory)
+        const { snapshot, coalesced } = await executeCoalescedCollection(inventory, {
+          allowPreexistingFresh: false,
+        })
         await writeLastRefreshMs(now())
         const ageMs = Math.max(0, now() - Date.parse(snapshot.collectedAt))
         return {
@@ -472,8 +515,15 @@ export function createDatabaseUsageService(options: DatabaseUsageServiceOptions)
             cooldownSeconds: Math.ceil(cooldownMs / 1000),
           }
         }
-        logger.error('Database usage refresh failed with no fallback snapshot', { err: error })
-        reportTelemetryError(error, { module: 'database_usage', code: 'database_usage.refresh_failed' })
+        const errorCode = getSanitizedErrorCode(error)
+        logger.error('Database usage refresh failed with no fallback snapshot', { errorCode })
+        if (!isCollectorAlreadyReportedError(error)) {
+          reportTelemetryError(new Error(`Database usage refresh failed (${errorCode})`), {
+            module: 'database_usage',
+            code: 'database_usage.refresh_failed',
+            attributes: { errorCode },
+          })
+        }
         throw new DatabaseUsageUnavailableError()
       }
     },

@@ -1,3 +1,4 @@
+import { notFound } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -8,6 +9,9 @@ export default async function DatabaseUsagePage() {
   const authResult = await authorizeDatabaseUsageServerPage()
 
   if (!authResult.ok) {
+    if (authResult.reason === 'disabled') {
+      notFound()
+    }
     const { translate } = await resolveTranslations()
     return (
       <Page>

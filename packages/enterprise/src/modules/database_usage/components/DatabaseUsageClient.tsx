@@ -56,6 +56,7 @@ export default function DatabaseUsageClient() {
   const [selectedEntityId, setSelectedEntityId] = React.useState<string | null>(null)
   const triggerRef = React.useRef<HTMLElement | null>(null)
   const tableRegionRef = React.useRef<HTMLDivElement | null>(null)
+  const requestSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     const timer = setTimeout(() => {
@@ -67,6 +68,7 @@ export default function DatabaseUsageClient() {
 
   const loadOverview = React.useCallback(
     async (opts?: { silent?: boolean }) => {
+      const seq = ++requestSeqRef.current
       if (!opts?.silent) setLoading(true)
       setError(null)
       const params = new URLSearchParams({ metric, page: String(page), pageSize: '50' })
@@ -77,19 +79,23 @@ export default function DatabaseUsageClient() {
         const res = await apiCall<DatabaseUsageOverviewDto>(
           `/api/database_usage/overview?${params.toString()}`,
         )
+        if (seq !== requestSeqRef.current) return
         if (!res.ok || !res.result) {
-          setError(
-            res.status === 401 || res.status === 403
-              ? t('database_usage.errors.forbidden', 'Installation superadmin privileges are required to view database usage.')
-              : t('database_usage.errors.unavailable', 'Database usage snapshot is currently unavailable. Try refreshing shortly.'),
-          )
+          if (res.status === 401 || res.status === 403) {
+            setOverview(null)
+            setSelectedEntityId(null)
+            setError(t('database_usage.errors.forbidden', 'Installation superadmin privileges are required to view database usage.'))
+          } else {
+            setError(t('database_usage.errors.unavailable', 'Database usage snapshot is currently unavailable. Try refreshing shortly.'))
+          }
           return
         }
         setOverview(res.result)
       } catch {
+        if (seq !== requestSeqRef.current) return
         setError(t('database_usage.errors.unavailable', 'Database usage snapshot is currently unavailable. Try refreshing shortly.'))
       } finally {
-        setLoading(false)
+        if (seq === requestSeqRef.current) setLoading(false)
       }
     },
     [debouncedQuery, metric, moduleFilter, page, t],
@@ -142,7 +148,7 @@ export default function DatabaseUsageClient() {
     try {
       await runMutation({
         operation: async () => {
-          const res = await apiCall<DatabaseUsageRefreshDto & { retryAfterSeconds?: number }>(
+          const res = await apiCall<DatabaseUsageRefreshDto & { code?: string; retryAfterSeconds?: number }>(
             '/api/database_usage/refresh',
             {
               method: 'POST',
@@ -150,10 +156,19 @@ export default function DatabaseUsageClient() {
               body: JSON.stringify({}),
             },
           )
+          if (res.status === 401 || res.status === 403) {
+            setOverview(null)
+            setSelectedEntityId(null)
+            setError(t('database_usage.errors.forbidden', 'Installation superadmin privileges are required to view database usage.'))
+            return
+          }
           if (res.status === 429) {
-            const notice = t('database_usage.refresh.cooldown', 'Snapshot was recently refreshed. Try again in {seconds}s.', {
-              seconds: res.result?.retryAfterSeconds ?? 60,
-            })
+            const notice =
+              res.result?.code === 'refresh_disabled'
+                ? t('database_usage.refresh.disabled', 'Manual refresh is disabled without shared cross-replica coordination; cached snapshots refresh automatically.')
+                : t('database_usage.refresh.cooldown', 'Snapshot was recently refreshed. Try again in {seconds}s.', {
+                    seconds: res.result?.retryAfterSeconds ?? 60,
+                  })
             setRefreshNotice(notice)
             setLiveAnnouncement(notice)
             return
@@ -204,11 +219,7 @@ export default function DatabaseUsageClient() {
       />
 
       {overview ? (
-        <UsageStatusBanners
-          overview={overview}
-          refreshNotice={refreshNotice}
-          refreshError={refreshError}
-        />
+        <UsageStatusBanners overview={overview} loadError={error} refreshNotice={refreshNotice} refreshError={refreshError} />
       ) : null}
 
       {loading && !overview ? (

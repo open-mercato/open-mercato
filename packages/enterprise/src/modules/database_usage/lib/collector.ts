@@ -72,6 +72,12 @@ function parseNonNegativeBigInt(raw: string | number | null | undefined): bigint
   }
 }
 
+const COLLECTOR_REPORTED_SYMBOL = Symbol.for('@open-mercato/enterprise/database-usage-collector-reported')
+
+export function isCollectorAlreadyReportedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && Reflect.get(error, COLLECTOR_REPORTED_SYMBOL) === true
+}
+
 function resolveLeafRowEstimate(row: PhysicalLeafMetricRow): {
   rows: bigint | null
   quality: DatabaseUsageEstimateQuality
@@ -85,7 +91,6 @@ function resolveLeafRowEstimate(row: PhysicalLeafMetricRow): {
     || (nIns !== null && nIns > 0n)
     || Boolean(row.last_analyze)
     || Boolean(row.last_autoanalyze)
-    || hasValidReltuples
 
   if (nLive !== null && hasStatsSignals) {
     return { rows: nLive, quality: 'live_stats' }
@@ -196,8 +201,12 @@ export async function collectDatabaseUsageSnapshot(params: {
       }
     }
 
-    const schemas = inventory.relations.map((rel) => rel.schemaName)
-    const tables = inventory.relations.map((rel) => rel.tableName)
+    const relationPairsJson = JSON.stringify(
+      inventory.relations.map((rel) => ({
+        schema_name: rel.schemaName,
+        rel_name: rel.tableName,
+      })),
+    )
 
     const rootRows = await txEm.execute<CatalogRootRow[]>(
       `SELECT
@@ -206,10 +215,10 @@ export async function collectDatabaseUsageSnapshot(params: {
          c.oid::bigint AS oid,
          c.relkind::text AS relkind,
          c.relpersistence::text AS relpersistence
-       FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS req(schema_name, rel_name, ord)
+       FROM jsonb_to_recordset(?::jsonb) AS req(schema_name text, rel_name text)
        JOIN pg_catalog.pg_namespace n ON n.nspname = req.schema_name
        JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = req.rel_name`,
-      [schemas, tables],
+      [relationPairsJson],
     )
 
     const rootByKey = new Map<string, CatalogRootRow>()
@@ -252,6 +261,7 @@ export async function collectDatabaseUsageSnapshot(params: {
 
     if (uniqueRootOids.length > 0) {
       const capPlusOne = physicalNodeCap + 1
+      const rootOidsJson = JSON.stringify(uniqueRootOids.map((oid) => String(oid)))
       const fetched = await txEm.execute<PhysicalLeafMetricRow[]>(
         `WITH RECURSIVE tree(root_oid, node_oid, depth, path) AS (
            SELECT
@@ -260,7 +270,7 @@ export async function collectDatabaseUsageSnapshot(params: {
              0 AS depth,
              ARRAY[c.oid] AS path
            FROM pg_catalog.pg_class c
-           WHERE c.oid = ANY(?::oid[])
+           WHERE c.oid IN (SELECT value::oid FROM jsonb_array_elements_text(?::jsonb))
            UNION ALL
            SELECT
              t.root_oid,
@@ -305,7 +315,7 @@ export async function collectDatabaseUsageSnapshot(params: {
          FROM bounded_leaves b
          JOIN pg_catalog.pg_class c ON c.oid = b.leaf_oid
          LEFT JOIN pg_catalog.pg_stat_all_tables s ON s.relid = c.oid`,
-        [uniqueRootOids, capPlusOne],
+        [rootOidsJson, capPlusOne],
       )
 
       if (fetched.length > physicalNodeCap) {
@@ -317,13 +327,24 @@ export async function collectDatabaseUsageSnapshot(params: {
     }
 
     // Deduplicate physical leaves so a partition leaf is folded into its owning
-    // root once and never double-counted globally across parent + child roots.
+    // parent root once and never double-counted globally or on a separately mapped
+    // child partition entity.
+    const foldedPartitionLeafOids = new Set<number>()
+    for (const row of leafRows) {
+      if (row.is_partition_child) {
+        foldedPartitionLeafOids.add(Number(row.leaf_oid))
+      }
+    }
+
     const leavesByRoot = new Map<number, PhysicalLeafMetricRow[]>()
     const globalLeafMetrics = new Map<number, PhysicalLeafMetricRow>()
     const seenRootLeafPairs = new Set<string>()
     for (const row of leafRows) {
       const rootOid = Number(row.root_oid)
       const leafOid = Number(row.leaf_oid)
+      if (!row.is_partition_child && foldedPartitionLeafOids.has(leafOid)) {
+        continue
+      }
       const pairKey = `${rootOid}:${leafOid}`
       if (seenRootLeafPairs.has(pairKey)) continue
       seenRootLeafPairs.add(pairKey)
@@ -595,11 +616,16 @@ export async function collectDatabaseUsageSnapshot(params: {
       pgCode: pgCode ?? 'unknown',
       relationCount: inventory.relations.length,
     })
-    reportTelemetryError(new Error(`Database usage catalog collection failed (${pgCode ?? 'unknown'})`), {
+    const sanitizedError = new Error(`Database usage catalog collection failed (${pgCode ?? 'unknown'})`)
+    Object.defineProperty(sanitizedError, COLLECTOR_REPORTED_SYMBOL, {
+      value: true,
+      enumerable: false,
+    })
+    reportTelemetryError(sanitizedError, {
       module: 'database_usage',
       code: 'database_usage.collection_failed',
       attributes: { pgCode: pgCode ?? 'unknown' },
     })
-    throw error
+    throw sanitizedError
   }
 }

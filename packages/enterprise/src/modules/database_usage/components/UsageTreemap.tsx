@@ -38,8 +38,8 @@ interface ModuleCluster {
 function toSafeWeight(raw: string): number {
   const big = parseDecimalBigInt(raw)
   if (big === null || big <= 0n) return 0
-  if (big <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(big)
-  return Number(big / 1024n)
+  const numeric = Number(big)
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0
 }
 
 function splitBinary<T>(items: WeightedNode<T>[]): [WeightedNode<T>[], WeightedNode<T>[]] {

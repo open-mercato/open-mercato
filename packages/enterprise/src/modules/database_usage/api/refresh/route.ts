@@ -53,6 +53,7 @@ export async function POST(req: Request) {
     if (error instanceof DatabaseUsageCooldownError) {
       return buildDatabaseUsageJsonResponse(
         {
+          code: 'cooldown',
           error: 'Refresh cooldown is active.',
           retryAfterSeconds: error.retryAfterSeconds,
         },
@@ -65,6 +66,7 @@ export async function POST(req: Request) {
     if (error instanceof DatabaseUsageRefreshDisabledError) {
       return buildDatabaseUsageJsonResponse(
         {
+          code: 'refresh_disabled',
           error: 'Forced refresh is disabled without shared cross-replica coordination.',
           retryAfterSeconds: error.retryAfterSeconds,
         },

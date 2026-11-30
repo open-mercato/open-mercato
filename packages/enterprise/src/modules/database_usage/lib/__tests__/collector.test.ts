@@ -1,13 +1,15 @@
 import { Client } from 'pg'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { PostgreSqlPlatform, type EntityManager } from '@mikro-orm/postgresql'
 import { collectDatabaseUsageSnapshot } from '../collector'
 import { buildOpaqueEntityId, type DatabaseUsageInventory } from '../inventory'
 
 function createMockEmFromPgClient(client: Client): EntityManager {
+  const platform = new PostgreSqlPlatform()
   const execute = async <T>(sql: string, params: unknown[] = []): Promise<T> => {
-    let idx = 0
-    const pgSql = sql.replace(/\?/g, () => `$${++idx}`)
-    const res = await client.query(pgSql, params)
+    // Format through MikroORM's exact PostgreSqlPlatform.formatQuery so any
+    // parameter-binding incompatibility is caught immediately in tests.
+    const formatted = params.length > 0 ? platform.formatQuery(sql, params) : sql
+    const res = await client.query(formatted)
     return res.rows as T
   }
   const txEm = { execute } as unknown as EntityManager
@@ -37,7 +39,7 @@ describe('collectDatabaseUsageSnapshot (unit)', () => {
         if (sql.includes('pg_database_size')) {
           return [{ db_name: 'mercato', db_oid: '16384', database_bytes: '10485760' }]
         }
-        if (sql.includes('FROM unnest')) {
+        if (sql.includes('jsonb_to_recordset')) {
           return [
             { schema_name: 'public', rel_name: 'events', oid: 500, relkind: 'p', relpersistence: 'p' },
             { schema_name: 'public', rel_name: 'items', oid: 600, relkind: 'r', relpersistence: 'p' },
@@ -187,8 +189,8 @@ describe('collectDatabaseUsageSnapshot (unit)', () => {
 
     const itemEntity = snapshot.entities.find((e) => e.tableName === 'items')
     expect(itemEntity?.totalBytes).toBe('24576')
-    expect(itemEntity?.estimatedRows).toBe('0')
-    expect(itemEntity?.estimateQuality).toBe('live_stats')
+    expect(itemEntity?.estimatedRows).toBe('55')
+    expect(itemEntity?.estimateQuality).toBe('catalog_fallback')
   })
 
   it('marks truncatedAtCap when physical leaf nodes exceed the configured cap', async () => {
@@ -197,7 +199,7 @@ describe('collectDatabaseUsageSnapshot (unit)', () => {
         if (sql.includes('pg_database_size')) {
           return [{ db_name: 'mercato', db_oid: '16384', database_bytes: '99999' }]
         }
-        if (sql.includes('FROM unnest')) {
+        if (sql.includes('jsonb_to_recordset')) {
           return [{ schema_name: 'public', rel_name: 'big_part', oid: 500, relkind: 'p', relpersistence: 'p' }]
         }
         if (sql.includes('WITH RECURSIVE tree')) {

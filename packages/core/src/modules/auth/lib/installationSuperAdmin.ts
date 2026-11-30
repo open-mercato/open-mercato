@@ -6,6 +6,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('auth').child({ component: 'installation-super-admin' })
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function hasUnrestrictedOrganizationScope(organizationsJson: unknown): boolean {
   if (organizationsJson === null || organizationsJson === undefined) return true
@@ -58,8 +59,11 @@ export async function isLiveInstallationSuperAdmin(
   if (!auth || isNonInteractiveOrDelegatedPrincipal(auth)) {
     return false
   }
+  if (!UUID_RE.test(auth.sub)) {
+    return false
+  }
   const ownerTenantId = resolveActorTenantId(auth)
-  if (!ownerTenantId) {
+  if (!ownerTenantId || !UUID_RE.test(ownerTenantId)) {
     return false
   }
 
@@ -71,6 +75,7 @@ export async function isLiveInstallationSuperAdmin(
     } as FilterQuery<User>)
     if (!user) return false
     if (user.isConfirmed === false) return false
+    if (user.kind && user.kind !== 'human') return false
     if ((user as { isSuspended?: boolean }).isSuspended === true) return false
     const userTenantId = typeof user.tenantId === 'string' ? user.tenantId.trim() : null
     if (!userTenantId || userTenantId !== ownerTenantId) return false
@@ -79,11 +84,15 @@ export async function isLiveInstallationSuperAdmin(
     if (!tenantActive) return false
 
     // Per-user ACL takes exclusive precedence over role ACLs when present.
-    const userAcl = await fork.findOne(UserAcl, {
-      user: user.id as unknown as User,
-      tenantId: ownerTenantId,
-      deletedAt: null,
-    } as FilterQuery<UserAcl>)
+    const userAcl = await fork.findOne(
+      UserAcl,
+      {
+        user: user.id as unknown as User,
+        tenantId: ownerTenantId,
+        deletedAt: null,
+      } as FilterQuery<UserAcl>,
+      { orderBy: { createdAt: 'desc', id: 'desc' } },
+    )
     if (userAcl) {
       return userAcl.isSuperAdmin === true && hasUnrestrictedOrganizationScope(userAcl.organizationsJson)
     }

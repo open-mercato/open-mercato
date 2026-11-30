@@ -8,12 +8,14 @@ import type { DatabaseUsageOverviewDto } from './types'
 
 export interface UsageStatusBannersProps {
   overview: DatabaseUsageOverviewDto
+  loadError?: string | null
   refreshNotice: string | null
   refreshError: string | null
 }
 
 export function UsageStatusBanners({
   overview,
+  loadError = null,
   refreshNotice,
   refreshError,
 }: UsageStatusBannersProps) {
@@ -47,6 +49,13 @@ export function UsageStatusBanners({
       }),
     )
   }
+  if (overview.coverage.unsupportedRelationCount > 0) {
+    partialReasons.push(
+      t('database_usage.coverage.reasonUnsupported', '{count} unsupported relation(s) excluded from attribution.', {
+        count: overview.coverage.unsupportedRelationCount,
+      }),
+    )
+  }
   if (overview.coverage.unknownEstimateCount > 0) {
     partialReasons.push(
       t('database_usage.coverage.reasonUnknownStats', '{count} relation(s) have unknown or partial row statistics.', {
@@ -62,6 +71,12 @@ export function UsageStatusBanners({
 
   return (
     <div className="flex flex-col gap-2">
+      {loadError ? (
+        <Alert status="error" style="lighter" size="sm">
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {refreshError ? (
         <Alert status="error" style="lighter" size="sm">
           <AlertTitle>{t('database_usage.refresh.failedTitle', 'Refresh unavailable')}</AlertTitle>
@@ -88,10 +103,17 @@ export function UsageStatusBanners({
         </Alert>
       ) : null}
 
-      {overview.coverage.status === 'partial' && partialReasons.length > 0 ? (
+      {overview.coverage.status === 'partial' ? (
         <Alert status="warning" style="lighter" size="sm">
           <AlertTitle>{t('database_usage.coverage.partialTitle', 'Partial coverage')}</AlertTitle>
-          <AlertDescription>{partialReasons.join(' ')}</AlertDescription>
+          <AlertDescription>
+            {partialReasons.length > 0
+              ? partialReasons.join(' ')
+              : t(
+                  'database_usage.coverage.reasonGeneric',
+                  'Some enabled relations or catalog statistics could not be fully attributed in this snapshot.',
+                )}
+          </AlertDescription>
         </Alert>
       ) : null}
     </div>
