@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { createLogger } from '../../logger'
 import { registerEntityIds } from '../entityIds'
 import { createDerivedKeyKmsService, createKmsService, type KmsService } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
@@ -208,6 +209,25 @@ describe('reads of values sealed with the env fallback key while Vault is config
 
     await expect(service.getReadDeks(tenantId)).resolves.toEqual([expect.objectContaining({ key: vaultKey })])
     expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+  })
+
+  it('warns without key material and keeps the stored value when listing the other read keys fails', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantId = 'fallback-read-list-failure'
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async (id) => ({ tenantId: id, key: vaultKey, fetchedAt: Date.now() }),
+      createTenantDek: async () => null,
+      getTenantReadDeks: async () => { throw new Error('vault unreachable') },
+    }
+    const warn = createLogger('shared').warn as jest.Mock
+    warn.mockClear()
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const foreign = encryptWithAesGcm('other key', unrelatedKey).value
+
+    expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { tenantId, message: 'vault unreachable' })
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(vaultKey)
   })
 
   it('opens a derived-sealed custom field value', async () => {

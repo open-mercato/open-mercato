@@ -389,7 +389,10 @@ export class TenantDataEncryptionService {
       const deks = await this.kms.getTenantReadDeks(keyId)
       return deks.filter((dek) => dek.key !== current?.key)
     } catch (err) {
-      debug('⚠️ dek.read_keys.error', { tenantId: keyId, message: (err as Error)?.message ?? String(err) })
+      logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
+        tenantId: keyId,
+        message: (err as Error)?.message ?? String(err),
+      })
       return []
     }
   }
@@ -619,10 +622,9 @@ export class TenantDataEncryptionService {
   private decryptFields(
     obj: Record<string, unknown>,
     fields: EncryptedFieldRule[],
-    dekOrDeks: TenantDek | readonly TenantDek[]
+    deks: readonly TenantDek[]
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
-    const deks: readonly TenantDek[] = Array.isArray(dekOrDeks) ? dekOrDeks : [dekOrDeks as TenantDek]
     const decryptWithDek = (payload: string, dek: TenantDek): string | null => {
       const first = decryptWithAesGcm(payload, dek.key)
       if (first === null) return null
