@@ -262,7 +262,9 @@ maintenance configuration enabled while the DBA runs the version-matched
 its policy rollback verifies the installed policy tuple and refuses mismatches.
 Do not run a blind DROP POLICY or disable unrelated policies. Only after exact
 policy rollback succeeds may the operator turn `OM_TENANT_RLS` off and restart
-the previous compatible artifact. Verify application tenant filtering and foreign
+the current artifact. Before starting an artifact that predates sales counters,
+also roll back `Migration20261130081414_sales` while drained. Its down migration
+creates PostgreSQL sequences that continue each counter's numbering. Verify application tenant filtering and foreign
 read/write rejection before restoring traffic. Removing policies removes the
 second database boundary and must be recorded as a security rollback. Turning
 only the adapter off while FORCE policies remain installed can deny all protected
