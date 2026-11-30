@@ -2,6 +2,7 @@ import {
   loginSchema,
   signupSchema,
   createRoleSchema,
+  updateRoleSchema,
   passwordChangeSchema,
 } from '../data/validators'
 
@@ -72,6 +73,25 @@ describe('createRoleSchema', () => {
       name: 'Editor',
       slug: 'Invalid Slug!',
     })
+    expect(result.success).toBe(false)
+  })
+})
+
+describe('updateRoleSchema', () => {
+  it('accepts an explicit null description so the edit form can clear it', () => {
+    const result = updateRoleSchema.safeParse({ name: 'Editor', description: null })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.description).toBeNull()
+  })
+
+  it('leaves description undefined when it is omitted', () => {
+    const result = updateRoleSchema.safeParse({ name: 'Editor' })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.description).toBeUndefined()
+  })
+
+  it('still rejects a description longer than 1000 characters', () => {
+    const result = updateRoleSchema.safeParse({ description: 'x'.repeat(1001) })
     expect(result.success).toBe(false)
   })
 })

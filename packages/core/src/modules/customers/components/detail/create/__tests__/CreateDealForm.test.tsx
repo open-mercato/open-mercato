@@ -70,12 +70,12 @@ jest.mock('../../DealForm', () => {
     z.number().optional(),
   )
   return {
-    dealFormSchema: z.object({
+    dealExactFormSchema: z.object({
       title: z.string().trim().min(1, 'customers.people.detail.deals.titleRequired'),
       status: textField,
       pipelineId: textField,
       pipelineStageId: textField,
-      valueAmount: numericField,
+      valueAmount: z.preprocess((value) => (value === '' || value == null ? undefined : String(value)), z.string().optional()),
       valueCurrency: textField,
       probability: numericField,
       expectedCloseAt: textField,
@@ -328,6 +328,24 @@ describe('CreateDealForm', () => {
     expect(document.querySelectorAll('form')).toHaveLength(1)
   })
 
+  it('sends the exact deal value next to the float', async () => {
+    render(
+      <CreateDealForm
+        returnTo="/backend/customers/deals"
+        initialValues={{ title: 'Exact deal', valueAmount: '0.123456789012345678', valueCurrency: 'ETH' }}
+      />,
+    )
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create deal' })[0])
+
+    await waitFor(() => expect(mockCreateCrud).toHaveBeenCalled())
+    expect(mockCreateCrud).toHaveBeenCalledWith(
+      'customers/deals',
+      expect.objectContaining({ valueAmount: 0.123456789012345678, valueAmountExact: '0.123456789012345678' }),
+      expect.any(Object),
+    )
+  })
+
   it('ignores explicitly undefined initialValues entries', async () => {
     render(
       <CreateDealForm
@@ -419,9 +437,10 @@ it('validates headless fields, runs the global guard once and waits for create a
   const priority = await screen.findByLabelText('Extension priority')
   fireEvent.change(priority, { target: { value: 'blocked' } })
   fireEvent.submit(container.querySelector('form')!)
-  await screen.findByText('Priority blocked')
+  await waitFor(() => expect(container.querySelector('[data-crud-field-id="_extension.priority"]')).toHaveTextContent('Priority blocked'))
+  expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Priority blocked')
   expect(mockCreateCrud).not.toHaveBeenCalled()
-  fireEvent.change(priority, { target: { value: 'high' } })
+  fireEvent.change(screen.getByLabelText('Extension priority'), { target: { value: 'high' } })
   fireEvent.submit(container.querySelector('form')!)
   await waitFor(() => expect(afterSave).toHaveBeenCalledTimes(1))
   expect(mockCreateCrud).toHaveBeenCalledTimes(1)
