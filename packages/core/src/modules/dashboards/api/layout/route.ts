@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
+import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboards/lib/publicWidgetModuleId'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -205,7 +206,7 @@ export async function GET(req: Request) {
       defaultEnabled: !!widget.metadata.defaultEnabled,
       defaultSettings: widget.metadata.defaultSettings ?? null,
       features: widget.metadata.features ?? [],
-      moduleId: widget.moduleId,
+      moduleId: resolvePublicWidgetModuleId(widget),
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,

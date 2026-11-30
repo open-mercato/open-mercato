@@ -36,7 +36,7 @@
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
     "ai": ["ai_assistant", "agent_orchestrator"],
-    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups"]
+    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance"]
   },
   "ignoredLabels": ["ci-monitoring"],
   "fullSuitePatterns": [
@@ -52,7 +52,8 @@
     "^packages/core/src/lib/",
     "^packages/enterprise/src/lib/",
     "^packages/cli/src/lib/testing/",
-    "^apps/mercato/src/(app|lib|components|layout\\.|page\\.)"
+    "^apps/mercato/src/(app|lib|components|layout\\.|page\\.)",
+    "^scripts/ci/test-configs-omitted\\.sh$"
   ],
   "docsOnly": [
     ".ai/specs/**/*.md",
