@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
@@ -171,8 +172,12 @@ export async function POST(req: Request) {
         { status: 400 },
       )
     }
-    const message = err instanceof Error ? err.message : 'Failed to register domain'
-    return NextResponse.json({ ok: false, error: message }, { status: 500 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'customer_accounts',
+      code: 'customer_accounts.domain_mapping_register_failed',
+      body: (message) => ({ ok: false, error: message }),
+    })
   }
 
   if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {

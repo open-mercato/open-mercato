@@ -19,6 +19,7 @@
  * their own endpoints, which the row's `actions` already advertise.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -146,13 +147,12 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error claiming the next work item', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to claim the next work item',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.work_inbox_claim_next_failed',
+      body: (message) => ({ error: 'Failed to claim the next work item', details: message }),
+    })
   }
 }
 

@@ -3,6 +3,7 @@
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   runPaymentGatewayMutationGuardAfterSuccess,
   runPaymentGatewayMutationGuards,
@@ -18,6 +19,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: jest.fn(),
 }))
 
 const mockFindOneWithDecryption = jest.fn()
@@ -76,7 +82,7 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
     { name: 'capture', handler: capturePayment, serviceMethod: 'capturePayment' as const },
     { name: 'refund', handler: refundPayment, serviceMethod: 'refundPayment' as const },
     { name: 'cancel', handler: cancelPayment, serviceMethod: 'cancelPayment' as const },
-  ])('$name scoped transaction refusal', ({ handler, serviceMethod }) => {
+  ])('$name scoped transaction refusal and failure', ({ name, handler, serviceMethod }) => {
     it('preserves a service not-found response without running success callbacks', async () => {
       service[serviceMethod].mockRejectedValue(new CrudHttpError(404, { error: 'Transaction not found' }))
 
@@ -85,6 +91,30 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(response.status).toBe(404)
       expect(await response.json()).toEqual({ error: 'Transaction not found' })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
+    })
+
+    it('reports an unexpected provider failure and returns a generic 502', async () => {
+      const error = new Error('Synthetic provider diagnostic')
+      const reportError = jest.fn()
+      jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+      service[serviceMethod].mockRejectedValueOnce(error)
+      const request = buildRequest({ transactionId: TXN_ID })
+      request.headers.set('x-request-id', 'payment-request')
+
+      const response = await handler(request)
+
+      expect(response.status).toBe(502)
+      expect(response.headers.get('x-request-id')).toBe('payment-request')
+      expect(await response.json()).toEqual({
+        error: 'Internal server error',
+        requestId: 'payment-request',
+      })
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(error, {
+        module: 'payment_gateways',
+        code: `payment_gateways.${name}_failed`,
+        attributes: { requestId: 'payment-request' },
+      })
     })
   })
 

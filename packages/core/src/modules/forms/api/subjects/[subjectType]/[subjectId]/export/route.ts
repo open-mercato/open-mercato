@@ -14,6 +14,7 @@
  * `export` access-audit row is written per submission accessed.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -106,10 +107,12 @@ export async function GET(
       },
     })
   } catch (error) {
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.subject_export_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

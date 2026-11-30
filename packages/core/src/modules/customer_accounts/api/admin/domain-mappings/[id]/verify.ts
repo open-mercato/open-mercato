@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -51,10 +52,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     result = await service.verify(id)
   } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'DNS verification failed' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'customer_accounts',
+      code: 'customer_accounts.domain_verify_failed',
+      body: (message) => ({ ok: false, error: message }),
+    })
   }
 
   if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {

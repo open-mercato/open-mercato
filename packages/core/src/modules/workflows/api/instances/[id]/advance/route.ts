@@ -9,6 +9,7 @@
  * - Manual approval flows
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -264,20 +265,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error advancing workflow', { err: error })
 
-    if (error instanceof Error) {
-      return NextResponse.json(
-        {
-          error: 'Failed to advance workflow',
-          message: error.message,
-        },
-        { status: 500 }
-      )
-    }
-
-    return NextResponse.json(
-      { error: 'Failed to advance workflow' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.instance_advance_failed',
+      body: (message) => ({
+        error: 'Failed to advance workflow',
+        ...(error instanceof Error ? { message } : {}),
+      }),
+    })
   }
 }
 
