@@ -1603,10 +1603,10 @@ jobs:
       - name: Verify Entities settings with Configs omitted
         # Rebuild the registry and app after all steps using the default profile.
         if: >-
-          matrix.shard == '1/15' ||
-          (matrix.shard == 'none' &&
-          (contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
-          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',configs,')))
+          steps.shard-meta.outputs.shard_index == '1' &&
+          (needs.prepare.outputs.affected_modules == '' ||
+          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
+          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',configs,'))
         run: bash scripts/ci/test-configs-omitted.sh
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
