@@ -80,6 +80,7 @@ import {
   resolveStandaloneSourceMirrorBase,
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
+import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
 import {
@@ -321,7 +322,7 @@ function scanDashboardWidgetEntries(options: {
     const importPath = sanitizeGeneratedModuleSpecifier(
       `${fromApp ? appImportBase : pkgImportBase}/widgets/dashboard/${[...segs, base].join('/')}`
     )
-    const key = [modId, ...segs, base].filter(Boolean).join(':')
+    const key = resolveDashboardWidgetKey(modId, roots, { relPath, fromApp })
     const source = fromApp ? 'app' : 'package'
     return { moduleId: modId, key, source, importPath }
   })

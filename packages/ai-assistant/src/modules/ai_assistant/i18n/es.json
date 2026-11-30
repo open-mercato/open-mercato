@@ -420,6 +420,7 @@
   "ai_assistant.notifications.pendingActionAwaitingApproval.body": "Una llamada a una herramienta de IA ({toolName}) está en cola y necesita aprobación antes de ejecutarse.",
   "ai_assistant.notifications.pendingActionAwaitingApproval.reviewButton": "Revisar acción",
   "ai_assistant.notifications.pendingActionAwaitingApproval.title": "Acción de IA pendiente de aprobación: {toolName}",
+  "ai_assistant.optionalRequires.scheduler": "Limpieza y mantenimiento programados del asistente de IA",
   "ai_assistant.pendingActions.actions.approve": "Aprobar",
   "ai_assistant.pendingActions.actions.reject": "Rechazar",
   "ai_assistant.pendingActions.channel.agent": "Chat",

@@ -420,6 +420,7 @@
   "ai_assistant.notifications.pendingActionAwaitingApproval.body": "An AI tool call ({toolName}) was queued and needs approval before it runs.",
   "ai_assistant.notifications.pendingActionAwaitingApproval.reviewButton": "Review action",
   "ai_assistant.notifications.pendingActionAwaitingApproval.title": "AI action awaiting approval: {toolName}",
+  "ai_assistant.optionalRequires.scheduler": "Scheduled AI assistant cleanup and maintenance",
   "ai_assistant.pendingActions.actions.approve": "Approve",
   "ai_assistant.pendingActions.actions.reject": "Reject",
   "ai_assistant.pendingActions.channel.agent": "Chat",

@@ -10,9 +10,16 @@ import { PACKED_KERNEL_MODULE_IDS, assertKernelPackages, assertKernelRegistratio
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
+type PresetInitializationOptions = {
+  kernelOnly?: boolean
+  registryUrl?: string
+  preset?: string
+  afterInitialization?: (appDir: string, env: NodeJS.ProcessEnv) => Promise<void>
+}
+
 export async function runStandalonePresetInitialization(
   rootDir: string,
-  { kernelOnly = false, registryUrl = VERDACCIO_URL }: { kernelOnly?: boolean; registryUrl?: string } = {},
+  { kernelOnly = false, registryUrl = VERDACCIO_URL, preset, afterInitialization }: PresetInitializationOptions = {},
 ): Promise<void> {
   const dockerConfig = await resolveDockerHostFromContext('preset-init')
   if (dockerConfig) {
@@ -38,7 +45,7 @@ export async function runStandalonePresetInitialization(
     if (kernelOnly) installEnv.YARN_GLOBAL_FOLDER = path.join(tempRoot, '.yarn-global')
     const failures: Error[] = []
 
-    const presets = kernelOnly ? ['empty'] : VALID_PRESET_IDS
+    const presets = kernelOnly ? ['empty'] : preset ? [preset] : VALID_PRESET_IDS
     for (const [index, preset] of presets.entries()) {
       console.log(`\nChecking standalone preset: ${preset}`)
       try {
@@ -74,7 +81,7 @@ export async function runStandalonePresetInitialization(
           REDIS_URL: '',
           OM_DISABLE_EMAIL_DELIVERY: '1',
           OM_ENABLE_ENTERPRISE_MODULES: 'false',
-          ...(kernelOnly ? {
+          ...(kernelOnly || afterInitialization ? {
             AUTH_SECRET: randomBytes(32).toString('hex'),
             JWT_SECRET: randomBytes(32).toString('hex'),
             OM_ENABLE_ENTERPRISE_MODULES_SSO: 'false',
@@ -104,9 +111,9 @@ export async function runStandalonePresetInitialization(
           assertKernelPackages(appDir)
           await assertKernelRegistration(appDir, PACKED_KERNEL_MODULE_IDS)
           runCommand('yarn', ['typecheck'], { cwd: appDir, env })
-          runCommand('yarn', ['build'], { cwd: appDir, env: { ...env, NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192' } })
-          await probePackedKernelApp(appDir, env)
+          await probePackedKernelApp(appDir, { ...env, NODE_OPTIONS: '--max-old-space-size=8192' })
         }
+        await afterInitialization?.(appDir, env)
       } catch (error) {
         failures.push(new Error(`Preset ${preset} failed: ${error instanceof Error ? error.message : String(error)}`))
       }

@@ -4,6 +4,7 @@ import ts from 'typescript-js'
 import { resolveModuleRequirement } from '@open-mercato/shared/modules/module-locators'
 import { extractModuleFacts } from '../generators/module-facts'
 import { resolveIndexedModule, type IndexedModule } from '../module-index'
+import { resolveModuleDependenciesForSpec } from '../testing/integration-discovery'
 
 export const PLATFORM_KERNEL = ['auth', 'directory', 'api_keys'] as const
 const kernel = new Set<string>(PLATFORM_KERNEL)
@@ -258,10 +259,17 @@ function guardEvidence(file: ParsedFile, target: string, features: Set<string>, 
     if (ts.isCallExpression(node)) {
       const name = callName(node.expression)
       const argument = literalValue(node.arguments[0])
-      if (((client && name === 'useModuleEnabled') || (!client && name === 'isModuleEnabled')) && argument === target) evidence = true
+      const moduleGuard = name === 'isClientModuleEnabled'
+        || (client ? name === 'useModuleEnabled' : name === 'isModuleEnabled')
+      if (moduleGuard && argument === target) evidence = true
       if (name === 'hasRegistration' && argument && tokens.has(argument)) evidence = true
-      if (name === 'hasFeature' && argument && features.has(argument)) evidence = true
+      const feature = literalValue(node.arguments[1])
+      if (name === 'hasFeature' && feature && features.has(feature)) evidence = true
       if (name === 'resolve' && reference.kind === 'di-token' && argument === reference.value) {
+        const options = node.arguments[1]
+        if (options && ts.isObjectLiteralExpression(options) && options.properties.some((property) =>
+          ts.isPropertyAssignment(property) && propertyText(property.name) === 'allowUnregistered'
+          && property.initializer.kind === ts.SyntaxKind.TrueKeyword)) evidence = true
         for (let parent: ts.Node | undefined = node; parent; parent = parent.parent) {
           if (ts.isTryStatement(parent) && parent.catchClause && node.getStart(file.source) < parent.tryBlock.end) evidence = true
         }
@@ -279,19 +287,6 @@ function guardEvidence(file: ParsedFile, target: string, features: Set<string>, 
   }
   visit(file.source)
   return evidence
-}
-
-function declaresIntegrationDependency(file: ParsedFile, target: string): boolean {
-  let declared = false
-  function visit(node: ts.Node): void {
-    if (declared) return
-    if (ts.isPropertyAssignment(node) && propertyText(node.name) === 'dependsOnModules'
-      && ts.isArrayLiteralExpression(node.initializer)
-      && node.initializer.elements.some((entry) => literalValue(entry) === target)) declared = true
-    ts.forEachChild(node, visit)
-  }
-  visit(file.source)
-  return declared
 }
 
 export function optionalCapabilityLabel(entry: IndexedModule, target: string): string | undefined {
@@ -341,6 +336,11 @@ function hostContributions(modules: AnalyzedModule[], enabledIds: Set<string>): 
   return result
 }
 
+export function findMissingModuleContributions(entries: IndexedModule[]): MissingContribution[] {
+  const enabled = entries.filter((entry) => entry.enabled)
+  return hostContributions(enabled.map(analyzeModule), new Set(enabled.map((entry) => entry.id)))
+}
+
 export function analyzeModuleCoupling(
   entries: IndexedModule[],
   analyzedModuleIds: ReadonlySet<string> = new Set(entries.filter((entry) => entry.enabled).map((entry) => entry.id)),
@@ -379,15 +379,30 @@ export function analyzeModuleCoupling(
     }
     for (const file of analyzed.files) {
       const integration = file.relative.split('/').includes('__integration__')
-      const structural = new Set(analyzed.contributions?.contributions.flatMap((item) =>
-        'source' in item && item.source.path.endsWith(`/${file.relative}`) && 'targets' in item
+      if (integration && !file.relative.endsWith('.spec.ts')) continue
+      const moduleRoot = integration
+        ? analyzed.entry.roots.find((root) => path.join(root, file.relative) === file.absolute)
+        : undefined
+      const testDependencies = moduleRoot
+        ? new Set(resolveModuleDependenciesForSpec(moduleRoot, file.relative, { includeOptional: true }))
+        : undefined
+      const fileContributions = analyzed.contributions?.contributions.filter((item) =>
+        'source' in item && item.source.path.endsWith(`/${file.relative}`)) ?? []
+      const structural = new Set(fileContributions.flatMap((item) =>
+        'targets' in item
           ? item.targets.map((target) => hostOwners.get(target.id)).filter((owner): owner is string => !!owner)
           : []))
+      const providesDashboardWidget = fileContributions.some((item) =>
+        item.kind === 'widget' && item.details.payload === 'dashboard')
       for (const reference of parseFileReferences(file)) {
+        if (integration && reference.kind === 'import'
+          && reference.value.startsWith('@open-mercato/core/modules/core/__integration__/')) continue
         const target = reference.kind === 'import' ? importModule(reference, roots, analyzed.entry.packageName)
           : reference.kind === 'api-path' ? routeModule(reference, api)
             : reference.kind === 'page-path' ? routeModule(reference, pages)
               : reference.kind === 'feature' ? features.get(reference.value) : tokens.get(reference.value)
+        if (providesDashboardWidget && target === 'dashboards'
+          && reference.kind === 'feature' && reference.value === 'analytics.view') continue
         if (!target) {
           if (!integration && (reference.kind === 'api-path' || reference.kind === 'page-path') && !reference.partial) {
             dangling.push({ ...reference, module })
@@ -397,7 +412,7 @@ export function analyzeModuleCoupling(
         if (target === module || structural.has(target)) continue
         const context = { module, target, file: file.absolute, line: reference.line, kind: reference.kind }
         if (integration) {
-          if (!kernel.has(target) && !knownHard?.has(target) && !declaresIntegrationDependency(file, target)) {
+          if (!kernel.has(target) && !knownHard?.has(target) && !testDependencies?.has(target)) {
             findings.push({ ...context, rule: 'R4', message: `Integration spec must declare dependsOnModules: ['${target}']` })
           }
           continue

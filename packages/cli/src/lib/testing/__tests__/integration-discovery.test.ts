@@ -1,7 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
-import { discoverIntegrationSpecFiles, isAppOwnedIntegrationSpecPath } from '../integration-discovery'
+import { discoverIntegrationSpecFiles, isAppOwnedIntegrationSpecPath, resolveModuleDependenciesForSpec } from '../integration-discovery'
 
 async function writeTestFile(projectRoot: string, relativePath: string, content = 'export {}\n'): Promise<void> {
   const absolutePath = path.join(projectRoot, relativePath)
@@ -86,6 +86,16 @@ describe('integration discovery', () => {
       'apps/mercato/src/modules/sales/__integration__/payments/TC-SALES-001.spec.ts',
       'apps/mercato/src/modules/sales/__integration__/TC-SALES-002.spec.ts',
     ])
+  })
+
+  it('keeps optional module probes runnable when their peer is disabled', async () => {
+    const spec = 'apps/mercato/src/modules/sales/__integration__/TC-SALES-003.spec.ts'
+    await writeTestFile(tempRoot, spec, "export const integrationMeta = { optionalModules: ['currencies'] }")
+
+    expect(discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests'))).toEqual([
+      expect.objectContaining({ path: spec, requiredModules: [] }),
+    ])
+    expect(resolveModuleDependenciesForSpec(tempRoot, spec, { includeOptional: true })).toEqual(['currencies'])
   })
 
   it('loads enterprise integration tests only when enterprise modules are enabled', async () => {

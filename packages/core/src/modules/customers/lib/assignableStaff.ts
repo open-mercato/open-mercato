@@ -1,4 +1,5 @@
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { FilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 
 export type AssignableStaffMember = {
@@ -239,6 +240,9 @@ export async function fetchAssignableStaffMembersPage(
 ): Promise<AssignableStaffMembersPage> {
   const page = options?.page ?? 1
   const pageSize = options?.pageSize ?? 24
+  if (isClientModuleEnabled('staff') === false) {
+    return fetchAssignableUsersFallback(query, { ...options, page, pageSize })
+  }
   const params = new URLSearchParams()
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))

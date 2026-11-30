@@ -77,6 +77,19 @@ it('checks import, route and DI ownership, optional guards, and integration decl
   moduleSource('core_user', '__integration__/TC-TEST-002.spec.ts',
     "export const meta = { dependsOnModules: ['provider'] }; test('provider', () => fetch('/api/custom/endpoint'))")
 
+  moduleSource('core_user', '__integration__/nested/meta.ts',
+    "export const meta = { requiredModules: ['provider'] }")
+  moduleSource('core_user', '__integration__/nested/TC-TEST-003.spec.ts',
+    "test('provider', () => fetch('/api/custom/endpoint'))")
+  moduleSource('core_user', '__integration__/TC-TEST-004.meta.ts',
+    "export const meta = { requiresModules: ['provider'] }")
+  moduleSource('core_user', '__integration__/TC-TEST-004.spec.ts',
+    "test('provider', () => fetch('/api/custom/endpoint'))")
+  moduleSource('core_user', '__integration__/helpers/provider.ts',
+    "export const read = () => fetch('/api/custom/endpoint')")
+  moduleSource('core_user', '__integration__/TC-TEST-005.spec.ts',
+    "export const meta = { optionalModules: ['provider'] }; test('provider', () => fetch('/api/custom/endpoint'))")
+
   const facts = analyzeModuleCoupling(buildModuleIndex(createResolver(root)))
   expect(facts.findings.map(({ rule, target, kind }) => ({ rule, target, kind }))).toEqual([
     { rule: 'R4', target: 'provider', kind: 'api-path' },
