@@ -112,6 +112,8 @@ function toolHandlerContext(ctx: PrepareMutationContext): McpToolContext {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
+    ...(ctx.principalApiKeyId ? { principalApiKeyId: ctx.principalApiKeyId } : {}),
+    ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { apiKeyUserId: ctx.apiKeyUserId } : {}),
     container: ctx.container,
     userFeatures: ctx.features,
     isSuperAdmin: ctx.isSuperAdmin,
@@ -275,7 +277,7 @@ async function buildSingleRecordDiff(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const before: AiToolLoadBeforeSingleRecord | null = await resolver(
     input.toolCallArgs as never,
     handlerContext,
@@ -318,7 +320,7 @@ async function buildBatchRecords(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const rows: AiToolLoadBeforeRecord[] = await resolver(
     input.toolCallArgs as never,
     handlerContext,

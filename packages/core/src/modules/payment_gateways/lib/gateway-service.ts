@@ -19,13 +19,15 @@ import type { CredentialsService } from '../../integrations/lib/credentials-serv
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
-import { reconcileSessionAmountWithOrder } from './order-amount-reconciliation'
+import { reconcileSessionAmountWithOrder, resolveConflictTranslator } from './order-amount-reconciliation'
 import {
   alignCapturedAmountWithStatus,
+  assertNothingCapturedBeforeCancel,
   assertCaptureWithinRemaining,
   formatAmountUnits,
   parseAmountUnits,
@@ -137,7 +139,8 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope,
     )
     if (!transaction) {
-      throw new Error('Transaction not found')
+      const translate = await resolveConflictTranslator()
+      throw transactionNotFound(translate('payment_gateways.errors.transactionNotFound', 'Transaction not found'))
     }
     return transaction
   }
@@ -149,7 +152,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     throw new Error('Transaction is missing provider session id')
   }
 
-  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown>) {
+  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }) {
     type PaymentGatewayEventId = Parameters<typeof emitPaymentGatewayEvent>[0]
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
@@ -160,7 +163,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     }
     const eventId = eventMap[status]
     if (!eventId) return
-    await emitPaymentGatewayEvent(eventId, payload)
+    await emitPaymentGatewayEvent(eventId, payload, { tenantId: payload.tenantId, organizationId: payload.organizationId })
   }
 
   async function writeTransactionLog(
@@ -659,12 +662,18 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope: { organizationId: string; tenantId: string },
       operationId?: string,
     ): Promise<CancelResult> {
+      const translate = await resolveConflictTranslator()
       return executeManualOperation({
         action: 'cancel',
         transactionId,
         operationId,
         payload: { reason: reason ?? null },
         scope,
+        assertInitialAllowed: (transaction) => { assertNothingCapturedBeforeCancel(transaction, translate) },
+        beforeInvoke: async () => {
+          const current = await findTransactionOrThrow(transactionId, scope, em.fork())
+          assertNothingCapturedBeforeCancel(current, translate)
+        },
         invoke: ({ adapter, credentials, transaction, idempotencyKey }) => adapter.cancel({
           sessionId: readProviderSessionId(transaction),
           reason,

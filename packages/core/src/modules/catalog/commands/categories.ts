@@ -5,6 +5,7 @@ import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CatalogProductCategory } from '../data/entities'
 import {
@@ -15,7 +16,7 @@ import {
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-import { rebuildCategoryHierarchyForOrganization } from '../lib/categoryHierarchy'
+import { lockCategoryHierarchyForOrganization, rebuildCategoryHierarchyForOrganization } from '../lib/categoryHierarchy'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { E } from '#generated/entities.ids.generated'
@@ -68,7 +69,10 @@ const CATEGORY_CHANGE_KEYS = [
 
 async function loadCategorySnapshot(em: EntityManager, id: string): Promise<CategorySnapshot | null> {
   const record = await em.findOne(CatalogProductCategory, { id })
-  if (!record) return null
+  return record ? snapshotCategory(em, record) : null
+}
+
+async function snapshotCategory(em: EntityManager, record: CatalogProductCategory): Promise<CategorySnapshot> {
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: E.catalog.catalog_product_category,
     recordId: record.id,
@@ -151,42 +155,46 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const slug = normalizeSlug(parsed.slug ?? null)
-    if (slug) {
-      const conflict = await em.findOne(CatalogProductCategory, {
-        slug,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-        deletedAt: null,
-      })
-      if (conflict) {
-        throw new CrudHttpError(400, { error: 'Category slug already exists for this organization.' })
-      }
-    }
-    const parentId = parsed.parentId ? String(parsed.parentId) : null
-    const resolvedParent = await assertParentScope(em, parentId, parsed.organizationId, parsed.tenantId)
-
-    const now = new Date()
-    const record = em.create(CatalogProductCategory, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      name: parsed.name,
-      slug,
-      description: parsed.description?.trim()?.length ? parsed.description.trim() : null,
-      parentId: resolvedParent,
-      depth: 0,
-      ancestorIds: [],
-      childIds: [],
-      descendantIds: [],
-      isActive: parsed.isActive !== false,
-      createdAt: now,
-      updatedAt: now,
-    })
-    em.persist(record)
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+    let record!: CatalogProductCategory
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, parsed.organizationId, parsed.tenantId)
+          const slug = normalizeSlug(parsed.slug ?? null)
+          if (slug) {
+            const conflict = await em.findOne(CatalogProductCategory, {
+              slug,
+              organizationId: parsed.organizationId,
+              tenantId: parsed.tenantId,
+              deletedAt: null,
+            })
+            if (conflict) {
+              throw new CrudHttpError(400, { error: 'Category slug already exists for this organization.' })
+            }
+          }
+          const parentId = parsed.parentId ? String(parsed.parentId) : null
+          const resolvedParent = await assertParentScope(em, parentId, parsed.organizationId, parsed.tenantId)
+
+          const now = new Date()
+          record = em.create(CatalogProductCategory, {
+            organizationId: parsed.organizationId,
+            tenantId: parsed.tenantId,
+            name: parsed.name,
+            slug,
+            description: parsed.description?.trim()?.length ? parsed.description.trim() : null,
+            parentId: resolvedParent,
+            depth: 0,
+            ancestorIds: [],
+            childIds: [],
+            descendantIds: [],
+            isActive: parsed.isActive !== false,
+            createdAt: now,
+            updatedAt: now,
+          })
+          em.persist(record)
+        },
         async () => {
           if (ctx.bulkImport?.skipDerivedRebuild) return
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
@@ -195,16 +203,15 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
       { transaction: true }
     )
     await setCustomFieldsIfAny({
-      dataEngine: ctx.container.resolve('dataEngine'),
+      dataEngine,
       entityId: E.catalog.catalog_product_category,
       recordId: record.id,
       organizationId: record.organizationId,
       tenantId: record.tenantId,
       values: custom,
     })
-    const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
-      dataEngine: de,
+      dataEngine,
       action: 'created',
       entity: record,
       identifiers: {
@@ -245,12 +252,14 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
     if (!record) return
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
-    record.deletedAt = new Date()
-    record.isActive = false
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
+          record.deletedAt = new Date()
+          record.isActive = false
+        },
         async () => {
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
         },
@@ -275,6 +284,14 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
     seedFromSnapshot: categorySeedFromSnapshot,
     buildResult: (entity) => ({ categoryId: entity.id }),
     events: categoryCrudEvents,
+    transaction: true,
+    findRow: async ({ em, ctx, id, snapshot }) => {
+      const { organizationId, tenantId } = snapshot
+      ensureTenantScope(ctx, tenantId)
+      ensureOrganizationScope(ctx, organizationId)
+      await lockCategoryHierarchyForOrganization(em, organizationId, tenantId)
+      return findOneWithDecryption(em, CatalogProductCategory, { id, organizationId, tenantId })
+    },
     afterRestore: async ({ em, ctx, entity, snapshot }) => {
       await rebuildCategoryHierarchyForOrganization(em, entity.organizationId, entity.tenantId)
       if (snapshot.custom && Object.keys(snapshot.custom).length) {
@@ -295,7 +312,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
   id: 'catalog.categories.update',
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
@@ -306,52 +323,54 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
   async execute(input, ctx) {
     const { parsed, custom } = parseWithCustomFields(categoryUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductCategory, { id: parsed.id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog category not found' })
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
+    const target = await findOneWithDecryption(em, CatalogProductCategory, { id: parsed.id, deletedAt: null })
+    if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+    const { organizationId, tenantId } = target
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
 
-    if (parsed.name !== undefined) {
-      record.name = parsed.name
-    }
-
-    if (parsed.slug !== undefined) {
-      const slug = normalizeSlug(parsed.slug ?? null)
-      if (slug !== record.slug) {
-        if (slug) {
-          const conflict = await em.findOne(CatalogProductCategory, {
-            slug,
-            organizationId: record.organizationId,
-            tenantId: record.tenantId,
-            deletedAt: null,
-            id: { $ne: record.id },
-          })
-          if (conflict) {
-            throw new CrudHttpError(400, { error: 'Category slug already exists.' })
-          }
-        }
-        record.slug = slug
-      }
-    }
-
-    if (parsed.description !== undefined) {
-      record.description = parsed.description?.trim()?.length ? parsed.description.trim() : null
-    }
-
-    if (parsed.parentId !== undefined) {
-      const requestedParent = parsed.parentId ? String(parsed.parentId) : null
-      const safeParent = requestedParent && requestedParent !== record.id ? requestedParent : null
-      record.parentId = await assertParentScope(em, safeParent, record.organizationId, record.tenantId)
-    }
-
-    if (parsed.isActive !== undefined) {
-      record.isActive = parsed.isActive
-    }
+    let record!: CatalogProductCategory
 
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, organizationId, tenantId)
+          const current = await findOneWithDecryption(
+            em,
+            CatalogProductCategory,
+            { id: parsed.id, organizationId, tenantId, deletedAt: null },
+            { refresh: true },
+          )
+          if (!current) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+          record = current
+
+          const slug = parsed.slug === undefined ? record.slug : normalizeSlug(parsed.slug)
+          if (slug && slug !== record.slug) {
+            const conflict = await findOneWithDecryption(em, CatalogProductCategory, {
+              slug,
+              organizationId,
+              tenantId,
+              deletedAt: null,
+              id: { $ne: record.id },
+            })
+            if (conflict) {
+              throw new CrudHttpError(400, { error: 'Category slug already exists.' })
+            }
+          }
+
+          if (parsed.parentId !== undefined) {
+            const requestedParent = parsed.parentId ? String(parsed.parentId) : null
+            const safeParent = requestedParent && requestedParent !== record.id ? requestedParent : null
+            record.parentId = await assertParentScope(em, safeParent, organizationId, tenantId)
+          }
+          if (parsed.name !== undefined) record.name = parsed.name
+          if (parsed.slug !== undefined) record.slug = slug
+          if (parsed.description !== undefined) {
+            record.description = parsed.description?.trim()?.length ? parsed.description.trim() : null
+          }
+          if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+        },
         async () => {
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
         },
@@ -408,47 +427,51 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductCategory, { id: before.id })
-    if (!record) {
-      record = em.create(CatalogProductCategory, {
-        id: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name,
-        slug: before.slug,
-        description: before.description,
-        parentId: before.parentId,
-        rootId: before.rootId,
-        treePath: before.treePath,
-        depth: before.depth,
-        ancestorIds: before.ancestorIds,
-        childIds: before.childIds,
-        descendantIds: before.descendantIds,
-        isActive: before.isActive,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      record.name = before.name
-      record.slug = before.slug
-      record.description = before.description
-      record.parentId = before.parentId
-      record.rootId = before.rootId
-      record.treePath = before.treePath
-      record.depth = before.depth
-      record.ancestorIds = before.ancestorIds
-      record.childIds = before.childIds
-      record.descendantIds = before.descendantIds
-      record.isActive = before.isActive
-      record.deletedAt = null
-    }
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, before.organizationId, before.tenantId)
+          let record = await findOneWithDecryption(em, CatalogProductCategory, {
+            id: before.id, organizationId: before.organizationId, tenantId: before.tenantId,
+          })
+          if (!record) {
+            record = em.create(CatalogProductCategory, {
+              id: before.id,
+              organizationId: before.organizationId,
+              tenantId: before.tenantId,
+              name: before.name,
+              slug: before.slug,
+              description: before.description,
+              parentId: before.parentId,
+              rootId: before.rootId,
+              treePath: before.treePath,
+              depth: before.depth,
+              ancestorIds: before.ancestorIds,
+              childIds: before.childIds,
+              descendantIds: before.descendantIds,
+              isActive: before.isActive,
+              createdAt: new Date(before.createdAt),
+              updatedAt: new Date(before.updatedAt),
+            })
+            em.persist(record)
+          } else {
+            record.name = before.name
+            record.slug = before.slug
+            record.description = before.description
+            record.parentId = before.parentId
+            record.rootId = before.rootId
+            record.treePath = before.treePath
+            record.depth = before.depth
+            record.ancestorIds = before.ancestorIds
+            record.childIds = before.childIds
+            record.descendantIds = before.descendantIds
+            record.isActive = before.isActive
+            record.deletedAt = null
+          }
+        },
         async () => {
           await rebuildCategoryHierarchyForOrganization(em, before.organizationId, before.tenantId)
         },
@@ -473,7 +496,7 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
   id: 'catalog.categories.delete',
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
@@ -484,25 +507,38 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
   async execute(input, ctx) {
     const id = requireId(input, 'Category id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductCategory, { id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog category not found' })
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const baseEm = ctx.container.resolve('em') as EntityManager
-    const snapshot = await loadCategorySnapshot(baseEm, id)
+    const target = await findOneWithDecryption(em, CatalogProductCategory, { id, deletedAt: null })
+    if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+    const { organizationId, tenantId } = target
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+    let record!: CatalogProductCategory
+    const deletion = { snapshot: null as CategorySnapshot | null }
 
-    record.deletedAt = new Date()
-    record.isActive = false
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, organizationId, tenantId)
+          const current = await findOneWithDecryption(
+            em,
+            CatalogProductCategory,
+            { id, organizationId, tenantId, deletedAt: null },
+            { refresh: true },
+          )
+          if (!current) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+          record = current
+          deletion.snapshot = await loadCategorySnapshot(em, id)
+          record.deletedAt = new Date()
+          record.isActive = false
+        },
         async () => {
           await rebuildCategoryHierarchyForOrganization(em, record.organizationId, record.tenantId)
         },
       ],
       { transaction: true }
     )
+    const { snapshot } = deletion
     if (snapshot?.custom && Object.keys(snapshot.custom).length) {
       const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
       if (Object.keys(resetValues).length) {
@@ -551,47 +587,53 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductCategory, { id: before.id })
-    if (!record) {
-      record = em.create(CatalogProductCategory, {
-        id: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name,
-        slug: before.slug,
-        description: before.description,
-        parentId: before.parentId,
-        rootId: before.rootId,
-        treePath: before.treePath,
-        depth: before.depth,
-        ancestorIds: before.ancestorIds,
-        childIds: before.childIds,
-        descendantIds: before.descendantIds,
-        isActive: before.isActive,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      record.deletedAt = null
-      record.isActive = before.isActive
-      record.name = before.name
-      record.slug = before.slug
-      record.description = before.description
-      record.parentId = before.parentId
-      record.rootId = before.rootId
-      record.treePath = before.treePath
-      record.depth = before.depth
-      record.ancestorIds = before.ancestorIds
-      record.childIds = before.childIds
-      record.descendantIds = before.descendantIds
-    }
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    let record!: CatalogProductCategory
     await withAtomicFlush(
       em,
       [
-        () => em.flush(),
+        async () => {
+          await lockCategoryHierarchyForOrganization(em, before.organizationId, before.tenantId)
+          const current = await findOneWithDecryption(em, CatalogProductCategory, {
+            id: before.id, organizationId: before.organizationId, tenantId: before.tenantId,
+          })
+          if (!current) {
+            record = em.create(CatalogProductCategory, {
+              id: before.id,
+              organizationId: before.organizationId,
+              tenantId: before.tenantId,
+              name: before.name,
+              slug: before.slug,
+              description: before.description,
+              parentId: before.parentId,
+              rootId: before.rootId,
+              treePath: before.treePath,
+              depth: before.depth,
+              ancestorIds: before.ancestorIds,
+              childIds: before.childIds,
+              descendantIds: before.descendantIds,
+              isActive: before.isActive,
+              createdAt: new Date(before.createdAt),
+              updatedAt: new Date(before.updatedAt),
+            })
+            em.persist(record)
+          } else {
+            record = current
+            record.deletedAt = null
+            record.isActive = before.isActive
+            record.name = before.name
+            record.slug = before.slug
+            record.description = before.description
+            record.parentId = before.parentId
+            record.rootId = before.rootId
+            record.treePath = before.treePath
+            record.depth = before.depth
+            record.ancestorIds = before.ancestorIds
+            record.childIds = before.childIds
+            record.descendantIds = before.descendantIds
+          }
+        },
         async () => {
           await rebuildCategoryHierarchyForOrganization(em, before.organizationId, before.tenantId)
         },
