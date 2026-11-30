@@ -4,6 +4,7 @@ import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isTransactionNotFound } from '../../lib/transaction-not-found'
 import {
   runCrudMutationGuardAfterSuccess,
@@ -146,11 +147,13 @@ export async function POST(req: Request) {
     if (isTransactionNotFound(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
+    const authoredError = isCrudHttpError(err) && err.status >= 400 && err.status < 500
     return toRouteErrorResponse(err, {
       request: req,
       module: 'payment_gateways',
       code: 'payment_gateways.status_refresh_failed',
       status: 502,
+      body: authoredError ? () => ({ error: err.message }) : undefined,
     })
   }
 }
