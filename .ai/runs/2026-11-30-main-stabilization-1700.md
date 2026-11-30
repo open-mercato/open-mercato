@@ -38,11 +38,13 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 
 ## Progress
 
+PR: #11320
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Establish the current snapshot
 
-- [ ] 1.1 Commit the plan, open a draft PR, and dispatch independent read-only CI investigation.
+- [x] 1.1 Commit the plan, open a draft PR, and dispatch independent read-only CI investigation. — 2258eae35c
 
 ### Phase 2: Repair and verify
 
@@ -52,3 +54,8 @@ Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
 ### Phase 3: Review and finalize
 
 - [ ] 3.1 Dispatch one final independent review, resolve findings, publish evidence, and mark the green PR ready with `automerge`.
+
+## Verification notes
+
+- Runner: local; ordered compose probes found no running app container. Immutable dependency installation is in progress.
+- Atomic claim: run `ab585bbc-15bd-4b4f-9a00-2351bd17bf30`, ref `refs/om-locks/pr-11320`, SHA `8a2c83a93673e5700420e310d327460e48e46b96`. Independent investigation: `b61390b3-f306-4df1-83d7-1a11222579d1`; final review slot reserved.
