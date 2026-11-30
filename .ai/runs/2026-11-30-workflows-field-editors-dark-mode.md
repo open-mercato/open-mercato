@@ -19,7 +19,7 @@ In dark mode, clicking **Add Activity** in the visual editor's Edit Step dialog 
 - `StartPreConditionsEditor.tsx`
 - `WorkflowSelectorField.tsx`
 
-Token mapping: `bg-gray-50` → `bg-muted`, `bg-white` → `bg-card` (code chips → `bg-background`), `border-gray-200` → `border-border`, `border-gray-300` (checkboxes / dashed) → `border-input`, `text-gray-900` → `text-foreground`, `text-gray-600/700/400` → `text-muted-foreground`, `hover:bg-gray-100` → `hover:bg-accent`, `text-blue-600` → `text-primary`.
+Token mapping: `bg-gray-50` → `bg-muted`, `bg-white` → `bg-card` (code chips → `bg-background`), `border-gray-200` → `border-border`, `border-gray-300` (checkboxes / dashed) → `border-input`, `text-gray-900` → `text-foreground`, `text-gray-600/700/400` → `text-muted-foreground`, `hover:bg-gray-100` → `hover:bg-accent`, `text-blue-600` → `text-primary`, `text-amber-600` (rule-not-found warning) → `text-status-warning-icon` / `text-status-warning-text`.
 
 Regression guard: a unit test asserting no hardcoded light-theme colour classes remain in these editor files.
 
@@ -38,5 +38,5 @@ Regression guard: a unit test asserting no hardcoded light-theme colour classes 
 
 ### Phase 1: Replace hardcoded colours with DS tokens
 
-- [ ] 1.1 Migrate the six field editors to DS tokens
-- [ ] 1.2 Add regression test guarding against hardcoded light-theme colours
+- [x] 1.1 Migrate the six field editors to DS tokens — 57b395dbd1
+- [x] 1.2 Add regression test guarding against hardcoded light-theme colours — 023d0d39d4
