@@ -987,6 +987,11 @@ describe('module command exit signal propagation', () => {
   })
 })
 
+function initDatabaseQuery(rows: Array<Record<string, string>>) {
+  return jest.fn(async (sql: string) =>
+    sql.includes('pg_try_advisory_lock') ? { rowCount: 1, rows: [{ locked: true }] } : { rowCount: 1, rows })
+}
+
 describe('init command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
 
@@ -1126,10 +1131,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rowCount: 1,
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        on: jest.fn(),
+        query: initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1235,7 +1238,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({ rowCount: 1, rows: [] }),
+        on: jest.fn(),
+        query: initDatabaseQuery([]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1299,10 +1303,7 @@ describe('init command failure output', () => {
 
   function mockInitDependencies({
     authSetup,
-    databaseQuery = jest.fn().mockResolvedValue({
-      rowCount: 1,
-      rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-    }),
+    databaseQuery = initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
     restoreDefaults = jest.fn().mockResolvedValue(undefined),
     seedEncryption = jest.fn().mockResolvedValue(undefined),
   }: {
@@ -1317,6 +1318,7 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
         query: databaseQuery,
         end: jest.fn().mockResolvedValue(undefined),
       })),
@@ -1378,39 +1380,101 @@ describe('init command failure output', () => {
     )
   }
 
-  it.each(['completed', 'encryption failure', 'defaults failure', 'auth failure before users'])('handles later initialization after %s', async (outcome) => {
-    const completed = outcome === 'completed'
-    const defaultsFailure = outcome === 'defaults failure'
-    const authFailure = outcome === 'auth failure before users'
-    const retriable = defaultsFailure || authFailure
+  type InitializationScenario = {
+    outcome: string
+    staleMarker?: boolean
+    lockAvailable?: boolean
+    failDefaults?: boolean
+    failAuth?: boolean
+    failEncryption?: boolean
+    exitCodes: [number, number]
+    markerCompleted: [boolean | undefined, boolean | undefined]
+    calls: { restoreDefaults: number; authSetup: number; seedEncryption: number }
+    logs?: string[]
+    errors?: string[]
+  }
+
+  it.each<InitializationScenario>([
+    {
+      outcome: 'completed',
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Database already initialized'],
+    },
+    {
+      outcome: 'encryption failure',
+      failEncryption: true,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      errors: ['Initialization has started but has not completed', '--reinstall'],
+    },
+    {
+      outcome: 'defaults failure',
+      failDefaults: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 1, seedEncryption: 1 },
+    },
+    {
+      outcome: 'auth failure before users',
+      failAuth: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 2, seedEncryption: 1 },
+    },
+    {
+      outcome: 'a killed attempt that created no users',
+      staleMarker: true,
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Cleared an interrupted initialization attempt', 'Database already initialized'],
+    },
+    {
+      outcome: 'a live concurrent attempt',
+      staleMarker: true,
+      lockAvailable: false,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 0, authSetup: 0, seedEncryption: 0 },
+      errors: ['Another initialization already started'],
+    },
+  ])('handles initialization after $outcome', async (scenario) => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation()
     const consoleLog = jest.spyOn(console, 'log').mockImplementation()
     const previousLocale = process.env.LC_ALL
     process.env.LC_ALL = 'en'
     let usersCount = 0
-    let marker: { id: string; completed: boolean } | undefined
+    let marker: { id: string; completed: boolean } | undefined = scenario.staleMarker
+      ? { id: 'interrupted-attempt', completed: false }
+      : undefined
     const authSetup = jest.fn(async () => { usersCount = 1 })
-    if (authFailure) authSetup.mockRejectedValueOnce(new Error('auth setup failed'))
+    if (scenario.failAuth) authSetup.mockRejectedValueOnce(new Error('auth setup failed'))
     const restoreDefaults = jest.fn().mockResolvedValue(undefined)
-    if (defaultsFailure) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
-    const seedEncryption = outcome !== 'encryption failure'
-      ? jest.fn().mockResolvedValue(undefined)
-      : jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
+    if (scenario.failDefaults) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
+    const seedEncryption = scenario.failEncryption
+      ? jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
+      : jest.fn().mockResolvedValue(undefined)
     const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
       if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
       if (sql.includes('to_regclass')) {
         expect(sql).toMatch(/to_regclass\('(users|app_initializations)'\)/)
         return { rows: [{ regclass: 'present' }] }
       }
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: scenario.lockAvailable !== false }] }
       if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
       if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
       if (sql.startsWith('INSERT INTO app_initializations')) {
+        if (marker) return { rowCount: 0, rows: [] }
         marker = { id: params![0], completed: false }
         return { rowCount: 1, rows: [] }
       }
       if (sql.startsWith('DELETE FROM app_initializations')) {
         expect(sql).toContain('NOT EXISTS (SELECT 1 FROM users)')
-        if (!marker || marker.id !== params?.[0] || marker.completed || usersCount > 0) return { rowCount: 0, rows: [] }
+        const matches = sql.includes('WHERE name') ? true : marker?.id === params?.[0]
+        if (!marker || !matches || marker.completed || usersCount > 0) return { rowCount: 0, rows: [] }
         marker = undefined
         return { rowCount: 1, rows: [] }
       }
@@ -1424,23 +1488,18 @@ describe('init command failure output', () => {
     mockInitDependencies({ authSetup, databaseQuery, restoreDefaults, seedEncryption })
     try {
       const mercato = await import('../mercato')
-      const expectedExitCode = completed ? 0 : 1
-      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(expectedExitCode)
-      expect(marker?.completed).toBe(retriable ? undefined : completed)
-      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(retriable ? 0 : expectedExitCode)
-      expect(marker?.completed).toBe(retriable || completed)
-      expect(restoreDefaults).toHaveBeenCalledTimes(retriable ? 2 : 1)
-      expect(authSetup).toHaveBeenCalledTimes(authFailure ? 2 : 1)
-      expect(seedEncryption).toHaveBeenCalledTimes(1)
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(scenario.exitCodes[0])
+      expect(marker?.completed).toBe(scenario.markerCompleted[0])
+      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(scenario.exitCodes[1])
+      expect(marker?.completed).toBe(scenario.markerCompleted[1])
+      expect(restoreDefaults).toHaveBeenCalledTimes(scenario.calls.restoreDefaults)
+      expect(authSetup).toHaveBeenCalledTimes(scenario.calls.authSetup)
+      expect(seedEncryption).toHaveBeenCalledTimes(scenario.calls.seedEncryption)
       const logs = consoleLog.mock.calls.flat().join('\n')
       const errors = consoleError.mock.calls.flat().join('\n')
-      if (completed) {
-        expect(logs).toContain('Database already initialized')
-      } else if (!retriable) {
-        expect(logs).not.toContain('Database already initialized')
-        expect(errors).toContain('Initialization has started but has not completed')
-        expect(errors).toContain('--reinstall')
-      }
+      for (const expected of scenario.logs ?? []) expect(logs).toContain(expected)
+      for (const expected of scenario.errors ?? []) expect(errors).toContain(expected)
+      if (scenario.exitCodes[1] !== 0) expect(logs).not.toContain('Database already initialized')
     } finally {
       if (previousLocale === undefined) delete process.env.LC_ALL
       else process.env.LC_ALL = previousLocale
@@ -1671,6 +1730,7 @@ describe('init on an already initialized database', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
         end: jest.fn().mockResolvedValue(undefined),
         query: jest.fn().mockImplementation(async (sql: string) => {
           if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }

@@ -64,6 +64,42 @@ describeWithPostgres('app initialization state migration', () => {
     expect((await firstClient.query('SELECT id FROM users')).rows).toEqual([{ id: userId }])
   })
 
+  it('lets a new initializer clear a marker only after the previous holder disconnects', async () => {
+    const connection = {
+      host: postgres!.getHost(),
+      port: postgres!.getMappedPort(5432),
+      database: 'init_test',
+      user: 'init_test',
+      password: 'init_test',
+    }
+    const lockSql = "SELECT pg_try_advisory_lock(hashtext('mercato-init')) AS locked"
+    const clearSql = "DELETE FROM app_initializations WHERE name = 'mercato-init' AND completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM users)"
+    const migration = Object.create(Migration20261129172601_auth.prototype) as Migration20261129172601_auth
+    const statements: string[] = []
+    Object.defineProperty(migration, 'addSql', { value: (sql: string) => statements.push(sql) })
+    await migration.up()
+    const admin = new Client(connection)
+    const interrupted = new Client(connection)
+    const successor = new Client(connection)
+    await Promise.all([admin.connect(), interrupted.connect(), successor.connect()])
+    try {
+      await admin.query('DROP TABLE IF EXISTS users')
+      await admin.query('CREATE TABLE users (id uuid PRIMARY KEY)')
+      for (const statement of statements) await admin.query(statement)
+      expect((await interrupted.query(lockSql)).rows).toEqual([{ locked: true }])
+      await interrupted.query("INSERT INTO app_initializations (id, name) VALUES ($1, 'mercato-init')", [randomUUID()])
+
+      expect((await successor.query(lockSql)).rows).toEqual([{ locked: false }])
+      await interrupted.end()
+      expect((await successor.query(lockSql)).rows).toEqual([{ locked: true }])
+      expect((await successor.query(clearSql)).rowCount).toBe(1)
+    } finally {
+      await successor.end()
+      await admin.query('DROP TABLE IF EXISTS app_initializations')
+      await admin.end()
+    }
+  })
+
   it('resolves the marker through search_path when an earlier schema shadows public', async () => {
     const [client] = clients
     const migration = Object.create(Migration20261129172601_auth.prototype) as Migration20261129172601_auth

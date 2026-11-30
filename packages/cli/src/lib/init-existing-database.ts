@@ -39,16 +39,56 @@ export async function hasIncompleteInitialization(client: Client): Promise<boole
   return result.rows[0]?.pending === true
 }
 
-export async function startInitialization(client: Client): Promise<string> {
+export type InitializationStart = { initializationId: string; clearedInterruptedAttempt: boolean }
+
+export async function startInitialization(client: Client): Promise<InitializationStart> {
+  const translate = createInitTranslator(process.env)
+  const lock = await client.query<{ locked: boolean }>(
+    'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+    [INITIALIZATION_NAME],
+  )
+  if (lock.rows[0]?.locked !== true) {
+    throw new Error(translate('cli.init.errors.concurrentInitialization'))
+  }
+  const cleared = await client.query(
+    'DELETE FROM app_initializations WHERE name = $1 AND completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM users)',
+    [INITIALIZATION_NAME],
+  )
   const initializationId = randomUUID()
   const result = await client.query(
     'INSERT INTO app_initializations (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
     [initializationId, INITIALIZATION_NAME],
   )
   if (result.rowCount !== 1) {
-    throw new Error(createInitTranslator(process.env)('cli.init.errors.concurrentInitialization'))
+    throw new Error(translate('cli.init.errors.concurrentInitialization'))
   }
-  return initializationId
+  return { initializationId, clearedInterruptedAttempt: cleared.rowCount === 1 }
+}
+
+export type InitializationSession = {
+  clearedInterruptedAttempt: boolean
+  cancelWithoutUsers: () => Promise<void>
+  complete: () => Promise<void>
+  close: () => Promise<void>
+}
+
+export async function openInitializationSession(databaseUrl: string): Promise<InitializationSession> {
+  const { Client } = await import('pg')
+  const client = new Client({ connectionString: databaseUrl, ssl: getSslConfig(), keepAlive: true })
+  client.on('error', () => undefined)
+  await client.connect()
+  try {
+    const { initializationId, clearedInterruptedAttempt } = await startInitialization(client)
+    return {
+      clearedInterruptedAttempt,
+      cancelWithoutUsers: () => cancelInitializationWithoutUsers(client, initializationId),
+      complete: () => completeInitialization(client, initializationId),
+      close: () => client.end(),
+    }
+  } catch (error) {
+    await client.end()
+    throw error
+  }
 }
 
 export async function cancelInitializationWithoutUsers(client: Client, initializationId: string): Promise<void> {

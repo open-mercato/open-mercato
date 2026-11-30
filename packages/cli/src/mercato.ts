@@ -11,15 +11,15 @@ import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { createInitTranslator } from './lib/init-i18n'
 import {
-  cancelInitializationWithoutUsers,
-  completeInitialization,
   decideExistingDatabase,
   formatIncompleteInitializationMessage,
   formatSkipIfInitializedMessage,
   hasIncompleteInitialization,
-  startInitialization,
+  openInitializationSession,
   withInitializationClient,
+  type InitializationSession,
 } from './lib/init-existing-database'
 import {
   resolveAutoSpawnWorkersMode,
@@ -1088,6 +1088,7 @@ export async function run(argv = process.argv) {
 
     console.log('🚀 Initializing Open Mercato app...\n')
 
+    let initializationSession: InitializationSession | undefined
     try {
       const initArgs = parts.slice(1).filter(Boolean)
       const reinstall = initArgs.includes('--reinstall') || initArgs.includes('-r')
@@ -1250,7 +1251,7 @@ export async function run(argv = process.argv) {
             ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
             : null
           const existingUsersCount = Number.parseInt(countResult?.rows[0]?.count ?? '0', 10)
-          if (await hasIncompleteInitialization(client)) {
+          if (existingUsersCount > 0 && await hasIncompleteInitialization(client)) {
             console.error(formatIncompleteInitializationMessage(dbUrl))
             return 1
           }
@@ -1314,12 +1315,16 @@ export async function run(argv = process.argv) {
 
       const dbUrl = process.env.DATABASE_URL
       if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
-      const initializationId = await withInitializationClient(dbUrl, startInitialization)
+      const session = await openInitializationSession(dbUrl)
+      initializationSession = session
+      if (session.clearedInterruptedAttempt) {
+        console.log(createInitTranslator(process.env)('cli.init.messages.interruptedAttemptCleared'))
+      }
       const runBeforeUsersExist = async (action: () => Promise<unknown>) => {
         try {
           await action()
         } catch (error) {
-          await withInitializationClient(dbUrl, (client) => cancelInitializationWithoutUsers(client, initializationId))
+          await session.cancelWithoutUsers()
           throw error
         }
       }
@@ -1531,7 +1536,7 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
-      await withInitializationClient(dbUrl, (client) => completeInitialization(client, initializationId))
+      await session.complete()
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
@@ -1565,6 +1570,8 @@ export async function run(argv = process.argv) {
     } catch (error: unknown) {
       console.error('❌ Initialization failed:', formatInitFailureMessage(error))
       return 1
+    } finally {
+      await initializationSession?.close().catch(() => undefined)
     }
   }
 
