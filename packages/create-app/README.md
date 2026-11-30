@@ -40,7 +40,7 @@ npx create-mercato-app <app-name> [options]
 | `--app-url <url>` | Bootstrap a ready app from a GitHub repository URL |
 | `--template <slug \| owner/repo>[#ref]` | Create the app from an app template: a slug listed at [modules.openmercato.com/templates](https://modules.openmercato.com/templates) or any GitHub repository. See [App Templates](#app-templates) |
 | `--keep-name` | With `--template`, keep the template's `package.json` `name` |
-| `--preset <id>` | Select the `classic`, `empty`, `crm`, or `wms` starter without prompting |
+| `--preset <id>` | Select the `classic`, `empty`, `crm`, `wms`, or `wms-inventory` starter without prompting |
 | `--agents <list>` | Set up `claude-code`, `codex`, `cursor`, a comma-separated subset, `all`, or `none` without prompting |
 | `--skip-agentic-setup` | Skip the interactive agentic setup wizard |
 | `--modules <list>` | Plan modules from the [Open Mercato Modules](https://modules.openmercato.com/) catalog, verified on this Open Mercato line. Prints the `yarn mercato module add` commands; installs nothing |
