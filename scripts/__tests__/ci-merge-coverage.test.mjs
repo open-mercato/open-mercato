@@ -83,6 +83,7 @@ test('CI orchestration changes select the full integration suite without includi
   const fullSuitePattern = new RegExp(scopeConfig.fullSuitePatterns.join('|'))
 
   assert.match('.github/workflows/ci.yml', fullSuitePattern)
+  assert.match('scripts/ci/test-configs-omitted.sh', fullSuitePattern)
   for (const excludedPath of ['README.md', 'apps/docs/docs/index.mdx', '.github/workflows/community-labels.yml']) {
     assert.doesNotMatch(excludedPath, fullSuitePattern)
   }
