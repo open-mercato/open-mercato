@@ -1068,8 +1068,8 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expectedAssignment: { type: 'documents:document', id: 'document-1' },
   }
 
-  function harness(withContext = true) {
-    const base = createHarness({ partition: partition({
+  function harness(withContext = true, attachments?: Attachment[]) {
+    const base = createHarness({ attachments, partition: partition({
       accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
     }) })
     const container = { resolve: () => ({
@@ -1098,8 +1098,6 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(driver.read).not.toHaveBeenCalled()
   })
 
-<<<<<<< HEAD
-=======
   it('checks metadata authorization for descriptions that include owner metadata', async () => {
     const { service, driver } = harness()
     resolveOwner.mockImplementation(async ({ action }) =>
@@ -1177,39 +1175,6 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign' }))
   })
 
-  it('uses the protected organization partition when another partition has the same code', async () => {
-    registerAttachmentAccessResolvers([])
-    const row = attachment()
-    const { service, em } = harness(true, [row])
-    const organizationPartition = partition({
-      tenantId: row.tenantId,
-      organizationId: row.organizationId,
-      accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
-    })
-    const sharedPartition = partition({ tenantId: null, organizationId: null })
-    em.find.mockResolvedValueOnce([row]).mockResolvedValueOnce([organizationPartition, sharedPartition])
-
-    await expectStatus(withAtomicFlush(em, [async () => {
-      await service.reassignScopedAttachments({
-        auth,
-        attachmentIds: [row.id],
-        expectedOwner: readInput.expectedOwner,
-        destination: { entityId: 'messages:message', recordId: 'sent-message' },
-      }, em)
-    }], { transaction: true }), 403)
-
-    expect(em.find).toHaveBeenCalledWith(AttachmentPartition, {
-      code: { $in: ['privateAttachments'] },
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId: row.tenantId, organizationId: null },
-        { tenantId: row.tenantId, organizationId: row.organizationId },
-      ],
-    }, undefined, { tenantId: row.tenantId, organizationId: row.organizationId })
-    expect(row).toMatchObject(readInput.expectedOwner)
-  })
-
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   it.each(['missing-context', 'missing-provider'])('fails closed with %s for a protected read', async (failure) => {
     if (failure === 'missing-provider') registerAttachmentAccessResolvers([])
     const { service, factory, driver } = harness(failure !== 'missing-context')

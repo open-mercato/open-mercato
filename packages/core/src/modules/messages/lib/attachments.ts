@@ -1,22 +1,12 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
-<<<<<<< HEAD
-=======
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { AwilixContainer } from 'awilix'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { AttachmentService } from '@open-mercato/core/modules/attachments'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { resolveAttachmentScopePair } from '@open-mercato/core/modules/attachments/lib/scope'
 import type { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from './constants'
-<<<<<<< HEAD
-=======
 import type { MessageAttachmentLinkAccess } from './attachmentLinkAccess'
-import { isAttachmentsModuleAvailable } from './optionalModules'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 const LIBRARY_ATTACHMENT_ENTITY_ID = 'attachments:library'
 
 async function assertAttachmentsLinkable(
