@@ -240,7 +240,7 @@ describeWithPostgres('shipment item / payment allocation custom fields — persi
     const values = await loadCustomFieldValues({ em: readEm, entityId: E.sales.sales_shipment_item, recordIds: itemIds, tenantFallbacks: [scope.tenantId] })
 
     const byOrderLine = new Map(items.map((item) => [
-      typeof item.orderLine === 'string' ? item.orderLine : (item.orderLine as any).id,
+      typeof item.orderLine === 'string' ? item.orderLine : item.orderLine.id,
       item.id,
     ]))
     expect(values[byOrderLine.get(lineIds[0])!]?.cf_inspector).toBe('Alice')
@@ -752,7 +752,7 @@ describeWithPostgres('shipment item / payment allocation custom fields — persi
     const items = await readEm.find(salesEntities.SalesShipmentItem, { shipment: shipmentId })
     expect(items).toHaveLength(2)
     const byOrderLine = new Map(items.map((item) => [
-      typeof item.orderLine === 'string' ? item.orderLine : (item.orderLine as any).id,
+      typeof item.orderLine === 'string' ? item.orderLine : item.orderLine.id,
       item.id,
     ]))
     const firstItemId = byOrderLine.get(lineIds[0])!
@@ -828,5 +828,272 @@ describeWithPostgres('shipment item / payment allocation custom fields — persi
     const valuesAfterUpdate = await loadCustomFieldValues({ em: afterUpdateEm, entityId: E.sales.sales_payment_allocation, recordIds: [remainingAllocationId], tenantFallbacks: [scope.tenantId] })
     expect(valuesAfterUpdate[remainingAllocationId]?.cf_memo).toBe('replaced')
     expect(await afterUpdateEm.find(CustomFieldValue, { recordId: { $in: [firstAllocationId, secondAllocationId] } })).toHaveLength(0)
+  }, 30_000)
+
+  it('undoes a payment create by deleting the payment, and redo restores both allocations with their custom field values (#10904 re-review)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(CustomFieldDef, {
+      ...scope, entityId: E.sales.sales_payment_allocation, key: 'memo', kind: 'text', isActive: true,
+    })
+    await em.flush()
+    const { orderId } = await createOrderWithLines(em, scope, 1)
+
+    const create = handler('sales.payments.create')
+    const input = {
+      orderId,
+      ...scope,
+      amount: 70,
+      currencyCode: 'USD',
+      allocations: [
+        { orderId, amount: 30, currencyCode: 'USD', customFields: { memo: 'first tranche' } },
+        { orderId, amount: 40, currencyCode: 'USD', customFields: { memo: 'second tranche' } },
+      ],
+    }
+    const ctx = buildCtx(em, scope)
+    const result = await create.execute(input, ctx) as { paymentId: string }
+    const after = await create.captureAfter!(input, result, ctx)
+    const log = await create.buildLog!({ snapshots: { after }, result, ctx })
+    const logEntry = serializeLog(log?.payload)
+
+    const allocationsBeforeUndo = await orm.em.fork().find(salesEntities.SalesPaymentAllocation, { payment: result.paymentId })
+    expect(allocationsBeforeUndo).toHaveLength(2)
+    const allocationIds = allocationsBeforeUndo.map((allocation) => allocation.id).sort()
+
+    await create.undo!({ logEntry, ctx: buildCtx(orm.em.fork(), scope) })
+
+    const afterUndoEm = orm.em.fork()
+    expect(await afterUndoEm.find(salesEntities.SalesPayment, { id: result.paymentId })).toHaveLength(0)
+    expect(await afterUndoEm.find(salesEntities.SalesPaymentAllocation, { payment: result.paymentId })).toHaveLength(0)
+    expect(await afterUndoEm.find(CustomFieldValue, { recordId: { $in: allocationIds } })).toHaveLength(0)
+
+    if (!create.redo) throw new Error('[internal] sales.payments.create has no redo')
+    await create.redo({ ctx: buildCtx(orm.em.fork(), scope), logEntry })
+
+    const afterRedoEm = orm.em.fork()
+    const restoredAllocations = await afterRedoEm.find(salesEntities.SalesPaymentAllocation, { payment: result.paymentId })
+    expect(restoredAllocations.map((allocation) => allocation.id).sort()).toEqual(allocationIds)
+    const restoredValues = await loadCustomFieldValues({
+      em: afterRedoEm, entityId: E.sales.sales_payment_allocation, recordIds: allocationIds, tenantFallbacks: [scope.tenantId],
+    })
+    expect(Object.values(restoredValues).map((value) => value?.cf_memo).sort()).toEqual(['first tranche', 'second tranche'])
+  }, 30_000)
+
+  it('redoes a shipment update after undo by re-applying it, replacing the restored item again (#10904 re-review)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(CustomFieldDef, {
+      ...scope, entityId: E.sales.sales_shipment_item, key: 'inspector', kind: 'text', isActive: true,
+    })
+    await em.flush()
+    const { orderId, lineIds } = await createOrderWithLines(em, scope, 2)
+
+    const create = handler('sales.shipments.create')
+    const created = await create.execute({
+      orderId,
+      ...scope,
+      items: [{ orderLineId: lineIds[0], quantity: 2, customFields: { inspector: 'Alice' } }],
+    }, buildCtx(em, scope)) as { shipmentId: string }
+    const originalItem = await orm.em.fork().findOneOrFail(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })
+    const originalItemId = originalItem.id
+
+    const update = handler('sales.shipments.update')
+    const updateInput = {
+      id: created.shipmentId,
+      orderId,
+      ...scope,
+      items: [{ orderLineId: lineIds[1], quantity: 1, customFields: { inspector: 'Carol' } }],
+    }
+    const prepareCtx = buildCtx(orm.em.fork(), scope)
+    const before = await update.prepare!(updateInput, prepareCtx)
+    const executeCtx = buildCtx(orm.em.fork(), scope)
+    const updateResult = await update.execute(updateInput, executeCtx)
+    const after = await update.captureAfter!(updateInput, updateResult, executeCtx)
+    const log = await update.buildLog!({ snapshots: { ...before, after }, result: updateResult, ctx: executeCtx })
+    const logEntry = serializeLog(log?.payload)
+
+    await update.undo!({ logEntry, ctx: buildCtx(orm.em.fork(), scope) })
+
+    const afterUndoEm = orm.em.fork()
+    const restoredItems = await afterUndoEm.find(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })
+    expect(restoredItems).toHaveLength(1)
+    expect(restoredItems[0].id).toBe(originalItemId)
+
+    // The update command has no dedicated `redo`, so the command bus's legacy
+    // replay path re-runs `execute` with the original input (#10904 re-review).
+    await update.execute(updateInput, buildCtx(orm.em.fork(), scope))
+
+    const afterRedoEm = orm.em.fork()
+    const redoItems = await afterRedoEm.find(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })
+    expect(redoItems).toHaveLength(1)
+    const redoItemId = redoItems[0].id
+    const redoValues = await loadCustomFieldValues({
+      em: afterRedoEm, entityId: E.sales.sales_shipment_item, recordIds: [redoItemId], tenantFallbacks: [scope.tenantId],
+    })
+    expect(redoValues[redoItemId]?.cf_inspector).toBe('Carol')
+    // The item the undo restored must not survive the redo.
+    expect(await afterRedoEm.find(CustomFieldValue, { recordId: originalItemId })).toHaveLength(0)
+  }, 30_000)
+
+  it('redoes a payment update after undo by re-applying it, replacing the restored allocation again (#10904 re-review)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(CustomFieldDef, {
+      ...scope, entityId: E.sales.sales_payment_allocation, key: 'memo', kind: 'text', isActive: true,
+    })
+    await em.flush()
+    const { orderId } = await createOrderWithLines(em, scope, 1)
+
+    const create = handler('sales.payments.create')
+    const created = await create.execute({
+      orderId,
+      ...scope,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId, amount: 10, currencyCode: 'USD', customFields: { memo: 'original' } }],
+    }, buildCtx(em, scope)) as { paymentId: string }
+    const originalAllocation = await orm.em.fork().findOneOrFail(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })
+    const originalAllocationId = originalAllocation.id
+
+    const update = handler('sales.payments.update')
+    const updateInput = {
+      id: created.paymentId,
+      ...scope,
+      allocations: [{ orderId, amount: 10, currencyCode: 'USD', customFields: { memo: 'replaced' } }],
+    }
+    const prepareCtx = buildCtx(orm.em.fork(), scope)
+    const before = await update.prepare!(updateInput, prepareCtx)
+    const executeCtx = buildCtx(orm.em.fork(), scope)
+    const updateResult = await update.execute(updateInput, executeCtx)
+    const after = await update.captureAfter!(updateInput, updateResult, executeCtx)
+    const log = await update.buildLog!({ snapshots: { ...before, after }, result: updateResult, ctx: executeCtx })
+    const logEntry = serializeLog(log?.payload)
+
+    await update.undo!({ logEntry, ctx: buildCtx(orm.em.fork(), scope) })
+
+    const afterUndoEm = orm.em.fork()
+    const restoredAllocations = await afterUndoEm.find(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })
+    expect(restoredAllocations).toHaveLength(1)
+    expect(restoredAllocations[0].id).toBe(originalAllocationId)
+
+    // The update command has no dedicated `redo`, so the command bus's legacy
+    // replay path re-runs `execute` with the original input (#10904 re-review).
+    await update.execute(updateInput, buildCtx(orm.em.fork(), scope))
+
+    const afterRedoEm = orm.em.fork()
+    const redoAllocations = await afterRedoEm.find(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })
+    expect(redoAllocations).toHaveLength(1)
+    const redoAllocationId = redoAllocations[0].id
+    const redoValues = await loadCustomFieldValues({
+      em: afterRedoEm, entityId: E.sales.sales_payment_allocation, recordIds: [redoAllocationId], tenantFallbacks: [scope.tenantId],
+    })
+    expect(redoValues[redoAllocationId]?.cf_memo).toBe('replaced')
+    expect(await afterRedoEm.find(CustomFieldValue, { recordId: originalAllocationId })).toHaveLength(0)
+  }, 30_000)
+
+  it('deletes a shipment, undo restores it with its item and custom fields, and redo removes it again (#10904 re-review)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(CustomFieldDef, {
+      ...scope, entityId: E.sales.sales_shipment_item, key: 'inspector', kind: 'text', isActive: true,
+    })
+    await em.flush()
+    const { orderId, lineIds } = await createOrderWithLines(em, scope, 1)
+
+    const create = handler('sales.shipments.create')
+    const created = await create.execute({
+      orderId,
+      ...scope,
+      items: [{ orderLineId: lineIds[0], quantity: 1, customFields: { inspector: 'Alice' } }],
+    }, buildCtx(em, scope)) as { shipmentId: string }
+    const originalItem = await orm.em.fork().findOneOrFail(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })
+    const originalItemId = originalItem.id
+
+    const deleteShipment = handler('sales.shipments.delete')
+    const deleteInput = { id: created.shipmentId, orderId, ...scope }
+    const prepareCtx = buildCtx(orm.em.fork(), scope)
+    const before = await deleteShipment.prepare!(deleteInput, prepareCtx)
+    await deleteShipment.execute(deleteInput, buildCtx(orm.em.fork(), scope))
+    const log = await deleteShipment.buildLog!({ snapshots: before, result: { shipmentId: created.shipmentId }, ctx: prepareCtx })
+    const logEntry = serializeLog(log?.payload)
+
+    const afterDeleteEm = orm.em.fork()
+    expect(await afterDeleteEm.find(salesEntities.SalesShipment, { id: created.shipmentId })).toHaveLength(0)
+    expect(await afterDeleteEm.find(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })).toHaveLength(0)
+    expect(await afterDeleteEm.find(CustomFieldValue, { recordId: originalItemId })).toHaveLength(0)
+
+    await deleteShipment.undo!({ logEntry, ctx: buildCtx(orm.em.fork(), scope) })
+
+    const afterUndoEm = orm.em.fork()
+    const restoredItems = await afterUndoEm.find(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })
+    expect(restoredItems).toHaveLength(1)
+    expect(restoredItems[0].id).toBe(originalItemId)
+    const restoredValues = await loadCustomFieldValues({
+      em: afterUndoEm, entityId: E.sales.sales_shipment_item, recordIds: [originalItemId], tenantFallbacks: [scope.tenantId],
+    })
+    expect(restoredValues[originalItemId]?.cf_inspector).toBe('Alice')
+
+    // The delete command has no dedicated `redo`, so the command bus's legacy
+    // replay path re-runs `execute` with the original input (#10904 re-review).
+    await deleteShipment.execute(deleteInput, buildCtx(orm.em.fork(), scope))
+
+    const afterRedoEm = orm.em.fork()
+    expect(await afterRedoEm.find(salesEntities.SalesShipment, { id: created.shipmentId })).toHaveLength(0)
+    expect(await afterRedoEm.find(salesEntities.SalesShipmentItem, { shipment: created.shipmentId })).toHaveLength(0)
+    expect(await afterRedoEm.find(CustomFieldValue, { recordId: originalItemId })).toHaveLength(0)
+  }, 30_000)
+
+  it('deletes a payment, undo restores it with its allocation and custom fields, and redo removes it again (#10904 re-review)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(CustomFieldDef, {
+      ...scope, entityId: E.sales.sales_payment_allocation, key: 'memo', kind: 'text', isActive: true,
+    })
+    await em.flush()
+    const { orderId } = await createOrderWithLines(em, scope, 1)
+
+    const create = handler('sales.payments.create')
+    const created = await create.execute({
+      orderId,
+      ...scope,
+      amount: 10,
+      currencyCode: 'USD',
+      allocations: [{ orderId, amount: 10, currencyCode: 'USD', customFields: { memo: 'original' } }],
+    }, buildCtx(em, scope)) as { paymentId: string }
+    const originalAllocation = await orm.em.fork().findOneOrFail(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })
+    const originalAllocationId = originalAllocation.id
+
+    const deletePayment = handler('sales.payments.delete')
+    const deleteInput = { id: created.paymentId, ...scope }
+    const prepareCtx = buildCtx(orm.em.fork(), scope)
+    const before = await deletePayment.prepare!(deleteInput, prepareCtx)
+    await deletePayment.execute(deleteInput, buildCtx(orm.em.fork(), scope))
+    const log = await deletePayment.buildLog!({ snapshots: before, result: { paymentId: created.paymentId }, ctx: prepareCtx })
+    const logEntry = serializeLog(log?.payload)
+
+    const afterDeleteEm = orm.em.fork()
+    expect(await afterDeleteEm.find(salesEntities.SalesPayment, { id: created.paymentId })).toHaveLength(0)
+    expect(await afterDeleteEm.find(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })).toHaveLength(0)
+    expect(await afterDeleteEm.find(CustomFieldValue, { recordId: originalAllocationId })).toHaveLength(0)
+
+    await deletePayment.undo!({ logEntry, ctx: buildCtx(orm.em.fork(), scope) })
+
+    const afterUndoEm = orm.em.fork()
+    const restoredAllocations = await afterUndoEm.find(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })
+    expect(restoredAllocations).toHaveLength(1)
+    expect(restoredAllocations[0].id).toBe(originalAllocationId)
+    const restoredValues = await loadCustomFieldValues({
+      em: afterUndoEm, entityId: E.sales.sales_payment_allocation, recordIds: [originalAllocationId], tenantFallbacks: [scope.tenantId],
+    })
+    expect(restoredValues[originalAllocationId]?.cf_memo).toBe('original')
+
+    // The delete command has no dedicated `redo`, so the command bus's legacy
+    // replay path re-runs `execute` with the original input (#10904 re-review).
+    await deletePayment.execute(deleteInput, buildCtx(orm.em.fork(), scope))
+
+    const afterRedoEm = orm.em.fork()
+    expect(await afterRedoEm.find(salesEntities.SalesPayment, { id: created.paymentId })).toHaveLength(0)
+    expect(await afterRedoEm.find(salesEntities.SalesPaymentAllocation, { payment: created.paymentId })).toHaveLength(0)
+    expect(await afterRedoEm.find(CustomFieldValue, { recordId: originalAllocationId })).toHaveLength(0)
   }, 30_000)
 })

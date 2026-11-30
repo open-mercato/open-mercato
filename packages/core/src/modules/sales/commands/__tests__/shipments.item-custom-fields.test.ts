@@ -1,6 +1,8 @@
 /** @jest-environment node */
 
+import type { AwilixContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { E } from '#generated/entities.ids.generated'
@@ -50,8 +52,15 @@ const TEST_LINE_ID = 'dddddddd-dddd-4ddd-9ddd-dddddddddddd'
 const EXISTING_ITEM_ID = 'eeeeeeee-eeee-4eee-9eee-eeeeeeeeeeee'
 const EXISTING_SHIPMENT_ID = 'ffffffff-ffff-4fff-9fff-ffffffffffff'
 
-function buildLockQuery(): any {
-  const query: any = {
+type LockQuery = {
+  select: () => LockQuery
+  where: () => LockQuery
+  forNoKeyUpdate: () => LockQuery
+  executeTakeFirst: jest.Mock
+}
+
+function buildLockQuery(): LockQuery {
+  const query: LockQuery = {
     select: () => query,
     where: () => query,
     forNoKeyUpdate: () => query,
@@ -79,16 +88,19 @@ function buildMockTx() {
   }
 }
 
-function buildCtx(em: unknown) {
+type MockTx = ReturnType<typeof buildMockTx>
+
+function buildCtx(em: unknown): CommandRuntimeContext {
+  const container = {
+    resolve: jest.fn().mockImplementation((name: string) => {
+      if (name === 'em') return { fork: jest.fn().mockReturnValue(em) }
+      if (name === 'dataEngine') return {}
+      return {}
+    }),
+  }
   return {
-    container: {
-      resolve: jest.fn().mockImplementation((name: string) => {
-        if (name === 'em') return { fork: jest.fn().mockReturnValue(em) }
-        if (name === 'dataEngine') return {}
-        return {}
-      }),
-    },
-    auth: { tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID },
+    container: container as unknown as AwilixContainer,
+    auth: { sub: 'test-actor', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID },
     selectedOrganizationId: TEST_ORG_ID,
     organizationIds: [TEST_ORG_ID],
     request: {} as Request,
@@ -125,7 +137,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(mockOrder)
     const em = {
       ...buildMockTx(),
-      transactional: jest.fn().mockImplementation(async (callback: (trx: any) => Promise<any>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (trx: MockTx) => Promise<unknown>) => {
         ;(findWithDecryption as jest.Mock)
           .mockResolvedValueOnce([mockLine]) // order lines query (with lock)
           .mockResolvedValueOnce([]) // loadShippedTotals: shipments
@@ -145,7 +157,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         organizationId: TEST_ORG_ID,
         items: [{ orderLineId: TEST_LINE_ID, quantity: 10, customFields: { priority: 'high' } }],
       },
-      ctx as any,
+      ctx,
     )
 
     const itemCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
@@ -167,7 +179,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(mockOrder)
     const em = {
       ...buildMockTx(),
-      transactional: jest.fn().mockImplementation(async (callback: (trx: any) => Promise<any>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (trx: MockTx) => Promise<unknown>) => {
         ;(findWithDecryption as jest.Mock)
           .mockResolvedValueOnce([mockLine])
           .mockResolvedValueOnce([])
@@ -186,7 +198,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         organizationId: TEST_ORG_ID,
         items: [{ orderLineId: TEST_LINE_ID, quantity: 10 }],
       },
-      ctx as any,
+      ctx,
     )
 
     const itemCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
@@ -220,7 +232,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(mockShipment)
     const em = {
       ...buildMockTx(),
-      transactional: jest.fn().mockImplementation(async (callback: (trx: any) => Promise<any>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (trx: MockTx) => Promise<unknown>) => {
         ;(findWithDecryption as jest.Mock)
           .mockResolvedValueOnce([mockLine]) // validateShipmentItems: order lines
           .mockResolvedValueOnce([]) // loadShippedTotals: shipments (excluding this one)
@@ -240,7 +252,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         organizationId: TEST_ORG_ID,
         items: [{ orderLineId: TEST_LINE_ID, quantity: 5, customFields: { priority: 'low' } }],
       },
-      ctx as any,
+      ctx,
     )
 
     expect(tx.nativeDelete).toHaveBeenCalledWith(
@@ -278,7 +290,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(mockShipment)
     const em = {
       ...buildMockTx(),
-      transactional: jest.fn().mockImplementation(async (callback: (trx: any) => Promise<any>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (trx: MockTx) => Promise<unknown>) => {
         ;(findWithDecryption as jest.Mock)
           .mockResolvedValueOnce([existingItem]) // items on the shipment being deleted
           .mockResolvedValueOnce([]) // recomputeFulfilledQuantities: shipments
@@ -295,7 +307,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         tenantId: TEST_TENANT_ID,
         organizationId: TEST_ORG_ID,
       },
-      ctx as any,
+      ctx,
     )
 
     expect(tx.nativeDelete).toHaveBeenCalledWith(

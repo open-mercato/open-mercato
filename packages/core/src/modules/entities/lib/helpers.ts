@@ -6,22 +6,38 @@ import {
   TOO_MANY_CUSTOM_FIELDS_ERROR,
 } from '@open-mercato/shared/modules/entities/validation'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CustomFieldDef, CustomFieldValue } from '../data/entities'
 import { loadScopedCustomFieldDefs } from './scoped-field-defs'
 import { encryptCustomEntityDocument } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+
+const logger = createLogger('entities').child({ component: 'helpers' })
 
 // Both setRecordCustomFields and setRecordCustomFieldsBatch treat a rollback
 // failure and an onChanged callback failure as best-effort: the write itself
 // already committed (or is being re-thrown for its own, more important,
 // error), so neither should mask the original error or block the caller. They
 // must still be observable rather than silently discarded (#10904 review).
+// The telemetry runtime itself is called best-effort too: a throwing reporter
+// must not reject an already-committed onChanged callback (which would block
+// the next batch entry's callback) or mask a rollback failure's own original
+// error, so any throw here is swallowed behind a warning log instead of
+// propagating (#10904 re-review).
 function reportBestEffortFailure(
   err: unknown,
   code: string,
   attributes: Record<string, string | number | boolean | undefined>,
 ) {
-  getTelemetryRuntime()?.reportError(err, { module: 'entities', code, attributes })
+  try {
+    getTelemetryRuntime()?.reportError(err, { module: 'entities', code, attributes })
+  } catch (reportErr) {
+    logger.warn('best-effort telemetry reporter threw while reporting a failure', {
+      code,
+      attributes,
+      reportError: reportErr instanceof Error ? reportErr.message : String(reportErr),
+    })
+  }
 }
 
 /** @internal */

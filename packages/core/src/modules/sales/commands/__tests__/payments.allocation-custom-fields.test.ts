@@ -1,6 +1,8 @@
 /** @jest-environment node */
 
+import type { AwilixContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
 import { E } from '#generated/entities.ids.generated'
@@ -57,7 +59,7 @@ const TEST_PAYMENT_ID = 'dddddddd-dddd-4ddd-9ddd-dddddddddddd'
 const EXISTING_ALLOCATION_ID = 'eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee'
 
 function buildMockEm(overrides: Record<string, unknown> = {}) {
-  return {
+  const em: Record<string, unknown> = {
     findOne: jest.fn().mockResolvedValue(null),
     find: jest.fn().mockResolvedValue([]),
     create: jest.fn().mockImplementation(
@@ -69,26 +71,39 @@ function buildMockEm(overrides: Record<string, unknown> = {}) {
     nativeUpdate: jest.fn().mockResolvedValue(1),
     flush: jest.fn().mockResolvedValue(undefined),
     getReference: jest.fn().mockImplementation((_entity: unknown, id: unknown) => ({ id })),
-    transactional: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<any>) => {
-      const self = buildMockEm(overrides)
-      return callback(self)
+    transactional: jest.fn().mockImplementation(async (callback: (tx: MockEm) => Promise<unknown>) => {
+      return callback(buildMockEm(overrides))
     }),
     ...overrides,
   }
+  return em as typeof em & {
+    findOne: jest.Mock
+    find: jest.Mock
+    create: jest.Mock
+    persist: jest.Mock
+    remove: jest.Mock
+    nativeDelete: jest.Mock
+    nativeUpdate: jest.Mock
+    flush: jest.Mock
+    getReference: jest.Mock
+    transactional: jest.Mock
+  }
 }
+
+type MockEm = ReturnType<typeof buildMockEm>
 
 function buildCommandCtx(emOverrides: Record<string, unknown> = {}) {
   const em = buildMockEm(emOverrides)
-  const container = {
+  const container: { resolve: jest.Mock } = {
     resolve: jest.fn().mockImplementation((name: string) => {
       if (name === 'em') return { fork: jest.fn().mockReturnValue(em) }
       if (name === 'dataEngine') return {}
       return {}
     }),
   }
-  const ctx = {
-    container,
-    auth: { tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID },
+  const ctx: CommandRuntimeContext = {
+    container: container as unknown as AwilixContainer,
+    auth: { sub: 'test-actor', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID },
     selectedOrganizationId: TEST_ORG_ID,
     organizationIds: [TEST_ORG_ID],
     request: {} as Request,
@@ -143,7 +158,7 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
           { orderId: TEST_ORDER_ID, amount: 100, currencyCode: 'USD', customFields: { ref: 'abc' } },
         ],
       },
-      ctx as any,
+      ctx,
     )
 
     const allocationCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
@@ -169,7 +184,7 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
         currencyCode: 'USD',
         allocations: [{ orderId: TEST_ORDER_ID, amount: 100, currencyCode: 'USD' }],
       },
-      ctx as any,
+      ctx,
     )
 
     const allocationCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
@@ -212,9 +227,9 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       return Promise.resolve([])
     })
 
-    let capturedTx: any
+    let capturedTx: MockEm | undefined
     const { ctx } = buildCommandCtx({
-      transactional: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<unknown>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (tx: MockEm) => Promise<unknown>) => {
         capturedTx = buildMockEm()
         return callback(capturedTx)
       }),
@@ -229,10 +244,10 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
           { orderId: TEST_ORDER_ID, amount: 100, currencyCode: 'USD', customFields: { ref: 'xyz' } },
         ],
       },
-      ctx as any,
+      ctx,
     )
 
-    expect(capturedTx.nativeDelete).toHaveBeenCalledWith(
+    expect(capturedTx!.nativeDelete).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         entityId: E.sales.sales_payment_allocation,
@@ -269,9 +284,9 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       return Promise.resolve([])
     })
 
-    let capturedTx: any
+    let capturedTx: MockEm | undefined
     const { ctx } = buildCommandCtx({
-      transactional: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<unknown>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (tx: MockEm) => Promise<unknown>) => {
         capturedTx = buildMockEm()
         return callback(capturedTx)
       }),
@@ -295,13 +310,13 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       metadata: null,
       allocations: [],
     }
-    const logEntry = {
-      payload: { undo: { after, orderPaymentMethodIdBefore: null, orderPaymentMethodCodeBefore: null } },
+    const logEntry: CommandUndoLogEntry = {
+      commandPayload: { undo: { after, orderPaymentMethodIdBefore: null, orderPaymentMethodCodeBefore: null } },
     }
 
-    await undo?.({ logEntry: logEntry as any, ctx: ctx as any })
+    await undo?.({ input: undefined, logEntry, ctx })
 
-    expect(capturedTx.nativeDelete).toHaveBeenCalledWith(
+    expect(capturedTx!.nativeDelete).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         entityId: E.sales.sales_payment_allocation,
@@ -332,9 +347,9 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
       return Promise.resolve([])
     })
 
-    let capturedTx: any
+    let capturedTx: MockEm | undefined
     const { ctx } = buildCommandCtx({
-      transactional: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<unknown>) => {
+      transactional: jest.fn().mockImplementation(async (callback: (tx: MockEm) => Promise<unknown>) => {
         capturedTx = buildMockEm()
         return callback(capturedTx)
       }),
@@ -342,10 +357,10 @@ describe('payment allocations expose custom fields (issue #8068)', () => {
 
     await execute?.(
       { id: TEST_PAYMENT_ID, organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
-      ctx as any,
+      ctx,
     )
 
-    expect(capturedTx.nativeDelete).toHaveBeenCalledWith(
+    expect(capturedTx!.nativeDelete).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         entityId: E.sales.sales_payment_allocation,

@@ -217,6 +217,36 @@ describe('setRecordCustomFields', () => {
       }))
     })
 
+    it('still resolves when both the onChanged callback and the telemetry reporter itself throw', async () => {
+      const { em } = createValueStore()
+      const callbackError = new Error('[internal] indexing unavailable')
+      const onChanged = jest.fn(async () => { throw callbackError })
+      reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 }, onChanged }))
+        .resolves.toBeUndefined()
+
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+        code: 'entities.custom_field_on_changed_failed',
+      }))
+    })
+
+    it('still surfaces the original write error when both the rollback and the telemetry reporter throw', async () => {
+      const { em, emMock } = createValueStore()
+      const rollbackError = new Error('[internal] rollback unavailable')
+      emMock.rollback.mockRejectedValueOnce(rollbackError)
+      const writeError = new Error('[internal] write failed')
+      emMock.flush.mockRejectedValueOnce(writeError)
+      reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 } })).rejects.toBe(writeError)
+
+      expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+        code: 'entities.custom_field_write_rollback_failed',
+      }))
+    })
+
     it.each([
       { empty: null },
       { empty: [] },
@@ -1144,6 +1174,29 @@ describe('setRecordCustomFieldsBatch (#10904 review — N-child write cost)', ()
       module: 'entities',
       code: 'entities.custom_field_on_changed_failed',
       attributes: expect.objectContaining({ entityId: scope.entityId, recordId: 'item-1' }),
+    }))
+  })
+
+  it('still calls the next child\'s onChanged when the first child\'s callback and the telemetry reporter both throw', async () => {
+    const { em } = makeEm([define('priority')], [])
+    const callbackError = new Error('[internal] indexing unavailable for item-1')
+    const onChangedItem1 = jest.fn(async () => { throw callbackError })
+    const onChangedItem2 = jest.fn()
+    reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' }, onChanged: onChangedItem1 },
+        { recordId: 'item-2', values: { priority: 'low' }, onChanged: onChangedItem2 },
+      ],
+    })
+
+    expect(onChangedItem1).toHaveBeenCalledTimes(1)
+    expect(onChangedItem2).toHaveBeenCalledTimes(1)
+    expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+      code: 'entities.custom_field_on_changed_failed',
+      attributes: expect.objectContaining({ recordId: 'item-1' }),
     }))
   })
 
