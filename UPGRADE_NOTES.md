@@ -1,5 +1,19 @@
 # Upgrade Notes
 
+## Legacy notification command-action cleanup (#7675)
+
+After upgrading the notification action authorization fix, operators can review and expire old command actions that cannot be distinguished from API-created copies. Choose the timestamp when every app/worker was upgraded and run a preview for one tenant from the matching release checkout. Prepare the checkout with `yarn install --immutable`, `yarn build:packages`, and `yarn generate`. The script loads the database configuration from `apps/mercato/.env` and the process environment.
+
+```bash
+node apps/mercato/scripts/cleanup-legacy-notification-commands.mjs --tenant 'TENANT_UUID' --before 'UPGRADE_ISO_TIMESTAMP'
+```
+
+Add `--org <organization-uuid>` to restrict the cleanup to one organization. Without it, the script includes every organization and tenant-global rows in the selected tenant. Supply a past timestamp. The script selects only rows created before that cutoff. The preview reports the size of the next batch and makes no changes.
+
+After reviewing the scope and cutoff, add `--apply` to expire that batch and remove its command-backed buttons. `--limit` accepts 1–100 and defaults to 100. Repeat with the same scope and cutoff, then confirm zero matches in preview mode. An apply run can skip rows temporarily locked by another transaction. Link-only buttons and other metadata are preserved. The script skips actions that have already been claimed or executed. Dismissed rows are included because they can be restored, and restoring a cleaned notification cannot restore its removed commands. Legitimate and API-created command buttons are indistinguishable, so this intentionally removes both kinds of historical commands in the selected scope.
+
+The script is optional and has no undo. Take a deployment backup before applying it. It runs only when invoked explicitly. Use the query in the [security specification](.ai/specs/2026-10-20-notification-action-command-authorization.md) to inspect pending historical rows before applying cleanup.
+
 ## Sales line validators accept snapshot `null`s; quotes take external references (eCommerce Release 5, SA1)
 
 - **Sales line validators** (`packages/core/src/modules/sales/data/validators.ts`):
@@ -608,6 +622,41 @@ exports keep their current policy. Existing tenants: run
 feature to intended custom roles. Superadministrator access is preserved. Clients
 that link to the backend page must allow for permission denial. No database
 migration, environment change, or startup-command change is required.
+
+## Promotions: `codes/use` is retry-safe and code uses are reversible (SPEC-055 Release 5, step PR1a)
+
+**Behaviour change (`POST /api/promotions/codes/use`).** The route is now idempotent per
+`(codeId, cartId, orderId ?? null)`. A repeat call while an unreverted `CodeUsage` row
+exists for that tuple returns `200 { ok: true }` without consuming the code again and
+without re-checking eligibility. Before, a repeat call consumed a multi-use code a second
+time, or failed with `422` for a single-use or exhausted code. The check runs again under
+the `Code` row lock, so two concurrent repeats write one usage row. Callers that omit
+`orderId` share one replay key per cart: a second, intentional use of the same code for the
+same cart without `orderId` is no longer consumed. The same applies to
+`promotionsService.useCode()` and the `promotions.code.use` command.
+
+**Additive.**
+
+- `codes/use` and `UseCodeInput` accept an optional, nullable `orderId`. Pass it when the
+  order already exists: reversal by order matches only rows written with it.
+- `promotion_code_usages` gains the nullable columns `cart_id`, `order_id`,
+  `generated_code_id` (FK to `promotion_generated_codes`, on delete set null) and
+  `reverted_at`, plus the indexes `promotion_code_usages_cart_idx` and
+  `promotion_code_usages_order_idx` (`Migration20261119224920_promotions`). Rows written
+  before the migration keep `cart_id`/`order_id` NULL and can never be reverted.
+- New command `promotions.code.use.revert` and `PromotionCodeService.revertCodeUse`: given a
+  `cartId` or an `orderId` (400 when neither; both together match the union of the two
+  keys, so prefer `orderId` alone), marks each unreverted `CodeUsage` row
+  `reverted_at`, decrements `Code.used` of a static code (reactivating it only when it was
+  exhausted) or reactivates the one `GeneratedCode` a dynamic use deactivated. Rows are never
+  deleted. There is no HTTP route; nothing calls it yet (the order-lifecycle subscribers
+  ship in step PR1b).
+- `PromotionsService` gains `revertCodeUse?` as an **optional** member, so a third-party
+  replacement of the DI-replaceable facade still type-checks. Callers must check that it
+  exists and fail closed when it does not.
+
+**Action:** run `yarn db:migrate`. A caller that relied on a repeat `codes/use` consuming
+the code again must send a distinct `orderId` per use.
 
 ## Payment gateway scoped not-found responses (#9441)
 
