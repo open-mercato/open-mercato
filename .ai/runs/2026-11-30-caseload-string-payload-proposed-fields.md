@@ -40,6 +40,8 @@ before calling the helper. Ciphertext and empty strings still resolve to nothing
 
 ## Progress
 
+PR: #11259
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Parse string payloads in the facts helpers
