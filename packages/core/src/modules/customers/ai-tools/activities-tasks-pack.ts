@@ -15,13 +15,7 @@ import {
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
-<<<<<<< HEAD
-=======
-import { resolveCustomerInteractionFeatureFlags } from '../lib/interactionFeatureFlags'
-import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
 import { loadDealForScope, resolveEm } from './_shared'
-import { listActivitiesForScope, loadActivityForScope, type ActivityRecord } from './activity-read-model'
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
 import {
   CustomerActivity,
   CustomerComment,
@@ -123,68 +117,21 @@ async function loadCommentForScope(
   return row && isInAiToolScope(row, scope) ? row : null
 }
 
-<<<<<<< HEAD
 async function loadActivityForScope(
   em: EntityManager,
-  ctx: CustomersToolContext,
-  tenantId: string,
+  _ctx: CustomersToolContext,
+  scope: AiToolScope,
   activityId: string,
 ): Promise<CustomerActivity | null> {
-  const where: Record<string, unknown> = { id: activityId, tenantId }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<CustomerActivity>(
     em,
     CustomerActivity,
-    where as any,
+    { ...scope.where, id: activityId } as FilterQuery<CustomerActivity>,
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
-=======
-async function runActivityOperation(ctx: CustomersToolContext, tenantId: string, request: AiApiOperationRequest) {
-  const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, tenantId)
-  const executionContext = ctx as AiToolExecutionContext
-  if (flags.legacyAdapters) {
-    return createAiApiOperationRunner(executionContext).run(request)
-  }
-  const requiredFeatures = ['customers.interactions.manage']
-  if (!authorizeFeatures(requiredFeatures, {
-    grantedFeatures: ctx.userFeatures,
-    unrestricted: ctx.isSuperAdmin,
-  })) {
-    throw new Error('[internal] Canonical interaction management permission is required')
-  }
-  const { activityType, subject, ...body } = request.body ?? {}
-  const runner = createAiApiOperationRunner({
-    ...executionContext,
-    tool: { ...executionContext.tool, requiredFeatures },
-  })
-  return runner.run({
-    ...request,
-    path: '/customers/interactions',
-    body: {
-      ...body,
-      ...(activityType !== undefined ? { interactionType: activityType } : {}),
-      ...(subject !== undefined ? { title: subject } : {}),
-      ...(request.method === 'POST' ? {
-        source: CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
-        status: body.occurredAt ? 'done' : 'planned',
-      } : {}),
-      ...(request.method === 'PUT' && body.occurredAt ? { status: 'done' } : {}),
-    },
-  })
-}
-
-function activitySnapshot(activity: ActivityRecord | null) {
-  return activity ? {
-    activityType: activity.activityType,
-    subject: activity.subject,
-    body: activity.body,
-    occurredAt: activity.occurredAt?.toISOString() ?? null,
-  } : null
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 function commentEntityIdOf(row: CustomerComment): string | null {
@@ -228,9 +175,8 @@ const listActivitiesTool: CustomersAiToolDefinition = {
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-<<<<<<< HEAD
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerActivity> = { ...scope.where }
     const entityId = input.personId ?? input.companyId ?? null
     if (entityId) where.entity = entityId
     if (input.dealId) where.deal = input.dealId
@@ -239,16 +185,13 @@ const listActivitiesTool: CustomersAiToolDefinition = {
       findWithDecryption<CustomerActivity>(
         em,
         CustomerActivity,
-        where as any,
-        { limit, offset, orderBy: { occurredAt: 'desc', createdAt: 'desc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { occurredAt: 'desc', createdAt: 'desc' } },
+        scope,
       ),
-      em.count(CustomerActivity, where as any),
+      em.count(CustomerActivity, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
-=======
-    const { items: rows, total } = await listActivitiesForScope(em, ctx, scope, { ...input, limit, offset })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -711,19 +654,11 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
       if (input.subject) body.subject = input.subject
       if (input.body) body.body = input.body
       if (input.occurredAt) body.occurredAt = input.occurredAt
-<<<<<<< HEAD
       const response = await runner.run({ method: 'POST', path: '/customers/activities', body })
-=======
-      const response = await runActivityOperation(ctx, tenantId, { method: 'POST', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       if (!response.success) {
         throw new Error(response.error ?? 'Failed to create activity')
       }
       const result = (response.data ?? {}) as { id?: string | null }
-<<<<<<< HEAD
-=======
-      const created = result.id ? await loadActivityForScope(em, ctx, scope, result.id) : null
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       return {
         operation: 'create' as const,
         activityId: result.id ?? null,
@@ -749,11 +684,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
       if (input.subject !== undefined) body.subject = input.subject
       if (input.body !== undefined) body.body = input.body
       if (input.occurredAt !== undefined) body.occurredAt = input.occurredAt
-<<<<<<< HEAD
       const response = await runner.run({ method: 'PUT', path: '/customers/activities', body })
-=======
-      const response = await runActivityOperation(ctx, tenantId, { method: 'PUT', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
       }
@@ -783,11 +714,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
-<<<<<<< HEAD
     const response = await runner.run({ method: 'DELETE', path: '/customers/activities', body })
-=======
-    const response = await runActivityOperation(ctx, tenantId, { method: 'DELETE', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
     if (!response.success) {
       throw new Error(response.error ?? `Failed to delete activity "${existing.id}"`)
     }
@@ -1219,19 +1146,11 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       if (input.subject) body.subject = input.subject
       if (input.body) body.body = input.body
       if (input.occurredAt) body.occurredAt = input.occurredAt
-<<<<<<< HEAD
       const response = await runner.run({ method: 'POST', path: '/customers/activities', body })
-=======
-      const response = await runActivityOperation(ctx, tenantId, { method: 'POST', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       if (!response.success) {
         throw new Error(response.error ?? 'Failed to create activity')
       }
       const result = (response.data ?? {}) as { id?: string | null }
-<<<<<<< HEAD
-=======
-      const created = result.id ? await loadActivityForScope(em, ctx, scope, result.id) : null
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       return {
         operation: 'create' as const,
         activityId: result.id ?? null,
@@ -1258,11 +1177,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       if (input.subject !== undefined) body.subject = input.subject
       if (input.body !== undefined) body.body = input.body
       if (input.occurredAt !== undefined) body.occurredAt = input.occurredAt
-<<<<<<< HEAD
       const response = await runner.run({ method: 'PUT', path: '/customers/activities', body })
-=======
-      const response = await runActivityOperation(ctx, tenantId, { method: 'PUT', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
       }
@@ -1292,11 +1207,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
-<<<<<<< HEAD
     const response = await runner.run({ method: 'DELETE', path: '/customers/activities', body })
-=======
-    const response = await runActivityOperation(ctx, tenantId, { method: 'DELETE', path: '/customers/activities', body })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
     if (!response.success) {
       throw new Error(response.error ?? `Failed to delete activity "${existing.id}"`)
     }

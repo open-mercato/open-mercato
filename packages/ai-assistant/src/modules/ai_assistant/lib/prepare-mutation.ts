@@ -277,7 +277,7 @@ async function buildSingleRecordDiff(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const before: AiToolLoadBeforeSingleRecord | null = await resolver(
     input.toolCallArgs as never,
     handlerContext,
@@ -320,7 +320,7 @@ async function buildBatchRecords(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const rows: AiToolLoadBeforeRecord[] = await resolver(
     input.toolCallArgs as never,
     handlerContext,
@@ -350,46 +350,6 @@ async function buildBatchRecords(
   }
 }
 
-<<<<<<< HEAD
-=======
-type MutationPreview = {
-  fieldDiff: AiPendingActionFieldDiff[]
-  records: AiPendingActionRecordDiff[] | null
-  targetEntityType: string | null
-  targetRecordId: string | null
-  recordVersion: string | null
-  sideEffectsSummary: string | null
-}
-
-async function buildMutationPreview(
-  tool: AiToolDefinition,
-  toolCallArgs: Record<string, unknown>,
-  handlerContext: McpToolContext,
-): Promise<MutationPreview> {
-  const scopedHandlerContext = { ...handlerContext, tool }
-  if (tool.isBulk === true) {
-    const batch = await buildBatchRecords(tool, toolCallArgs, scopedHandlerContext)
-    return {
-      fieldDiff: [],
-      records: batch.records,
-      targetEntityType: batch.targetEntityType,
-      targetRecordId: null,
-      recordVersion: null,
-      sideEffectsSummary: batch.sideEffectsSummary,
-    }
-  }
-  const single = await buildSingleRecordDiff(tool, toolCallArgs, scopedHandlerContext)
-  return {
-    fieldDiff: single.fieldDiff,
-    records: null,
-    targetEntityType: single.targetEntityType,
-    targetRecordId: single.targetRecordId,
-    recordVersion: single.recordVersion,
-    sideEffectsSummary: single.sideEffectsSummary,
-  }
-}
-
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
 /**
  * Intercepts a mutation tool call and turns it into an `AiPendingAction` +
  * `mutation-preview-card` UI part (spec Phase 3 WS-C §9). The caller MUST
@@ -428,7 +388,6 @@ export async function prepareMutation(
   const em = resolveEm(ctx.container)
   const repo = new AiPendingActionRepository(em)
 
-<<<<<<< HEAD
   const isBulk = tool.isBulk === true
   let fieldDiff: AiPendingActionFieldDiff[] = []
   let records: AiPendingActionRecordDiff[] | null = null
@@ -450,19 +409,6 @@ export async function prepareMutation(
     recordVersion = single.recordVersion
     sideEffectsSummary = single.sideEffectsSummary
   }
-=======
-  const {
-    fieldDiff,
-    records,
-    targetEntityType,
-    targetRecordId,
-    recordVersion,
-    sideEffectsSummary,
-  } = await buildMutationPreview(tool, input.toolCallArgs, {
-    ...toolHandlerContext(ctx),
-    apiKeyId: input.apiKeyId,
-  })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
 
   const normalizedInput = input.toolCallArgs ?? {}
   const conversationId = input.conversationId ?? null
@@ -513,150 +459,3 @@ export async function prepareMutation(
 }
 
 export const MUTATION_PREVIEW_CARD_COMPONENT = MUTATION_PREVIEW_CARD_COMPONENT_ID
-<<<<<<< HEAD
-=======
-
-export type RawToolMutationChannel = 'mcp' | 'tools-api'
-
-export interface PrepareRawToolMutationInput {
-  tool: AiToolDefinition
-  toolCallArgs: Record<string, unknown>
-  channel: RawToolMutationChannel
-  requesterUserId: string | null
-  apiKeyId: string | null
-  correlationId: string | null
-  now?: Date
-}
-
-export interface RawToolMutationSummary {
-  toolName: string
-  targetEntityType: string | null
-  targetRecordId: string | null
-  recordCount: number
-}
-
-export interface PrepareRawToolMutationResult {
-  pendingAction: AiPendingAction
-  summary: RawToolMutationSummary
-}
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function resolveRequesterUserId(candidate: string | null): string {
-  if (typeof candidate === 'string' && UUID_PATTERN.test(candidate)) return candidate
-  throw new AiMutationPreparationError(
-    'requester_unresolved',
-    'No user could be resolved as the requester of this mutation; refusing to queue it for approval.',
-  )
-}
-
-/**
- * Hashes `(tenantId, orgId, channel, requester, apiKeyId, toolName, normalizedInput)` so
- * repeating the identical raw tool call while its pending row is still
- * `pending` collapses onto that row instead of queueing a duplicate.
- */
-export function computeRawToolIdempotencyKey(input: {
-  tenantId: string
-  organizationId: string | null
-  channel: RawToolMutationChannel
-  requesterUserId: string
-  apiKeyId: string | null
-  toolName: string
-  normalizedInput: Record<string, unknown>
-}): string {
-  const canonical = safeStringify({
-    tenant: input.tenantId,
-    org: input.organizationId ?? null,
-    agent: AI_RAW_TOOL_AGENT_ID,
-    channel: input.channel,
-    requester: input.requesterUserId,
-    apiKey: input.apiKeyId ?? null,
-    tool: input.toolName,
-    input: input.normalizedInput ?? {},
-  })
-  return createHash('sha256').update(canonical).digest('hex')
-}
-
-/**
- * Queues a raw MCP / `/tools/execute` mutation call as an `AiPendingAction`
- * (agent id {@link AI_RAW_TOOL_AGENT_ID}) instead of running it. The tool
- * handler is NEVER invoked here; the write only runs after an approver
- * confirms the row. Fails closed with `requester_unresolved` when no user id
- * can be attributed to the call.
- */
-export async function prepareRawToolMutation(
-  input: PrepareRawToolMutationInput,
-  ctx: McpToolContext,
-): Promise<PrepareRawToolMutationResult> {
-  const { tool } = input
-  if (tool.isMutation !== true) {
-    throw new AiMutationPreparationError(
-      'not_a_mutation_tool',
-      `Tool "${tool.name}" is not a mutation tool; prepareRawToolMutation should not be invoked.`,
-    )
-  }
-  const requesterUserId = resolveRequesterUserId(input.requesterUserId)
-  const tenantId = assertTenantScope(ctx)
-  const em = resolveEm(ctx.container)
-  const repo = new AiPendingActionRepository(em)
-  const organizationId = ctx.organizationId ?? null
-  const normalizedInput = input.toolCallArgs ?? {}
-
-  const preview = await buildMutationPreview(tool, normalizedInput, { ...ctx, apiKeyId: input.apiKeyId ?? ctx.apiKeyId })
-
-  const idempotencyKey = computeRawToolIdempotencyKey({
-    tenantId,
-    organizationId,
-    channel: input.channel,
-    requesterUserId,
-    apiKeyId: input.apiKeyId ?? null,
-    toolName: tool.name,
-    normalizedInput,
-  })
-
-  const { row: pendingAction, created } = await repo.createOrReuse(
-    {
-      agentId: AI_RAW_TOOL_AGENT_ID,
-      toolName: tool.name,
-      idempotencyKey,
-      createdByUserId: requesterUserId,
-      normalizedInput,
-      conversationId: null,
-      targetEntityType: preview.targetEntityType,
-      targetRecordId: preview.targetRecordId,
-      fieldDiff: preview.fieldDiff,
-      records: preview.records,
-      sideEffectsSummary: preview.sideEffectsSummary,
-      recordVersion: preview.recordVersion,
-      attachmentIds: normalizeAttachmentIds(normalizedInput),
-      channel: input.channel,
-      apiKeyId: input.apiKeyId ?? null,
-      correlationId: input.correlationId ?? null,
-      ttlSeconds: resolveMcpPendingActionTtlSeconds(),
-      now: input.now,
-    },
-    {
-      tenantId,
-      organizationId,
-      userId: requesterUserId,
-    },
-  )
-  if (created) {
-    await notifyPendingActionAwaitingApproval(ctx.container, pendingAction, {
-      tenantId,
-      organizationId,
-    })
-  }
-
-  const pendingRecords = Array.isArray(pendingAction.records) ? pendingAction.records : null
-  return {
-    pendingAction,
-    summary: {
-      toolName: tool.name,
-      targetEntityType: pendingAction.targetEntityType ?? null,
-      targetRecordId: pendingAction.targetRecordId ?? null,
-      recordCount: pendingRecords ? pendingRecords.length : 1,
-    },
-  }
-}
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))

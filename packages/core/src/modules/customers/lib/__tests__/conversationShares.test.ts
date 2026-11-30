@@ -11,12 +11,7 @@ import {
   listGrantsForViewer,
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
-<<<<<<< HEAD
-=======
-  loadLiveInteractionAuthority,
-  LIVE_INTERACTION_ARM_MAX,
   SHARE_ARM_MAX,
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
   SHARED_CHANNEL_ARM_MAX,
 } from '../conversationShares'
 

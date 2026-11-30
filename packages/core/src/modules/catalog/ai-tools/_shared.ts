@@ -31,7 +31,6 @@ import {
 } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import {
   CatalogPriceKind,
   CatalogProduct,
@@ -104,7 +103,7 @@ export async function listProductMediaForAiTool(
       { limit: batchSize, offset: batchOffset, orderBy: { createdAt: 'asc', id: 'asc' } },
       scope,
     )
-    const visible = await filterAiToolAttachments(ctx, scope, rows)
+    const visible = rows.filter((row) => isInAiToolScope(row, scope))
     for (const row of visible) {
       if (total >= offset && items.length < limit) items.push(row)
       total += 1
@@ -403,7 +402,7 @@ export async function buildProductBundle(
     }, product.id),
   ])
 
-  const readableMedia = await filterAiToolAttachments(ctx, scope, mediaAttachments)
+  const readableMedia = mediaAttachments.filter((row) => isInAiToolScope(row, scope))
 
   const categories = categoryAssignments
     .map((assignment) => {

@@ -294,12 +294,6 @@ describe('catalog.draft_description_from_media', () => {
       const userMedia = context.userMedia as Array<Record<string, unknown>>
       expect(userMedia).toHaveLength(1)
       expect(userMedia[0].attachmentId).toBe(okAttachmentId)
-      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledTimes(1)
-      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith({
-        attachmentId: okAttachmentId,
-        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
-        expectedOwner: { entityId: 'ai_assistant:chat_attachment', recordId: PRODUCT_ID },
-      })
       expect(findWithDecryptionMock).toHaveBeenLastCalledWith(
         ctx.em,
         expect.any(Function),

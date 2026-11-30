@@ -17,7 +17,6 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import {
   CatalogProduct,
   CatalogProductCategoryAssignment,
@@ -258,7 +257,7 @@ const getProductTool: CatalogAiToolDefinition = {
           tenantFallbacks: [scope.tenantId],
         }),
       ])
-      const readableMedia = await filterAiToolAttachments(ctx, scope, mediaAttachments)
+      const readableMedia = mediaAttachments.filter((row) => isInAiToolScope(row, scope))
       customFields = customFieldValues[product.id] ?? {}
       related = {
         categories: categoryAssignments

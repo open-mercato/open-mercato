@@ -8,21 +8,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
-<<<<<<< HEAD
-=======
-jest.mock('../../lib/conversationShares', () => ({
-  listGrantsForViewer: jest.fn(async () => []),
-  listSharedChannelIds: jest.fn(async () => []),
-}))
-
-jest.mock('../../lib/interactionFeatureFlags', () => ({
-  resolveCustomerInteractionFeatureFlags: jest.fn(async () => ({ unified: false, legacyAdapters: true })),
-}))
-
 import './scope-fixture'
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
-import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { knownFeatureIds, makeCtx } from './shared'
 
 function findTool(name: string) {
@@ -48,13 +35,8 @@ describe('customers.list_activities', () => {
     expect(tool.inputSchema.safeParse({ limit: 150 }).success).toBe(false)
   })
 
-<<<<<<< HEAD
-  it('filters cross-tenant rows and passes scope correctly', async () => {
+  it('filters cross-tenant rows and scopes the query to the allowed organizations', async () => {
     findWithDecryptionMock.mockResolvedValue([
-=======
-  it('filters cross-tenant rows and scopes conversation visibility to the allowed organizations', async () => {
-    findWithDecryptionMock.mockResolvedValueOnce([
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       {
         id: 'a1',
         tenantId: 'tenant-1',
@@ -71,24 +53,16 @@ describe('customers.list_activities', () => {
         subject: 'cross',
         createdAt: new Date('2024-01-02'),
       },
-<<<<<<< HEAD
     ])
-    const ctx = makeCtx()
-=======
-    ]).mockResolvedValueOnce([])
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1', 'org-2'] })
-    Object.assign(ctx.em, {
-      createQueryBuilder: jest.fn(() => ({ select: () => ({ where: () => ({}) }) })),
-    })
->>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
     ctx.em.count.mockResolvedValue(2)
     const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
     const items = result.items as Array<Record<string, unknown>>
     expect(items.map((item) => item.id)).toEqual(['a1'])
-    expect(findWithDecryptionMock.mock.calls[0][2].tenantId).toBe('tenant-1')
-    const scope = expect.objectContaining({ tenantId: 'tenant-1', organizationIds: ['org-1', 'org-2'] })
-    expect(listGrantsForViewer).toHaveBeenCalledWith(ctx.em, scope, ctx.userId)
-    expect(listSharedChannelIds).toHaveBeenCalledWith(ctx.em, scope, ctx.userId)
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-1', 'org-2'] },
+    })
   })
 })
 

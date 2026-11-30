@@ -64,7 +64,6 @@ import {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
 import { CatalogProduct, CatalogProductPrice } from '../data/entities'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import {
   type CatalogAiToolDefinition,
@@ -627,8 +626,7 @@ async function loadProductMediaForScope(
     undefined,
     scope,
   )
-  const [visible] = await filterAiToolAttachments(ctx, scope, row ? [row] : [])
-  return visible ?? null
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 function mediaSnapshot(row: Attachment): Record<string, unknown> {

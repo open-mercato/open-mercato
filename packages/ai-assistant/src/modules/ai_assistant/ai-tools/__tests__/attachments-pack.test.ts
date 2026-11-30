@@ -36,7 +36,6 @@ jest.mock('@open-mercato/core/modules/attachments/lib/metadata', () => ({
 }))
 
 import attachmentsAiTools from '../attachments-pack'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const ORG_A = '10000000-0000-4000-8000-000000000001'
 const ORG_B = '10000000-0000-4000-8000-000000000002'
@@ -62,12 +61,10 @@ function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = 
     find: jest.fn(async (_entity: unknown, where: { id: { $in: string[] } }) =>
       [ORG_A, ORG_B].filter((id) => where.id.$in.includes(id)).map((id) => ({ id, descendantIds: [] })),
     ),
+    persist: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
-    transactional: jest.fn(),
   }
-  em.transactional.mockImplementation(async (operation) => operation(em))
-  const describeScoped = jest.fn().mockResolvedValue({})
-  const reassignScopedAttachments = jest.fn().mockResolvedValue(true)
+  em.persist.mockImplementation(() => em)
   const loadAcl = jest.fn().mockResolvedValue({
     organizations,
     features: ['attachments.view', 'attachments.manage'],
@@ -77,7 +74,6 @@ function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = 
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'rbacService') return { loadAcl }
-      if (name === 'attachmentService') return { describeScoped, reassignScopedAttachments }
       throw new Error(`unexpected resolve ${name}`)
     }),
   }
@@ -90,7 +86,7 @@ function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = 
     isSuperAdmin: false,
     ...overrides,
   }
-  return { ctx, em, describeScoped, reassignScopedAttachments }
+  return { ctx, em }
 }
 
 function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -160,14 +156,12 @@ describe('attachments.list_record_attachments', () => {
     expect(result.items).toEqual([])
   })
 
-  it('filters an all-organizations listing to allowed, readable attachments', async () => {
+  it('filters an all-organizations listing to allowed attachments', async () => {
     findWithDecryptionMock.mockResolvedValue([
       makeRow(),
       makeRow({ id: 'outside-grant', organizationId: ORG_B }),
-      makeRow({ id: 'outside-owner-policy' }),
     ])
-    const { ctx, describeScoped } = makeCtx({ organizationId: null }, [ORG_A])
-    describeScoped.mockResolvedValueOnce({}).mockRejectedValueOnce(new CrudHttpError(403, {}))
+    const { ctx } = makeCtx({ organizationId: null }, [ORG_A])
     const result = await tool.handler(
       { entityType: 'customers:customer_person_profile', recordId: 'person-1' },
       ctx as Parameters<typeof tool.handler>[1],
@@ -265,7 +259,7 @@ describe('attachments.transfer_record_attachments', () => {
       },
     })
     findWithDecryptionMock.mockResolvedValue([row])
-    const { ctx, em, reassignScopedAttachments } = makeCtx()
+    const { ctx, em } = makeCtx()
     const result = (await tool.handler(
       {
         fromEntityType: 'customers:customer_person_profile',
@@ -276,6 +270,7 @@ describe('attachments.transfer_record_attachments', () => {
       ctx as any,
     )) as Record<string, unknown>
     expect(result.transferred).toBe(1)
+    expect((row as Record<string, unknown>).recordId).toBe('person-9')
     const metadata = (row as Record<string, unknown>).storageMetadata as {
       assignments: Array<{ type: string; id: string }>
     }
@@ -283,17 +278,13 @@ describe('attachments.transfer_record_attachments', () => {
       type: 'customers:customer_person_profile',
       id: 'person-9',
     })
-    expect(reassignScopedAttachments).toHaveBeenCalledWith(expect.objectContaining({
-      attachmentIds: ['att-1'],
-      expectedOwner: { entityId: 'customers:customer_person_profile', recordId: 'draft-1' },
-      destination: { entityId: 'customers:customer_person_profile', recordId: 'person-9' },
-    }), em)
+    expect(em.persist).toHaveBeenCalledWith([row])
     expect(em.flush).toHaveBeenCalled()
   })
 
   it('returns transferred: 0 when no matching attachments exist', async () => {
     findWithDecryptionMock.mockResolvedValue([])
-    const { ctx, em, reassignScopedAttachments } = makeCtx()
+    const { ctx, em } = makeCtx()
     const result = (await tool.handler(
       {
         fromEntityType: 'customers:customer_person_profile',
@@ -304,7 +295,7 @@ describe('attachments.transfer_record_attachments', () => {
       ctx as any,
     )) as Record<string, unknown>
     expect(result.transferred).toBe(0)
-    expect(reassignScopedAttachments).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
 
@@ -312,7 +303,7 @@ describe('attachments.transfer_record_attachments', () => {
     const visible = makeRow({ recordId: 'draft-1' })
     const outOfScope = makeRow({ id: 'att-other', recordId: 'draft-1', organizationId: ORG_B })
     findWithDecryptionMock.mockResolvedValue([visible, outOfScope])
-    const { ctx, em, reassignScopedAttachments } = makeCtx({ organizationId: null }, [ORG_A])
+    const { ctx, em } = makeCtx({ organizationId: null }, [ORG_A])
     const result = await tool.handler({
       fromEntityType: 'customers:customer_person_profile',
       fromRecordId: 'draft-1',
@@ -320,26 +311,9 @@ describe('attachments.transfer_record_attachments', () => {
       toRecordId: 'person-1',
     }, ctx as Parameters<typeof tool.handler>[1])
     expect(result).toMatchObject({ transferred: 1, attachmentIds: ['att-1'] })
-    expect(reassignScopedAttachments).toHaveBeenCalledWith(expect.objectContaining({
-      attachmentIds: ['att-1'],
-      auth: expect.objectContaining({ orgId: ORG_A }),
-    }), em)
+    expect(em.persist).toHaveBeenCalledWith([visible])
+    expect(visible.recordId).toBe('person-1')
     expect(outOfScope.recordId).toBe('draft-1')
-  })
-
-  it('leaves attachment assignments intact when reassignment is denied', async () => {
-    const row = makeRow({ recordId: 'draft-1' })
-    findWithDecryptionMock.mockResolvedValue([row])
-    const { ctx, em, reassignScopedAttachments } = makeCtx()
-    reassignScopedAttachments.mockRejectedValue(new CrudHttpError(403, {}))
-    await expect(tool.handler({
-      fromEntityType: 'customers:customer_person_profile',
-      fromRecordId: 'draft-1',
-      toEntityType: 'customers:customer_person_profile',
-      toRecordId: 'person-1',
-    }, ctx as Parameters<typeof tool.handler>[1])).rejects.toMatchObject({ status: 403 })
-    expect(row.storageMetadata).toBeNull()
-    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('rejects cross-entity transfers', async () => {

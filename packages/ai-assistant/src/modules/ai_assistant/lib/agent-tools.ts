@@ -158,8 +158,6 @@ function buildToolHandlerContext(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
-    ...(ctx.principalApiKeyId ? { principalApiKeyId: ctx.principalApiKeyId } : {}),
-    ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { apiKeyUserId: ctx.apiKeyUserId } : {}),
     container: (container ?? undefined) as unknown as McpToolContext['container'],
     userFeatures: ctx.features,
     isSuperAdmin: ctx.isSuperAdmin,
@@ -225,120 +223,7 @@ function adaptToolToAiSdk(
   effectiveMutationPolicy?: 'read-only' | 'confirm-required' | 'destructive-confirm-required',
 ): Tool<unknown, unknown> {
   const safeSchema = toSafeZodSchema(tool.inputSchema as ZodType)
-<<<<<<< HEAD
   const handlerContext = buildToolHandlerContext(ctx, container, tool)
-=======
-  const handlerContext = buildToolHandlerContext(ctx, container, tool, channelContext)
-  const runToolCall = async (args: unknown, toolCallId: string | null): Promise<string> => {
-    const replayDecision = resolveToolReplayDecision({
-      toolName: tool.name,
-      args,
-      isMutation: tool.isMutation === true,
-      toolCallId,
-      authorized: hasRequiredFeatures(tool.requiredFeatures, ctx.features, ctx.isSuperAdmin),
-    })
-    if (replayDecision.kind === 'replay') {
-      const recordedError = replayDecision.fixture.error
-      if (recordedError) {
-        throw new Error(`Tool "${tool.name}" failed: ${recordedError.message}`)
-      }
-      return formatToolResult(replayDecision.fixture.output)
-    }
-    // Per-call gating decision. Under `destructive-confirm-required`,
-    // tools with a predicate `isDestructive(args)` may flip per call —
-    // e.g. comment delete gates while comment create runs direct.
-    // On `mcp` / `tools-api` a non-null `mutation` means approval mode,
-    // which never runs the handler directly, so every write is gated.
-    const requiresApprovalNow = (() => {
-      if (!mutation) return false
-      if (mutation.channel !== 'agent') return true
-      if (effectiveMutationPolicy === 'confirm-required') return true
-      if (effectiveMutationPolicy === 'destructive-confirm-required') {
-        return resolveIsDestructive(mutation.tool.isDestructive, args)
-      }
-      return false
-    })()
-    if (mutation && requiresApprovalNow) {
-      try {
-        const toolCallArgs =
-          args && typeof args === 'object' && !Array.isArray(args)
-            ? { ...(args as Record<string, unknown>) }
-            : {}
-        const stagedInput = resolveStagedToolInput(tool.inputSchema, toolCallArgs)
-        if (!stagedInput.success) {
-          throw new Error(stagedInput.error)
-        }
-        const { uiPart, pendingAction, reused } = await prepareMutation(
-          {
-            agent: mutation.agent,
-            tool: mutation.tool,
-            toolCallArgs: stagedInput.input,
-            conversationId: mutation.conversationId,
-            mutationPolicyOverride: mutation.mutationPolicyOverride,
-            channel: mutation.channel,
-            apiKeyId: mutation.apiKeyId,
-            correlationId: mutation.correlationId,
-          },
-          {
-            tenantId: mutation.ctx.tenantId,
-            organizationId: mutation.ctx.organizationId,
-            userId: mutation.ctx.userId,
-            features: mutation.ctx.features,
-            isSuperAdmin: mutation.ctx.isSuperAdmin,
-            principalApiKeyId: mutation.ctx.principalApiKeyId,
-            apiKeyUserId: mutation.ctx.apiKeyUserId,
-            container: mutation.container,
-          },
-        )
-        mutation.uiPartQueue.enqueue(uiPart)
-        mutation.pendingActionIds.push(pendingAction.id)
-        return formatPendingActionToolResult(
-          mutation.agent,
-          mutation.tool,
-          pendingAction.id,
-          pendingAction.expiresAt,
-          reused,
-          pendingAction.status,
-          pendingAction.executionResult ?? null,
-        )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(
-          `Tool "${tool.name}" could not be prepared for confirmation: ${message}`,
-        )
-      }
-    }
-    try {
-      // Create a fresh container per tool call so the EM is never stale.
-      const freshContainer = await createRequestContainer()
-      const uiPartBuffer = createToolUiPartBuffer()
-      const freshContext: McpToolContext = {
-        ...handlerContext,
-        container: freshContainer as unknown as McpToolContext['container'],
-        uiParts: { enqueue: uiPartBuffer.enqueue },
-      }
-      const { executeTool } = await import('./tool-executor')
-      const execute = () => executeTool(tool.name, args, freshContext)
-      const execResult = replayDecision.kind === 'record' && shouldIsolateModelFactoryTools()
-        ? await withToolReplayContext({ mode: 'record', sink: () => undefined }, () => withModelFactoryToolScope(execute))
-        : await execute()
-      if (!execResult.success) {
-        throw new Error(execResult.error || 'Tool execution failed')
-      }
-      const output = mergeUiPartsIntoToolResult(execResult.result, uiPartBuffer.drain())
-      if (replayDecision.kind === 'record') {
-        emitRecordedToolFixture(replayDecision.sink, buildRecordedToolFixture(replayDecision.call, { output }))
-      }
-      return formatToolResult(output)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (replayDecision.kind === 'record') {
-        emitRecordedToolFixture(replayDecision.sink, buildRecordedToolFixture(replayDecision.call, { error: message }))
-      }
-      throw new Error(`Tool "${tool.name}" failed: ${message}`)
-    }
-  }
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   return dynamicTool({
     description: tool.description,
     inputSchema: safeSchema,

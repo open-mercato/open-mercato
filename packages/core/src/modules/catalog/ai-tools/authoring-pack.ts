@@ -44,8 +44,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
-import { resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { E } from '#generated/entities.ids.generated'
 import type { CatalogAiToolDefinition, CatalogToolContext } from './types'
 import {
@@ -270,7 +269,6 @@ type UserMediaEntry = {
 
 async function loadUserMedia(
   em: EntityManager,
-  ctx: CatalogToolContext,
   scope: AiToolScope,
   attachmentIds: string[],
 ): Promise<UserMediaEntry[]> {
@@ -283,7 +281,7 @@ async function loadUserMedia(
     { limit: unique.length },
     scope,
   )
-  const scopedRows = await filterAiToolAttachments(ctx, scope, rows)
+  const scopedRows = rows.filter((row) => isInAiToolScope(row, scope))
   for (const dropped of unique) {
     if (!scopedRows.some((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })
@@ -315,7 +313,7 @@ const draftDescriptionFromMediaTool: CatalogAiToolDefinition = {
       return { found: false as const, productId: input.productId }
     }
     const em = resolveEm(ctx)
-    const userMedia = await loadUserMedia(em, ctx, scope, input.userUploadedAttachmentIds ?? [])
+    const userMedia = await loadUserMedia(em, scope, input.userUploadedAttachmentIds ?? [])
     const productMedia = hit.bundle.media.map((entry) => ({
       attachmentId: entry.attachmentId,
       fileName: entry.fileName,

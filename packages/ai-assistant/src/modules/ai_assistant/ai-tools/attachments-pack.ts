@@ -8,8 +8,6 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import type { AttachmentService } from '@open-mercato/core/modules/attachments'
-import { filterAiToolAttachments, resolveAiToolAttachmentActor } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { defineAiTool } from '../lib/ai-tool-definition'
@@ -90,14 +88,14 @@ const listRecordAttachmentsTool = defineAiTool({
       recordId: input.recordId,
       ...scope.where,
     }
-    const rows = await findWithDecryption<AttachmentRow>(
+    const rows = (await findWithDecryption<AttachmentRow>(
       em,
       Attachment as unknown as new () => AttachmentRow,
       where,
-      { orderBy: { createdAt: 'desc' } },
-      scope,
-    )
-    const visibleRows = await filterAiToolAttachments(ctx, scope, rows)
+      { orderBy: { createdAt: 'desc' } as any },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )) as AttachmentRow[]
+    const visibleRows = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       entityType: input.entityType,
       recordId: input.recordId,
@@ -140,14 +138,14 @@ const readAttachmentTool = defineAiTool({
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
     const { readAttachmentMetadata } = await loadAttachmentMetadata()
-    const row = await findOneWithDecryption<AttachmentRow>(
+    const row = (await findOneWithDecryption<AttachmentRow>(
       em,
       Attachment as unknown as new () => AttachmentRow,
       { id: input.attachmentId, ...scope.where },
       undefined,
-      scope,
-    )
-    if (!row || (await filterAiToolAttachments(ctx, scope, [row])).length === 0) return notFound
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )) as AttachmentRow | null
+    if (!row || !isInAiToolScope(row, scope)) return notFound
     const metadata = readAttachmentMetadata(row.storageMetadata)
     return {
       found: true as const,
@@ -205,10 +203,6 @@ const transferRecordAttachmentsTool = defineAiTool({
       toRecordId: input.toRecordId,
     }
     if (scope.denyAll) return { transferred: 0, ...transfer }
-    const actor = resolveAiToolAttachmentActor(ctx)
-    const service = ctx.container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
-    if (!actor || !service?.reassignScopedAttachments) return { transferred: 0, ...transfer }
-    const reassignScopedAttachments = service.reassignScopedAttachments.bind(service)
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
     const { readAttachmentMetadata, mergeAttachmentMetadata } = await loadAttachmentMetadata()
@@ -220,44 +214,33 @@ const transferRecordAttachmentsTool = defineAiTool({
     if (input.attachmentIds && input.attachmentIds.length > 0) {
       where.id = { $in: input.attachmentIds }
     }
-    const rows = await em.transactional(async (transaction) => {
-      const candidates = await findWithDecryption<AttachmentRow>(
-        transaction,
-        Attachment as unknown as new () => AttachmentRow,
-        where,
-        { orderBy: { organizationId: 'asc', id: 'asc' } },
-        scope,
-      )
-      const byOrganization = new Map<string, AttachmentRow[]>()
-      for (const row of candidates) {
-        if (!row.organizationId || !isInAiToolScope(row, scope)) continue
-        const group = byOrganization.get(row.organizationId) ?? []
-        group.push(row)
-        byOrganization.set(row.organizationId, group)
-      }
-      for (const [organizationId, group] of byOrganization) {
-        const moved = await reassignScopedAttachments({
-          auth: { ...actor, tenantId: scope.tenantId, orgId: organizationId },
-          attachmentIds: group.map((row) => row.id),
-          expectedOwner: { entityId: input.fromEntityType, recordId: input.fromRecordId },
-          destination: { entityId: input.toEntityType, recordId: input.toRecordId },
-        }, transaction)
-        if (!moved) throw new Error('[internal] Attachment ownership changed during transfer')
-      }
-      const movedRows = [...byOrganization.values()].flat()
-      for (const row of movedRows) {
-        const metadata = readAttachmentMetadata(row.storageMetadata)
-        const assignments = metadata.assignments?.map((assignment) => (
-          assignment.type === input.fromEntityType && assignment.id === input.fromRecordId
-            ? { ...assignment, id: input.toRecordId }
-            : assignment
-        )) ?? []
-        row.storageMetadata = mergeAttachmentMetadata(row.storageMetadata, { assignments })
-      }
-      if (movedRows.length) await transaction.flush()
-      return movedRows
-    })
+    const candidates = (await findWithDecryption<AttachmentRow>(
+      em,
+      Attachment as unknown as new () => AttachmentRow,
+      where,
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )) as AttachmentRow[]
+    const rows = candidates.filter((row) => isInAiToolScope(row, scope))
     if (!rows.length) return { transferred: 0, ...transfer }
+    for (const row of rows) {
+      const previousRecordId = row.recordId
+      row.recordId = input.toRecordId
+      const metadata = readAttachmentMetadata(row.storageMetadata)
+      const nextAssignments =
+        metadata.assignments?.map((assignment) => {
+          const matchesType = assignment.type === input.fromEntityType
+          const matchesRecord = assignment.id === previousRecordId
+          if (matchesType && matchesRecord) {
+            return { ...assignment, id: input.toRecordId }
+          }
+          return assignment
+        }) ?? []
+      row.storageMetadata = mergeAttachmentMetadata(row.storageMetadata, {
+        assignments: nextAssignments,
+      })
+    }
+    await em.persist(rows).flush()
     return {
       transferred: rows.length,
       ...transfer,

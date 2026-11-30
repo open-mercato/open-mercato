@@ -18,7 +18,6 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 import mediaTagsAiTools from '../../ai-tools/media-tags-pack'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { makeCtx } from './shared'
 
 function findTool(name: string) {
@@ -50,15 +49,11 @@ describe('catalog.list_product_media', () => {
     const attachment = { tenantId: 'tenant-1', organizationId: 'org-1', entityId: 'catalog:catalog_product', recordId: productId }
     findWithDecryptionMock.mockResolvedValue([
       { ...attachment, id: 'att-1', fileName: 'first.jpg' },
-      { ...attachment, id: 'att-protected', fileName: 'private.jpg' },
       { ...attachment, id: 'att-2', fileName: 'second.jpg' },
       { ...attachment, id: 'att-other-org', organizationId: 'org-2' },
       { ...attachment, id: 'att-other-tenant', tenantId: 'tenant-2' },
     ])
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
-    ctx.attachmentService.describeScoped.mockImplementation(async (input) => {
-      if (input.attachmentId === 'att-protected') throw new CrudHttpError(403, { error: 'Forbidden' })
-    })
     const result = (await tool.handler({ productId, limit: 1, offset: 1 }, ctx as any)) as Record<string, unknown>
     expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
       tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
