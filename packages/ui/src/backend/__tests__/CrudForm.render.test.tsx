@@ -387,6 +387,31 @@ describe('CrudForm initialValues', () => {
     expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
   })
 
+  it.each([false, true])('keeps read-only values behind the notice and refuses submission (grouped: %s)', (grouped) => {
+    const onSubmit = jest.fn()
+    const { container, getByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        groups={grouped ? [{ id: 'details', title: 'Details', fields: ['name'] }] : undefined}
+        initialValues={{ name: 'Readable value' }}
+        readOnly
+        readOnlyOverlay={<div>View only notice</div>}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    const input = getInput(container)
+    expect(input).toHaveValue('Readable value')
+    expect(input.closest('.opacity-70')).not.toBeNull()
+    expect(getByText('View only notice').closest('.absolute')).not.toBeNull()
+
+    fireEvent.submit(input.closest('form')!)
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('autofocuses the first combobox without opening suggestions on mount', async () => {
     jest.useFakeTimers()
 
