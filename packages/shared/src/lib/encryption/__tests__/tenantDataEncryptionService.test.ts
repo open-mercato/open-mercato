@@ -123,7 +123,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
       decryptFields: (
         obj: Anything,
         fields: { field: string }[],
-        dek: { key: string },
+        deks: readonly { key: string }[],
       ) => Anything
     }
     return service
@@ -136,7 +136,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
   it('preserves a numeric-string display name through encrypt/decrypt round-trip', () => {
     const service = makeService()
     const obj = { display_name: encrypt('123') }
-    const out = service.decryptFields(obj, [{ field: 'display_name' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'display_name' }], [{ key: fixedKey }] as never)
     expect(out.display_name).toBe('123')
     expect(typeof out.display_name).toBe('string')
   })
@@ -150,7 +150,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const out = service.decryptFields(
       obj,
       [{ field: 'display_name' }, { field: 'primary_email' }],
-      { key: fixedKey } as never,
+      [{ key: fixedKey }] as never,
     )
     expect(out.display_name).toBe('Acme Corp')
     expect(out.primary_email).toBe('mail@example.com')
@@ -166,7 +166,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const payload = { actor: 'user-1', changes: { name: 'old → new' } }
     const serialized = JSON.stringify(payload)
     const obj = { context_json: encrypt(serialized) }
-    const out = service.decryptFields(obj, [{ field: 'context_json' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'context_json' }], [{ key: fixedKey }] as never)
     expect(out.context_json).toBe(serialized)
     expect(typeof out.context_json).toBe('string')
   })
@@ -176,7 +176,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const arr = [{ id: 1 }, { id: 2 }]
     const serialized = JSON.stringify(arr)
     const obj = { thread_messages: encrypt(serialized) }
-    const out = service.decryptFields(obj, [{ field: 'thread_messages' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'thread_messages' }], [{ key: fixedKey }] as never)
     expect(out.thread_messages).toBe(serialized)
     expect(typeof out.thread_messages).toBe('string')
   })
@@ -188,7 +188,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const service = makeService()
     const raw = '{"a":1,"qa":12345}'
     const obj = { display_name: encrypt(raw) }
-    const out = service.decryptFields(obj, [{ field: 'display_name' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'display_name' }], [{ key: fixedKey }] as never)
     expect(out.display_name).toBe(raw)
     expect(typeof out.display_name).toBe('string')
   })
@@ -202,7 +202,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const out = service.decryptFields(
       obj,
       [{ field: 'display_name' }, { field: 'description' }],
-      { key: fixedKey } as never,
+      [{ key: fixedKey }] as never,
     )
     expect(out.display_name).toBe('true')
     expect(out.description).toBe('null')
