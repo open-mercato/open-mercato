@@ -29,6 +29,7 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
@@ -434,6 +435,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const router = useRouter()
   const searchParams = useSearchParams()
   const integrationId = params?.id
+  const dataSyncEnabled = useModuleEnabled('data_sync') !== false
   const t = useT()
 
   const [detail, setDetail] = React.useState<IntegrationDetail | null>(null)
@@ -568,7 +570,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   }, [loadDetail])
   const runIdFromUrl = searchParams?.get('runId') ?? null
   const refreshRunActivity = React.useCallback(async (options?: { showLoading?: boolean }) => {
-    if (!runIdFromUrl) {
+    if (!dataSyncEnabled || !runIdFromUrl) {
       setActiveRunDetail(null)
       setActiveRunRefreshedAt(null)
       return null
@@ -592,7 +594,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       if (options?.showLoading) setIsRefreshingRunActivity(false)
     }
-  }, [loadDetail, loadLogs, runIdFromUrl])
+  }, [dataSyncEnabled, loadDetail, loadLogs, runIdFromUrl])
   const injectionContext = React.useMemo(
     () => ({
       formId: mutationContextId,
@@ -649,7 +651,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     ),
     [detailWidgets, t],
   )
-  const hasDataSyncScheduleTab = Boolean(
+  const hasDataSyncScheduleTab = dataSyncEnabled && Boolean(
     detail?.integration.hub === 'data_sync'
       && detail?.integration.providerKey
       && detail.integration.providerKey.trim().length > 0,

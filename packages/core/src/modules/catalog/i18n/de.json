@@ -260,6 +260,7 @@
   "catalog.omnibus.settings.readOnly": "Sie können diese Einstellungen ansehen, aber nicht ändern.",
   "catalog.omnibus.settings.removeCountry": "{{code}} entfernen",
   "catalog.omnibus.settings.title": "Omnibus-Preisverfolgung",
+  "catalog.optionalRequires.inbox_ops": "Produkte aus Posteingangsvorschlägen anlegen",
   "catalog.options.list.title": "Optionen",
   "catalog.priceKinds.actions.add": "Preisart hinzufügen",
   "catalog.priceKinds.actions.cancel": "Abbrechen",
