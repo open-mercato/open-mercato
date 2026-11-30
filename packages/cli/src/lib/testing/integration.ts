@@ -11,6 +11,7 @@ import { stdin as input, stdout as output } from 'node:process'
 import spawn from 'cross-spawn'
 import { fetchWithTimeout, type FetchWithTimeoutInit } from '@open-mercato/shared/lib/http/fetchWithTimeout'
 import { isUnsafeJwtSecret } from '@open-mercato/shared/lib/auth/jwt'
+import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveEnvironment } from '../resolver'
 import { resolveInitSuperadminCredentials } from '../init-secrets'
 import { resolveSpawnCommand } from '../spawn'
@@ -202,6 +203,7 @@ const EPHEMERAL_ENV_LOCK_POLL_MS = 500
 const DEFAULT_BUILD_CACHE_TTL_SECONDS = 600
 const APP_READY_TIMEOUT_ENV_VAR = 'OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS'
 const BUILD_CACHE_TTL_ENV_VAR = 'OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS'
+export const PREBUILT_ARTIFACTS_ENV_VAR = 'OM_INTEGRATION_PREBUILT_ARTIFACTS'
 const EPHEMERAL_POSTGRES_IMAGE_ENV_VAR = 'OM_INTEGRATION_POSTGRES_IMAGE'
 // Dev/prod and the dev container run pgvector-enabled Postgres (see docker-compose*.yml,
 // docker/postgres-init.sh, .devcontainer/docker-compose.yml). The ephemeral integration DB
@@ -1298,6 +1300,116 @@ export async function shouldRebuildBuildArtifacts(
   options: BuildCacheOptions = {},
 ): Promise<boolean> {
   return !(await shouldReuseBuildArtifacts(ttlSeconds, logPrefix, options))
+}
+
+// Variables that change what `yarn generate` / `next build` emit. In prebuilt mode the build ran
+// outside this runner (CI `prepare`), so the runner must not inject a different value for any of
+// them — otherwise the app under test would silently differ from the one the runner would build.
+const PREBUILT_BUILD_ENV_KEYS = [
+  'OM_ENABLE_ENTERPRISE_MODULES',
+  'OM_ENABLE_ENTERPRISE_MODULES_SSO',
+  'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
+  'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
+  'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_STORAGE_S3',
+  'OM_INTEGRATION_TEST',
+  'SELF_SERVICE_ONBOARDING_ENABLED',
+] as const
+// The runner points this at the per-run port, so no prebuilt bundle can match it. Every reader falls
+// back to the runtime APP_URL the runner also sets, so an unset build-time value is safe.
+const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
+
+export type PrebuiltArtifactRequirement = {
+  label: string
+  anyOf: string[]
+}
+
+export function resolvePrebuiltArtifactsMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env[PREBUILT_ARTIFACTS_ENV_VAR], false)
+}
+
+export function resolvePrebuiltArtifactRequirements(): PrebuiltArtifactRequirement[] {
+  const requirements: PrebuiltArtifactRequirement[] = [
+    {
+      label: 'Next.js build output (BUILD_ID)',
+      anyOf: NEXT_BUILD_OUTPUT_DIRECTORIES.map((directory) => path.join(directory, 'BUILD_ID')),
+    },
+    {
+      label: 'generated module registry',
+      anyOf: [path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts')],
+    },
+  ]
+  if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+    requirements.push(
+      { label: 'core package dist', anyOf: [path.join(corePackageRootDirectory, 'dist', 'index.js')] },
+      { label: 'ui package dist', anyOf: [path.join(uiPackageRootDirectory, 'dist', 'index.js')] },
+    )
+  }
+  return requirements
+}
+
+export async function findMissingPrebuiltArtifacts(
+  requirements: PrebuiltArtifactRequirement[],
+): Promise<PrebuiltArtifactRequirement[]> {
+  const missing: PrebuiltArtifactRequirement[] = []
+  for (const requirement of requirements) {
+    let found = false
+    for (const candidate of requirement.anyOf) {
+      if (!(await isBuildArtifactMissing(candidate))) {
+        found = true
+        break
+      }
+    }
+    if (!found) missing.push(requirement)
+  }
+  return missing
+}
+
+export function findPrebuiltBuildEnvironmentMismatches(
+  callerEnvironment: NodeJS.ProcessEnv,
+  runtimeEnvironment: NodeJS.ProcessEnv,
+): string[] {
+  const publicKeys = [...Object.keys(callerEnvironment), ...Object.keys(runtimeEnvironment)]
+    .filter((key) => key.startsWith('NEXT_PUBLIC_') && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key))
+  const keys = Array.from(new Set<string>([...PREBUILT_BUILD_ENV_KEYS, ...publicKeys]))
+    .sort((left, right) => left.localeCompare(right))
+  return keys.filter((key) => {
+    const unsetValue = (PREBUILT_BUILD_ENV_KEYS as readonly string[]).includes(key) ? 'false' : ''
+    return (
+      normalizePrebuiltEnvValue(callerEnvironment[key], unsetValue)
+      !== normalizePrebuiltEnvValue(runtimeEnvironment[key], unsetValue)
+    )
+  })
+}
+
+function normalizePrebuiltEnvValue(raw: string | undefined, unsetValue: string): string {
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return unsetValue
+  const parsed = parseBooleanToken(trimmed)
+  return parsed === null ? trimmed : String(parsed)
+}
+
+export async function assertPrebuiltArtifactsUsable(options: {
+  callerEnvironment: NodeJS.ProcessEnv
+  runtimeEnvironment: NodeJS.ProcessEnv
+  requirements?: PrebuiltArtifactRequirement[]
+}): Promise<void> {
+  const missing = await findMissingPrebuiltArtifacts(options.requirements ?? resolvePrebuiltArtifactRequirements())
+  if (missing.length > 0) {
+    const details = missing.map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`).join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but prebuilt artifacts are missing: ${details}. Build them first (yarn build:packages && yarn generate && yarn build:packages && yarn build:app) or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const mismatches = findPrebuiltBuildEnvironmentMismatches(options.callerEnvironment, options.runtimeEnvironment)
+  if (mismatches.length > 0) {
+    const details = mismatches
+      .map((key) => `${key} (build env "${options.callerEnvironment[key] ?? ''}", runner "${options.runtimeEnvironment[key] ?? ''}")`)
+      .join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the integration runner would build with different build-shaping environment: ${details}. Export the runner values when building the artifacts or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
 }
 
 async function getFreePort(): Promise<number> {
@@ -4031,26 +4143,41 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       const buildCacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
       const environmentFingerprint = buildEnvironmentFingerprint(commandEnvironment)
       const buildToolEnvironment = withoutCoverageEnvironment(commandEnvironment)
+      const prebuiltArtifactsRequested = resolvePrebuiltArtifactsMode()
+      const usePrebuiltArtifacts = prebuiltArtifactsRequested && !options.forceRebuild
       let sourceFingerprintValue: string | null = null
       let needsBuild = true
       let shouldPersistBuildCache = true
 
-      try {
-        sourceFingerprintValue = await buildSourceFingerprint()
-        needsBuild = options.forceRebuild
-          ? true
-          : await shouldRebuildBuildArtifacts(buildCacheTtlSeconds, options.logPrefix, {
-              environmentFingerprint,
-              precomputedSourceFingerprint: sourceFingerprintValue ?? undefined,
-            })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+      if (prebuiltArtifactsRequested && options.forceRebuild) {
+        console.log(`[${options.logPrefix}] --force-rebuild overrides ${PREBUILT_ARTIFACTS_ENV_VAR}.`)
+      }
+
+      if (usePrebuiltArtifacts) {
+        await assertPrebuiltArtifactsUsable({
+          callerEnvironment: process.env,
+          runtimeEnvironment: buildToolEnvironment,
+        })
+        needsBuild = false
         shouldPersistBuildCache = false
-        needsBuild = true
-        sourceFingerprintValue = null
-        console.warn(
-          `[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`,
-        )
+      } else {
+        try {
+          sourceFingerprintValue = await buildSourceFingerprint()
+          needsBuild = options.forceRebuild
+            ? true
+            : await shouldRebuildBuildArtifacts(buildCacheTtlSeconds, options.logPrefix, {
+                environmentFingerprint,
+                precomputedSourceFingerprint: sourceFingerprintValue ?? undefined,
+              })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          shouldPersistBuildCache = false
+          needsBuild = true
+          sourceFingerprintValue = null
+          console.warn(
+            `[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`,
+          )
+        }
       }
 
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
@@ -4060,7 +4187,11 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           silent: !options.verbose,
         }, appDirectory))
 
-      if (!needsBuild) {
+      if (usePrebuiltArtifacts) {
+        console.log(
+          `[${options.logPrefix}] ${PREBUILT_ARTIFACTS_ENV_VAR} is set. Skipping build pipeline and using the prebuilt artifacts.`,
+        )
+      } else if (!needsBuild) {
         console.log(
           `[${options.logPrefix}] Build cache valid (within ${BUILD_CACHE_TTL_ENV_VAR}=${buildCacheTtlSeconds}s). Skipping build pipeline.`,
         )
