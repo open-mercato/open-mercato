@@ -64,7 +64,7 @@ for (const targetField of ['lotId', 'serialNumber'] as const) {
       locationId = await createCrudFixture(request, adminToken, '/api/wms/locations', {
         ...scope, warehouseId, code: `BIN-${suffix}`, type: 'bin', isActive: true,
       })
-      const targets = []
+      const targets: string[] = []
       for (const number of [`A-${suffix}`, `B-${suffix}`]) {
         let target = number
         if (targetField === 'lotId') {
