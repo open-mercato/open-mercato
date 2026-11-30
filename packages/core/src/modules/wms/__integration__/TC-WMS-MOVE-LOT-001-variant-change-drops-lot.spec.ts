@@ -156,12 +156,30 @@ test.describe('TC-WMS-MOVE-LOT-001 move dialog opened from a lot row', () => {
       })
       await selectLocationComboboxOption(page, moveDialog, 'Select source location', fromLocationCode)
       await selectLocationComboboxOption(page, moveDialog, 'Select destination location', toLocationCode)
-      await moveDialog.getByRole('combobox').filter({ hasText: 'Select reason' }).click()
+      const reasonTrigger = moveDialog.getByRole('combobox').filter({ hasText: 'Select reason' })
+      await reasonTrigger.click()
+      const reasonListbox = page.getByRole('listbox').last()
+      await expect(reasonListbox).toBeVisible({ timeout: 10_000 })
       await page.getByRole('option', { name: 'Transfer' }).click()
+      // Commit the reason before submitting: the trigger re-renders with the picked
+      // value once Radix's onValueChange flushes, and nothing else in this flow
+      // waits for that -- submitting on a stale, still-"Select reason" trigger is the
+      // one field here with no committed-value check, unlike every other field above.
+      await expect(reasonListbox).toBeHidden({ timeout: 5_000 })
+      await expect(moveDialog.getByRole('combobox').filter({ hasText: 'Transfer' })).toBeVisible({
+        timeout: 5_000,
+      })
 
       const response = await submitInventoryDialog(page, moveDialog, {
         submitTestId: 'wms-inventory-move-submit',
         apiPath: '/api/wms/inventory/move',
+        // Observed first-attempt flake: the dialog stayed open and no response
+        // arrived within the helper's 20s default. The full interaction (login
+        // through submit) measured up to ~13s on a healthy, warm app in a clean
+        // rerun (6/6 passed) -- that leaves too little margin against ordinary
+        // shared-machine latency. Widen just this wait; test.slow() already
+        // covers the overall test timeout.
+        timeoutMs: 35_000,
       })
       const requestBody = response.request().postDataJSON() as Record<string, unknown>
       expect(requestBody.catalogVariantId).toBe(otherVariantId)
