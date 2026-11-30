@@ -49,7 +49,7 @@ test.describe('TC-CONF-006: Upgrade actions listing', () => {
     expect(inventory.status(), 'the Configs module inventory still works').toBe(200)
     const body = await readJsonSafe<{ modules?: Array<{ id: string }> }>(inventory)
     expect(Array.isArray(body?.modules)).toBe(true)
-    test.skip(body?.modules?.some(({ id }) => id === 'upgrade_actions'), 'Requires an app without the upgrade_actions module')
+    test.skip(body?.modules?.some(({ id }) => id === 'upgrade_actions') === true, 'Requires an app without the upgrade_actions module')
 
     const data = { actionId: 'qa.unknown-action' }
     const canonicalList = await apiRequest(request, 'GET', ACTIONS_PATH, { token })
