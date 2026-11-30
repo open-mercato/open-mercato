@@ -323,3 +323,35 @@ describe('record-lock conflict retries', () => {
     expect(getRecordLockFormState(context.formId)?.pendingResolution).toBe('accept_mine')
   })
 })
+
+describe('record-lock validate outage while the widget is mounted', () => {
+  beforeEach(() => {
+    clearRecordLockFormState(context.formId)
+    mockedApiCall.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(context.formId)
+  })
+
+  test('returns a translated message and keeps the conflict dialog closed', async () => {
+    await mountOwnedRecord()
+    mockedApiCall.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const result = await recordLockWidget.eventHandlers!.onBeforeSave!({}, context)
+
+    expect(result).toEqual({
+      ok: false,
+      message: 'Lock validation is temporarily unavailable. Try saving again in a moment.',
+      details: { code: 'record_lock_validation_unavailable' },
+    })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: result.details },
+      }))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(getRecordLockFormState(context.formId)?.conflict ?? null).toBeNull()
+  })
+})

@@ -7,7 +7,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
@@ -85,6 +85,18 @@ type AcquireResponse = {
 }
 
 export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+
+const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+let validationUnavailableTranslator: TranslateFn | null = null
+
+export function resolveValidationUnavailableMessage(): string {
+  if (!validationUnavailableTranslator) return RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+  return validationUnavailableTranslator(
+    RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
+    'Lock validation is temporarily unavailable. Try saving again in a moment.',
+  )
+}
 
 type ValidateResponse = {
   ok: boolean
@@ -617,6 +629,12 @@ export default function RecordLockingWidget({
   data,
 }: InjectionWidgetComponentProps<CrudInjectionContext, Record<string, unknown>>) {
   const t = useT()
+  React.useEffect(() => {
+    validationUnavailableTranslator = t
+    return () => {
+      if (validationUnavailableTranslator === t) validationUnavailableTranslator = null
+    }
+  }, [t])
   const searchParams = useSearchParams()
   const resourceKind = React.useMemo(() => resolveResourceKind(context), [context])
   const resourceId = React.useMemo(() => resolveResourceId(context, data), [context, data])

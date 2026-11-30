@@ -2,6 +2,7 @@ import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets
 import RecordLockingWidget, {
   RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
   resolveLockAfterValidate,
+  resolveValidationUnavailableMessage,
   validateBeforeSave,
 } from './widget.client'
 import { getRecordLockFormState, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
@@ -101,7 +102,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
       if (!validation.ok && validation.code === RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE) {
         return {
           ok: false,
-          message: 'record_locks.errors.validation_unavailable',
+          message: resolveValidationUnavailableMessage(),
           details: { code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE },
         }
       }
