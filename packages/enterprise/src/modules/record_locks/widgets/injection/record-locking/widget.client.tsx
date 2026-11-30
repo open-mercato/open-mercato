@@ -37,6 +37,7 @@ import {
 import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('record_locks').child({ component: 'record-locking-widget' })
 
@@ -1696,6 +1697,7 @@ export async function validateBeforeSave(
     })
   } catch (error) {
     logger.warn('Record lock validation request failed', { err: error })
+    reportTelemetryError(error, { module: 'record_locks', code: 'record_locks.validate_request_failed' })
     return { ok: false, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
   }
   if (call.status >= 500 && !call.result?.conflict) {
