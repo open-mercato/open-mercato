@@ -11,6 +11,7 @@ import {
 import { createKmsService, type KmsService, type TenantDek } from './kms'
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled } from './toggles'
 import { createLogger } from '../logger'
+import { reportTelemetryError } from '../telemetry/runtime'
 import {
   invalidateEncryptionPolicyMemos,
   resolveMemoizedEncryptionPolicy,
@@ -429,6 +430,11 @@ export class TenantDataEncryptionService {
       logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
         tenantId: keyId,
         message: (err as Error)?.message ?? String(err),
+      })
+      reportTelemetryError(err, {
+        module: 'encryption',
+        code: 'encryption.read_keys_lookup_failed',
+        attributes: { tenantId: keyId },
       })
       return null
     }

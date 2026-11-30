@@ -3,6 +3,7 @@ import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDa
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
 import { createLogger } from '../../logger'
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
 import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
@@ -211,23 +212,35 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
   })
 
-  it('warns without key material and keeps the stored value when listing the other read keys fails', async () => {
+  it('warns and reports without key material, keeping the stored value, when listing the other read keys fails', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const tenantId = 'fallback-read-list-failure'
+    const lookupError = new Error('vault unreachable')
     const kms: KmsService = {
       isHealthy: () => true,
       getTenantDek: async (id) => ({ tenantId: id, key: vaultKey, fetchedAt: Date.now() }),
       createTenantDek: async () => null,
-      getTenantReadDeks: async () => { throw new Error('vault unreachable') },
+      getTenantReadDeks: async () => { throw lookupError },
     }
     const warn = createLogger('shared').warn as jest.Mock
     warn.mockClear()
-    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const reportError = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reportError)
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms, isolatedKeyCache: true })
     const foreign = encryptWithAesGcm('other key', unrelatedKey).value
 
-    expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+    try {
+      expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+    } finally {
+      unregister()
+    }
     expect(warn).toHaveBeenCalledWith(expect.any(String), { tenantId, message: 'vault unreachable' })
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(vaultKey)
+    expect(reportError).toHaveBeenCalledWith(lookupError, {
+      module: 'encryption',
+      code: 'encryption.read_keys_lookup_failed',
+      attributes: { tenantId },
+    })
+    expect(JSON.stringify([warn.mock.calls, reportError.mock.calls[0][1]])).not.toContain(vaultKey)
   })
 
   it('opens a derived-sealed custom field value', async () => {
