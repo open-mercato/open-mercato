@@ -279,7 +279,7 @@ function getSqlExecutor(em: EntityManager): SqlConnection | null {
 }
 
 type ReadDekList = { currentKey: string | null; deks: TenantDek[]; expiresAt: number }
-type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[]> }
+type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[] | null> }
 
 export class TenantDataEncryptionService {
   private static globalDekCache = new Map<string, TenantDek>()
@@ -404,31 +404,33 @@ export class TenantDataEncryptionService {
     const listed = this.readDekLists.get(keyId)
     if (listed && listed.currentKey === currentKey && Date.now() < listed.expiresAt) return listed.deks
     const pending = this.inflightReadDekLists.get(keyId)
-    if (pending && pending.currentKey === currentKey) return pending.deks
+    if (pending && pending.currentKey === currentKey) return (await pending.deks) ?? []
     const deks = this.listOtherReadDeks(keyId, current)
     this.inflightReadDekLists.set(keyId, { currentKey, deks })
     try {
-      return await deks
+      const resolved = await deks
+      if (resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
+        this.readDekLists.set(keyId, {
+          currentKey,
+          deks: resolved,
+          expiresAt: (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS,
+        })
+      }
+      return resolved ?? []
     } finally {
       if (this.inflightReadDekLists.get(keyId)?.deks === deks) this.inflightReadDekLists.delete(keyId)
     }
   }
 
-  private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
+  private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[] | null> {
     try {
-      const deks = (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
-      this.readDekLists.set(keyId, {
-        currentKey: current?.key ?? null,
-        deks,
-        expiresAt: (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS,
-      })
-      return deks
+      return (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
     } catch (err) {
       logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
         tenantId: keyId,
         message: (err as Error)?.message ?? String(err),
       })
-      return []
+      return null
     }
   }
 

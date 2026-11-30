@@ -4,7 +4,7 @@ import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEn
 import { decryptCustomFieldValue } from '../customFieldValues'
 import { createLogger } from '../../logger'
 import { registerEntityIds } from '../entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
@@ -337,7 +337,39 @@ describe('read keys while Vault hangs, across services that each build their own
     expect(await afterRecovery.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
       .toEqual({ secret: 'sealed by vault', note: 'sealed during the outage' })
   })
+
+  it('does not cache a read-key list whose lookup was still pending when the tenant key was invalidated', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantId = 'fallback-read-invalidated-mid-lookup'
+    const staleKey = { tenantId, key: unrelatedKey, fetchedAt: Date.now() }
+    const releases: Array<(deks: TenantDek[]) => void> = []
+    const getTenantReadDeks = jest.fn(() => new Promise<TenantDek[]>((resolve) => { releases.push(resolve) }))
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async (id) => ({ tenantId: id, key: vaultKey, fetchedAt: Date.now() }),
+      createTenantDek: async () => null,
+      getTenantReadDeks,
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms, isolatedKeyCache: true })
+
+    const beforeInvalidation = service.getReadDeks(tenantId)
+    await waitFor(() => releases.length === 1)
+    service.invalidateDek(tenantId)
+    releases[0]([staleKey])
+    await expect(beforeInvalidation).resolves.toEqual([expect.objectContaining({ key: vaultKey }), staleKey])
+
+    const afterInvalidation = service.getReadDeks(tenantId)
+    await waitFor(() => releases.length === 2)
+    releases[1]([])
+    await expect(afterInvalidation).resolves.toEqual([expect.objectContaining({ key: vaultKey })])
+    expect(getTenantReadDeks).toHaveBeenCalledTimes(2)
+  })
 })
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let tick = 0; tick < 50 && !condition(); tick += 1) await new Promise((resolve) => setImmediate(resolve))
+  if (!condition()) throw new Error('[internal] condition not reached')
+}
 
 describe('custom field decrypt with an explicitly pinned key', () => {
   afterEach(() => {
