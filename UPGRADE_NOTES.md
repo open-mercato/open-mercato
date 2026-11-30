@@ -1,5 +1,44 @@
 # Upgrade Notes
 
+## Sales line validators accept snapshot `null`s; quotes take external references (eCommerce Release 5, SA1)
+
+- **Sales line validators** (`packages/core/src/modules/sales/data/validators.ts`):
+  these shared line fields changed from `.optional()` to `.nullable().optional()`,
+  so their inferred TypeScript types gain `| null`: `quantityUnit`,
+  `discountAmountBasis`, `amountsMode`, `productId`, `productVariantId`, `name`,
+  `description`, `comment`, `configuration`, `promotionCode`, `metadata`,
+  `customFieldSetId` and `customFields` (`normalizedUnit` and `uomSnapshot`
+  already accepted `null`). They used to reject `null` with a 400; `null` now
+  means the same as omitting the field. They live in `linePricingSchema` /
+  `lineSharedSchema`, so the change applies to order and quote lines alike.
+  **Module authors:** code that reads these fields from `z.infer` types and
+  assumed "string or undefined" needs to handle `null` as well.
+- **Numeric line fields are unchanged.** `normalizedQuantity`, `unitPriceNet`,
+  `unitPriceGross`, `discountAmount`, `discountPercent`, `taxRate`, `taxAmount`,
+  `totalNetAmount` and `totalGrossAmount` are coerced numbers, so an explicit
+  `null` keeps meaning `0` on every entry point: document creation
+  (`sales.orders.create` / `sales.quotes.create`), the line routes and the
+  per-line and bulk upserts. In a `SalesLineSnapshot`, a numeric `null` means
+  "no value" instead. Pass each snapshot line through the new
+  `omitNullLineNumerics` (`@open-mercato/core/modules/sales/lib/lineSnapshotInput`)
+  before `sales.orders.create` / `sales.quotes.create` to get that meaning:
+  the helper drops those keys, so the field is computed or inherited as if
+  omitted. On an external-amounts order, a dropped required field such as
+  `taxAmount` is then reported as missing.
+- **`quoteCreateSchema`** gains optional `externalReference` and
+  `customerReference` (trimmed, at most 191 characters), the same pair
+  `orderCreateSchema` already has. `sales.quotes.create` and
+  `POST /api/sales/quotes` now write them to the quote; omitted, both stay
+  `null`. `quoteUpdateSchema` (derived from it) gains them too.
+- **Indexes:** `sales_quotes_external_reference_hash_idx` and
+  `sales_orders_external_reference_hash_idx`, hash indexes on
+  `external_reference` for checkout's equality lookup. Hash rather than B-tree
+  because the column is unbounded `text` and the document update path accepts
+  any length: a hash index stores a 4-byte hash, so no existing or future
+  reference can exceed its entry size. Both migrations build the index
+  `CONCURRENTLY` outside a transaction; run `yarn db:migrate` as usual. On a
+  large `sales_orders` table the build takes a while but does not block writes.
+
 ## Outbound channel retries after provider acceptance (#8589)
 
 After a channel provider accepts a send, the outbound worker retries only persistence using a bounded receipt on the existing queue. Pause outbound consumers during a mixed-version rollout, then resume them once all consumers understand receipts. Current workers accept existing send jobs. If a receipt cannot be queued or its persistence retries run out, the link stays pending for operator investigation. Sent-event publication remains best effort.
@@ -119,6 +158,12 @@ now shares one read per entity and scope.
 - **For module authors:** `getRequestScopeSlot(slot, create)` from
   `@open-mercato/shared/lib/di/request-scope` gives other per-request memos the same
   lifetime. It returns `null` outside an owned request scope.
+
+## Cart quantities must fit the existing storage precision (#10339)
+
+Send a positive decimal no greater than `999999999999.9999`, with at most four fractional places after removing trailing zeros. The cart request schemas continue to reject values outside storage precision. Direct command calls and computed writes now check the same limit before saving. An invalid command quantity or an unrepresentable final cap can return HTTP 400 with `cart_quantity_invalid`.
+
+Correct the quantity or the product's applicable maximum order quantity before retrying. Combined quantities still cap at the existing storage ceiling or a lower valid order maximum, including zero. The stored quantity and totals continue to use the Sales calculator's numeric representation, which can round the finest decimal increments at the largest magnitudes. Existing carts need no data migration, and deployment requires no configuration changes.
 
 ## Overdue staff MFA enrollment denies business API requests (#9152)
 
