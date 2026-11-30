@@ -41,9 +41,9 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ### Phase 2: PostgreSQL Collector, Scoped Cache & APIs
 
-- [ ] 2.1 Implement canonical entity attribution inventory and bounded PostgreSQL catalog collector
-- [ ] 2.2 Implement scoped snapshot cache, single-flight coalescing, cooldown, and ranking/treemap projection
-- [ ] 2.3 Implement overview, entity detail, and refresh API routes with tests
+- [x] 2.1 Implement canonical entity attribution inventory and bounded PostgreSQL catalog collector — e42c1d1379
+- [x] 2.2 Implement scoped snapshot cache, single-flight coalescing, cooldown, and ranking/treemap projection — e42c1d1379
+- [x] 2.3 Implement overview, entity detail, and refresh API routes with tests — e42c1d1379
 
 ### Phase 3: UI — Settings Page, Client Island, Lazy Treemap & Detail Drawer
 
