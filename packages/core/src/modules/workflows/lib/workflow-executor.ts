@@ -1509,6 +1509,38 @@ export async function completeWorkflow(
     )
   }
 
+  if (status === 'CANCELLED') {
+    await em.transactional(async (transactionEm) => {
+      const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
+      const current = await findOneWithDecryption(
+        transactionEm as PostgreSqlEntityManager,
+        WorkflowInstance,
+        { id: instanceId, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!current || ['COMPLETED', 'FAILED', 'CANCELLED', 'COMPENSATED'].includes(current.status)) {
+        throw new WorkflowExecutionError(
+          '[internal] Workflow is no longer cancellable',
+          'INVALID_INSTANCE_STATUS',
+          { instanceId, status: current?.status },
+        )
+      }
+      await completeWorkflowInstance(transactionEm, container, current, status, result)
+    })
+    return
+  }
+  await completeWorkflowInstance(em, container, instance, status, result)
+}
+
+async function completeWorkflowInstance(
+  em: EntityManager,
+  container: AwilixContainer,
+  instance: WorkflowInstance,
+  status: 'COMPLETED' | 'FAILED' | 'CANCELLED',
+  result: Parameters<typeof completeWorkflow>[4],
+): Promise<void> {
+  const instanceId = instance.id
   // Workflow-level error handler (spec 5.9) — scheduled BEFORE compensation so
   // the handler observes the state that failed rather than the rolled-back one,
   // and so it still runs when compensation throws (that block swallows errors
@@ -1628,20 +1660,18 @@ export async function completeWorkflow(
 
   let closedTasks: UserTask[] = []
   if (cancelledTasks.length > 0) {
-    const closedIds = await em.transactional(async (trx) => {
-      await trx.flush()
-      return (trx as PostgreSqlEntityManager).createQueryBuilder(UserTask)
-        .update({ status: 'CANCELLED', updatedAt: now })
-        .where({
-          id: { $in: cancelledTasks.map((task) => task.id) },
-          workflowInstanceId: instance.id,
-          tenantId: instance.tenantId,
-          organizationId: instance.organizationId,
-          status: { $in: ['PENDING', 'IN_PROGRESS'] },
-        })
-        .returning('id')
-        .execute<Array<Pick<UserTask, 'id'>>>('all')
-    })
+    await em.flush()
+    const closedIds = await (em as PostgreSqlEntityManager).createQueryBuilder(UserTask)
+      .update({ status: 'CANCELLED', updatedAt: now })
+      .where({
+        id: { $in: cancelledTasks.map((task) => task.id) },
+        workflowInstanceId: instance.id,
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      })
+      .returning('id')
+      .execute<Array<Pick<UserTask, 'id'>>>('all')
     const closedIdSet = new Set(closedIds.map((task) => task.id))
     closedTasks = cancelledTasks.filter((task) => closedIdSet.has(task.id))
   } else {

@@ -204,7 +204,7 @@ describe('workflows.instance.* lifecycle bus emission', () => {
 
     test('CANCELLED emits workflows.instance.cancelled exactly once', async () => {
       const instance = makeInstance()
-      mockEm.findOne.mockResolvedValueOnce(instance as never)
+      mockEm.findOne.mockResolvedValueOnce(instance as never).mockResolvedValueOnce(instance as never)
 
       await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 

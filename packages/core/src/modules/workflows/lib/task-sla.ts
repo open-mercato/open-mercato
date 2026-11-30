@@ -534,7 +534,7 @@ async function resumeAfterBreachRoute(
   route: { stepId: string; toStepId: string; transitionId?: string }
 ): Promise<void> {
   try {
-    await em.transactional(async (transactionEm) => {
+    const resumeInstanceId = await em.transactional(async (transactionEm) => {
       const scope = { tenantId: options.tenantId, organizationId: options.organizationId }
       const instance = await findOneWithDecryption(
         transactionEm as import('@mikro-orm/postgresql').EntityManager,
@@ -547,7 +547,6 @@ async function resumeAfterBreachRoute(
 
       const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
       const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
-      const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
       const stepInstance = await findOneWithDecryption(
         transactionEm as import('@mikro-orm/postgresql').EntityManager,
@@ -587,8 +586,12 @@ async function resumeAfterBreachRoute(
         if (failure.kind === 'failed' || failure.kind === 'parked') return
       }
 
-      await workflowExecutor.executeWorkflow(transactionEm, container, instance.id, { userId: options.userId })
+      return instance.id
     })
+    if (resumeInstanceId) {
+      const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
+      await workflowExecutor.executeWorkflow(em, container, resumeInstanceId, { userId: options.userId })
+    }
   } catch (error) {
     logger.error('Failed to follow the SLA-breach route', {
       component: 'task-sla',

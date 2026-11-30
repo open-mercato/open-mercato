@@ -637,7 +637,7 @@ async function cancelSiblings(
         branchInstanceId: sibling.id,
         tenantId: instance.tenantId,
         organizationId: instance.organizationId,
-        status: 'PENDING',
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
       }, { status: 'CANCELLED', updatedAt: now })
 
       await em.flush()

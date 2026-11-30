@@ -481,6 +481,20 @@ describe('breach routing (spec §6.1 §4)', () => {
   test('a wired SLA-breach route is followed and the task is escalated', async () => {
     setDefinition(null, [normalRoute, breachRoute])
 
+    let transactionActive = false
+    const executionTransactionStates: boolean[] = []
+    mockEm.transactional.mockImplementation(async (callback) => {
+      transactionActive = true
+      try {
+        return await callback(mockEm)
+      } finally {
+        transactionActive = false
+      }
+    })
+    mockExecuteWorkflow.mockImplementation(async () => {
+      executionTransactionStates.push(transactionActive)
+    })
+
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, jobOptions)
 
     expect(outcome).toBe('breached')
@@ -503,6 +517,7 @@ describe('breach routing (spec §6.1 §4)', () => {
       expect.objectContaining({ transitionId: 't_breach' }),
     )
     expect(mockExecuteWorkflow).toHaveBeenCalled()
+    expect(executionTransactionStates).toEqual([false])
     expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
       mockEm,
       expect.objectContaining({

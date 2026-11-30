@@ -1339,9 +1339,11 @@ describe('Workflow Executor (Unit Tests)', () => {
         mockEm.findOne.mockResolvedValue(instance)
         mockEm.find.mockResolvedValue([encryptedTask] as never)
         storeTaskUpdates([encryptedTask])
-        jest.mocked(decryptEntitiesWithFallbackScope).mockImplementationOnce(async (targets) => {
-          for (const target of targets as UserTask[]) target.taskName = 'Review order'
-        })
+        jest.mocked(decryptEntitiesWithFallbackScope)
+          .mockImplementationOnce(async () => undefined)
+          .mockImplementationOnce(async (targets) => {
+            for (const target of targets as UserTask[]) target.taskName = 'Review order'
+          })
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 

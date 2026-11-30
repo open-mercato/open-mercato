@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
 import { NextRequest } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import type { AwilixContainer } from 'awilix'
@@ -8,7 +9,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@ope
 import { POST as reassignTask } from '../../api/tasks/[id]/reassign/route'
 import { reassignUserTask } from '../task-handler'
 import { runTaskSlaJob } from '../task-sla'
-import { completeWorkflow } from '../workflow-executor'
+import { completeWorkflow, executeWorkflow } from '../workflow-executor'
 import { SLA_BREACH_TRANSITION_KIND } from '../breach-routing'
 import { WorkflowDefinition, WorkflowInstance, WorkflowBranchInstance, WorkflowEvent, StepInstance, UserTask } from '../../data/entities'
 import { acquireWorkflowsPgDatabase, runsAgainstPostgres, type WorkflowsPgDatabase } from './workflowsPgDatabase'
@@ -57,7 +58,7 @@ maybe('workflow task write boundaries against PostgreSQL', () => {
       workflowName: 'Task write boundary',
       version: 1,
       definition: {
-        steps: [{ stepId: 'review', stepType: 'USER_TASK', userTaskConfig: {} }],
+        steps: [{ stepId: 'review', stepType: 'USER_TASK', userTaskConfig: {} }, { stepId: 'end', stepType: 'END' }],
         transitions: [{ transitionId: 'breach', fromStepId: 'review', toStepId: 'end', trigger: 'auto', kind: SLA_BREACH_TRANSITION_KIND }],
       },
     } as never)
@@ -194,4 +195,73 @@ maybe('workflow task write boundaries against PostgreSQL', () => {
     const instance = await orm.em.fork().findOneOrFail(WorkflowInstance, { id: fixture.instanceId, ...scope })
     expect(instance.status).toBe('CANCELLED')
   }, 30_000)
+
+  it('commits the SLA transition before the real executor recovers from a failure', async () => {
+    const fixture = await seed()
+    const services = container({
+      eventLogger: { logWorkflowEvent: async () => undefined },
+      stepHandler: { exitStep: async () => undefined },
+      transitionHandler: {
+        executeTransition: async (em: EntityManager, _container: AwilixContainer, instance: WorkflowInstance) => {
+          instance.status = 'RUNNING'
+          instance.currentStepId = 'review'
+          instance.metadata = { initiatedBy: 'legacy-user', labels: { trigger_id: 'legacy-trigger' } }
+          await em.flush()
+          return { success: true }
+        },
+      },
+      workflowExecutor: { executeWorkflow },
+    })
+    await expect(runTaskSlaJob(orm.em.fork(), services, {
+      ...scope, workflowInstanceId: fixture.instanceId, stepInstanceId: fixture.stepInstanceId,
+      userTaskId: fixture.taskId, phase: 'breach', deadlineAt: '2026-01-01T00:00:00.000Z',
+    })).resolves.toBe('breached')
+    const read = orm.em.fork()
+    const instance = await read.findOneOrFail(WorkflowInstance, { id: fixture.instanceId, ...scope })
+    expect(instance.status).toBe('FAILED')
+    expect(await read.count(WorkflowEvent, { workflowInstanceId: fixture.instanceId, eventType: 'WORKFLOW_FAILED', ...scope })).toBe(1)
+  }, 15_000)
+
+  it.each(['PAUSED', 'COMPLETED'] as const)('refreshes cancellation after the prior run lock commits %s', async (winningStatus) => {
+    const fixture = await seed()
+    const cancelEm = orm.em.fork()
+    let notifyLoaded: () => void = () => undefined
+    const loaded = new Promise<void>((resolve) => { notifyLoaded = resolve })
+    const findOne = cancelEm.findOne.bind(cancelEm)
+    jest.spyOn(cancelEm, 'findOne').mockImplementationOnce(async (...args) => {
+      const instance = await findOne(...args)
+      notifyLoaded()
+      return instance
+    })
+    const services = container({})
+    let cancellation: Promise<void> | undefined
+    const newTaskId = randomUUID()
+    try {
+      await orm.em.fork().transactional(async (writer) => {
+        const instance = await writer.findOneOrFail(WorkflowInstance, { id: fixture.instanceId, ...scope }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        cancellation = completeWorkflow(cancelEm, services, fixture.instanceId, 'CANCELLED')
+        void cancellation.catch(() => undefined)
+        await loaded
+        writer.persist(writer.create(UserTask, {
+          id: newTaskId, ...scope, workflowInstanceId: fixture.instanceId,
+          stepInstanceId: fixture.stepInstanceId, taskName: 'Task routed before cancellation', status: 'PENDING',
+        } as never))
+        instance.status = winningStatus
+        await writer.flush()
+      })
+      if (winningStatus === 'COMPLETED') {
+        await expect(cancellation).rejects.toMatchObject({ code: 'INVALID_INSTANCE_STATUS' })
+      } else {
+        await expect(cancellation).resolves.toBeUndefined()
+      }
+      const read = orm.em.fork()
+      expect(await read.findOneOrFail(WorkflowInstance, { id: fixture.instanceId, ...scope }))
+        .toMatchObject({ status: winningStatus === 'COMPLETED' ? 'COMPLETED' : 'CANCELLED' })
+      expect(await read.findOneOrFail(UserTask, { id: newTaskId, ...scope }))
+        .toMatchObject({ status: winningStatus === 'COMPLETED' ? 'PENDING' : 'CANCELLED' })
+    } finally {
+      await Promise.allSettled(cancellation ? [cancellation] : [])
+    }
+  }, 15_000)
+
 })
