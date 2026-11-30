@@ -598,6 +598,7 @@
   "auth.notifications.role.revoked.body": "Eine Rolle wurde von Ihrem Konto entfernt",
   "auth.notifications.role.revoked.bodyWithRoles": "Aus Ihrem Konto entfernte Rollen: {roles}",
   "auth.notifications.role.revoked.title": "Rolle entfernt",
+  "auth.optionalRequires.customer_accounts": "Synchronisierung von Kundenrollenberechtigungen",
   "auth.password": "Passwort",
   "auth.password.requirements.digit": "Eine Zahl",
   "auth.password.requirements.help": "Passwortanforderungen: {requirements}",

@@ -234,13 +234,20 @@ async function fetchAssignableUsersFallback(
   }
 }
 
+type AssignableStaffOptions = {
+  pageSize?: number
+  activeOrgId?: string | null
+  signal?: AbortSignal
+  staffEnabled?: boolean
+}
+
 export async function fetchAssignableStaffMembersPage(
   query: string,
-  options?: { page?: number; pageSize?: number; activeOrgId?: string | null; signal?: AbortSignal },
+  options?: AssignableStaffOptions & { page?: number },
 ): Promise<AssignableStaffMembersPage> {
   const page = options?.page ?? 1
   const pageSize = options?.pageSize ?? 24
-  if (isClientModuleEnabled('staff') === false) {
+  if ((options?.staffEnabled ?? isClientModuleEnabled('staff')) === false) {
     return fetchAssignableUsersFallback(query, { ...options, page, pageSize })
   }
   const params = new URLSearchParams()
@@ -292,7 +299,7 @@ export async function fetchAssignableStaffMembersPage(
 
 export async function fetchAssignableStaffMembers(
   query: string,
-  options?: { pageSize?: number; activeOrgId?: string | null; signal?: AbortSignal },
+  options?: AssignableStaffOptions,
 ): Promise<AssignableStaffMember[]> {
   const result = await fetchAssignableStaffMembersPage(query, options)
   return result.items
