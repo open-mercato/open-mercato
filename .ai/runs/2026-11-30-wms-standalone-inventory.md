@@ -24,11 +24,13 @@ Existing warehouse assignments, order events, route authorization, Sales documen
 
 ## Progress
 
+PR: #11280
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Contract and design
 
-- [ ] 1.1 Record supported configurations and compatibility
+- [x] 1.1 Record supported configurations and compatibility — f168583034
 
 ### Phase 2: Runtime boundaries
 
