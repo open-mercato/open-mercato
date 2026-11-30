@@ -56,13 +56,13 @@ Pattern: `hasEnabledModulesRegistry() ? isModuleEnabled('<id>') : <existing meta
 
 ### Phase 1: core
 
-- [ ] 1.1 catalog sales-availability helper and five sites
-- [ ] 1.2 messages and wms
+- [x] 1.1 catalog sales-availability helper and five sites — c38adcff4b
+- [x] 1.2 messages and wms — 09111c15f2
 
 ### Phase 2: enterprise
 
-- [ ] 2.1 agent_orchestrator, record_locks, security
+- [x] 2.1 agent_orchestrator, record_locks, security — 6770e0c50d
 
 ### Phase 3: sync-akeneo
 
-- [ ] 3.1 sync-akeneo sales-channel availability
+- [x] 3.1 sync-akeneo sales-channel availability — 88b30adb66
