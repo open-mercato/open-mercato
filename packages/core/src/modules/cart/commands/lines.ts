@@ -219,8 +219,9 @@ export function checkQuantityRule(rules: QuantityRules, requestedQuantity: numbe
     return { status: 'rejected', reason: 'quantity_below_minimum', nearestValid: bumpToMinimum(minOrderQuantity) }
   }
 
-  if (maxOrderQuantity != null && requestedQuantity > maxOrderQuantity) {
-    return { status: 'accepted_clamped', quantity: maxOrderQuantity, requestedQuantity }
+  const maxQuantity = Math.min(maxOrderQuantity ?? MAX_CART_LINE_QUANTITY, MAX_CART_LINE_QUANTITY)
+  if (requestedQuantity > maxQuantity) {
+    return { status: 'accepted_clamped', quantity: maxQuantity, requestedQuantity }
   }
 
   return { status: 'accepted', quantity: requestedQuantity }
