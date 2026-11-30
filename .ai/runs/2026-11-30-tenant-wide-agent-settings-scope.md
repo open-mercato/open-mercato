@@ -31,5 +31,5 @@ The operator confirmed the previous runner stopped before the stale claim was re
 ### Phase 2: Review follow-up
 
 - [x] 2.1 Reconcile the compatibility and upgrade-note conflicts with main — 9045cc51e0
-- [ ] 2.2 Enforce tenant-wide grants in both setting commands and preserve scoped test spans
+- [x] 2.2 Enforce tenant-wide grants in both setting commands and preserve scoped test spans — 975bd4fbdd
 - [ ] 2.3 Verify the updated PR checks and obtain the named maintainer acknowledgement
