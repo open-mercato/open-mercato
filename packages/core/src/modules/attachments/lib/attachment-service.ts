@@ -497,14 +497,18 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitions = await findWithDecryption(
       em,
       AttachmentPartition,
-      { code: { $in: partitionCodes } },
+      { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(scope) },
       undefined,
       scope,
     )
-    const partitionsByCode = new Map(partitions.map((partition) => [partition.code, partition]))
-    if (partitionCodes.some((code) => !partitionsByCode.has(code))) return throwAttachmentAccessError(404)
-
-    for (const partition of partitions) await ensureAttachmentPartitionProtection(em, partition)
+    const resolvePartition = indexAttachmentPartitions(partitions)
+    const partitionsByCode = new Map<string, AttachmentPartition>()
+    for (const code of partitionCodes) {
+      const partition = resolvePartition(code, scope)
+      if (!partition) return throwAttachmentAccessError(404)
+      partitionsByCode.set(code, partition)
+    }
+    for (const partition of partitionsByCode.values()) await ensureAttachmentPartitionProtection(em, partition)
 
     const context = this.resolveAccessContext?.()
     for (const attachment of attachments) {

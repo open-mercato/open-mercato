@@ -86,7 +86,7 @@ export const upgradeActions: UpgradeActionDefinition[] = [
     ctaKey: 'configs.upgrades.devicesPushTokenEncryption.cta',
     successKey: 'configs.upgrades.devicesPushTokenEncryption.success',
     loadingKey: 'configs.upgrades.devicesPushTokenEncryption.loading',
-    requiredModules: ['devices'],
+    requiredModules: ['devices', 'entities'],
     // Encryption maps are seeded once at tenant creation (`entities seed-encryption`), so a tenant
     // that predates the devices push-token feature has no `devices:user_device` map row. Without it
     // `encryptEntityPayload` no-ops and `push_token` is written as PLAINTEXT (the map is a declaration
@@ -164,7 +164,7 @@ export const upgradeActions: UpgradeActionDefinition[] = [
     ctaKey: 'phone_calls.config.upgradeActions.encryptionMaps.cta',
     successKey: 'phone_calls.config.upgradeActions.encryptionMaps.success',
     loadingKey: 'phone_calls.config.upgradeActions.encryptionMaps.loading',
-    requiredModules: ['phone_calls'],
+    requiredModules: ['phone_calls', 'entities'],
     // `Migration20260822120000` backfills these maps, but only for scopes that had active maps when
     // it ran. A tenant that upgraded with encryption disabled and turned it on afterwards is left
     // without a map, so ingest writes call PII as plaintext with nothing to signal it. This is the

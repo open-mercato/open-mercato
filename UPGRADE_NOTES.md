@@ -1,17 +1,22 @@
 # Upgrade Notes
 
-## Customer task and dashboard analytics grants (#11192)
+## IMAP and Gmail declare their host dependencies (#8784)
 
-The legacy customer todos endpoint now uses `customers.interactions.view`,
-the same grant as canonical task reads. Review custom roles, user grants and
-API keys configured with the undeclared `customers.view` value before upgrading.
-Grant `customers.interactions.view` only where the principal should read CRM
-interactions. Customer Growth and `customers:entities` analytics require both
-`customers.people.view` and `customers.companies.view` because the source
-includes both record types. `catalog:products` analytics uses
-`catalog.products.view`. Review custom grants that used `catalog.view` and
-grant `catalog.products.view` where product access is intended. Both analytics
-sources also require `analytics.view`.
+Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
+
+## The upgrade-action banner moves to an optional module (#2071)
+
+Apps that use the banner now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:
+
+```ts
+{ id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
+```
+
+Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in the server environment and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build. Run `yarn generate` before rebuilding. The default app no longer includes the banner.
+
+Existing API callers can continue using `GET` and `POST` at `/api/configs/upgrade-actions` through Configs for at least one minor release. The operations are deprecated in OpenAPI during the bridge. The URL, permission `configs.manage`, request and response format, and completion history carry forward. API-only installations can enable the optional module ahead of a later transfer of the route to the package. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
+
+The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
 
 ## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
 
@@ -40,6 +45,19 @@ People, companies and deals now record and expose immutable, read-only creator a
 During a rolling upgrade, clients must treat an absent `created_by_user_id` in a list payload as `null`. Operators using the opt-in `ENABLE_CRUD_API_CACHE=true` with a persistent store should purge the customers people, companies and deals list cache once the last instance running the previous version has stopped serving requests. Cached list payloads created before the upgrade have no TTL and can omit the new key until the next write invalidates them.
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
+
+## Customer task and dashboard analytics grants (#11192)
+
+The legacy customer todos endpoint now uses `customers.interactions.view`,
+the same grant as canonical task reads. Review custom roles, user grants and
+API keys configured with the undeclared `customers.view` value before upgrading.
+Grant `customers.interactions.view` only where the principal should read CRM
+interactions. Customer Growth and `customers:entities` analytics require both
+`customers.people.view` and `customers.companies.view` because the source
+includes both record types. `catalog:products` analytics uses
+`catalog.products.view`. Review custom grants that used `catalog.view` and
+grant `catalog.products.view` where product access is intended. Both analytics
+sources also require `analytics.view`.
 
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
