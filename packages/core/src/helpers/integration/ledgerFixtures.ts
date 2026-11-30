@@ -259,7 +259,26 @@ export async function setLedgerScopeStateInDb(input: {
   idempotencyKeyRequired?: boolean;
   bumpEpoch?: boolean;
   bumpReportRevision?: boolean;
+  /**
+   * Records the scope's current single live base currency as the base its
+   * postings are fenced to — what `postJournalEntry` does on a first posting
+   * and `mercato ledger attest-base-currency` does for older history.
+   * `seedJournalEntryInDb` bypasses `postJournalEntry`, so specs that seed
+   * postings and read reports set this.
+   */
+  attestBaseCurrency?: boolean;
 }): Promise<{ idempotencyEpoch: string; reportRevision: string; idempotencyKeyRequired: boolean }> {
+  if (input.attestBaseCurrency) {
+    await withClient((client) => client.query(
+      `insert into ledger_scope_states (tenant_id, organization_id, posting_base_currency_id, base_currency_attested_at, created_at, updated_at)
+            select $1, $2, (select id from currencies where tenant_id = $1 and organization_id = $2 and is_base = true and deleted_at is null), now(), now(), now()
+       on conflict (tenant_id, organization_id) do update set
+         posting_base_currency_id = excluded.posting_base_currency_id,
+         base_currency_attested_at = now(),
+         updated_at = now()`,
+      [input.tenantId, input.organizationId],
+    ));
+  }
   return withClient(async (client) => {
     const result = await client.query<{ idempotency_epoch: string; report_revision: string; idempotency_key_required: boolean }>(
       `insert into ledger_scope_states (tenant_id, organization_id, idempotency_epoch, report_revision, idempotency_key_required, key_required_since, created_at, updated_at)

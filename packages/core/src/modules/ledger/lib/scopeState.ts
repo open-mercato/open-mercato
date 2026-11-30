@@ -12,15 +12,22 @@ export type ScopeState = {
   idempotencyEpoch: string
   reportRevision: string
   idempotencyKeyRequired: boolean
+  postingBaseCurrencyId: string | null
 }
 
 export const DEFAULT_SCOPE_STATE: ScopeState = Object.freeze({
   idempotencyEpoch: '1',
   reportRevision: '0',
   idempotencyKeyRequired: false,
+  postingBaseCurrencyId: null,
 })
 
-type StateRow = { idempotency_epoch: string; report_revision: string; idempotency_key_required: boolean }
+type StateRow = {
+  idempotency_epoch: string
+  report_revision: string
+  idempotency_key_required: boolean
+  posting_base_currency_id?: string | null
+}
 
 const toState = (row: StateRow | undefined): ScopeState =>
   row
@@ -28,12 +35,14 @@ const toState = (row: StateRow | undefined): ScopeState =>
         idempotencyEpoch: String(row.idempotency_epoch),
         reportRevision: String(row.report_revision),
         idempotencyKeyRequired: Boolean(row.idempotency_key_required),
+        postingBaseCurrencyId: row.posting_base_currency_id ?? null,
       }
     : DEFAULT_SCOPE_STATE
 
 export async function readScopeState(em: EntityManager, scope: BalanceScope): Promise<ScopeState> {
   const rows = await em.execute<StateRow[]>(
-    `select idempotency_epoch::text as idempotency_epoch, report_revision::text as report_revision, idempotency_key_required
+    `select idempotency_epoch::text as idempotency_epoch, report_revision::text as report_revision, idempotency_key_required,
+            posting_base_currency_id::text as posting_base_currency_id
        from ledger_scope_states
       where tenant_id = ? and organization_id = ?`,
     [scope.tenantId, scope.organizationId],
@@ -54,7 +63,8 @@ async function upsertScopeState(
               (tenant_id, organization_id, idempotency_epoch, report_revision, idempotency_key_required, key_required_since, created_at, updated_at)
             values (?, ?, ?::bigint, ?::bigint, ?, case when ? then now() else null end, now(), now())
        on conflict (tenant_id, organization_id) do update set ${setClause}, updated_at = now()
-       returning idempotency_epoch::text as idempotency_epoch, report_revision::text as report_revision, idempotency_key_required`,
+       returning idempotency_epoch::text as idempotency_epoch, report_revision::text as report_revision, idempotency_key_required,
+                 posting_base_currency_id::text as posting_base_currency_id`,
       [scope.tenantId, scope.organizationId, insert.epoch, insert.revision, insert.required, insert.required, ...params],
     )
     return toState(rows[0])

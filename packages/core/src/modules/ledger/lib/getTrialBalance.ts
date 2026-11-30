@@ -17,7 +17,6 @@
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { FiscalPeriod, LedgerAccount, LedgerAccountType } from '../data/entities'
 import {
   formatCanonicalAmount,
@@ -30,6 +29,7 @@ import {
 } from './accountBalances'
 import { issueReportToken, readScopeFingerprint, verifyReportToken } from './reportContinuationToken'
 import { readScopeState } from './scopeState'
+import { resolveReportBaseCurrency } from './baseCurrencyFence'
 import {
   assembleTrialBalanceRows,
   isChartConsistent,
@@ -95,8 +95,10 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
     const today = await readSnapshotUtcDay(tem)
     if (periodEnd > today) return { ok: false, error: 'report_future_date_unsupported' }
 
-    const baseCurrencies = await findWithDecryption(tem, Currency, { ...scope, isBase: true, deletedAt: null }, { limit: 2 }, scope)
-    if (baseCurrencies.length !== 1) return { ok: false, error: 'accounting_policy_unavailable' }
+    // Base-currency fence (lib/baseCurrencyFence.ts): one live base, equal to the
+    // base the scope's postings are fenced to; otherwise withhold figures.
+    const baseCurrencyId = await resolveReportBaseCurrency(tem, scope)
+    if (!baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
 
     const periods = await findWithDecryption(tem, FiscalPeriod, { ...scope, deletedAt: null }, undefined, scope)
     const fiscalYear = resolveFiscalYear(
@@ -144,7 +146,7 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
         fiscalYearStart: fiscalYear.startDate,
         fiscalYearEnd: fiscalYear.endDate,
         goLiveDate,
-        currencyId: baseCurrencies[0].id,
+        currencyId: baseCurrencyId,
         reportVersion: input.reportVersion ?? issueReportToken(binding, fingerprint),
         zeroSumCheck: isZeroSum(journalTotals),
         totals: {

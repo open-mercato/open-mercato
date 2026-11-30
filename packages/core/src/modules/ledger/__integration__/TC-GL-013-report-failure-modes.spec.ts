@@ -67,10 +67,6 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       const equityType = await createAccountTypeFixture(request, token, { ...scope, number: '801', name: 'QA equity', normalBalance: 'CREDIT' }, { headers });
       const cash = await createAccountFixture(request, token, { ...scope, number: '101-1', accountTypeId: assetType, description: 'QA cash' }, { headers });
       const equity = await createAccountFixture(request, token, { ...scope, number: '801-1', accountTypeId: equityType, description: 'QA equity' }, { headers });
-      await seedJournalEntryInDb({
-        ...scope, currencyId: firstCurrency, operationDate: '2025-01-02', sequenceNumber: 1,
-        lines: [{ accountId: cash, debit: '10.0000', credit: '0' }, { accountId: equity, debit: '0', credit: '10.0000' }],
-      });
 
       const balance = async (requestHeaders = headers) => {
         const response = await apiRequest(request, 'GET', `/api/ledger/accounts/${cash}/balance?asOf=2025-02-28`, { token, headers: requestHeaders });
@@ -102,6 +98,13 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       // Exactly one base: both reports work.
       const promote = await apiRequest(request, 'PUT', '/api/currencies/currencies', { token, headers, data: { id: firstCurrency, isBase: true } });
       expect(promote.status()).toBe(200);
+      // Postings are seeded through the DB (bypassing postJournalEntry), so the base they use is attested here.
+      // Postings come after the base: once the scope has postings the base can no longer change.
+      await seedJournalEntryInDb({
+        ...scope, currencyId: firstCurrency, operationDate: '2025-01-02', sequenceNumber: 1,
+        lines: [{ accountId: cash, debit: '10.0000', credit: '0' }, { accountId: equity, debit: '0', credit: '10.0000' }],
+      });
+      await setLedgerScopeStateInDb({ ...scope, attestBaseCurrency: true });
       const okBalance = await balance();
       expect(okBalance.status).toBe(200);
       expect(okBalance.body.balance).toBe('10.0000');

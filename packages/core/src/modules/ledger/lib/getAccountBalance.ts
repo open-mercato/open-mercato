@@ -11,8 +11,7 @@
 // trusted day and the sums cannot disagree with each other.
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LedgerAccount, LedgerAccountType } from '../data/entities'
 import {
   EMPTY_TURNOVER,
@@ -24,6 +23,7 @@ import {
   type BalanceScope,
 } from './accountBalances'
 import { readScopeState } from './scopeState'
+import { resolveReportBaseCurrency } from './baseCurrencyFence'
 
 export type AccountBalanceDto = {
   accountId: string
@@ -81,14 +81,10 @@ export async function getAccountBalance(
     )
     if (!accountType) return { ok: false, error: 'report_hierarchy_invalid' }
 
-    const baseCurrencies = await findWithDecryption(
-      tem,
-      Currency,
-      { ...scope, isBase: true, deletedAt: null },
-      { limit: 2 },
-      scope,
-    )
-    if (baseCurrencies.length !== 1) return { ok: false, error: 'accounting_policy_unavailable' }
+    // Base-currency fence (lib/baseCurrencyFence.ts): one live base, equal to the
+    // base the scope's postings are fenced to; otherwise withhold figures.
+    const baseCurrencyId = await resolveReportBaseCurrency(tem, scope)
+    if (!baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
 
     const turnovers = await loadAccountTurnovers(tem, scope, asOfWindow(asOf), { accountId: account.id })
     const figures = computeAccountFigures(turnovers.get(account.id) ?? EMPTY_TURNOVER, accountType.normalBalance)
@@ -99,7 +95,7 @@ export async function getAccountBalance(
         accountId: account.id,
         asOf,
         balance: figures.closingBalance,
-        currencyId: baseCurrencies[0].id,
+        currencyId: baseCurrencyId,
         currency: null,
         balanceInAccountCurrency: null,
       },

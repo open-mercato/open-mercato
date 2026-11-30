@@ -6,6 +6,7 @@
 //   mercato ledger bump-epoch          --tenant <id> --org <id>
 //   mercato ledger invalidate-reports  --tenant <id> --org <id>
 //   mercato ledger sweep-idempotency
+//   mercato ledger attest-base-currency --tenant <id> --org <id>
 
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
@@ -14,6 +15,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { bumpIdempotencyEpoch, bumpReportRevision, setIdempotencyKeyRequired, type ScopeState } from './lib/scopeState'
 import { sweepIdempotencyReceipts } from './lib/idempotency'
+import { attestBaseCurrency } from './lib/baseCurrencyFence'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -83,4 +85,21 @@ const sweep: ModuleCli = {
   },
 }
 
-export default [cutover, bumpEpoch, invalidateReports, sweep]
+// For postings that predate the base-currency fence: records the scope's
+// current single base as the base its postings use. Only run it after
+// independently checking that every existing posting was made in that base.
+const attestBase: ModuleCli = {
+  command: 'attest-base-currency',
+  async run(rest) {
+    const parsed = readScope(rest, 'mercato ledger attest-base-currency --tenant <tenantId> --org <organizationId>')
+    if (!parsed) return
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const result = await withEm((em) => attestBaseCurrency(em, scope))
+    console.log(JSON.stringify({ action: 'attest-base-currency', ...scope, ...result }))
+    if (!result.ok) process.exitCode = 1
+  },
+}
+
+const commands = [cutover, bumpEpoch, invalidateReports, sweep, attestBase]
+
+export default commands

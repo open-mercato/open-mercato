@@ -153,7 +153,7 @@ test.describe('TC-GL-011: account balance as of a date', () => {
       expect(gated.status).toBe(503);
       expect(gated.body.error).toBe('reporting_not_activated');
       expect(gated.body).not.toHaveProperty('balance');
-      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true });
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true, attestBaseCurrency: true });
       await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: otherOrganizationId as string, idempotencyKeyRequired: true });
 
       // Before the first posting every balance is zero.

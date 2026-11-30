@@ -51,6 +51,7 @@ export type ScopeFingerprintParts = {
   headSequenceNumber: string | null
   scopeEpoch: string
   reportRevision: string
+  fencedBaseCurrencyId: string | null
   chart: string
   periods: string
   baseCurrency: string
@@ -150,7 +151,7 @@ type DigestRow = { digest: string | null }
 export async function readScopeFingerprint(
   em: EntityManager,
   scope: BalanceScope,
-  state: Pick<ScopeState, 'idempotencyEpoch' | 'reportRevision'>,
+  state: Pick<ScopeState, 'idempotencyEpoch' | 'reportRevision' | 'postingBaseCurrencyId'>,
 ): Promise<string> {
   const params = [scope.tenantId, scope.organizationId]
   const head = await em.execute<HeadRow[]>(
@@ -185,6 +186,7 @@ export async function readScopeFingerprint(
     headSequenceNumber: head[0]?.head_sequence ?? null,
     scopeEpoch: state.idempotencyEpoch,
     reportRevision: state.reportRevision,
+    fencedBaseCurrencyId: state.postingBaseCurrencyId,
     chart: chart[0]?.digest ?? '',
     periods: periods[0]?.digest ?? '',
     baseCurrency: currency[0]?.digest ?? '',

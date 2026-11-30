@@ -56,6 +56,7 @@ export type FakeEm = {
   transactional: jest.Mock
   getConnection: jest.Mock
   execute: jest.Mock
+  isInTransaction: jest.Mock
 }
 
 /**
@@ -87,6 +88,11 @@ export function buildFakeEm(opts: { throwOnNextFlush?: unknown } = {}): FakeEm {
     // `execute.mock.calls` that the lock was requested (and before the
     // overlap read), not that it blocks anything.
     if (sql.toLowerCase().includes('pg_advisory_xact_lock')) return []
+    // Base-currency fence (lib/baseCurrencyFence.ts): no recorded base and
+    // no prior posting, then the first posting's upsert — a recorded no-op.
+    if (sql.includes('ledger_scope_states')) {
+      return sql.trimStart().toLowerCase().startsWith('select') ? [{ fenced: null, posted: false }] : []
+    }
     if (!sql.includes('journal_entry_sequence')) {
       throw new Error(`buildFakeEm: unhandled raw SQL — ${sql}`)
     }
@@ -132,6 +138,7 @@ export function buildFakeEm(opts: { throwOnNextFlush?: unknown } = {}): FakeEm {
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
     fork: jest.fn(() => em),
+    isInTransaction: jest.fn(() => true),
     // `postJournalEntry.ts`'s `withPostingTransaction` calls
     // `rootEm.transactional(cb)` when the caller (a route handler, in
     // production) did not already supply `ctx.transactionalEm`. Stubbed as

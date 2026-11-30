@@ -186,7 +186,7 @@ test.describe('TC-GL-012: trial balance', () => {
       expect(gated.status).toBe(503);
       expect(gated.body.error).toBe('reporting_not_activated');
       expect(gated.body).not.toHaveProperty('rows');
-      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true });
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true, attestBaseCurrency: true });
 
       // Working rule (a): the period containing go-live is refused, with no figures.
       const january = await fetchPage(jan, 1, 100);

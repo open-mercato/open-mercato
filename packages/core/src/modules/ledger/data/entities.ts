@@ -503,7 +503,9 @@ export class JournalEntrySequence {
  *   `ledger.accounts.create.idempotency_key_required` (default off). The
  *   reports stay disabled in the scope until it is on.
  *
- * A missing row means epoch 1, revision 0, flag off. Operator-managed state,
+ * - `postingBaseCurrencyId` is the base currency fence (see the property).
+ *
+ * A missing row means epoch 1, revision 0, flag off, no fenced base. Operator-managed state,
  * not user-editable: no optimistic lock.
  */
 @Entity({ tableName: 'ledger_scope_states' })
@@ -532,6 +534,19 @@ export class LedgerScopeState {
 
   @Property({ name: 'key_required_since', type: 'timestamptz', nullable: true })
   keyRequiredSince?: Date | null
+
+  /**
+   * The base currency the scope's ledger postings are fenced to: recorded by
+   * the first posting (or by `mercato ledger attest-base-currency` for history
+   * that predates the fence). While set, the currencies module refuses any
+   * base change (guard `ledger.postings`), every posting must use this base,
+   * and the reports return figures only while the live base still equals it.
+   */
+  @Property({ name: 'posting_base_currency_id', type: 'uuid', nullable: true })
+  postingBaseCurrencyId?: string | null
+
+  @Property({ name: 'base_currency_attested_at', type: 'timestamptz', nullable: true })
+  baseCurrencyAttestedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

@@ -3,7 +3,7 @@ import { REPORT_TOKEN_TTL_SECONDS, fingerprintFromParts, issueReportToken, verif
 const secret = 'unit-test-secret-unit-test-secret-0001'
 const binding = { tenantId: 't-1', organizationId: 'o-1', principal: 'u-1', periodId: 'p-1', pageSize: 50 }
 const now = new Date('2026-11-30T12:00:00Z')
-const fingerprint = fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '0', chart: 'c', periods: 'p', baseCurrency: 'b' })
+const fingerprint = fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '0', fencedBaseCurrencyId: null, chart: 'c', periods: 'p', baseCurrency: 'b' })
 
 describe('report continuation token', () => {
   const token = issueReportToken(binding, fingerprint, { secret, now })
@@ -13,10 +13,10 @@ describe('report continuation token', () => {
   })
 
   it('changes the fingerprint on a newer posting, a new epoch, a revision bump or a chart change', () => {
-    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '1', chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
-    expect(fingerprintFromParts({ headSequenceNumber: '43', scopeEpoch: '1', reportRevision: '0', chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
-    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '2', reportRevision: '0', chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
-    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '0', chart: 'c2', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
+    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '1', fencedBaseCurrencyId: null, chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
+    expect(fingerprintFromParts({ headSequenceNumber: '43', scopeEpoch: '1', reportRevision: '0', fencedBaseCurrencyId: null, chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
+    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '2', reportRevision: '0', fencedBaseCurrencyId: null, chart: 'c', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
+    expect(fingerprintFromParts({ headSequenceNumber: '42', scopeEpoch: '1', reportRevision: '0', fencedBaseCurrencyId: null, chart: 'c2', periods: 'p', baseCurrency: 'b' })).not.toBe(fingerprint)
   })
 
   it.each([

@@ -121,6 +121,10 @@ export class FakeEntityManager {
   // suite's own fake EntityManager (`__tests__/support/fakeEntityManager.ts`)
   // — this just runs the callback against the same fake instance and
   // propagates whatever it throws or returns.
+  isInTransaction(): boolean {
+    return true
+  }
+
   async transactional<T>(cb: (trx: FakeEntityManager) => Promise<T> | T): Promise<T> {
     return cb(this)
   }
@@ -149,6 +153,10 @@ export class FakeEntityManager {
     // `createFiscalPeriod` serializes its overlap check with a Postgres
     // advisory transaction lock — nothing to serialize in a single-process fake.
     if (sql.toLowerCase().includes('pg_advisory_xact_lock')) return []
+    // Base-currency fence (lib/baseCurrencyFence.ts): nothing recorded, no prior posting.
+    if (sql.includes('ledger_scope_states')) {
+      return (sql.trimStart().toLowerCase().startsWith('select') ? [{ fenced: null, posted: false }] : []) as unknown as { next_value: string }[]
+    }
     if (!sql.includes('journal_entry_sequence')) {
       throw new Error(`FakeEntityManager.execute(): unhandled raw SQL — ${sql}`)
     }

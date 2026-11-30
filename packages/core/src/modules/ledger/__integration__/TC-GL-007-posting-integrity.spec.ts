@@ -21,6 +21,8 @@ import { Migration20261012120000 } from '@open-mercato/core/modules/ledger/migra
 import { Migration20261013090000 } from '@open-mercato/core/modules/ledger/migrations/Migration20261013090000'
 import { Migration20261023110000 } from '@open-mercato/core/modules/ledger/migrations/Migration20261023110000'
 import { Migration20261029120000 } from '@open-mercato/core/modules/ledger/migrations/Migration20261029120000'
+import { Migration20261130142143 } from '@open-mercato/core/modules/ledger/migrations/Migration20261130142143'
+import { Migration20261130145538 } from '@open-mercato/core/modules/ledger/migrations/Migration20261130145538'
 
 const migrations = [
   Migration20260922093649,
@@ -28,6 +30,8 @@ const migrations = [
   Migration20261013090000,
   Migration20261023110000,
   Migration20261029120000,
+  Migration20261130142143,
+  Migration20261130145538,
 ]
 
 async function migrate(client: IntegrationDbClient, direction: 'up' | 'down') {

@@ -66,7 +66,7 @@ export const SHARED_REPORT_FAILURES = {
   accounting_policy_unavailable: {
     status: 422,
     key: 'ledger.reports.errors.accountingPolicyUnavailable',
-    fallback: 'The balance cannot be reported because the organization has no single base currency configured.',
+    fallback: 'The balance cannot be reported: the organization needs exactly one base currency, and once it has postings, the same one its postings use.',
   },
   report_hierarchy_invalid: {
     status: 503,
