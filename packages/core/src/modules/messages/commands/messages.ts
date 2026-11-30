@@ -12,20 +12,7 @@ import {
   replyMessageSchema,
   updateDraftSchema,
 } from '../data/validators'
-<<<<<<< HEAD
 import { linkAttachmentsToMessage, linkLibraryAttachmentsToMessage, copyAttachmentsForForwardMessages } from '../lib/attachments'
-=======
-import {
-  copyAttachmentsForForwardMessages,
-  deleteMessageAttachmentRows,
-  enqueueMessageAttachmentSectionCleanup,
-  linkAttachmentsToMessage,
-  linkLibraryAttachmentsToMessage,
-  moveComposerAttachmentsToMessage,
-  type DeletedMessageAttachmentRows,
-} from '../lib/attachments'
-import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveActorFeatures,
@@ -410,7 +397,6 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
           input.attachmentIds,
           input.organizationId,
           input.tenantId,
-          resolveAttachmentLinkAccess(ctx),
         )
       }
 
@@ -421,7 +407,6 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
           input.attachmentRecordId,
           input.organizationId,
           input.tenantId,
-          resolveAttachmentLinkAccess(ctx),
         )
       }
 
@@ -672,7 +657,6 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           input.attachmentIds,
           input.organizationId,
           input.tenantId,
-          resolveAttachmentLinkAccess(ctx),
         )
       }
 
@@ -908,7 +892,6 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
           input.attachmentIds,
           input.organizationId,
           input.tenantId,
-          resolveAttachmentLinkAccess(ctx),
         )
       }
       if (input.attachmentRecordId) {
@@ -918,7 +901,6 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
           input.attachmentRecordId,
           input.organizationId,
           input.tenantId,
-          resolveAttachmentLinkAccess(ctx),
         )
       }
       messageId = message.id

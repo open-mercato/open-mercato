@@ -6,12 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { executeTool } from '../../../lib/tool-executor'
 import { loadAllModuleTools } from '../../../lib/tool-loader'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-<<<<<<< HEAD
 import type { McpToolContext } from '../../../lib/types'
-=======
-import type { AiToolDefinition, McpToolContext } from '../../../lib/types'
-import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 
 const logger = createLogger('ai_assistant')
 
@@ -62,7 +57,6 @@ export async function POST(req: NextRequest) {
       container,
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
-      ...(await resolveToolPrincipalIds(container, auth)),
     }
 
     // Execute the tool

@@ -8,24 +8,19 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-<<<<<<< HEAD
-=======
-import type { AttachmentService } from '@open-mercato/core/modules/attachments'
-import { filterAiToolAttachments, resolveAiToolAttachmentActor } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
-import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { defineAiTool } from '../lib/ai-tool-definition'
 import type { AiToolDefinition } from '../lib/types'
-import { filterAttachmentRowsByOwnerAccess } from '../lib/attachment-owner-access'
-import { resolveAttachmentTransferDeniedMessage } from '../lib/pending-action-messages'
 
 type AttachmentMetadataModule = {
   readAttachmentMetadata: (raw: unknown) => {
     tags?: string[]
     assignments?: Array<{ type: string; id: string; href?: string | null; label?: string | null }>
   }
+  mergeAttachmentMetadata: (
+    raw: unknown,
+    patch: { assignments?: unknown; tags?: unknown },
+  ) => Record<string, unknown>
 }
 
 type AttachmentEntityModule = {
@@ -58,7 +53,7 @@ type AttachmentRow = {
   content?: string | null
   tenantId?: string | null
   organizationId?: string | null
-  partitionCode: string
+  partitionCode?: string
   createdAt?: Date
 }
 
@@ -103,16 +98,9 @@ const listRecordAttachmentsTool = defineAiTool({
       em,
       Attachment as unknown as new () => AttachmentRow,
       where,
-<<<<<<< HEAD
       { orderBy: { createdAt: 'desc' } as any },
       { tenantId, organizationId: ctx.organizationId },
     )) as AttachmentRow[]
-=======
-      { orderBy: { createdAt: 'desc' } },
-      scope,
-    )
-    const visibleRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     return {
       entityType: input.entityType,
       recordId: input.recordId,
@@ -160,18 +148,11 @@ const readAttachmentTool = defineAiTool({
       Attachment as unknown as new () => AttachmentRow,
       where,
       undefined,
-<<<<<<< HEAD
       { tenantId, organizationId: ctx.organizationId },
     )) as AttachmentRow | null
     if (!row) {
       return { found: false as const, attachmentId: input.attachmentId }
     }
-=======
-      scope,
-    )
-    const access = input.includeExtractedText === true ? 'metadata-and-read' : 'metadata'
-    if (!row || (await filterAiToolAttachments(ctx, scope, [row], access)).length === 0) return notFound
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     const metadata = readAttachmentMetadata(row.storageMetadata)
     return {
       found: true as const,
@@ -222,22 +203,9 @@ const transferRecordAttachmentsTool = defineAiTool({
         'attachments.transfer_record_attachments requires fromEntityType and toEntityType to match',
       )
     }
-<<<<<<< HEAD
-=======
-    const transfer = {
-      fromEntityType: input.fromEntityType,
-      fromRecordId: input.fromRecordId,
-      toEntityType: input.toEntityType,
-      toRecordId: input.toRecordId,
-    }
-    if (scope.denyAll) return { transferred: 0, ...transfer }
-    const service = ctx.container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
-    if (!service?.reassignScopedAttachments) return { transferred: 0, ...transfer }
-    const reassignScopedAttachments = service.reassignScopedAttachments.bind(service)
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
-    const { ATTACHMENT_ROW_WRITE_LOCK } = await import('@open-mercato/core/modules/attachments/lib/access-rows')
+    const { readAttachmentMetadata, mergeAttachmentMetadata } = await loadAttachmentMetadata()
     const where: Record<string, unknown> = {
       entityId: input.fromEntityType,
       recordId: input.fromRecordId,
@@ -247,7 +215,6 @@ const transferRecordAttachmentsTool = defineAiTool({
     if (input.attachmentIds && input.attachmentIds.length > 0) {
       where.id = { $in: input.attachmentIds }
     }
-<<<<<<< HEAD
     const rows = (await findWithDecryption<AttachmentRow>(
       em,
       Attachment as unknown as new () => AttachmentRow,
@@ -282,49 +249,6 @@ const transferRecordAttachmentsTool = defineAiTool({
       })
     }
     await em.persist(rows).flush()
-=======
-    const rows = await em.transactional(async (transaction) => {
-      const candidates = await findWithDecryption<AttachmentRow>(
-        transaction,
-        Attachment as unknown as new () => AttachmentRow,
-        where,
-        ATTACHMENT_ROW_WRITE_LOCK,
-        scope,
-      )
-      const byOrganization = new Map<string, AttachmentRow[]>()
-      for (const row of candidates) {
-        if (!row.organizationId || !isInAiToolScope(row, scope)) continue
-        const group = byOrganization.get(row.organizationId) ?? []
-        group.push(row)
-        byOrganization.set(row.organizationId, group)
-      }
-      const movedRows: AttachmentRow[] = []
-      for (const [organizationId, group] of byOrganization) {
-        const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
-        if (!auth) continue
-        const { allowed } = await filterAttachmentRowsByOwnerAccess({
-          ...ctx, organizationId, em: transaction,
-        }, group, 'metadata')
-        if (!allowed.length) continue
-        try {
-          const moved = await reassignScopedAttachments({
-            auth,
-            attachmentIds: allowed.map((row) => row.id),
-            expectedOwner: { entityId: input.fromEntityType, recordId: input.fromRecordId },
-            destination: { entityId: input.toEntityType, recordId: input.toRecordId },
-            moveAssignments: true,
-          }, transaction)
-          if (!moved) throw new Error('[internal] Attachment ownership changed during transfer')
-        } catch (error) {
-          if (!isCrudHttpError(error) || ![401, 403, 404, 504].includes(error.status)) throw error
-          throw new CrudHttpError(error.status, await resolveAttachmentTransferDeniedMessage(), { cause: error })
-        }
-        movedRows.push(...allowed)
-      }
-      return movedRows
-    })
-    if (!rows.length) return { transferred: 0, ...transfer }
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     return {
       transferred: rows.length,
       fromEntityType: input.fromEntityType,
