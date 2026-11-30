@@ -28,10 +28,14 @@ Make `mercato auth sync-role-acls` resilient: one failing tenant must not abort 
 
 ## Risks
 
+- Node v26.12.1 used locally instead of the repo's Node 24; full gate passed.
+
 - Shared EntityManager across tenants: a failed flush may leave pending changes in the identity map. Mitigation: clear the EM after a failed tenant so the next tenant does not re-flush the broken unit of work.
 - Overlap with PR #11156 in the same loop — kept to a wrapping change.
 
 ## Progress
+
+PR: #11297
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -41,3 +45,4 @@ Make `mercato auth sync-role-acls` resilient: one failing tenant must not abort 
 - [x] 1.2 Return early from ensureDefaultCustomerRoleAcls when CustomerRole metadata is missing — 1e4b1a6cac
 - [x] 1.3 Unit tests for tenant isolation and missing metadata no-op — 1e4b1a6cac
 - [x] Post-review fix: report per-tenant failures through reportError — 3bc4e1733e
+- [x] Gate fix: mock shareDispatcherAuthResolution in api-request-gate test (pre-existing main failure) — d43e174586
