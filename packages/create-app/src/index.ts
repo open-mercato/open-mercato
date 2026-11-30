@@ -14,6 +14,7 @@ import {
   validateSlug,
 } from './lib/ready-apps.js'
 import { applyStarterPreset, resolvePreset } from './lib/apply-starter-preset.js'
+import type { PresetInactiveCapability, PresetInventory } from './lib/preset-inventory.js'
 import { runCatalogStep, type CatalogStepOptions, type CatalogStepResult } from './lib/catalog/catalog-step.js'
 import { parseModulesFlag } from './lib/catalog/selection.js'
 import { DEFAULT_PRESET_ID, VALID_PRESET_IDS } from './lib/starter-presets.js'
@@ -821,6 +822,18 @@ export async function maybeRunCatalogStep(
   }
 }
 
+function readPresetInactiveCapabilities(presetId: string): PresetInactiveCapability[] {
+  if (presetId === DEFAULT_PRESET_ID) return []
+  const inventoryPath = join(__dirname, '..', 'dist', 'preset-inventory.json')
+  if (basename(__dirname) === 'src' && !existsSync(inventoryPath)) return []
+  const inventory: PresetInventory = JSON.parse(readFileSync(inventoryPath, 'utf8'))
+  const capabilities = inventory[presetId]
+  if (!Array.isArray(capabilities)) {
+    throw new Error(`[internal] Missing capability inventory for starter preset '${presetId}'`)
+  }
+  return capabilities
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const { appName: appNameArg, options } = parseArgs(argv)
 
@@ -915,8 +928,16 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log('')
     await scaffoldImportedReadyApp(targetDir, readyAppSource)
   } else {
+    const inactiveOptional = readPresetInactiveCapabilities(presetId)
     await scaffoldTemplateApp(targetDir, placeholders)
-    applyStarterPreset(presetId, targetDir)
+    applyStarterPreset(presetId, targetDir, inactiveOptional)
+    if (inactiveOptional.length > 0) {
+      console.log(pc.bold('Inactive optional capabilities'))
+      for (const { moduleId, peerId, peerPackage, capability } of inactiveOptional) {
+        console.log(`  ${capability} (${moduleId}) — yarn mercato module enable ${peerPackage} --module ${peerId}`)
+      }
+      console.log('')
+    }
     if (ciProvider === 'none') removeCiWorkflows(targetDir)
   }
 
