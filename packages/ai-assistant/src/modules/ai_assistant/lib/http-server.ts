@@ -48,6 +48,7 @@ import type { AiToolDefinition, McpServerConfig, McpToolContext } from './types'
 import type { SearchService } from '@open-mercato/search/service'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { findApiKeyBySecret, findSessionApiKeyWithSecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -152,6 +153,10 @@ function buildExposureHealth(exposureConfig: McpExposureConfig) {
   }
 }
 
+function resolveProcessKmsService(container: AwilixContainer): KmsService | undefined {
+  return container.resolve<KmsService | undefined>('kmsService', { allowUnregistered: true }) ?? undefined
+}
+
 /**
  * Resolve user context from session token.
  * Returns null if session token is invalid or expired.
@@ -169,7 +174,10 @@ async function resolveSessionContext(
     const rbacService = baseContext.container.resolve<RbacService>('rbacService')
 
     // Look up ephemeral key by session token with decrypted secret
-    const sessionResult = await findSessionApiKeyWithSecret(em, sessionToken)
+    const sessionResult = await findSessionApiKeyWithSecret(em, sessionToken, {
+      kms: resolveProcessKmsService(baseContext.container),
+      retryWithFreshKms: true,
+    })
     if (!sessionResult) {
       if (debug) {
         logger.debug('Session token not found, expired, or secret unavailable')

@@ -172,11 +172,16 @@ export function AddressEditor({
     isPrimary: value.isPrimary ?? false,
   }
 
+  const currentRef = React.useRef(current)
+  currentRef.current = current
+
   const update = React.useCallback(
     (key: keyof AddressEditorDraft, nextValue: string | boolean) => {
-      onChange({ ...current, [key]: nextValue })
+      const next = { ...currentRef.current, [key]: nextValue }
+      currentRef.current = next
+      onChange(next)
     },
-    [current, onChange],
+    [onChange],
   )
 
   const filteredCountryOptions = React.useMemo(() => {

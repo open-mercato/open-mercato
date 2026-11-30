@@ -51,7 +51,7 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
   const [items, setItems] = React.useState<ScopedCalendarEventType[]>([])
   const [rows, setRows] = React.useState<DictionaryRow[]>([])
   const [selected, setSelected] = React.useState<ScopedCalendarEventType | null | undefined>(undefined)
-  const [selectedVersion, setSelectedVersion] = React.useState<string | null | undefined>(undefined)
+  const [selectedTarget, setSelectedTarget] = React.useState<{ entryId?: string; updatedAt?: string | null }>({})
   const [fieldsets, setFieldsets] = React.useState<Fieldset[]>([])
   const [fieldsetsStatus, setFieldsetsStatus] = React.useState<'loading' | 'ready' | 'error'>('loading')
   const [fieldsetAttempt, setFieldsetAttempt] = React.useState(0)
@@ -105,7 +105,8 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
 
   const localRow = (key: string) => rows.find((row) => row.value.toLowerCase() === key && !row.isInherited)
   const openEditor = (item: ScopedCalendarEventType | null) => {
-    setSelectedVersion(item ? localRow(item.key)?.updatedAt ?? item.updatedAt : undefined)
+    const row = item ? localRow(item.key) : undefined
+    setSelectedTarget({ entryId: row?.id, updatedAt: row?.updatedAt ?? item?.updatedAt })
     setSelected(item)
   }
   const remove = async (item: ScopedCalendarEventType) => {
@@ -162,6 +163,7 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
     { id: 'behavior', title: t('customers.config.activityTypes.behavior', 'Form behavior'), fields: ['baseKind', 'selectable', 'endTime', 'allDay', 'recurrence', 'location', 'people', 'priority', 'resources'] },
     ...(fieldsets.length || selected?.behavior.customFieldsetIds.length ? [{ id: 'fieldsets', fields: ['customFieldsetIds'] }] : []),
   ]
+  const selectedVersion = selectedTarget.updatedAt
   const formInitialValues = React.useMemo(() => initialValues(selected ?? null, selectedVersion), [selected, selectedVersion])
   const save = async (values: FormValues) => {
     const key = String(values.value ?? '').trim()
@@ -176,10 +178,12 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
     if (!behavior.success) throw createCrudFormError(t('customers.config.activityTypes.invalidBehavior', 'Check the form behavior values.'))
     const payload = { value: key, label: String(values.label ?? '').trim(), icon: String(values.icon ?? '').trim() || null,
       color: String(values.color ?? '').trim() || null, behavior: behavior.data }
-    const row = selected ? localRow(selected.key) : undefined
-    await apiCallOrThrow(row ? `${API}/${encodeURIComponent(row.id)}` : API, {
-      method: row ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(row ? { label: payload.label, icon: payload.icon, color: payload.color, behavior: payload.behavior } : payload),
+    const entryId = selectedTarget.entryId
+    await apiCallOrThrow(entryId ? `${API}/${encodeURIComponent(entryId)}` : API, {
+      method: entryId ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(entryId ? {
+        label: payload.label, icon: payload.icon, color: payload.color, behavior: payload.behavior,
+      } : { ...payload, createOnly: true }),
     })
     setSelected(undefined)
     flash(t('customers.config.activityTypes.saved', 'Activity type saved.'), 'success')

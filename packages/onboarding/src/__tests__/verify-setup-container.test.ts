@@ -41,6 +41,7 @@ test('verification uses the live onboarding container and manager for tenant set
     } as never)
     jest.mocked(OnboardingService).mockImplementation(() => ({
       findByToken: jest.fn().mockResolvedValue({
+        id: 'request-id',
         email,
         firstName: 'Tenant',
         lastName: 'Owner',
@@ -51,6 +52,7 @@ test('verification uses the live onboarding container and manager for tenant set
         marketingConsent: false,
       }),
       startProcessing: jest.fn().mockResolvedValue(true),
+      renewProcessing: jest.fn().mockResolvedValue(true),
       updateProvisioningIds,
       markCompleted,
     } as never))

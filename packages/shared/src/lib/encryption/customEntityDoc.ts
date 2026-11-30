@@ -1,5 +1,5 @@
-import { decryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
-import { decryptCustomFieldValue, encryptCustomFieldValue } from './customFieldValues'
+import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
+import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue } from './customFieldValues'
 import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
 
@@ -37,7 +37,11 @@ export async function encryptCustomEntityDocument(
   const encrypt = async (value: unknown): Promise<unknown> => {
     if (typeof value === 'string' && decryptWithAesGcm(value, dek.key) !== null) return value
     if (isCustomEntityDocumentCiphertext(value)) {
-      throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Custom entity ciphertext does not decrypt under the current tenant key')
+      const reopened = await decryptWithOtherReadKeys(value, tenantId, service, dek.key)
+      if (reopened === null) {
+        throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Custom entity ciphertext does not decrypt under the current tenant key')
+      }
+      return encryptWithAesGcm(reopened, dek.key).value
     }
     const encrypted = await encryptCustomFieldValue(value, tenantId, service, cache)
     if (value != null && (typeof encrypted !== 'string' || decryptWithAesGcm(encrypted, dek.key) === null)) {

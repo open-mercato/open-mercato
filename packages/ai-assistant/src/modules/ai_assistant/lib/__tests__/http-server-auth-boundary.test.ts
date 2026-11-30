@@ -207,6 +207,7 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
       resolve: (name: string) => {
         if (name === 'em') return {}
         if (name === 'rbacService') return { loadAcl }
+        if (name === 'kmsService') return undefined
         throw new Error(`test container has no dependency "${name}"`)
       },
     } as unknown as AwilixContainer

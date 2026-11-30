@@ -35,7 +35,7 @@ import {
   type CustomFieldDefinitionSummary,
   type ResolvedCustomFieldDefinitions,
 } from '../crud/custom-field-definition-index'
-import { warnOnCiphertextLikeFallback, type CiphertextSearchWarning } from './ciphertext-search-warning'
+import { warnOnCiphertextLikeFallback, warnOnQueryCiphertextEqualityFilters, type CiphertextSearchWarning } from './ciphertext-search-warning'
 import {
   matchEncryptedSortFields,
   resolveEncryptedFieldNames,
@@ -508,7 +508,12 @@ export class BasicQueryEngine implements QueryEngine {
         searchConfig: resolveSearchConfig(), encryptedFields,
       }
     })
-    const { baseFilters, joinFilters, groupedJoinFilters } = partitionFilters(table, normalizedFilters, joinMap)
+    const partitionedFilters = partitionFilters(table, normalizedFilters, joinMap)
+    const { baseFilters, joinFilters, groupedJoinFilters } = partitionedFilters
+    await warnOnQueryCiphertextEqualityFilters({
+      ...partitionedFilters, entity, tenantId: opts.tenantId, joinMap,
+      getService: () => this.getEncryptionService(),
+    })
     const cfFilters = normalizedFilters.filter((filter) => String(filter.field).startsWith('cf:'))
     // Custom-field leaves carrying an orGroup belong to an OR disjunct; applying them
     // one `.where()` at a time would AND them onto every disjunct (#5039).
@@ -745,15 +750,6 @@ export class BasicQueryEngine implements QueryEngine {
       return this.applyColumnOp(builder, column, op, value)
     }
 
-    // `eq` is accepted alongside `like`/`ilike` so that filters against
-    // encrypted joined columns (whose ciphertext cannot be compared for
-    // equality in SQL) can still resolve via tokenized search. Routing
-    // only applies when `searchEnabled` is true AND the joined entity has
-    // search tokens installed (`searchAvailable`); for non-searchable or
-    // non-encrypted columns the caller still falls through to exact SQL
-    // equality via `applyFilterOp`. Note that token match is approximate —
-    // callers needing strict equality on encrypted fields should filter on
-    // the deterministic `*_hash` column instead.
     const applyJoinFilterOp = async (
       builder: AnyBuilder,
       filter: { column: string; op: string; value?: unknown },

@@ -4,6 +4,7 @@ import { generateDek, hashForLookup } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
 import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
+import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { fetchWithTimeout, resolveTimeoutMs } from '../http/fetchWithTimeout'
 
 const logger = createLogger('shared').child({ component: 'kms' })
@@ -34,6 +35,18 @@ export interface KmsService {
   createTenantDek(tenantId: string): Promise<TenantDek | null>
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
+  /**
+   * A DEK this KMS already holds, without contacting the key store. Unlike `getTenantDek` it does
+   * not depend on `isHealthy()`, so a key fetched before a transient outage stays usable while the
+   * circuit breaker cools down.
+   */
+  getCachedTenantDek?(tenantId: string): TenantDek | null
+  /**
+   * Every key a decrypt may try for this tenant, current key first. With Vault and an env fallback
+   * key both configured this adds the derived key, which seals values written during a Vault
+   * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
+   */
+  getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
 }
 
 class FallbackKmsService implements KmsService {
@@ -63,7 +76,13 @@ class FallbackKmsService implements KmsService {
     }
   }
 
+  getCachedTenantDek(tenantId: string): TenantDek | null {
+    return this.primary.getCachedTenantDek?.(tenantId) ?? null
+  }
+
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
+    const cached = this.getCachedTenantDek(tenantId)
+    if (cached) return cached
     if (this.primary.isHealthy()) {
       const dek = await this.fromPrimary(() => this.primary.getTenantDek(tenantId))
       if (dek) return dek
@@ -85,6 +104,16 @@ class FallbackKmsService implements KmsService {
       return this.fallback.createTenantDek(tenantId)
     }
     return null
+  }
+
+  async getTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const deks: TenantDek[] = []
+    const primaryDek = this.getCachedTenantDek(tenantId)
+      ?? (this.primary.isHealthy() ? await this.fromPrimary(() => this.primary.getTenantDek(tenantId)) : null)
+    if (primaryDek) deks.push(primaryDek)
+    const fallbackDek = this.fallback?.isHealthy() ? await this.fallback.getTenantDek(tenantId) : null
+    if (fallbackDek && !deks.some((dek) => dek.key === fallbackDek.key)) deks.push(fallbackDek)
+    return deks
   }
 
   invalidateDek(tenantId: string): void {
@@ -142,27 +171,60 @@ export class NoopKmsService implements KmsService {
   async createTenantDek(): Promise<TenantDek | null> { return null }
 }
 
+const DERIVED_KEY_ITERATIONS = 310_000
+const DERIVED_KEY_LENGTH = 32
+
+const derivedTenantKeys = createBoundedTtlMemo<string>({
+  ttlEnv: 'OM_KMS_DERIVED_KEY_CACHE_TTL_MS',
+  maxEntriesEnv: 'OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES',
+  defaultTtlMs: 15 * 60 * 1000,
+  defaultMaxEntries: 1_000,
+})
+const pendingTenantKeyDerivations = new Map<string, Promise<string>>()
+const derivedRootFingerprintKey = crypto.randomBytes(32)
+
+function fingerprintDerivedRoot(root: Buffer): string {
+  return crypto.createHmac('sha256', derivedRootFingerprintKey).update(root).digest('hex')
+}
+
+function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
+  const memoKey = `${rootFingerprint}:${tenantId}`
+  const derived = derivedTenantKeys.get(memoKey)
+  if (derived !== undefined) return Promise.resolve(derived)
+  const pending = pendingTenantKeyDerivations.get(memoKey)
+  if (pending) return pending
+  const derivation = new Promise<string>((resolve, reject) => {
+    crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
+      if (err) reject(err)
+      else resolve(key.toString('base64'))
+    })
+  })
+  pendingTenantKeyDerivations.set(memoKey, derivation)
+  derivation.then(
+    (key) => derivedTenantKeys.set(memoKey, key),
+    () => undefined,
+  ).finally(() => {
+    if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
+  })
+  return derivation
+}
+
 class DerivedKmsService implements KmsService {
   private root: Buffer
+  private readonly rootFingerprint: string
   constructor(secret: string) {
     // Derive a stable root key from the provided secret so derived tenant keys are deterministic
     this.root = crypto.createHash('sha256').update(secret).digest()
+    this.rootFingerprint = fingerprintDerivedRoot(this.root)
   }
 
   isHealthy(): boolean {
     return true
   }
 
-  private deriveKey(tenantId: string): string {
-    const iterations = 310_000
-    const keyLength = 32
-    const derived = crypto.pbkdf2Sync(this.root, tenantId, iterations, keyLength, 'sha512')
-    return derived.toString('base64')
-  }
-
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
     if (!tenantId) return null
-    return { tenantId, key: this.deriveKey(tenantId), fetchedAt: Date.now() }
+    return { tenantId, key: await deriveTenantKey(this.root, this.rootFingerprint, tenantId), fetchedAt: Date.now() }
   }
 
   async createTenantDek(tenantId: string): Promise<TenantDek | null> {
@@ -252,6 +314,10 @@ export class HashicorpVaultKmsService implements KmsService {
       return null
     }
     return entry
+  }
+
+  getCachedTenantDek(tenantId: string): TenantDek | null {
+    return this.cacheHit(tenantId)
   }
 
   private logContext(details: Record<string, unknown>, code: string): Record<string, unknown> {
