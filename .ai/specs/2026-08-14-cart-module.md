@@ -1603,7 +1603,7 @@ The `UPGRADE_NOTES.md` entries are written with the slices that make the change,
 No contract change in this revision. Spec only; no code.
 
 - **§15a rate limits.** The table keeps this revision's route lists (`undo-merge` in `CART_MUTATE`, `GET /proposals/:id` in `CART_READ`) and takes #10543's limits: independent per-source and per-cart-token budgets, with its paragraph on untrusted client addresses and limiter outages.
-- **§5.2 and §16a.** #9496's trigger 1 text (a restored `product_unavailable` line is repriced) and #10543's "2026-11-24 cart boundaries" note come in unchanged. Their changelog entry sits at its date below.
+- **§5.2 and §16a.** #9496's trigger 1 text (a restored `product_unavailable` line is repriced) and #10543's "2026-11-24 cart boundaries" note come in unchanged. #9496's changelog entry sits at its date below; #10543 added none.
 
 ### 2026-11-27 (rev 10.7 — re-review 6081704379: retire-first recovery, qualifying codes, promotion-write locking, quote-only conversion outcome, resolved-null scope, persisted proposal expiry, duplicate-authoring claim contract, test-slice sequencing)
 
