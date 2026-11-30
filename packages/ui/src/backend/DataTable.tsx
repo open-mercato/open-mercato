@@ -292,7 +292,9 @@ export type DataTableSaveViewInput = {
   name?: string
   /**
    * Target view id. Defaults to the active personal view; pass `null` to force
-   * creating a new view (then `name` is required).
+   * creating a new view (then `name` is required). Creating never overwrites:
+   * when another personal view already uses `name`, the save resolves
+   * `{ ok: false, reason: 'failed' }` with the 409 `duplicate_name` in `error`.
    */
   perspectiveId?: string | null
   /** Marks the saved view as the user's default. Defaults to the target's current flag. */
@@ -499,6 +501,12 @@ export type DataTableProps<T extends RowData> = {
    */
   activeFilterChips?: React.ReactNode
   /**
+   * Renders the filter bar's built-in row of removable chips for the active
+   * `filters`. Defaults to `true`. Set it to `false` when `activeFilterChips`
+   * already shows the applied filters, so each filter appears once.
+   */
+  showActiveFilterChips?: boolean
+  /**
    * When provided AND .active is true, replaces the generic empty state with the
    * filter-aware FilteredEmptyResults. Pages set this when their filter tree has
    * rules and the table body is empty.
@@ -675,6 +683,28 @@ function resolveExportSections(config: DataTableExportConfig | null | undefined,
 // blow the table out horizontally.
 const COLUMN_MIN_WIDTH = 60
 const COLUMN_MAX_WIDTH = 900
+
+// While a reload swaps the rows for a single loading row, the auto table layout
+// would re-derive column widths from header text alone and the headers would
+// jump. Header widths measured in the last non-loading state (rows, empty or
+// error) are re-applied for the duration of the load; a user-resized width
+// always wins.
+const BULK_SELECT_WIDTH_KEY = '__om_bulk_select__'
+const ROW_ACTIONS_WIDTH_KEY = '__om_row_actions__'
+const HEADER_WIDTH_CELL_SELECTOR = ':scope > table > thead > tr > th[data-column-width-key]'
+
+export function resolveLoadingHeaderWidth(
+  manualWidth: number | undefined,
+  measuredWidth: number | undefined,
+  isLoading: boolean,
+): number | undefined {
+  if (typeof manualWidth === 'number') return manualWidth
+  return isLoading ? measuredWidth : undefined
+}
+
+function fixedWidthStyle(width: number | undefined): React.CSSProperties | undefined {
+  return typeof width === 'number' ? { width, minWidth: width, maxWidth: width } : undefined
+}
 
 function formatDurationLabel(durationMs?: number | null): string {
   if (durationMs == null) return ''
@@ -1193,8 +1223,13 @@ function ColumnResizeHandle({
   )
 }
 
-function SortableHeaderCell({ id, children, className, width }: { id: string; children: React.ReactNode; className?: string; width?: number }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+function SortableHeaderCell({ id, children, className, width, widthKey, ariaSort }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string; ariaSort?: React.AriaAttributes['aria-sort'] }) {
+  // Only the pointer listeners go on the cell. dnd-kit's `attributes` would make
+  // it a focusable `role="button"`, which replaces the column header role (data
+  // cells lose their header) and adds a Tab stop that does nothing, since only
+  // a pointer sensor is registered. Column order stays keyboard-reachable
+  // through the column chooser.
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   const isSticky = typeof className === 'string' && className.includes('sticky')
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -1202,10 +1237,10 @@ function SortableHeaderCell({ id, children, className, width }: { id: string; ch
     opacity: isDragging ? 0.5 : 1,
     cursor: 'grab',
     position: isSticky ? 'sticky' : 'relative',
-    ...(typeof width === 'number' ? { width, minWidth: width, maxWidth: width } : {}),
+    ...fixedWidthStyle(width),
   }
   return (
-    <TableHead ref={setNodeRef} style={style} className={className} {...attributes} {...listeners}>
+    <TableHead ref={setNodeRef} style={style} className={className} aria-sort={ariaSort} data-column-width-key={widthKey} {...listeners}>
       {children}
     </TableHead>
   )
@@ -1233,29 +1268,30 @@ function ViewSwitcherDropdown({
   const activeName = allViews.find((v) => v.id === activePerspectiveId)?.name.trim() || ''
   const activeLabel = activeName || t('ui.dataTable.perspectives.allViews', 'All views')
   return (
-    <div className="inline-flex h-9 items-center rounded-md border border-input text-sm">
+    <div className="inline-flex h-9 min-w-0 max-w-full items-center rounded-md border border-input text-sm">
       <Button
         data-testid="data-table-open-views-sidebar"
         type="button"
         variant="ghost"
         size="sm"
         onClick={onOpenSidebar}
-        className="h-full rounded-none rounded-l-md px-3 font-medium"
+        className="h-full rounded-none rounded-l-md px-2 font-medium has-[>svg]:px-2 sm:px-3 sm:has-[>svg]:px-2.5"
       >
-        <SlidersHorizontal className="size-4 mr-1.5" />
-        {t('ui.dataTable.perspectives.button', 'Views')}
+        <SlidersHorizontal className="size-4 sm:mr-1.5" />
+        <span>{t('ui.dataTable.perspectives.button', 'Views')}</span>
       </Button>
-      <div className="h-5 w-px bg-border" />
+      <div className="h-5 w-px shrink-0 bg-border" />
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-full max-w-[200px] rounded-none rounded-r-md px-3 font-normal text-muted-foreground"
+            className="h-full min-w-0 max-w-48 shrink rounded-none rounded-r-md px-2 font-normal text-muted-foreground has-[>svg]:px-2 sm:px-3 sm:has-[>svg]:px-2.5"
+            title={activeLabel}
           >
-            <span className="truncate">{activeLabel}</span>
-            <ChevronDown className="size-3.5 shrink-0 ml-1.5" />
+            <span className="min-w-0 truncate">{activeLabel}</span>
+            <ChevronDown className="size-3.5 shrink-0 sm:ml-1.5" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-[220px] p-1">
@@ -1364,6 +1400,7 @@ function DataTableImpl<T extends RowData>({
   advancedFilter: advancedFilterInput,
   columnChooser,
   activeFilterChips,
+  showActiveFilterChips = true,
   filterAwareEmptyState,
   getSubRows,
   expandable,
@@ -1806,7 +1843,9 @@ function DataTableImpl<T extends RowData>({
     return result
   }, [columns, injectedColumnDefs])
   const resolvedRowActions = React.useCallback((row: T) => {
-    const injectedItems: (RowActionItem & { placement?: InjectionRowActionDefinition['placement'] })[] = injectedRowActions.map((action) => ({
+    const injectedItems: (RowActionItem & { placement?: InjectionRowActionDefinition['placement'] })[] = injectedRowActions
+      .filter((action) => !action.isVisible || action.isVisible(row))
+      .map((action) => ({
       id: action.id,
       label: t(action.label, action.label),
       onSelect: () => action.onSelect(row, { navigate: (href: string) => router.push(href) }),
@@ -2325,6 +2364,7 @@ function DataTableImpl<T extends RowData>({
     setRoleDefault: boolean
     perspectiveId?: string | null
     settings?: PerspectiveSettings
+    createOnly?: boolean
   }
 
   const perspectiveQueryKey: [string, string | null] = ['table-perspectives', perspectiveTableId]
@@ -2378,6 +2418,7 @@ function DataTableImpl<T extends RowData>({
         isDefault: input.isDefault,
         applyToRoles: input.applyToRoles,
         setRoleDefault: input.setRoleDefault,
+        ...(input.createOnly ? { createOnly: true } : {}),
         ...(Object.keys(roleExpectedUpdatedAtByRoleId).length > 0
           ? { roleExpectedUpdatedAtByRoleId }
           : {}),
@@ -2573,7 +2614,7 @@ function DataTableImpl<T extends RowData>({
     applyPerspectiveSettings(item.settings, item.id)
   }, [applyPerspectiveSettings])
 
-  const handlePerspectiveSave = React.useCallback(async (input: { name: string; isDefault: boolean; applyToRoles: string[]; setRoleDefault: boolean; perspectiveId?: string | null; settings?: PerspectiveSettings }) => {
+  const handlePerspectiveSave = React.useCallback(async (input: { name: string; isDefault: boolean; applyToRoles: string[]; setRoleDefault: boolean; perspectiveId?: string | null; settings?: PerspectiveSettings; createOnly?: boolean }) => {
     const normalizedRoles = Array.from(new Set(input.applyToRoles))
     await savePerspectiveMutation.mutateAsync({
       name: input.name.trim(),
@@ -2582,6 +2623,7 @@ function DataTableImpl<T extends RowData>({
       setRoleDefault: normalizedRoles.length > 0 ? input.setRoleDefault : false,
       perspectiveId: input.perspectiveId !== undefined ? input.perspectiveId : activePersonalPerspectiveId,
       settings: input.settings,
+      createOnly: input.createOnly,
     })
   }, [savePerspectiveMutation, activePersonalPerspectiveId])
 
@@ -2695,6 +2737,7 @@ function DataTableImpl<T extends RowData>({
         applyToRoles: [],
         setRoleDefault: false,
         perspectiveId: targetId ?? null,
+        createOnly: !targetId,
       })
       return { ok: true, perspectiveId: saved?.perspective?.id ?? null }
     } catch (error) {
@@ -3494,7 +3537,7 @@ function DataTableImpl<T extends RowData>({
       </Button>
     ) : null
     const leadingItems = advancedFilterButton || perspectiveButtonLeading || saveViewButton ? (
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         {advancedFilterButton}
         {perspectiveButtonLeading}
         {saveViewButton}
@@ -3562,6 +3605,7 @@ function DataTableImpl<T extends RowData>({
         trailingItems={trailingItems}
         searchTrailing={searchTrailingNode}
         filtersExtraContent={fieldsetSelector}
+        showActiveFilterChips={showActiveFilterChips}
         layout={embedded ? 'inline' : 'stacked'}
         className={embedded ? 'min-h-[2.25rem]' : undefined}
       />
@@ -3578,6 +3622,7 @@ function DataTableImpl<T extends RowData>({
     filterValues,
     onFiltersApply,
     onFiltersClear,
+    showActiveFilterChips,
     canUsePerspectives,
     perspectiveAlign,
     embedded,
@@ -3629,8 +3674,10 @@ function DataTableImpl<T extends RowData>({
   const headerContentClassName = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'
   const toolbarWrapperClassName = embedded ? 'mt-2' : 'mt-3 pt-3 border-t'
   // `isolate` keeps the z-index of pinned cells local to the table so they
-  // scroll beneath the sticky app top bar instead of over it.
-  const tableScrollWrapperClassName = embedded ? 'isolate' : 'isolate overflow-auto'
+  // scroll beneath the sticky app top bar instead of over it. The table keeps a
+  // 640 px minimum width below md, so an embedded table needs its own
+  // horizontal scroller too; without one the page scrolls sideways.
+  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto' : 'isolate overflow-auto'
   // Non-embedded tables sit on the `bg-card` container above; embedded ones
   // render on whatever surface hosts them, so they keep the page background.
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
@@ -3654,7 +3701,76 @@ function DataTableImpl<T extends RowData>({
     observer.observe(tableScrollEl)
     return () => observer.disconnect()
   }, [tableScrollEl])
+  React.useEffect(() => {
+    const header = tableScrollEl?.querySelector('thead')
+    if (!tableScrollEl || !header) return
+    const scrollAncestors: HTMLElement[] = []
+    let ancestor = header.parentElement
+    while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+      if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
+        scrollAncestors.push(ancestor)
+      }
+      ancestor = ancestor.parentElement
+    }
+    const scrollParent = scrollAncestors[0]
+    let frame: number | undefined
+    const update = () => {
+      frame = undefined
+      const topbarHeight = Number.parseFloat(getComputedStyle(tableScrollEl).getPropertyValue('--topbar-height')) || 0
+      const visibleTop = scrollAncestors.reduce(
+        (top, element) => Math.max(top, element.getBoundingClientRect().top + element.clientTop),
+        topbarHeight,
+      )
+      const scrollParentTop = scrollParent
+        ? scrollParent.getBoundingClientRect().top + scrollParent.clientTop
+        : 0
+      const scrollParentPadding = scrollParent ? Number.parseFloat(getComputedStyle(scrollParent).paddingTop) || 0 : 0
+      header.style.top = `${Math.max(0, visibleTop - scrollParentTop) - scrollParentPadding}px`
+    }
+    const scheduleUpdate = () => {
+      if (frame === undefined) frame = requestAnimationFrame(update)
+    }
+    update()
+    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true })
+    window.addEventListener('resize', scheduleUpdate)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate)
+    if (containerRef.current) observer?.observe(containerRef.current)
+    scrollAncestors.forEach((element) => observer?.observe(element))
+    return () => {
+      window.removeEventListener('scroll', scheduleUpdate, true)
+      window.removeEventListener('resize', scheduleUpdate)
+      observer?.disconnect()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      header.style.removeProperty('top')
+    }
+  }, [tableScrollEl, isInitializingColumns])
   const allRows = table.getRowModel().rows
+  const hasRowActionsColumn = Boolean(rowActions || injectedRowActions.length > 0)
+  const measuredHeaderWidthsRef = React.useRef<Map<string, number>>(new Map())
+  const canMeasureHeaders = !isLoading && !isInitializingColumns
+  const visibleColumnSignature = table.getVisibleLeafColumns().map((column) => column.id).join('|')
+  React.useLayoutEffect(() => {
+    if (!canMeasureHeaders || !tableScrollEl) return
+    const recordWidth = (cell: Element, target: Map<string, number>) => {
+      const key = cell instanceof HTMLElement ? cell.dataset.columnWidthKey : undefined
+      if (!key) return
+      const width = cell.getBoundingClientRect().width
+      if (width > 0) target.set(key, width)
+      else target.delete(key)
+    }
+    const cells = Array.from(tableScrollEl.querySelectorAll(HEADER_WIDTH_CELL_SELECTOR))
+    const measured = new Map<string, number>()
+    cells.forEach((cell) => recordWidth(cell, measured))
+    measuredHeaderWidthsRef.current = measured
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      entries.forEach((entry) => recordWidth(entry.target, measuredHeaderWidthsRef.current))
+    })
+    cells.forEach((cell) => observer.observe(cell))
+    return () => observer.disconnect()
+  }, [canMeasureHeaders, tableScrollEl, allRows.length, error, visibleColumnSignature, hasInjectedBulkActions, hasRowActionsColumn, columnSizing])
+  const resolveHeaderWidth = (key: string, manualWidth?: number) =>
+    resolveLoadingHeaderWidth(manualWidth, measuredHeaderWidthsRef.current.get(key), Boolean(isLoading))
   // Hooks must run on every render regardless of props (Rules of Hooks). Call
   // useVirtualizer unconditionally and keep it inert when virtualization is off
   // (count 0, no scroll element → no observers, no measurement work), then
@@ -3696,7 +3812,7 @@ function DataTableImpl<T extends RowData>({
                 {renderToolbarInline ? builtToolbar : titleContent}
               </div>
               {shouldRenderActionsWrapper ? (
-                <div className="flex flex-wrap items-center gap-2 min-h-[2.25rem] sm:ml-auto sm:justify-end">
+                <div className="flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
                   {refreshButtonConfig ? (
                     <Button
                       type="button"
@@ -3751,7 +3867,7 @@ function DataTableImpl<T extends RowData>({
           )}
           {shouldRenderToolbarBelow ? <div className={toolbarWrapperClassName}>{builtToolbar}</div> : null}
           {headerInjectionSpotId ? (
-            <div className={embedded ? 'mt-2' : 'mt-3'}>
+            <div className={embedded ? 'mt-2 empty:hidden' : 'mt-3 empty:hidden'}>
               <InjectionSpot spotId={headerInjectionSpotId} context={resolvedInjectionContext} />
             </div>
           ) : null}
@@ -3781,7 +3897,9 @@ function DataTableImpl<T extends RowData>({
           </Button>
         </div>
       ) : null}
-      {activeFilterChips}
+      {activeFilterChips != null && activeFilterChips !== false ? (
+        <div data-table-active-filter-chips="">{activeFilterChips}</div>
+      ) : null}
       {injectedColumnsError ? (
         <ErrorMessage label={t('ui.dataTable.extensions.error', 'Some table extensions could not load. Reload the page to retry.')} />
       ) : null}
@@ -3797,11 +3915,15 @@ function DataTableImpl<T extends RowData>({
           <LoadingMessage label={t('ui.dataTable.loading', 'Loading data...')} className="h-24 justify-center border-0 bg-transparent" />
         ) : (
         <Table className="min-w-[640px] md:min-w-0">
-          <TableHeader>
+          <TableHeader className={cn('sticky top-0 z-30 [&_tr]:bg-muted/40', embedded ? 'bg-background' : 'bg-card')}>
             {table.getHeaderGroups().map((hg) => (
               <TableRow key={hg.id}>
                 {hasInjectedBulkActions ? (
-                  <TableHead className="w-8">
+                  <TableHead
+                    className="w-8"
+                    data-column-width-key={BULK_SELECT_WIDTH_KEY}
+                    style={fixedWidthStyle(resolveHeaderWidth(BULK_SELECT_WIDTH_KEY))}
+                  >
                     <Checkbox
                       checked={table.getIsAllPageRowsSelected()}
                       onCheckedChange={(checked) => {
@@ -3818,6 +3940,8 @@ function DataTableImpl<T extends RowData>({
                   const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass} ${STICKY_LEFT_SHADOW_CLASS}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
+                  const headerSortState = isColumnSortable ? header.column.getIsSorted() : false
+                  const headerAriaSort = headerSortState === 'asc' ? 'ascending' : headerSortState === 'desc' ? 'descending' : undefined
                   // Columns that can't be sorted (e.g. a manual "select" checkbox column) may render
                   // interactive controls (Checkbox, etc.) in their header. Wrapping those in a <Button>
                   // would nest a native <button> inside another, which is invalid HTML and triggers a
@@ -3842,6 +3966,7 @@ function DataTableImpl<T extends RowData>({
                   )
                   const columnId = header.column.id
                   const sizedWidth = enableColumnResize && columnId ? columnSizing[columnId] : undefined
+                  const headerWidth = columnId ? resolveHeaderWidth(columnId, sizedWidth) : sizedWidth
                   const resizeHandle = enableColumnResize && !header.isPlaceholder && columnId ? (
                     <ColumnResizeHandle
                       columnId={columnId}
@@ -3852,7 +3977,7 @@ function DataTableImpl<T extends RowData>({
                     />
                   ) : null
                   return enableHeaderDnd ? (
-                    <SortableHeaderCell key={header.id} id={header.id} width={sizedWidth} className={cn('group', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}>
+                    <SortableHeaderCell key={header.id} id={header.id} width={headerWidth} widthKey={columnId || undefined} ariaSort={headerAriaSort} className={cn('group', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}>
                       {headerCellContent}
                       {resizeHandle}
                     </SortableHeaderCell>
@@ -3860,15 +3985,19 @@ function DataTableImpl<T extends RowData>({
                     <TableHead
                       key={header.id}
                       className={cn('group relative', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}
-                      style={typeof sizedWidth === 'number' ? { width: sizedWidth, minWidth: sizedWidth, maxWidth: sizedWidth } : undefined}
+                      data-column-width-key={columnId || undefined}
+                      style={fixedWidthStyle(headerWidth)}
+                      aria-sort={headerAriaSort}
                     >
                       {headerCellContent}
                       {resizeHandle}
                     </TableHead>
                   )
                 })}
-                {rowActions || injectedRowActions.length > 0 ? (
+                {hasRowActionsColumn ? (
                   <TableHead
+                    data-column-width-key={ROW_ACTIONS_WIDTH_KEY}
+                    style={fixedWidthStyle(resolveHeaderWidth(ROW_ACTIONS_WIDTH_KEY))}
                     className={cn(
                       actionsColumnAlign === 'center' ? 'w-0 text-center' : 'w-0 text-right',
                       stickyActionsColumn && `md:sticky md:right-0 md:z-20 ${stickyHeaderSurfaceClass} ${STICKY_RIGHT_SHADOW_CLASS}`,
@@ -4119,7 +4248,7 @@ function DataTableImpl<T extends RowData>({
       </div>
       </HeaderDndWrapper>
       {footerInjectionSpotId ? (
-        <div className={embedded ? 'mt-3' : 'px-4 py-3 border-t'}>
+        <div className={embedded ? 'mt-3 empty:hidden' : 'px-4 py-3 border-t empty:hidden'} data-table-footer="">
           <InjectionSpot spotId={footerInjectionSpotId} context={resolvedInjectionContext} />
         </div>
       ) : null}
