@@ -33,6 +33,21 @@ export interface KmsService {
   createTenantDek(tenantId: string): Promise<TenantDek | null>
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
+<<<<<<< HEAD
+=======
+  /**
+   * A DEK this KMS already holds, without contacting the key store. Unlike `getTenantDek` it does
+   * not depend on `isHealthy()`, so a key fetched before a transient outage stays usable while the
+   * circuit breaker cools down.
+   */
+  getCachedTenantDek?(tenantId: string): TenantDek | null
+  /**
+   * Every key a decrypt may try for this tenant, current key first. With Vault and an env fallback
+   * key both configured this adds the derived key, which seals values written during a Vault
+   * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
+   */
+  getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
+>>>>>>> 2fd5e8c94d (fix(encryption): read values sealed with the fallback key after Vault recovers (#11251))
 }
 
 class FallbackKmsService implements KmsService {
@@ -84,6 +99,16 @@ class FallbackKmsService implements KmsService {
       return this.fallback.createTenantDek(tenantId)
     }
     return null
+  }
+
+  async getTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const deks: TenantDek[] = []
+    const primaryDek = this.getCachedTenantDek(tenantId)
+      ?? (this.primary.isHealthy() ? await this.fromPrimary(() => this.primary.getTenantDek(tenantId)) : null)
+    if (primaryDek) deks.push(primaryDek)
+    const fallbackDek = this.fallback?.isHealthy() ? await this.fallback.getTenantDek(tenantId) : null
+    if (fallbackDek && !deks.some((dek) => dek.key === fallbackDek.key)) deks.push(fallbackDek)
+    return deks
   }
 
   invalidateDek(tenantId: string): void {
