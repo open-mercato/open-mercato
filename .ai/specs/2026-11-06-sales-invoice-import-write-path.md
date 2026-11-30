@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | Implemented — Phases 1–3, on the recommended answer to [Decision needed](#decision-needed) |
+| **Status** | Implemented — Phases 1–3. The sales maintainers answered yes to both questions in [Maintainer decisions](#maintainer-decisions) |
 | **Created** | 2026-11-06 |
 | **Module** | `sales` (`packages/core/src/modules/sales`) |
 | **Issue** | [#7336](https://github.com/open-mercato/open-mercato/issues/7336) |
@@ -21,35 +21,35 @@
 - Phase 3: line replacement on update, with line restore on undo
 
 **Concerns:**
-- Phases 2 and 3 rest on a decision the sales maintainers have not made yet, Q1 in [Decision needed](#decision-needed).
+- Phases 2 and 3 rest on the sales maintainers' yes to Q1 in [Maintainer decisions](#maintainer-decisions).
 - Undo of `sales.invoices.create` and `sales.invoices.update` changes behavior: it answers 409 where it used to overwrite or delete the row, or report success without doing anything.
 
-## Decision needed
+## Maintainer decisions
 
-`sales/AGENTS.md:7-9` asks for `salesCalculationService` for document math, the Quote → Order → Invoice flow and a channel on every document. Invoices already work differently: `SalesInvoice` has no channel column, `orderId` is optional, and `.ai/specs/2026-09-07-sales-external-amounts-mode.md` leaves invoices out because they already take caller-asserted amounts. Two questions for the sales maintainers follow, and only Q1 gates code.
+`sales/AGENTS.md:7-9` asks for `salesCalculationService` for document math, the Quote → Order → Invoice flow and a channel on every document. Invoices already work differently: `SalesInvoice` has no channel column, `orderId` is optional, and `.ai/specs/2026-09-07-sales-external-amounts-mode.md` leaves invoices out because they already take caller-asserted amounts. Two questions went to the sales maintainers, and only Q1 gated code. Both were answered yes on 2026-11-30 (PR #9641).
 
-**Q1, which gates Phases 2 and 3:** may `sales.invoices.create` and `sales.invoices.update` store the amounts the caller sends, without deriving header totals from the lines, including:
+**Q1, which gated Phases 2 and 3 — yes.** `sales.invoices.create` and `sales.invoices.update` may store the amounts the caller sends, without deriving header totals from the lines, including:
 - negative amounts on the five line fields, on any line `kind`, and on `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount`, while the gross totals stay ≥ 0;
-- replacing every line through `replaceLines: true`? An invoice that a payment allocation references is left out: until #7202 settles how allocations maintain an invoice's paid and outstanding amounts, a replacement on it answers 409.
+- replacing every line through `replaceLines: true`. An invoice that a payment allocation references is left out: until #7202 settles how allocations maintain an invoice's paid and outstanding amounts, a replacement on it answers 409.
 
 *Why:* an imported invoice was already issued by the source system. Recomputing it with Open Mercato's prices, tax rates and rounding could change amounts the customer was billed, and the Xero App Spec's Phase 2 acceptance criteria require header and line amounts identical to Xero's. Odoo and ERPNext also allow negative lines while refusing a negative total (Market Reference, under [Overview](#overview)). [Design Decisions](#design-decisions) gives the reason for each item: negative amounts on any `kind`, the three header fields, and why replacement waits on an invoice with allocations.
 
-**Q2, which gates only the `sales/AGENTS.md` line and the Xero App Spec:** may an invoice that mirrors an external ledger exist without an order, and so without a channel, which invoices do not have?
+**Q2, which gated only the `sales/AGENTS.md` line and the Xero App Spec — yes.** An invoice that mirrors an external ledger may exist without an order, and so without a channel, which invoices do not have.
 
-*Why:* an invoice issued directly in the source ledger has no order there to point to, and `orderId` is already optional, so a yes records what the API accepts today. The customer is still recorded: the import writes the invoice's Company link as a custom field in the same transaction (see [Problem Statement](#problem-statement)). The alternative, an order nobody placed, is worse, as the rejected option below shows.
+*Why:* an invoice issued directly in the source ledger has no order there to point to, and `orderId` is already optional, so the answer records what the API accepts today. The customer is still recorded: the import writes the invoice's Company link as a custom field in the same transaction (see [Problem Statement](#problem-statement)). The alternative, an order nobody placed, is worse, as the rejected option below shows.
 
-- **Recommended, and assumed by this spec:** yes to both, with this scope:
+- **Scope of both answers:**
   - Code that issues an invoice inside Open Mercato, such as the worker in `.ai/specs/2026-10-21-sales-recurring-orders.md`, still computes it from its order with `salesCalculationService` and links that order. The link is stored once #9482 lands.
   - Q2 is guidance, not a check. The API keeps `orderId` optional, because requiring it would narrow the request schema. The Xero App Spec recognizes an imported invoice by a `SyncExternalIdMapping` row with `internalEntityType='sales.invoice'`, written after the invoice commits.
   - No Open Mercato payment is created for an invoice without an order, because `sales.payments.create` requires an order (`commands/payments.ts:503`); an allocation of an order's payment can still name such an invoice (App Spec § 6.2 rule 4). An imported invoice is therefore a mirror whose paid and outstanding amounts come from the source. Changing that is for #7202 and the Xero App Spec.
   - Credit memos are not covered. Importing credit notes needs its own decision.
   - One exception to amounts as sent remains: `deriveExactLineNetFromGross` rewrites a line with a net of 0 and a positive gross (see [Risks](#risk-register)).
 
-  Phase 2 records both answers as one line under **Always** in `sales/AGENTS.md` that points to this spec; if Q2 is declined, the line keeps only its first half. The agent instruction budget (`yarn agents:check-budget`) lets that chain only shrink, so this section and [Negative amounts](#negative-amounts-phase-2) carry the full rule.
+  One line under **Always** in `sales/AGENTS.md` records both answers and points to this spec. The agent instruction budget (`yarn agents:check-budget`) lets that chain only shrink, so this section and [Negative amounts](#negative-amounts-phase-2) carry the full rule.
 - **Rejected: synthetic orders.** One order per imported invoice, with external totals (`totals_mode='external'`), would fit the amounts, but each would be an order nobody placed: it takes a number from the order sequence and shows in order lists and the new-orders dashboard widget. One order per source organization does not work either, because the customer lives on the order and one ledger bills many customers.
 - **Deferred: an explicit provenance or amounts-mode column on invoices.** It would make "imported" checkable and give #7202 and the GL posting work something to branch on, but it needs a migration. It is listed in [Out of Scope](#out-of-scope) as the long-term follow-up.
 
-Phase 1 does not depend on the answers. Phases 2 and 3 need Q1 confirmed before merge.
+Phase 1 does not depend on the answers.
 
 ## Overview
 
@@ -356,7 +356,7 @@ Readers checked on `main`: payments do not recompute invoice totals (the allocat
 
 ### Phase 1: Custom fields and safe undo
 
-Independent of [Decision needed](#decision-needed).
+Independent of [Maintainer decisions](#maintainer-decisions).
 
 1. Add `customFields` to the schemas, fold `custom` in the route, and write them in the create command, narrowed and sanitized, with `openApi` and compatibility rows. Test: POST with `customFields` and no `customFieldSetId` stores them.
 2. Add `sales_invoices` to `lockSalesDocumentRow`, and move update into `withAtomicFlush` with the locked `before` and `after` plumbing, the 404 and its key. Rewrite `documents.invoice-credit-memo-update.test.ts`, which pins `findOneOrFail` and has no transaction in its harness. Test: header-only updates behave as before; a missing invoice answers 404; an invoice outside the caller's scope answers 403.
@@ -366,7 +366,7 @@ Independent of [Decision needed](#decision-needed).
 
 ### Phase 2: Negative amounts
 
-Built on the recommended answer to Q1 in [Decision needed](#decision-needed); it merges only once the maintainers confirm it.
+Built on Q1 in [Maintainer decisions](#maintainer-decisions).
 
 1. Record the invoice exemption in `sales/AGENTS.md`, as one line that points to this spec.
 2. Relax the five line fields and add the line rule, its keys and its compatibility rows. Test: each field on every `kind`; rejections for `quantity`, `discountAmount`, a missing total, and a net ≤ 0 with a positive gross.
@@ -374,7 +374,7 @@ Built on the recommended answer to Q1 in [Decision needed](#decision-needed); it
 
 ### Phase 3: Line replacement
 
-Built on the recommended answer to Q1 and on Phases 1 and 2; it merges only once the maintainers confirm Q1.
+Built on Q1 and on Phases 1 and 2.
 
 1. Add `replaceLines` and `invoiceUpdateInputSchema`, with OpenAPI, keys and compatibility rows. Test: the rejections; an update without the flag leaves lines untouched.
 2. Replace lines in their phase and remove old lines from the index. Test: replacement stores lines and totals; concurrent updates end with one line set.
@@ -602,8 +602,8 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 | `BACKWARD_COMPATIBILITY.md` | Validators must not narrow | Compliant | New schema rules apply only to input that is rejected today, or to the new flag. Custom-field values that cannot be stored now fail in the write, not in the schema, and are recorded in the compatibility table |
 | root AGENTS.md | No hard-coded user strings | Compliant | Keys listed per phase |
 | `.ai/qa/AGENTS.md` | Integration coverage for affected paths | Compliant | Acceptance per phase, `TC-SALES-7336-*` |
-| `sales/AGENTS.md` | `salesCalculationService`, document flow, channel scope | Open | Decision needed; Phases 2 and 3 follow the recommended answer to Q1 until it is confirmed |
-| `sales/AGENTS.md` | Ask before changing flow or channel behavior | Compliant | Raised in Decision needed |
+| `sales/AGENTS.md` | `salesCalculationService`, document flow, channel scope | Compliant | Exempted by the maintainers' answers to Q1 and Q2 in Maintainer decisions |
+| `sales/AGENTS.md` | Ask before changing flow or channel behavior | Compliant | Asked and answered in Maintainer decisions |
 | `packages/core/AGENTS.md` | `makeCrudRoute` with `indexer`, `openApi` exported | Compliant | Route shape unchanged; `openApi` updated |
 | root AGENTS.md | Optimistic locking on new entities | N/A | No new entity; existing guard kept |
 | root AGENTS.md | Design system rules | N/A | No UI change |
@@ -621,14 +621,14 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 
 ### Verdict
 
-Fully compliant for Phase 1. Phases 2 and 3 follow the recommended answer to Q1 and need the maintainers' confirmation before merge.
+Fully compliant. Phases 2 and 3 rest on the maintainers' yes to Q1.
 
 ## Implementation Status
 
 | Phase | Status | Date | Notes |
 |-------|--------|------|-------|
 | Phase 1 — Custom fields and safe undo | Done | 2026-11-08 | Steps 1–5; unit and integration tests |
-| Phase 2 — Negative amounts | Done | 2026-11-08 | Implemented on the recommended answer (invoice commands keep amounts as sent; only imported invoices may lack an order or a channel); the exemption is one line in `sales/AGENTS.md` and still needs the sales maintainers' confirmation |
+| Phase 2 — Negative amounts | Done | 2026-11-08 | Invoice commands keep amounts as sent; only imported invoices may lack an order or a channel. The exemption is one line in `sales/AGENTS.md`, confirmed by the sales maintainers on 2026-11-30 |
 | Phase 3 — Line replacement | Done | 2026-11-29 | Steps 1–4 |
 | Xero App Spec alignment | Not started | — | Its own PR, now that #7335 has merged |
 
@@ -650,6 +650,9 @@ Fully compliant for Phase 1. Phases 2 and 3 follow the recommended answer to Q1 
 Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests__/validators.invoice-write-path.test.ts`, the adapted `documents.invoice-credit-memo-update.test.ts`, and `__integration__/TC-SALES-7336-*.spec.ts`. The two-transaction cases run against a real database: an allocation insert held open while create undo waits for its `FOR UPDATE` lock, the same insert held open while a line replacement waits, and two concurrent `replaceLines` updates. Unit tests pin the lock calls (mode, table, scope, order before the stale read), so removing a lock fails them. Create undo counts soft-deleted notes too, as well as soft-deleted credit memos.
 
 ## Changelog
+
+### 2026-11-30
+- The sales maintainers answered yes to Q1 and Q2
 
 ### 2026-11-29
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
