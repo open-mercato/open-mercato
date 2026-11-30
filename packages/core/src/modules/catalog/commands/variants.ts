@@ -390,6 +390,20 @@ async function resetVariantPriceCustomFields(
   }
 }
 
+async function deleteLockedVariantPrices(
+  em: EntityManager,
+  variantId: string,
+  scope: { tenantId: string; organizationId: string },
+  prices: VariantPriceSnapshot[],
+): Promise<void> {
+  if (!prices.length) return
+  await em.nativeDelete(CatalogProductPrice, {
+    ...scope,
+    variant: variantId,
+    id: { $in: prices.map((price) => price.id) },
+  })
+}
+
 async function restoreVariantPricesFromSnapshots(
   em: EntityManager,
   variant: CatalogProductVariant,
@@ -777,10 +791,8 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
           )
           if (!locked) return
           variantLocked = true
-          priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), record.id, variantScope)
-          if (priceSnapshots.length) {
-            await em.nativeDelete(CatalogProductPrice, { id: { $in: priceSnapshots.map((price) => price.id) } })
-          }
+          priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), record.id, variantScope, true)
+          await deleteLockedVariantPrices(em, record.id, variantScope, priceSnapshots)
         },
         () => {
           if (variantLocked) em.remove(record)
@@ -1166,16 +1178,13 @@ const deleteVariantCommand: CommandHandler<
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           variantScope,
         )
-        if (!locked) throw new CrudHttpError(404, { error: 'Catalog variant not found' })
+        if (!locked) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(404, { error: translate('catalog.variants.form.errors.notFound', 'Variant not found.') })
+        }
         priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope, true)
         await ctx.beforeTransactionalWrite?.(em, input)
-        if (priceSnapshots.length) {
-          await em.nativeDelete(CatalogProductPrice, {
-            ...variantScope,
-            variant: id,
-            id: { $in: priceSnapshots.map((price) => price.id) },
-          })
-        }
+        await deleteLockedVariantPrices(em, id, variantScope, priceSnapshots)
         em.remove(locked)
       },
     ], { transaction: true, label: 'catalog.variants.delete' })
