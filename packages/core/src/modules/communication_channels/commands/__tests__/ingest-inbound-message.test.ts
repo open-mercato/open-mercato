@@ -1296,3 +1296,135 @@ describe('ingestInboundMessageCommand — provider-native conversations are isol
     expect(mapping?.data.messageThreadId).toBe(HIJACKED_THREAD_ID)
   })
 })
+
+describe('ingestInboundMessageCommand — inbound sources version check (spec D7)', () => {
+  const VERSION = new Date('2026-11-01T00:00:00.000Z')
+
+  function makeCtx(storedVersion: { current: Date | null }, composeImpl?: (args: any) => Promise<unknown>) {
+    const statements: string[] = []
+    const em: any = {
+      create: jest.fn((_entity: unknown, data: Record<string, any>) => ({ id: '550e8400-e29b-41d4-a716-446655440050', ...data })),
+      persist: jest.fn(),
+      flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      nativeDelete: jest.fn(async () => 1),
+      execute: jest.fn(async (sql: string) => {
+        statements.push(sql)
+        if (sql.includes('select inbound_sources_updated_at')) return [{ inbound_sources_updated_at: storedVersion.current }]
+        return []
+      }),
+      getConnection: () => ({ execute: jest.fn().mockResolvedValue([]) }),
+    }
+    em.fork = () => em
+    const commandBus = {
+      execute: jest.fn(async (_id: string, args: any) => {
+        if (composeImpl) return composeImpl(args)
+        return { result: { id: 'msg-1', threadId: 'thread-1' } }
+      }),
+    }
+    const ctx = {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'channelAdapterRegistry') return { get: () => ({ providerKey: 'imap', capabilities: {} }) }
+          if (name === 'commandBus') return commandBus
+          return null
+        },
+      },
+    } as any
+    return { ctx, em, commandBus, statements }
+  }
+
+  function input(expected?: number | null): IngestInboundMessageInput {
+    return {
+      channelId: '550e8400-e29b-41d4-a716-446655440040',
+      providerKey: 'imap',
+      channelType: 'email',
+      scope: { tenantId: '550e8400-e29b-41d4-a716-446655440020', organizationId: '550e8400-e29b-41d4-a716-446655440030' },
+      message: {
+        externalMessageId: 'imap-message-1',
+        externalConversationId: 'thread-abc',
+        senderIdentifier: 'alice@example.com',
+        senderDisplayName: 'Alice',
+        subject: 'Offer',
+        body: 'Hello',
+        bodyFormat: 'text',
+        timestamp: new Date('2026-11-01T08:00:00Z'),
+        channelPayload: {},
+        channelContentType: 'email/mime',
+        channelMetadata: {},
+      },
+      ...(expected === undefined ? {} : { expectedInboundSourcesVersion: expected }),
+    } as IngestInboundMessageInput
+  }
+
+  function primeLookups(): void {
+    mockIngestFindOne.mockReset()
+    mockIngestFindOne
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({ id: 'ch-1', isActive: true, providerKey: 'imap', channelType: 'email', userId: '550e8400-e29b-41d4-a716-446655440077' } as never)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValue(null as never)
+  }
+
+  it('checks the version inside the write transaction and hands the same check to compose', async () => {
+    primeLookups()
+    const { ctx, em, commandBus, statements } = makeCtx({ current: VERSION })
+    await ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.commit).toHaveBeenCalledTimes(1)
+    expect(statements[0]).toContain('pg_advisory_xact_lock_shared')
+    expect(statements[1]).toMatch(/for share/i)
+    expect(em.begin.mock.invocationCallOrder[0]).toBeLessThan(em.execute.mock.invocationCallOrder[0])
+    expect(em.execute.mock.invocationCallOrder[1]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
+    const composeCall = commandBus.execute.mock.calls.find((call: unknown[]) => call[0] === 'messages.messages.compose') as any[]
+    expect(typeof composeCall[1].ctx.composeTransactionGuard).toBe('function')
+    const guardTransaction = { execute: jest.fn(async (sql: string) => (sql.includes('select inbound_sources_updated_at') ? [{ inbound_sources_updated_at: VERSION }] : [])) }
+    await expect(composeCall[1].ctx.composeTransactionGuard(guardTransaction)).resolves.toBeUndefined()
+    expect(guardTransaction.execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes nothing and composes nothing when the setting changed before the first write', async () => {
+    primeLookups()
+    const { ctx, em, commandBus } = makeCtx({ current: new Date('2026-11-02T00:00:00.000Z') })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toMatchObject({
+      code: 'inbound_sources_changed',
+      reason: 'changed',
+    })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('removes the conversation it created when compose finds the setting changed', async () => {
+    primeLookups()
+    const stale = Object.assign(new Error('[internal] stale'), { code: 'inbound_sources_changed', reason: 'changed' })
+    const { ctx, em } = makeCtx({ current: VERSION }, async () => {
+      throw stale
+    })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toBe(stale)
+    expect(em.nativeDelete).toHaveBeenCalledTimes(1)
+    expect(em.nativeDelete.mock.calls[0][1]).toMatchObject({ tenantId: '550e8400-e29b-41d4-a716-446655440020' })
+  })
+
+  it('keeps the unchecked path for callers without an expected version', async () => {
+    primeLookups()
+    const { ctx, em, commandBus, statements } = makeCtx({ current: VERSION })
+    await ingestInboundMessageCommand.execute(input() as never, ctx)
+    expect(em.begin).not.toHaveBeenCalled()
+    expect(statements).toEqual([])
+    const composeCall = commandBus.execute.mock.calls.find((call: unknown[]) => call[0] === 'messages.messages.compose') as any[]
+    expect('composeTransactionGuard' in composeCall[1].ctx).toBe(false)
+  })
+
+  it('checks a null version for a channel that never had the setting', async () => {
+    primeLookups()
+    const { ctx, em } = makeCtx({ current: null })
+    await ingestInboundMessageCommand.execute(input(null) as never, ctx)
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+})

@@ -14,7 +14,11 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { withLockedChannel } from '../lib/channel-state-write'
-import { inboundSourcesWriterLock } from '../lib/inbound-sources-fence'
+import {
+  InboundSourcesWritesFrozenError,
+  assertInboundSourcesWritesOpen,
+  inboundSourcesWriterLock,
+} from '../lib/inbound-sources-fence'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapter, InboundSourceIssue, InboundSourceOption, InboundSourcesChangePlan } from '../lib/adapter'
 import {
@@ -101,6 +105,7 @@ const ERROR_KEYS = {
   providerUnavailable: ['communication_channels.inboundSources.errors.providerUnavailable', 'The mail provider could not be reached'],
   invalid: ['communication_channels.inboundSources.errors.invalid', 'Some sources cannot be selected'],
   busy: ['communication_channels.inboundSources.errors.busy', 'The channel is busy syncing; try again in a moment'],
+  frozen: ['communication_channels.inboundSources.errors.frozen', 'Changing inbound sources is paused for maintenance; try again later'],
   changedMeanwhile: ['communication_channels.inboundSources.errors.changedMeanwhile', 'The inbound sources were changed in the meantime; reload and try again'],
   unknownSource: ['communication_channels.inboundSources.errors.unknownSource', 'This source does not exist in the mailbox'],
   notInbound: ['communication_channels.inboundSources.errors.notInbound', 'This source holds sent or discarded mail'],
@@ -353,6 +358,9 @@ export async function setInboundSources(params: {
   try {
     committed = await commitChange()
   } catch (error) {
+    if (error instanceof InboundSourcesWritesFrozenError) {
+      throw new CrudHttpError(503, { error: message(translate, 'frozen'), code: 'inbound_sources_frozen' })
+    }
     if (isTransientLockDbError(error)) {
       throw new CrudHttpError(503, { error: message(translate, 'busy'), code: 'channel_busy' })
     }
@@ -394,7 +402,12 @@ export async function setInboundSources(params: {
         connected: current.status === 'connected',
         previous: lockedPrevious,
       }
-    }, { beforeLock: (transaction) => inboundSourcesWriterLock(transaction, channel.id) })
+    }, {
+      beforeLock: async (transaction) => {
+        await assertInboundSourcesWritesOpen(transaction)
+        await inboundSourcesWriterLock(transaction, channel.id)
+      },
+    })
   }
 
   let pushStatus: SetInboundSourcesResult['pushStatus']

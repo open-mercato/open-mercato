@@ -78,9 +78,10 @@ function buildAdapter(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow?: Row) {
+function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow?: Row, options: { frozen?: boolean } = {}) {
   const flush = jest.fn(async () => undefined)
-  const em: Record<string, unknown> = { flush, execute: jest.fn(async () => []) }
+  const execute = jest.fn(async (sql: string) => (sql.includes('pg_try_advisory_xact_lock_shared') ? [{ acquired: !options.frozen }] : []))
+  const em: Record<string, unknown> = { flush, execute }
   em.fork = jest.fn(() => em)
   em.transactional = jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em))
   ;(findOneWithDecryption as jest.Mock).mockReset()
@@ -93,7 +94,7 @@ function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow
       throw new Error(`unexpected resolve: ${name}`)
     }),
   } as never
-  return { container, flush }
+  return { container, flush, execute }
 }
 
 const ownerScope = { tenantId: TENANT, organizationId: ORG, userId: OWNER, userFeatures: ['communication_channels.connect_user_channel'] }
@@ -186,6 +187,17 @@ describe('setInboundSources', () => {
       setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } }),
     ).rejects.toMatchObject({ status: 409, body: { code: 'inbound_sources_changed' } })
     expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses a change with 503 while an operator holds the rollback freeze, before taking the channel lock', async () => {
+    const { container, flush, execute } = setup(buildRow(), buildAdapter(), undefined, { frozen: true })
+    await expect(
+      setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } }),
+    ).rejects.toMatchObject({ status: 503, body: { code: 'inbound_sources_frozen', error: 'Changing inbound sources is paused for maintenance; try again later' } })
+    expect(flush).not.toHaveBeenCalled()
+    const statements = execute.mock.calls.map((call) => String(call[0]))
+    expect(statements.some((sql) => sql.includes('pg_try_advisory_xact_lock_shared'))).toBe(true)
+    expect(statements.some((sql) => sql.includes('pg_advisory_xact_lock(hashtextextended'))).toBe(false)
   })
 
   it('answers 503 when the channel row stays locked by ingest batches', async () => {

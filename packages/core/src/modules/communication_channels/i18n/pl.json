@@ -46,6 +46,7 @@
   "communication_channels.importHistory.stopped.sourcesChanged": "Import historii zatrzymał się, bo zmieniły się źródła przychodzące kanału. Zaimportowane wiadomości przed zatrzymaniem: {count}. Uruchom go ponownie, aby zaimportować wiadomości z nowych źródeł.",
   "communication_channels.inboundSources.errors.busy": "Kanał właśnie się synchronizuje; spróbuj ponownie za chwilę",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Źródła poczty przychodzącej zmieniono w międzyczasie; odśwież i spróbuj ponownie",
+  "communication_channels.inboundSources.errors.frozen": "Zmiana źródeł przychodzących jest wstrzymana na czas prac serwisowych; spróbuj ponownie później",
   "communication_channels.inboundSources.errors.invalid": "Niektórych źródeł nie można wybrać",
   "communication_channels.inboundSources.errors.invalidBody": "Nieprawidłowe źródła poczty przychodzącej",
   "communication_channels.inboundSources.errors.invalidChannelId": "Nieprawidłowy identyfikator kanału",

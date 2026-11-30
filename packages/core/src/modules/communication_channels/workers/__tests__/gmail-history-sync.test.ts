@@ -2,37 +2,25 @@ import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-his
 import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
-import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError } from '../../lib/inbound-sources-fence'
 
-jest.mock('../../lib/inbound-sources-fence', () => ({
-  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => {
-    const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
-    const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
-    if (current && currentVersion !== version) return { current: false }
-    return { current: true, value: await work({ canStartMessage: () => true }) }
-  }),
-}))
-
-type FenceWork = (control: { canStartMessage: () => boolean }) => Promise<unknown>
-
-function trackFenceBatches() {
-  const fence = withInboundSourcesFence as jest.Mock
-  const original = fence.getMockImplementation() as (em: unknown, channel: unknown, version: unknown, work: FenceWork) => Promise<unknown>
-  const state = { depth: 0, batches: 0 }
-  fence.mockImplementation((em: unknown, channel: unknown, version: unknown, work: FenceWork) =>
-    original(em, channel, version, async () => {
-      state.depth += 1
-      state.batches += 1
-      let started = 0
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) return { current: false, reason: 'changed' }
       try {
-        return await work({ canStartMessage: () => started++ === 0 })
-      } finally {
-        state.depth -= 1
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
       }
     }),
-  )
-  return { state, restore: () => fence.mockImplementation(original) }
-}
+  }
+})
 
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
@@ -186,25 +174,22 @@ describe('gmail-history-sync worker behaviour', () => {
     expect(current.channelState).toEqual({ historyId: '100' })
   })
 
-  it('persists every pushed message inside a fence batch, one batch per message at batch size 1', async () => {
-    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
-    const tracker = trackFenceBatches()
-    const insideAtIngest: boolean[] = []
-    const execute = jest.fn(async () => {
-      insideAtIngest.push(tracker.state.depth > 0)
+  it('passes the starting version to every ingest and stops without a cursor or dead-letter when an ingest reports the sources changed', async () => {
+    const version = new Date('2026-11-01T00:00:00.000Z')
+    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: version })
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'a@x') throw new InboundSourcesChangedError('changed')
       return { result: {}, logEntry: null }
     })
-    const { ctx } = makeCtx(channel, { applyPushNotification: async () => ({
+    const { ctx, em } = makeCtx(channel, { applyPushNotification: async () => ({
       messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }],
       nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
     }) }, execute)
-    try {
-      await handler(makeJob(), ctx)
-    } finally {
-      tracker.restore()
-    }
-    expect(insideAtIngest).toEqual([true, true])
-    expect(tracker.state.batches).toBe(2)
+    await handler(makeJob(), ctx)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect((execute.mock.calls[0][1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion).toBe(version.getTime())
+    expect(channel.channelState).toEqual({ historyId: '100' })
+    expect(em.create).not.toHaveBeenCalled()
   })
 
   it('records unreadable labels from push sync in lastError and clears them on a clean sync', async () => {

@@ -18,7 +18,7 @@ import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
-import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -267,64 +267,60 @@ export default async function handle(
   //     constraint means already-ingested messages no-op on the retry.
   let transientIngestAbort = false
   let staleInboundSources = false
-  let nextIndex = 0
-  while (nextIndex < normalized.length && !transientIngestAbort) {
-    let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>>
+  let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>> = { current: true, value: undefined }
+  if (normalized.length > 0) {
     try {
-      fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async (control) => {
-      while (nextIndex < normalized.length && control.canStartMessage()) {
-        const message = normalized[nextIndex]
-        nextIndex += 1
-        try {
-          const input: IngestInboundMessageInput = {
-            channelId: channel.id,
-            providerKey: channel.providerKey,
-            channelType: channel.channelType,
-            scope: {
-              tenantId: scope.tenantId,
-              organizationId: scope.organizationId ?? null,
-            },
-            message,
+      fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async () => {
+        for (const message of normalized) {
+          try {
+            const input: IngestInboundMessageInput = {
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              scope: {
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId ?? null,
+              },
+              message,
+              expectedInboundSourcesVersion: startingProgress.inboundSourcesUpdatedAt,
+            }
+            await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+              input,
+              ctx: commandCtx as never,
+            })
+          } catch (err) {
+            if (isInboundSourcesChangedError(err)) throw err
+            const classification = classifyOutboundError(err)
+            if (classification.transient) {
+              logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
+              transientIngestAbort = true
+              return
+            }
+            // Permanent — write to dead-letter so an operator can replay later.
+            // The shared helper is best-effort (never throws) and idempotent on
+            // `(channelId, externalMessageId)`, so a replayed page that fails the
+            // same message again does not insert a duplicate row.
+            await writeIngestDeadLetter({
+              em,
+              scope,
+              channel,
+              message,
+              err,
+              errorMessage: classification.message,
+            })
+            logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
           }
-          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-            input,
-            ctx: commandCtx as never,
-          })
-        } catch (err) {
-          const classification = classifyOutboundError(err)
-          if (classification.transient) {
-            logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
-            transientIngestAbort = true
-            return
-          }
-          // Permanent — write to dead-letter so an operator can replay later.
-          // The shared helper is best-effort (never throws) and idempotent on
-          // `(channelId, externalMessageId)`, so a replayed page that fails the
-          // same message again does not insert a duplicate row.
-          await writeIngestDeadLetter({
-            em,
-            scope,
-            channel,
-            message,
-            err,
-            errorMessage: classification.message,
-          })
-          logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
         }
-      }
       })
     } catch (err) {
-      // The fence itself failed (pool acquire timeout, lock timeout, a session
-      // ended by the database): keep the cursor and handle it like any other
-      // poll failure, with backoff and the channel's error state.
+      // The fence check itself failed (pool acquire timeout, lock timeout):
+      // keep the cursor and handle it like any other poll failure, with backoff
+      // and the channel's error state.
       await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
       return
     }
-    if (!fenced.current) {
-      staleInboundSources = true
-      break
-    }
   }
+  if (!fenced.current) staleInboundSources = true
 
   // The inbound sources changed after this page was fetched: drop the rest of
   // the page, keep the cursor and write no error, so the next tick refetches

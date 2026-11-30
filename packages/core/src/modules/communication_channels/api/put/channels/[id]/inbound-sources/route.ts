@@ -175,7 +175,7 @@ export const openApi = {
         { status: 422, description: 'Invalid, unknown or non-inbound sources' },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
         { status: 502, description: 'The mail provider could not be reached' },
-        { status: 503, description: '`channel_busy`: the channel row could not be locked within the database lock timeout' },
+        { status: 503, description: '`channel_busy`: the channel row could not be locked within the database lock timeout; `inbound_sources_frozen`: changes are frozen while an operator runs the rollback procedure' },
       ],
     },
   },

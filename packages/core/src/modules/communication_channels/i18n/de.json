@@ -46,6 +46,7 @@
   "communication_channels.importHistory.stopped.sourcesChanged": "Der Verlaufsimport wurde beendet, weil sich die eingehenden Quellen des Kanals geändert haben. Vor dem Abbruch importierte Nachrichten: {count}. Starten Sie ihn erneut, um aus den neuen Quellen zu importieren.",
   "communication_channels.inboundSources.errors.busy": "Der Kanal synchronisiert gerade; versuchen Sie es gleich noch einmal",
   "communication_channels.inboundSources.errors.changedMeanwhile": "Die Eingangsquellen wurden inzwischen geändert; laden Sie neu und versuchen Sie es erneut",
+  "communication_channels.inboundSources.errors.frozen": "Das Ändern der eingehenden Quellen ist wegen Wartungsarbeiten pausiert; versuchen Sie es später erneut",
   "communication_channels.inboundSources.errors.invalid": "Einige Quellen können nicht ausgewählt werden",
   "communication_channels.inboundSources.errors.invalidBody": "Ungültige Eingangsquellen",
   "communication_channels.inboundSources.errors.invalidChannelId": "Ungültige Kanal-ID",

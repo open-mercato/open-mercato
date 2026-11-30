@@ -15,7 +15,7 @@ import { classifyOutboundError } from '../lib/error-classification'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { formatInboundSourceIssuesError, isInboundSourceIssueError, readStoredInboundSources } from '../lib/inbound-sources'
-import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -156,40 +156,37 @@ export default async function handle(
       selectedOrganizationId: scope.organizationId ?? null,
       organizationIds: scope.organizationId ? [scope.organizationId] : null,
     }
-    let nextIndex = 0
-    while (nextIndex < messages.length) {
-      const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async (control) => {
-        while (nextIndex < messages.length && control.canStartMessage()) {
-          const message = messages[nextIndex]
-          nextIndex += 1
-          try {
-            const input: IngestInboundMessageInput = {
-              channelId: channel.id,
-              providerKey: channel.providerKey,
-              channelType: channel.channelType,
-              scope: { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
-              message,
-            }
-            await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-              input,
-              ctx: commandCtx as never,
-            })
-          } catch (err) {
-            const classification = classifyOutboundError(err)
-            if (classification.transient) {
-              // Per-message commit semantics from Spec B: re-throw so queue
-              // retry re-runs from a safe point.
-              throw err
-            }
-            logger.warn('permanent ingest failure for channel', { channelId: channel.id, reason: classification.message })
-            await writeIngestDeadLetter({ em, scope, channel, message, err, errorMessage: classification.message })
+    const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async () => {
+      for (const message of messages) {
+        try {
+          const input: IngestInboundMessageInput = {
+            channelId: channel.id,
+            providerKey: channel.providerKey,
+            channelType: channel.channelType,
+            scope: { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+            message,
+            expectedInboundSourcesVersion: startingInboundSourcesUpdatedAt,
           }
+          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+            input,
+            ctx: commandCtx as never,
+          })
+        } catch (err) {
+          if (isInboundSourcesChangedError(err)) throw err
+          const classification = classifyOutboundError(err)
+          if (classification.transient) {
+            // Per-message commit semantics from Spec B: re-throw so queue
+            // retry re-runs from a safe point.
+            throw err
+          }
+          logger.warn('permanent ingest failure for channel', { channelId: channel.id, reason: classification.message })
+          await writeIngestDeadLetter({ em, scope, channel, message, err, errorMessage: classification.message })
         }
-      })
-      if (!fenced.current) {
-        logger.info('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
-        return
       }
+    })
+    if (!fenced.current) {
+      logger.info('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
+      return
     }
   }
 

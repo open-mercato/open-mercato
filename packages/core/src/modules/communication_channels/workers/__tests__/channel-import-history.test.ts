@@ -6,15 +6,26 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   loadDictionary: jest.fn(async () => ({})),
 }))
-jest.mock('../../lib/inbound-sources-fence', () => ({
-  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => ({ current: true, value: await work({ canStartMessage: () => true }) })),
-}))
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => {
+      try {
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
+      }
+    }),
+  }
+})
 jest.mock('../../lib/credential-refresh', () => ({
   refreshCredentialsIfNeeded: jest.fn(async ({ credentials }) => ({ credentials })),
 }))
 
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
@@ -92,27 +103,6 @@ function buildCtx(args: {
     }) as <T>(name: string) => T,
   }
   return { ctx, progressService, commandBus }
-}
-
-type FenceWork = (control: { canStartMessage: () => boolean }) => Promise<unknown>
-
-function trackFenceBatches() {
-  const fence = withInboundSourcesFence as jest.Mock
-  const original = fence.getMockImplementation() as (em: unknown, channel: unknown, version: unknown, work: FenceWork) => Promise<unknown>
-  const state = { depth: 0, batches: 0 }
-  fence.mockImplementation((em: unknown, channel: unknown, version: unknown, work: FenceWork) =>
-    original(em, channel, version, async () => {
-      state.depth += 1
-      state.batches += 1
-      let started = 0
-      try {
-        return await work({ canStartMessage: () => started++ === 0 })
-      } finally {
-        state.depth -= 1
-      }
-    }),
-  )
-  return { state, restore: () => fence.mockImplementation(original) }
 }
 
 afterEach(() => jest.clearAllMocks())
@@ -234,25 +224,28 @@ describe('channel-import-history worker', () => {
     )
   })
 
-  it('persists every imported message inside a fence batch, one batch per message at batch size 1', async () => {
-    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
-    const tracker = trackFenceBatches()
-    const insideAtIngest: boolean[] = []
-    const commandExecute = jest.fn(async () => {
-      insideAtIngest.push(tracker.state.depth > 0)
+  it('passes the starting version to every ingest and stops the job when an ingest reports the sources changed', async () => {
+    const version = new Date('2026-11-01T00:00:00.000Z')
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'], inboundSourcesUpdatedAt: version })
+    const commandExecute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'm2') throw new InboundSourcesChangedError('changed')
       return {}
     })
     const importHistory = jest.fn().mockResolvedValueOnce({
       messages: [{ externalMessageId: 'm1' }, { externalMessageId: 'm2' }, { externalMessageId: 'm3' }],
-      hasMore: false,
+      nextCursor: 'p2',
+      hasMore: true,
     })
-    try {
-      await handler(buildJob(), buildCtx({ importHistory, commandExecute }).ctx as never)
-    } finally {
-      tracker.restore()
-    }
-    expect(insideAtIngest).toEqual([true, true, true])
-    expect(tracker.state.batches).toBe(3)
+    const { ctx, progressService } = buildCtx({ importHistory, commandExecute })
+    await handler(buildJob(), ctx as never)
+    expect(commandExecute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual(['m1', 'm2'])
+    expect(commandExecute.mock.calls.every((call) => (call[1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion === version.getTime())).toBe(true)
+    expect(importHistory).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),
+      expect.any(Object),
+    )
   })
 
   it('words the stop message in the locale of the operator who queued the import', async () => {

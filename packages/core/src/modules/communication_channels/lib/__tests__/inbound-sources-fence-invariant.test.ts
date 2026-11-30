@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
 /**
- * Guard for the ingest fence (lib/inbound-sources-fence.ts): the code that runs
- * under the fence's FOR SHARE lock on the channel row must not update or
- * row-lock `communication_channels`, or each batch would wait on its own fence.
+ * Guard for the ingest fence (lib/inbound-sources-fence.ts): ingest takes a
+ * shared lock on the channel row in each guarded write transaction, so it must
+ * not update or exclusively lock `communication_channels` (upgrading that lock
+ * would deadlock with a setting change waiting for `FOR UPDATE`).
  */
 const UNDER_FENCE = [
   path.join(__dirname, '..', '..', 'commands', 'ingest-inbound-message.ts'),

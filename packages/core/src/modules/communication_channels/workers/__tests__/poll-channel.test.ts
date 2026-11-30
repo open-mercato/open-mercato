@@ -1,37 +1,25 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
-import { withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 
-jest.mock('../../lib/inbound-sources-fence', () => ({
-  withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: (control: { canStartMessage: () => boolean }) => Promise<unknown>) => {
-    const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
-    const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
-    if (current && currentVersion !== version) return { current: false }
-    return { current: true, value: await work({ canStartMessage: () => true }) }
-  }),
-}))
-
-type FenceWork = (control: { canStartMessage: () => boolean }) => Promise<unknown>
-
-function trackFenceBatches() {
-  const fence = withInboundSourcesFence as jest.Mock
-  const original = fence.getMockImplementation() as (em: unknown, channel: unknown, version: unknown, work: FenceWork) => Promise<unknown>
-  const state = { depth: 0, batches: 0 }
-  fence.mockImplementation((em: unknown, channel: unknown, version: unknown, work: FenceWork) =>
-    original(em, channel, version, async () => {
-      state.depth += 1
-      state.batches += 1
-      let started = 0
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) return { current: false, reason: 'changed' }
       try {
-        return await work({ canStartMessage: () => started++ === 0 })
-      } finally {
-        state.depth -= 1
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
       }
     }),
-  )
-  return { state, restore: () => fence.mockImplementation(original) }
-}
+  }
+})
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -819,12 +807,10 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('persists every message inside a fence batch, one batch per message at batch size 1', async () => {
+  it('passes the starting version to every ingest and stops the page, writing nothing, when an ingest reports the sources changed', async () => {
     const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
-    const tracker = trackFenceBatches()
-    const insideAtIngest: boolean[] = []
-    const execute = jest.fn(async () => {
-      insideAtIngest.push(tracker.state.depth > 0)
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'b@x') throw new InboundSourcesChangedError('changed')
       return { result: {}, logEntry: null }
     })
     const ctx = makeJobCtx(dbRow, async () => ({
@@ -834,14 +820,12 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     }))
     const baseResolve = ctx.resolve
     ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
-    try {
-      await handler(makeJob(), ctx)
-    } finally {
-      tracker.restore()
-    }
-    expect(insideAtIngest).toEqual([true, true, true])
-    expect(tracker.state.batches).toBe(3)
-    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 9 })
+    await handler(makeJob(), ctx)
+    expect(execute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual(['a@x', 'b@x'])
+    expect(execute.mock.calls.every((call) => (call[1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion === new Date('2026-01-02T00:00:00.000Z').getTime())).toBe(true)
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {

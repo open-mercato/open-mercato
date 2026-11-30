@@ -7,6 +7,38 @@ import { Migration20261129120000_communication_channels } from '../Migration2026
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
+/**
+ * The statements of the rollback procedure in
+ * .ai/specs/2026-11-29-channel-inbound-sources.md (steps 1, 2, 4 and 6); keep
+ * them in step with the spec so the documented procedure is what this test runs.
+ */
+const ROLLBACK = {
+  backup: `create table communication_channels_inbound_sources_backup as
+    select id, tenant_id, organization_id, user_id, provider_key, is_active, inbound_sources, inbound_sources_updated_at, false as paused_by_rollback
+      from communication_channels
+     where inbound_sources is not null and deleted_at is null`,
+  pause: `with paused as (
+      update communication_channels c
+         set is_active = false, last_error = 'inbound_sources_paused_for_rollback'
+        from communication_channels_inbound_sources_backup b
+       where c.id = b.id and c.is_active = true and not (c.inbound_sources @> '["INBOX"]'::jsonb)
+      returning c.id
+    )
+    update communication_channels_inbound_sources_backup b set paused_by_rollback = true from paused where b.id = paused.id`,
+  clear: `update communication_channels set inbound_sources = null, inbound_sources_updated_at = null
+     where id in (select id from communication_channels_inbound_sources_backup)`,
+  restore: `update communication_channels c
+       set inbound_sources = b.inbound_sources, inbound_sources_updated_at = b.inbound_sources_updated_at
+      from communication_channels_inbound_sources_backup b
+     where c.id = b.id and c.inbound_sources is null and c.deleted_at is null`,
+  resume: `update communication_channels c
+       set is_active = true, last_error = null
+      from communication_channels_inbound_sources_backup b
+     where c.id = b.id and b.paused_by_rollback and c.deleted_at is null
+       and c.inbound_sources is not null and c.last_error = 'inbound_sources_paused_for_rollback'`,
+  drop: `drop table communication_channels_inbound_sources_backup`,
+}
+
 describeWithPostgres('Migration20261129120000_communication_channels against PostgreSQL', () => {
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver> | undefined
@@ -78,5 +110,51 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       { inbound_sources: null, inbound_sources_updated_at: null },
       { inbound_sources: null, inbound_sources_updated_at: null },
     ])
+  }, 60_000)
+
+  it('keeps every selection and the inactive state of already-inactive channels across the rollback, down and up', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const connection = orm.em.getConnection()
+    await connection.execute('delete from communication_channels')
+    const em = orm.em.fork()
+    const version = new Date('2026-11-01T00:00:00.000Z')
+    const make = (displayName: string, inboundSources: string[] | null, isActive: boolean) =>
+      em.create(CommunicationChannel, {
+        tenantId: randomUUID(), organizationId: null, providerKey: 'imap', channelType: 'email', displayName,
+        inboundSources, inboundSourcesUpdatedAt: inboundSources ? version : null, isActive,
+        lastError: isActive ? null : 'disconnected by its owner',
+      })
+    const offersOnly = make('Offers only', ['Offers'], true)
+    const mixed = make('Offers and INBOX', ['INBOX', 'Offers'], true)
+    const inactive = make('Inactive Offers', ['Offers'], false)
+    const defaults = make('Default', null, true)
+    await em.flush()
+
+    await connection.execute(ROLLBACK.backup)
+    await connection.execute(ROLLBACK.pause)
+    const backup = await connection.execute(`select id, paused_by_rollback from communication_channels_inbound_sources_backup order by id`)
+    expect(Object.fromEntries(backup.map((row: { id: string; paused_by_rollback: boolean }) => [row.id, row.paused_by_rollback]))).toEqual({
+      [offersOnly.id]: true,
+      [mixed.id]: false,
+      [inactive.id]: false,
+    })
+
+    await connection.execute(ROLLBACK.clear)
+    await run('down')
+    await run('up')
+    await connection.execute(ROLLBACK.restore)
+    await connection.execute(ROLLBACK.resume)
+    await connection.execute(ROLLBACK.drop)
+
+    const rows = await connection.execute(
+      `select id, is_active, last_error, inbound_sources, inbound_sources_updated_at from communication_channels`,
+    )
+    const byId = Object.fromEntries(rows.map((row: { id: string }) => [row.id, row]))
+    expect(byId[offersOnly.id]).toMatchObject({ is_active: true, last_error: null, inbound_sources: ['Offers'] })
+    expect(new Date(byId[offersOnly.id].inbound_sources_updated_at).getTime()).toBe(version.getTime())
+    expect(byId[mixed.id]).toMatchObject({ is_active: true, last_error: null, inbound_sources: ['INBOX', 'Offers'] })
+    expect(new Date(byId[mixed.id].inbound_sources_updated_at).getTime()).toBe(version.getTime())
+    expect(byId[inactive.id]).toMatchObject({ is_active: false, last_error: 'disconnected by its owner', inbound_sources: ['Offers'] })
+    expect(byId[defaults.id]).toMatchObject({ is_active: true, inbound_sources: null, inbound_sources_updated_at: null })
   }, 60_000)
 })

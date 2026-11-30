@@ -28,7 +28,7 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
 import { readStoredInboundSources } from '../lib/inbound-sources'
-import { withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
 
 const CHANNEL_REMOVED_REASON = 'the channel was removed during the import'
 const INBOUND_SOURCES_CHANGED_REASON =
@@ -253,12 +253,10 @@ export default async function handle(
         firstPage = false
       }
 
-      let nextIndex = 0
-      while (nextIndex < page.messages.length && processedCount < maxMessages) {
-        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async (control) => {
-          while (nextIndex < page.messages.length && processedCount < maxMessages && control.canStartMessage()) {
-            const message = page.messages[nextIndex]
-            nextIndex += 1
+      if (page.messages.length > 0 && processedCount < maxMessages) {
+        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
+          for (const message of page.messages) {
+            if (processedCount >= maxMessages) break
             try {
               const input: IngestInboundMessageInput = {
                 channelId: channel.id,
@@ -266,12 +264,14 @@ export default async function handle(
                 channelType: channel.channelType,
                 scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
                 message,
+                expectedInboundSourcesVersion: startingInboundSourcesVersion,
               }
               await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
                 input,
                 ctx: commandCtx as never,
               })
             } catch (err) {
+              if (isInboundSourcesChangedError(err)) throw err
               // Import-history is best-effort per-message. Same classification
               // logic as poll-channel: a transient failure aborts the whole job
               // (the operator can retry), permanent failures are logged and
@@ -288,7 +288,6 @@ export default async function handle(
         if (!fenced.current) {
           fenceStop = fenced.reason === 'missing' ? 'channel_removed' : 'sources_changed'
           truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
-          break
         }
       }
 

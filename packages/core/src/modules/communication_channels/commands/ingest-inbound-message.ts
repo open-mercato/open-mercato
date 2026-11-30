@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { htmlToPlainText } from '@open-mercato/shared/lib/html/htmlToPlainText'
 import { emitCommunicationChannelsEvent } from '../events'
 import { resolveContact } from '../lib/contact-resolver'
@@ -20,6 +21,7 @@ import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { isUniqueViolation } from '../lib/pg-errors'
+import { assertInboundSourcesVersion, isInboundSourcesChangedError } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'ingest-inbound-message' })
@@ -33,6 +35,13 @@ const ingestInputSchema = z.object({
     organizationId: z.string().uuid().nullable(),
   }),
   message: normalizedInboundMessageSchema,
+  /**
+   * Setting version (`inbound_sources_updated_at` in ms, `null` when never
+   * set) the calling run started from. When present, every write transaction
+   * that precedes the message write checks it under a lock and the ingest
+   * fails with `InboundSourcesChangedError` instead of writing (spec D7).
+   */
+  expectedInboundSourcesVersion: z.number().int().nullable().optional(),
 })
 
 export type IngestInboundMessageInput = z.infer<typeof ingestInputSchema>
@@ -76,6 +85,37 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     const dscope = {
       tenantId: input.scope.tenantId,
       organizationId: input.scope.organizationId ?? null,
+    }
+    const expectedInboundSourcesVersion = input.expectedInboundSourcesVersion
+    const writeGuard =
+      expectedInboundSourcesVersion === undefined
+        ? null
+        : (transaction: EntityManager) =>
+            assertInboundSourcesVersion(
+              transaction,
+              { id: input.channelId, tenantId: input.scope.tenantId },
+              expectedInboundSourcesVersion,
+            )
+    // Writes that precede the message write run the version check in their own
+    // transaction; without an expected version they flush exactly as before.
+    const flushGuarded = async () => {
+      if (!writeGuard) {
+        await em.flush()
+        return
+      }
+      await em.begin()
+      try {
+        await writeGuard(em)
+        await em.flush()
+        await em.commit()
+      } catch (error) {
+        try {
+          await em.rollback()
+        } catch (rollbackError) {
+          logger.warn('could not roll back a guarded ingest write', { err: rollbackError })
+        }
+        throw error
+      }
     }
 
     // (1) Dedup: short-circuit if we've already processed this provider message.
@@ -161,9 +201,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     // Channel + adapter lookup (the channel must exist + be active).
-    // Read-only: workers run this command under the inbound-sources fence, which
-    // holds FOR SHARE on this channel row, so ingest MUST NOT update or row-lock
-    // `communication_channels` (see lib/inbound-sources-fence.ts and its guard test).
+    // Read-only on `communication_channels`: the only lock ingest takes on the
+    // channel row is the shared one in `assertInboundSourcesVersion`, so it must
+    // not update or exclusively lock the row (see lib/inbound-sources-fence.ts
+    // and its guard test).
     const channel = await findOneWithDecryption(
       em,
       CommunicationChannel,
@@ -249,7 +290,21 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
     // We'll fill `messageThreadId` after composing the platform Message (since the
     // first inbound message becomes the thread root in the messages module).
-    await em.flush()
+    await flushGuarded()
+    // A stale check after this point leaves no message behind; drop the
+    // conversation this ingest created so it does not linger without one.
+    const discardCreatedConversationWhenStale = async (error: unknown) => {
+      if (!conversationCreated || !isInboundSourcesChangedError(error)) return
+      try {
+        await em.fork({ clear: true }).nativeDelete(ExternalConversation, {
+          id: conversation.id,
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+        })
+      } catch (cleanupError) {
+        logger.warn('could not remove the conversation of an ingest stopped by an inbound sources change', { err: cleanupError })
+      }
+    }
 
     // (3b) Spec B — layered thread match.
     //
@@ -342,7 +397,12 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // same EntityManager. SPEC-018: a query between a scalar mutation and its
       // flush can silently discard the pending UPDATE (mirrors the lastMessageAt
       // bump above).
-      await em.flush()
+      try {
+        await flushGuarded()
+      } catch (error) {
+        await discardCreatedConversationWhenStale(error)
+        throw error
+      }
     }
 
     // (5) Compose the platform Message via the messages module command.
@@ -457,13 +517,26 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    const composeResult = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
-      'messages.messages.compose',
-      {
-        input: composeInput,
-        ctx: passthroughCommandCtx(ctx, input.scope),
-      },
-    )
+    // The message write itself runs the version check inside the compose
+    // transaction. The hub records written after it complete a message that
+    // was already accepted, so they carry no check of their own.
+    const composeCtx: CommandRuntimeContext & ComposeTransactionGuard = {
+      ...passthroughCommandCtx(ctx, input.scope),
+      ...(writeGuard ? { composeTransactionGuard: writeGuard } : {}),
+    }
+    let composeResult: Awaited<ReturnType<typeof commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>>>
+    try {
+      composeResult = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
+        'messages.messages.compose',
+        {
+          input: composeInput,
+          ctx: composeCtx,
+        },
+      )
+    } catch (error) {
+      await discardCreatedConversationWhenStale(error)
+      throw error
+    }
     const message = composeResult.result
     if (!message?.id) {
       throw new Error('messages.messages.compose did not return a message id')
