@@ -119,14 +119,14 @@ test.describe('TC-SIGP-004: a posted sales invoice cannot be changed', () => {
       });
       expect(created.status()).toBe(201);
       const createOperation = undoTestsDisabled() ? null : expectOperation(created, 'create invoice');
-      const invoiceId = (await readJsonSafe<{ id?: string }>(created))?.id as string;
+      const invoiceId = (await readJsonSafe<{ invoiceId?: string }>(created))?.invoiceId as string;
 
       const unposted = await apiRequest(request, 'POST', '/api/sales/invoices', {
         token: superadminToken,
         headers,
         data: invoiceBody(code, `QA/SIGP/004/U/${stamp.slice(0, 8)}`),
       });
-      const unpostedId = (await readJsonSafe<{ id?: string }>(unposted))?.id as string;
+      const unpostedId = (await readJsonSafe<{ invoiceId?: string }>(unposted))?.invoiceId as string;
 
       const lineIds = await withClient(async (client) =>
         (await client.query<{ id: string }>('select id from sales_invoice_lines where invoice_id = $1 order by line_number asc, id asc', [invoiceId])).rows.map((row) => row.id),

@@ -95,9 +95,9 @@ async function createInvoice(
       grandTotalGrossAmount: 246,
     },
   });
-  const body = await readJsonSafe<{ id?: string }>(response);
+  const body = await readJsonSafe<{ invoiceId?: string }>(response);
   expect(response.status(), `Failed to create invoice: ${response.status()} ${JSON.stringify(body)}`).toBe(201);
-  const id = body?.id as string;
+  const id = body?.invoiceId as string;
   const lineIds = await withClient(async (client) => {
     const result = await client.query<{ id: string }>(
       'select id from sales_invoice_lines where invoice_id = $1 order by line_number asc, id asc',
