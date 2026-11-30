@@ -27,7 +27,7 @@ describe('legacy notification upgrade script', () => {
     jest.mocked(createRequestContainer).mockResolvedValue(container as never)
     jest.mocked(cleanupLegacyNotificationCommands).mockResolvedValue([])
     emit.mockResolvedValue(undefined)
-    jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
   })
 
   afterEach(() => jest.restoreAllMocks())
@@ -57,6 +57,7 @@ describe('legacy notification upgrade script', () => {
     })
     expect(invalidateCrudCache).not.toHaveBeenCalled()
     expect(emit).not.toHaveBeenCalled()
+    expect(process.stdout.write).toHaveBeenCalledWith('notifications.upgrade.legacyCommands.preview\n')
   })
 
   it('applies only the requested scope and invalidates each changed organization once after writing', async () => {
@@ -75,6 +76,7 @@ describe('legacy notification upgrade script', () => {
     expect(emit).toHaveBeenCalledWith('notifications.expired', {
       tenantId, notificationIds: ['first', 'second'],
     })
+    expect(process.stdout.write).toHaveBeenCalledWith('notifications.upgrade.legacyCommands.applied\n')
     expect(jest.mocked(cleanupLegacyNotificationCommands).mock.invocationCallOrder[0])
       .toBeLessThan(jest.mocked(invalidateCrudCache).mock.invocationCallOrder[0])
   })
