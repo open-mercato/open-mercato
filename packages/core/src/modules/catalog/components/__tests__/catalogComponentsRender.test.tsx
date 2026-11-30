@@ -52,6 +52,7 @@ import type { ProductFormValues } from '../products/productForm'
 
 const mockUseQuery = jest.fn()
 const mockUseQueryClient = jest.fn()
+let mockLocale = 'en'
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: any[]) => mockUseQuery(...args),
   useQueryClient: () => mockUseQueryClient(),
@@ -261,7 +262,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   }
   return {
     useT: () => translate,
-    useLocale: () => 'en',
+    useLocale: () => mockLocale,
   }
 })
 
@@ -289,6 +290,7 @@ globalThis.confirm = jest.fn(() => true)
 
 describe('catalog module components', () => {
   beforeEach(() => {
+    mockLocale = 'en'
     jest.clearAllMocks()
     mockUseQuery.mockReset().mockReturnValue({ data: { items: [], total: 0, totalPages: 1 }, isLoading: false })
     mockUseQueryClient.mockReset().mockReturnValue({ invalidateQueries: jest.fn() })
@@ -473,6 +475,57 @@ describe('catalog module components', () => {
       defaultPriceAmount: '10',
       defaultPriceCurrencyCode: '',
     }), t)).toThrow(/price and currency/)
+  })
+
+  it.each(['', '  ', null, undefined])('rejects a selected currency without a price (%s)', (defaultPriceAmount) => {
+    const t = (_key: string, fallback?: string) => fallback ?? _key
+    expect(() => buildServicePayload(createServiceInitialValues({
+      title: 'Needs price',
+      defaultPriceAmount,
+      defaultPriceCurrencyCode: 'EUR',
+    }), t)).toThrow(expect.objectContaining({
+      fieldErrors: expect.objectContaining({
+        defaultPriceAmount: expect.stringContaining('price and currency'),
+        defaultPriceCurrencyCode: expect.stringContaining('price and currency'),
+      }),
+    }))
+  })
+
+  it('allows omitted default pricing and a zero price with a currency', () => {
+    const t = (_key: string, fallback?: string) => fallback ?? _key
+    expect(buildServicePayload(createServiceInitialValues({ title: 'Unpriced service' }), t)).toMatchObject({
+      defaultPriceAmount: null,
+      defaultPriceCurrencyCode: null,
+    })
+    expect(buildServicePayload(createServiceInitialValues({
+      title: 'Free service',
+      defaultPriceAmount: '0',
+      defaultPriceCurrencyCode: 'PLN',
+    }), t)).toMatchObject({ defaultPriceAmount: '0', defaultPriceCurrencyCode: 'PLN' })
+  })
+
+  it.each([
+    ['pl', '1250.5', '1250,50'],
+    ['de', '1250.5', '1250,50'],
+    ['es', '1250.5', '1250,50'],
+    ['en', '1250.5', '1250.50'],
+    ['pl', '0', '0,00'],
+    ['pl', '12345678901234567.123456789012345678', '12345678901234567,123456789012345678'],
+    ['pl', '', ''],
+  ])('displays saved service prices in %s without changing %s', (locale, savedPrice, displayedPrice) => {
+    mockLocale = locale
+    const initialValues = createServiceInitialValues({
+      title: 'Localized service',
+      defaultPriceAmount: savedPrice,
+      defaultPriceCurrencyCode: savedPrice ? 'PLN' : '',
+    })
+    render(<ServiceForm title="Edit service" submitLabel="Save" initialValues={initialValues} onSubmit={jest.fn()} />)
+
+    const priceInput = screen.getByLabelText('Default price')
+    expect(priceInput).toHaveValue(displayedPrice)
+    const t = (_key: string, fallback?: string) => fallback ?? _key
+    expect(buildServicePayload({ ...initialValues, defaultPriceAmount: displayedPrice }, t).defaultPriceAmount)
+      .toBe(savedPrice || null)
   })
 
   it('formats service default prices as money labels instead of raw storage scale', () => {
@@ -810,7 +863,7 @@ describe('catalog module components', () => {
     const valid = buildServicePayload(createServiceInitialValues({
       title: 'Valid service',
       defaultPriceAmount: '',
-      defaultPriceCurrencyCode: 'USD',
+      defaultPriceCurrencyCode: '',
       workRequirements: [{
         targetType: 'generic',
         targetId: null,
