@@ -873,6 +873,56 @@ describe('CRUD Factory', () => {
       expect(response.status).toBe(200)
       expect(seen.at(-1)).toEqual(expect.objectContaining({ pageSize: 5 }))
     })
+
+    function makeStatusRoute(mutate: (status: unknown[]) => void) {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.mutate-status-in-place',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before(request: { query?: Record<string, unknown> }) {
+            const status = request.query?.status
+            if (Array.isArray(status)) mutate(status)
+            return { ok: true }
+          },
+        }],
+      }])
+      const seen: Array<Record<string, unknown>> = []
+      const statusRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({ status: z.array(z.enum(['open', 'done'])).optional() }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { statusRoute, seen }
+    }
+
+    it('rejects an invalid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.push('bogus') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(400)
+      expect(seen).toEqual([])
+    })
+
+    it('applies a valid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.splice(0, status.length, 'done') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ status: ['done'] }))
+    })
   })
 
   describe('repeated query parameters (#5548)', () => {
