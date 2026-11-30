@@ -1509,6 +1509,40 @@ export async function completeWorkflow(
     )
   }
 
+  if (status === 'CANCELLED') {
+    const cancelledInstance = await em.transactional(async (transactionEm) => {
+      const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
+      const current = await findOneWithDecryption(
+        transactionEm as PostgreSqlEntityManager,
+        WorkflowInstance,
+        { id: instanceId, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!current || ['COMPLETED', 'FAILED', 'CANCELLED', 'COMPENSATED'].includes(current.status)) {
+        throw new WorkflowExecutionError(
+          '[internal] Workflow is no longer cancellable',
+          'INVALID_INSTANCE_STATUS',
+          { instanceId, status: current?.status },
+        )
+      }
+      await completeWorkflowInstance(transactionEm, container, current, status, result)
+      return current
+    })
+    await emitInstanceLifecycleEvent(cancelledInstance, 'workflows.instance.cancelled')
+    return
+  }
+  await completeWorkflowInstance(em, container, instance, status, result)
+}
+
+async function completeWorkflowInstance(
+  em: EntityManager,
+  container: AwilixContainer,
+  instance: WorkflowInstance,
+  status: 'COMPLETED' | 'FAILED' | 'CANCELLED',
+  result: Parameters<typeof completeWorkflow>[4],
+): Promise<void> {
+  const instanceId = instance.id
   // Workflow-level error handler (spec 5.9) — scheduled BEFORE compensation so
   // the handler observes the state that failed rather than the rolled-back one,
   // and so it still runs when compensation throws (that block swallows errors
@@ -1579,7 +1613,7 @@ export async function completeWorkflow(
   // Original completion logic (no compensation needed or status is COMPLETED/CANCELLED)
 
   // A cancelled run has no recovery path, so its open tasks can never become
-  // actionable again: close them in the same flush as the status. CANCELLED
+  // actionable again: close them in the same transaction as the status. CANCELLED
   // only — a FAILED run parked on a task is retried against that same task.
   // Loaded before the run is mutated so no read sits between a scalar change
   // and the flush that persists it.
@@ -1594,7 +1628,7 @@ export async function completeWorkflow(
             organizationId: instance.organizationId,
             status: { $in: ['PENDING', 'IN_PROGRESS'] },
           },
-          undefined,
+          { disableIdentityMap: true },
           { tenantId: instance.tenantId, organizationId: instance.organizationId }
         )
       : []
@@ -1626,16 +1660,29 @@ export async function completeWorkflow(
 
   await writeRunOutcome(em, instance, status)
 
-  for (const task of cancelledTasks) {
-    task.status = 'CANCELLED'
-    task.updatedAt = now
+  let closedTasks: UserTask[] = []
+  if (cancelledTasks.length > 0) {
+    await em.flush()
+    const closedIds = await (em as PostgreSqlEntityManager).createQueryBuilder(UserTask)
+      .update({ status: 'CANCELLED', updatedAt: now })
+      .where({
+        id: { $in: cancelledTasks.map((task) => task.id) },
+        workflowInstanceId: instance.id,
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      })
+      .returning('id')
+      .execute<Array<Pick<UserTask, 'id'>>>('all')
+    const closedIdSet = new Set(closedIds.map((task) => task.id))
+    closedTasks = cancelledTasks.filter((task) => closedIdSet.has(task.id))
+  } else {
+    await em.flush()
   }
-
-  await em.flush()
 
   // Logged before the terminal event so WORKFLOW_CANCELLED stays last in the
   // run's timeline.
-  for (const task of cancelledTasks) {
+  for (const task of closedTasks) {
     await logWorkflowEvent(em, {
       workflowInstanceId: instanceId,
       stepInstanceId: task.stepInstanceId,
@@ -1663,20 +1710,16 @@ export async function completeWorkflow(
     organizationId: instance.organizationId,
   })
 
-  await emitInstanceLifecycleEvent(
-    instance,
-    status === 'COMPLETED'
-      ? 'workflows.instance.completed'
-      : status === 'FAILED'
-        ? 'workflows.instance.failed'
-        : 'workflows.instance.cancelled'
-  )
+  if (status !== 'CANCELLED') {
+    await emitInstanceLifecycleEvent(
+      instance,
+      status === 'COMPLETED' ? 'workflows.instance.completed' : 'workflows.instance.failed',
+    )
 
-  // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
-  // resume the parent on the worker's own connection (never inline inside the
-  // child's transaction — lock-ordering hazard). The worker guard skips the job
-  // when the parent never parked (fully-synchronous fast path).
-  if (status === 'COMPLETED' || status === 'FAILED') {
+    // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
+    // resume the parent on the worker's own connection (never inline inside the
+    // child's transaction — lock-ordering hazard). The worker guard skips the job
+    // when the parent never parked (fully-synchronous fast path).
     await enqueueSubWorkflowParentResume(instance, status)
   }
 }
