@@ -209,6 +209,7 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
           pageAddresses.addresses.set(current.id, { ...current, ...update })
           return true
         }
+        pageAddresses.addresses.delete(current.id)
       }
     }
     await createOwnedAddress(address, addressExternalId, entityId)
