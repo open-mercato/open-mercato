@@ -5,16 +5,17 @@
 // own assertions, matching `promotion-usage-service.test.ts`'s precedent.
 
 import { randomUUID } from 'crypto'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { Code, GeneratedCode, type PromotionCodeType } from '../../data/entities'
 import { MAX_DYNAMIC_CODE_POOL_AMOUNT } from '../../data/validators'
 import handle from '../code-generation.worker'
 
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
-const mockInvalidateCrudCache = jest.fn(async () => undefined)
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
-  invalidateCrudCache: (...args: unknown[]) => mockInvalidateCrudCache(...args),
+  invalidateCrudCache: jest.fn(),
 }))
+const mockInvalidateCrudCache = jest.mocked(invalidateCrudCache)
 const crypto = require('crypto') as typeof import('crypto')
 
 const TENANT = 'tenant-1'
@@ -234,11 +235,16 @@ describe('promotions:code-generation worker', () => {
     expect(code.generated).toBe(1001)
     expect(stats.transactionCount).toBe(3)
     expect(stats.clearCount).toBe(3)
+    expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(3)
   })
 
   it('invalidates the code cache when a later batch fails after earlier progress committed', async () => {
-    const { em, tables } = createFakeEm({ failOnTransaction: 2 })
+    const { em, tables, stats } = createFakeEm({ failOnTransaction: 2 })
     const code = seedCode(tables, { amount: 1001, length: 6 })
+    mockInvalidateCrudCache.mockImplementationOnce(async () => {
+      expect(stats.transactionCount).toBe(1)
+      expect(code.generated).toBe(500)
+    })
 
     await expect(
       handle(makeJob({ codeId: code.id as string, tenantId: TENANT, organizationId: ORG }), fakeCtx(em) as any),

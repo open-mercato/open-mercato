@@ -872,8 +872,10 @@ const codeShapeRefine = (
       ctx.addIssue({ code: 'custom', message: 'amount is required for a dynamic code pool', path: ['amount'] })
     } else if (value.amount > MAX_DYNAMIC_CODE_POOL_AMOUNT) {
       ctx.addIssue({
-        code: 'custom',
-        message: `amount cannot exceed ${MAX_DYNAMIC_CODE_POOL_AMOUNT} for a dynamic code pool`,
+        code: 'too_big',
+        origin: 'number',
+        maximum: MAX_DYNAMIC_CODE_POOL_AMOUNT,
+        inclusive: true,
         path: ['amount'],
       })
     }

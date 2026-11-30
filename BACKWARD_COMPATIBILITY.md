@@ -790,4 +790,4 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 
 ## 2026-11-27 — Dynamic promotion code pool limit (#10699)
 
-STABLE promotion-code API: dynamic pools are capped at 100,000 codes, and generation commits in bounded batches. Keeping unbounded pool sizes and one-transaction generation preserves resource-exhaustion risk, so there is no compatibility bridge. Existing generated codes remain valid; reduce an oversized pool to at most 100,000 and trigger generation again to resume it. [Migration](UPGRADE_NOTES.md#dynamic-promotion-code-pools-are-limited-to-100000-codes-10699) · [Spec](.ai/specs/2026-11-27-promotion-code-pool-generation-limit.md). Named maintainer acknowledgement for the security exception is pending.
+STABLE promotions API caps pools at 100,000. A bridge retains resource exhaustion. Split new pools. Lower and resume old pools. Named waiver pending. [Migration][up].

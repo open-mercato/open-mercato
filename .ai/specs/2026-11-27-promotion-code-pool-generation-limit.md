@@ -8,8 +8,8 @@ Review follow-up: [PR #10790](https://github.com/open-mercato/open-mercato/pull/
 - Dynamic pools accept at most 100,000 codes.
 - A worker transaction generates at most 500 codes, reconciles the persisted count,
   commits, and clears the EntityManager before beginning another batch.
-- Any committed batch invalidates the promotions-code cache even if a later batch
-  fails. A retry recounts persisted generated codes and continues without duplication.
+- Each batch invalidates the promotions-code cache after commit, before the next
+  batch starts. A retry recounts persisted generated codes and continues without duplication.
 - Existing pools above the limit are left intact but are not topped up. Jobs for them
   are skipped until an operator reduces the target amount.
 
@@ -35,5 +35,6 @@ is pending; automated review does not satisfy this requirement.
 
 - A failed later batch still invalidates the cache after earlier batches committed.
 - Oversized legacy pools are skipped without generating additional codes.
-- Validator, worker, and API coverage enforce the 100,000-code maximum and 500-code
-  transaction batches.
+- Validator and API coverage enforce the maximum on create and update, including
+  an update that derives the pool type from storage. Worker coverage verifies
+  the 500-code transaction batches.
