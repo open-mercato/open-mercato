@@ -11,11 +11,21 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: () => mockChannelsEnabled,
+}))
 jest.mock('../ComposeEmailDialog', () => ({ ComposeEmailDialog: () => null }))
 jest.mock('../PersonEmailShareControl', () => ({ PersonEmailShareControl: () => null }))
 
-it('lets a viewer load and refresh email threads without listing or syncing mailboxes', async () => {
+let mockChannelsEnabled = true
+
+it.each([
+  { scenario: 'the viewer cannot manage mailboxes', channelsEnabled: true, canManageMailbox: false },
+  { scenario: 'the mailbox module is disabled', channelsEnabled: false, canManageMailbox: true },
+])('loads and refreshes threads without mailbox access when $scenario', async ({ channelsEnabled, canManageMailbox }) => {
+  mockChannelsEnabled = channelsEnabled
   const mockApiCall = jest.mocked(apiCall)
+  mockApiCall.mockReset()
   mockApiCall.mockResolvedValue({
     ok: true,
     result: { threads: [] },
@@ -24,7 +34,7 @@ it('lets a viewer load and refresh email threads without listing or syncing mail
   })
 
   renderWithProviders(
-    <PersonEmailThreadsTab personId="person-1" canCompose={false} canConnectMailbox={false} />,
+    <PersonEmailThreadsTab personId="person-1" canCompose={canManageMailbox} canConnectMailbox={canManageMailbox} />,
   )
 
   const refreshButton = screen.getByRole('button', { name: 'Refresh' })

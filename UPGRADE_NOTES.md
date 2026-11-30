@@ -1,5 +1,43 @@
 # Upgrade Notes
 
+## IMAP and Gmail declare their host dependencies (#8784)
+
+Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
+
+## The upgrade-action banner moves to an optional module (#2071)
+
+Apps that use the banner now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:
+
+```ts
+{ id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
+```
+
+Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in the server environment and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build. Run `yarn generate` before rebuilding. The default app no longer includes the banner.
+
+Existing API callers can continue using `GET` and `POST` at `/api/configs/upgrade-actions` through Configs for at least one minor release. The operations are deprecated in OpenAPI during the bridge. The URL, permission `configs.manage`, request and response format, and completion history carry forward. API-only installations can enable the optional module ahead of a later transfer of the route to the package. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
+
+The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
+
+## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
+
+- **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)
+  adds an optional `resolveForBuyer?(input): Promise<ResolveForBuyerResult>` method
+  to the DI-replaceable service interface. Existing `StoreContextService`
+  overrides keep compiling unchanged. **Module authors providing a custom
+  override** should implement `resolveForBuyer` to support trusted buyer
+  resolution (cart reprice, proposals, pay-link seeding); when it is absent,
+  callers treat the identity refresh as unavailable and fail closed (the
+  storefront assortment scope is not resolved and the operation is refused or
+  runs without a buyer-scoped refresh, as each caller documents). **Callers**
+  must check `service.resolveForBuyer` before invoking it.
+- **`StorefrontResolutionErrorCode`** (`packages/core/src/modules/ecommerce/lib/storeContext.ts`)
+  gains two members, `store_out_of_scope` and `buyer_out_of_scope`. Code with an
+  exhaustive `switch` over this union needs a case or a `default` branch for them.
+
+## MCP tool calls no longer block on key derivation (#8994)
+
+Without Vault, the derived-key KMS (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY`) now derives tenant keys with async `crypto.pbkdf2`, shares in-flight derivations and reuses results within the configured cache limits. It used to run a synchronous 310k-iteration PBKDF2 on every `getTenantDek` call, and the MCP server built a new KMS for every session-token tool call, so each call blocked the event loop. The derived keys are byte-for-byte the same, so existing ciphertext stays readable. A derived key is kept for `OM_KMS_DERIVED_KEY_CACHE_TTL_MS` (default 15 minutes) and at most `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` keys (default 1000) are kept; the cache holds no copy of the fallback secret or its root digest. `createSessionApiKey` and `findSessionApiKeyWithSecret` accept an optional `{ kms }` argument, and the MCP HTTP server passes the process `kmsService`. `KmsService` gains an optional `getCachedTenantDek(tenantId)`: a Vault key fetched before a transient Vault failure stays usable while the circuit breaker cools down. MCP retries with a fresh KMS if the shared provider cannot open a session secret, allowing an uncached Vault key to be read after Vault recovers.
+
 ## CRM records expose immutable creator provenance (#7700)
 
 People, companies and deals now record and expose immutable, read-only creator attribution. List items gain `created_by_user_id`; detail records gain `createdByUserId`. Each field contains a UUID or `null`, and people, companies and deals list exports gain the nullable `created_by_user_id` column. Existing rows are not backfilled. Imports and creates by API keys, system jobs or agent principals store `null`; a tenant-switched super-admin whose home tenant differs from the record tenant also stores `null`. Create and update payloads cannot set or change the value.

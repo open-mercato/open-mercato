@@ -353,7 +353,7 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Module commands",
-          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/eject"],
+          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/module-list", "cli/module-doctor", "cli/eject"],
         },
       ],
     },

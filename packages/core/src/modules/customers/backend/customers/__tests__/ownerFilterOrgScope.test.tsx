@@ -110,6 +110,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
   useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
   useCurrentOrganization: () => ({ id: 'org-scoped', name: 'Scoped Org' }),
 }))
