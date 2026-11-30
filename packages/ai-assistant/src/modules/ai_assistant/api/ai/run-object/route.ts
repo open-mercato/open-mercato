@@ -10,21 +10,6 @@ import { loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
 import { runAiAgentObject } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
-<<<<<<< HEAD
-=======
-import { AiModelFactoryError } from '../../../lib/model-factory'
-import { aiAgentHttpCallSettingsSchema } from '../../../lib/agent-call-contract'
-import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
-import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
-import {
-  isAiAgentDispatchDeniedError,
-  resolveAiAgentRunDispatcher,
-  resolveDispatchOwner,
-  type AiAgentRunDispatchCaller,
-  type AiAgentRunDispatcher,
-} from '../../../lib/agent-run-dispatcher'
-import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 
 const logger = createLogger('ai_assistant')
 
@@ -189,7 +174,6 @@ export async function POST(req: NextRequest): Promise<Response> {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },

@@ -309,12 +309,6 @@
   "ai_assistant.dock.left": "Dock Left",
   "ai_assistant.dock.minimize": "Minimize",
   "ai_assistant.dock.right": "Dock Right",
-<<<<<<< HEAD
-=======
-  "ai_assistant.errors.attachmentAccessDenied": "You do not have access to one or more of these attachments.",
-  "ai_assistant.errors.attachmentTransferDenied": "You cannot move one or more of these attachments.",
-  "ai_assistant.errors.directMutationDenied": "Mutation tools cannot execute directly. Use an agent chat or run-object request with the mutation approval policy.",
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   "ai_assistant.errors.mcpSessionTokenRequired": "Authentication failed: a session token (_sessionToken) is required for this tool call.",
   "ai_assistant.errors.moderationBlocked": "Your message was blocked by the content safety filter. Please rephrase and try again.",
   "ai_assistant.errors.moderationUnavailable": "The content safety check is temporarily unavailable. Please try again in a moment.",

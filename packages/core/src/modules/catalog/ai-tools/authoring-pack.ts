@@ -295,11 +295,7 @@ async function loadUserMedia(
     { limit: unique.length } as any,
     buildScope(ctx, tenantId),
   )
-<<<<<<< HEAD
   const tenantScoped = rows.filter((row) => (row.tenantId ?? null) === tenantId)
-=======
-  const scopedRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   for (const dropped of unique) {
     if (!tenantScoped.find((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })

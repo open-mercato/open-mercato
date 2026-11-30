@@ -18,8 +18,6 @@ import {
 import { defineAiTool } from '../lib/ai-tool-definition'
 import type { AiToolDefinition, McpToolContext } from '../lib/types'
 
-const API_KEY_SUBJECT_PREFIX = 'api_key:'
-
 type SearchServiceLike = {
   search: (query: string, options: SearchOptions) => Promise<SearchResult[]>
 }
@@ -71,93 +69,6 @@ function authorizeEntityAccess(
   )
 }
 
-<<<<<<< HEAD
-=======
-/**
- * Resolve the actor's allowed-organization scope the same way the HTTP search
- * route does, so this tool pack can never return results outside a
- * restricted user's organization allowlist — even when their current
- * organization is null. Mirrors packages/search/.../api/search/route.ts.
- *
- * `organizationId` is the re-validated selection (`scope.selectedId`), not the
- * raw `ctx.organizationId` — `SearchOptions.organizationId` takes precedence
- * over `organizationIds` in `normalizeOrganizationFilter`, so passing the
- * unvalidated context value through would let a stale/out-of-allowlist
- * selection bypass the allowlist below.
- */
-async function resolveActorOrganizationScope(ctx: McpToolContext): Promise<{
-  organizationId: string | undefined
-  organizationIds: string[] | undefined
-  denyAll: boolean
-}> {
-  if (!ctx.userId) return { organizationId: undefined, organizationIds: undefined, denyAll: true }
-  const auth: AuthContext = {
-    sub: ctx.userId,
-    tenantId: ctx.tenantId,
-    orgId: ctx.organizationId,
-    isSuperAdmin: ctx.isSuperAdmin,
-  }
-  const scope = await resolveOrganizationScopeForRequest({
-    container: ctx.container as unknown as AwilixContainer,
-    auth,
-    selectedId: ctx.organizationId,
-  })
-  const scopeFilter = resolveOrganizationScopeFilter(scope, auth)
-  const denyAll = Array.isArray(scope.filterIds) && scope.filterIds.length === 0
-  const organizationId = typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
-    ? scope.selectedId.trim()
-    : undefined
-  return { organizationId, organizationIds: scopeFilter.organizationIds, denyAll }
-}
-
-/**
- * The caller the search runs for, so entities with a per-record `filterResults`
- * hook (e.g. document sections) apply their own open rule instead of dropping
- * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
- * owner checks see the key's own ACL rather than its creator's. A session key is
- * the key together with its verified user (`principalApiKeyId`, `apiKeyUserId`).
- */
-function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | undefined): SearchViewer | undefined {
-  if (!ctx.userId || !ctx.tenantId) return undefined
-  const principalApiKeyId = ctx.principalApiKeyId || null
-  const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
-  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
-    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
-    : null
-  const apiKeyId = principalApiKeyId ?? requesterApiKeyId ?? subjectApiKeyId
-  const apiKeyUserId = principalApiKeyId ? ctx.apiKeyUserId ?? null : null
-  return {
-    auth: {
-      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
-      tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
-      features: [...ctx.userFeatures],
-      isSuperAdmin: ctx.isSuperAdmin === true,
-      ...(apiKeyId
-        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
-        : { userId: ctx.userId }),
-    },
-    container: ctx.container,
-  }
-}
-
-function toRecordCitation(result: Pick<SearchResult, 'entityId' | 'recordId' | 'presenter' | 'url'>): AiCitation {
-  const citation: AiCitation = { kind: 'record', ref: `${result.entityId}:${result.recordId}` }
-  const label = typeof result.presenter?.title === 'string' ? result.presenter.title.trim().slice(0, 200) : ''
-  if (label) citation.label = label
-  if (typeof result.url === 'string' && result.url.length <= 2048 && isSafeHref(result.url)) citation.href = result.url
-  return citation
-}
-
-function emitRecordCitations(
-  ctx: McpToolContext,
-  results: ReadonlyArray<Pick<SearchResult, 'entityId' | 'recordId' | 'presenter' | 'url'>>,
-): void {
-  if (results.length === 0) return
-  emitCitations(ctx, results.map(toRecordCitation))
-}
-
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 const hybridSearchInput = z.object({
   q: z.string().min(1).describe('Search query text.'),
   limit: z

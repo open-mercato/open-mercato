@@ -19,13 +19,6 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret, findSessionApiKeyWithSecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
-<<<<<<< HEAD
-=======
-import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
-import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
@@ -45,7 +38,6 @@ export type McpHttpServerOptions = {
  * Returns null if session token is invalid or expired.
  * Includes the decrypted API key secret for making authenticated API calls.
  */
-<<<<<<< HEAD
 async function isDelegatedKeyEligible(key: ApiKey, userId: string, context: McpToolContext): Promise<boolean> {
   const authService = context.container.resolve<Partial<Pick<AuthService, 'isUserSessionEligible'>>>('authService', { allowUnregistered: true })
   return authService?.isUserSessionEligible ? authService.isUserSessionEligible({
@@ -54,9 +46,6 @@ async function isDelegatedKeyEligible(key: ApiKey, userId: string, context: McpT
 }
 
 async function resolveSessionContext(
-=======
-export async function resolveSessionContext(
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   sessionToken: string,
   baseContext: McpToolContext,
   debug?: boolean
@@ -91,7 +80,6 @@ export async function resolveSessionContext(
       tenantId: sessionKey.tenantId ?? null,
       organizationId: sessionKey.organizationId ?? null,
     })
-    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, sessionKey)
 
     if (debug) {
       logger.debug('Session context resolved', {
@@ -105,7 +93,6 @@ export async function resolveSessionContext(
     }
 
     return {
-<<<<<<< HEAD
       tenantId: sessionKey.tenantId ?? null,
       organizationId: sessionKey.organizationId ?? null,
       userId,
@@ -114,21 +101,6 @@ export async function resolveSessionContext(
       isSuperAdmin: acl.isSuperAdmin,
       // Use the decrypted session secret for API calls (not the MCP server key)
       apiKeySecret: sessionSecret,
-=======
-      sessionKeyId: sessionKey.id,
-      context: {
-        tenantId: sessionKey.tenantId ?? null,
-        organizationId: sessionKey.organizationId ?? null,
-        userId,
-        container: baseContext.container,
-        userFeatures: acl.features,
-        isSuperAdmin: acl.isSuperAdmin,
-        // Use the decrypted session secret for API calls (not the MCP server key)
-        apiKeySecret: sessionSecret,
-        principalApiKeyId: sessionKey.id,
-        ...(apiKeyUserId ? { apiKeyUserId } : {}),
-      },
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     }
   } catch (error) {
     if (debug) {
@@ -139,186 +111,6 @@ export async function resolveSessionContext(
 }
 
 /**
-<<<<<<< HEAD
-=======
- * Resolve user context from the server-level API key (header-based auth fallback).
- * Used when no session token is provided — loads the API key's ACL for RBAC.
- */
-export async function resolveApiKeyContext(
-  apiKeyRecord: ApiKey,
-  baseContext: McpToolContext,
-  debug?: boolean
-): Promise<McpToolContext | null> {
-  try {
-    const rbacService = baseContext.container.resolve<RbacService>('rbacService')
-    const userId = apiKeyRecord.sessionUserId ?? apiKeyRecord.createdBy
-    if (!userId) {
-      if (debug) {
-        logger.debug('API key has no associated user')
-      }
-      return null
-    }
-
-    const acl = await rbacService.loadAcl(`api_key:${apiKeyRecord.id}`, {
-      tenantId: apiKeyRecord.tenantId ?? null,
-      organizationId: apiKeyRecord.organizationId ?? null,
-    })
-    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(
-      baseContext.container.resolve<EntityManager>('em'),
-      apiKeyRecord,
-    )
-
-    if (debug) {
-      logger.debug('API key context resolved', {
-        userId,
-        tenantId: apiKeyRecord.tenantId,
-        organizationId: apiKeyRecord.organizationId,
-        features: acl.features.length,
-        isSuperAdmin: acl.isSuperAdmin,
-      })
-    }
-
-    return {
-      tenantId: apiKeyRecord.tenantId ?? null,
-      organizationId: apiKeyRecord.organizationId ?? null,
-      userId,
-      container: baseContext.container,
-      userFeatures: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      apiKeySecret: baseContext.apiKeySecret,
-      principalApiKeyId: apiKeyRecord.id,
-      ...(apiKeyUserId ? { apiKeyUserId } : {}),
-    }
-  } catch (error) {
-    if (debug) {
-      logger.debug('Error resolving API key context', { err: error })
-    }
-    return null
-  }
-}
-
-function buildApiKeyToolContext(
-  apiKeyRecord: ApiKey,
-  container: AwilixContainer,
-  apiKeySecret: string
-): McpToolContext {
-  return {
-    tenantId: apiKeyRecord.tenantId ?? null,
-    organizationId: apiKeyRecord.organizationId ?? null,
-    userId: apiKeyRecord.createdBy ?? null,
-    container,
-    userFeatures: [],
-    isSuperAdmin: false,
-    apiKeySecret,
-    principalApiKeyId: apiKeyRecord.id,
-  }
-}
-
-/**
- * Resolve the `tools/list` principal for an API key secret exactly as the HTTP server does for a
- * request without a session token header. Returns null when the key is unknown or expired.
- */
-export async function resolveApiKeyListCaller(
-  container: AwilixContainer,
-  apiKeySecret: string
-): Promise<McpExposureCaller | null> {
-  const em = container.resolve<EntityManager>('em')
-  const apiKeyRecord = await findApiKeyBySecret(em, apiKeySecret)
-  if (!apiKeyRecord) return null
-  const toolContext = buildApiKeyToolContext(apiKeyRecord, container, apiKeySecret)
-  const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext)
-  const listContext = apiKeyContext ?? toolContext
-  return { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin }
-}
-
-type ListPrincipal = {
-  caller: McpExposureCaller
-  principal: McpAuditPrincipal
-  tenantId: string | null
-  organizationId: string | null
-  sessionUserId: string | null
-  sessionKeyId: string | null
-}
-
-/**
- * Resolve the principal whose ACL filters `tools/list` for a request.
- * A session token header selects the session user's ACL; otherwise the server API key's ACL applies.
- * Returns null when the session token header is present but invalid or expired.
- */
-async function resolveListPrincipal(
-  config: McpServerConfig,
-  toolContext: McpToolContext,
-  apiKeyRecord: ApiKey,
-  sessionHeaderToken: string | undefined,
-  canDelegate: boolean,
-): Promise<ListPrincipal | null> {
-  if (sessionHeaderToken) {
-    const resolvedSession = await resolveSessionContext(sessionHeaderToken, toolContext, apiKeyRecord, canDelegate, config.debug)
-    if (!resolvedSession) return null
-    const sessionContext = resolvedSession.context
-    return {
-      caller: { features: sessionContext.userFeatures, isSuperAdmin: sessionContext.isSuperAdmin },
-      principal: 'session',
-      tenantId: sessionContext.tenantId,
-      organizationId: sessionContext.organizationId,
-      sessionUserId: sessionContext.userId,
-      sessionKeyId: resolvedSession.sessionKeyId,
-    }
-  }
-  const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext, config.debug)
-  const listContext = apiKeyContext ?? toolContext
-  return {
-    caller: { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin },
-    principal: 'api_key',
-    tenantId: listContext.tenantId,
-    organizationId: listContext.organizationId,
-    sessionUserId: null,
-    sessionKeyId: null,
-  }
-}
-
-type RefusalAuditOptions = {
-  container: AwilixContainer
-  apiKeyRecord: ApiKey
-  listPrincipal: ListPrincipal
-  correlationId: string
-}
-
-function createRefusalAudit({
-  container,
-  apiKeyRecord,
-  listPrincipal,
-  correlationId,
-}: RefusalAuditOptions): McpSdkRefusalAudit {
-  return createMcpSdkRefusalAudit(async (call) => {
-    const registeredTool = getToolRegistry().getTools().get(call.toolName)
-    await recordMcpToolCall(container, {
-      ...resolveAgentToolAuditIds(registeredTool),
-      toolName: call.toolName,
-      tenantId: listPrincipal.tenantId,
-      organizationId: listPrincipal.organizationId,
-      sessionUserId: listPrincipal.sessionUserId,
-      apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
-      apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
-      channel: 'mcp',
-      mcpServer: 'http',
-      apiKeyId: apiKeyRecord.id,
-      sessionKeyId: listPrincipal.sessionKeyId,
-      principal: listPrincipal.principal,
-      outcome: mapToolResultToAuditOutcome({ success: false, errorCode: call.errorCode }),
-      errorCode: call.errorCode,
-      durationMs: call.durationMs,
-      isMutation: isMutationTool(registeredTool),
-      pendingActionIds: null,
-      correlationId,
-      args: call.args,
-    })
-    return correlationId
-  })
-}
-
-/**
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
  * Create a stateless MCP server instance for a single request.
  * Tools are registered without pre-filtering - permission checks happen at execution time
  * based on the session token provided in each tool call.

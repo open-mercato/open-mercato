@@ -40,12 +40,6 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
   let userId: string | null = null
   let userFeatures: string[] = []
   let isSuperAdmin = false
-<<<<<<< HEAD
-=======
-  let principalApiKeyId: string | undefined
-  let apiKeyUserId: string | undefined
-  let auditIdentity: McpAuditIdentity = EMPTY_MCP_AUDIT_IDENTITY
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 
   // API key authentication takes precedence
   if (apiKeySecret) {
@@ -58,17 +52,6 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
     userId = authResult.userId
     userFeatures = authResult.features
     isSuperAdmin = authResult.isSuperAdmin
-<<<<<<< HEAD
-=======
-    principalApiKeyId = authResult.keyId
-    apiKeyUserId = authResult.apiKeyUserId
-    auditIdentity = {
-      apiKeyId: authResult.keyId,
-      apiKeySessionUserId: authResult.keySessionUserId ?? null,
-      apiKeyCreatedBy: authResult.keyCreatedBy ?? null,
-      sessionUserId: null,
-    }
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     writeStderrLine(`[MCP Server] Authenticated via API key: ${authResult.keyName}`)
   } else if (context && context.userId) {
     // Manual context with a real user — load that user's ACL.
@@ -122,8 +105,6 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
     userFeatures,
     isSuperAdmin,
     apiKeySecret,
-    ...(principalApiKeyId ? { principalApiKeyId } : {}),
-    ...(principalApiKeyId && apiKeyUserId ? { apiKeyUserId } : {}),
   }
 
   const server = new Server(

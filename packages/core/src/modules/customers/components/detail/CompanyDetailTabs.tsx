@@ -16,13 +16,7 @@ import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { useDealsAccess } from './useDealsAccess'
-<<<<<<< HEAD
-=======
 import { usePeopleAccess } from './usePeopleAccess'
-import { DetailTabRail } from './DetailTabRail'
-
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
->>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
 
 export type CompanyTabId =
   | 'people'
@@ -88,12 +82,8 @@ function DefaultCompanyDetailTabs({
   children,
 }: CompanyDetailTabsProps) {
   const t = useT()
-<<<<<<< HEAD
   const { canViewDeals } = useDealsAccess()
-=======
-  const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
   const { canViewPeople } = usePeopleAccess()
->>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
