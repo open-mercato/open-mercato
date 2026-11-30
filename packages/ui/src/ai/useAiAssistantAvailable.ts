@@ -1,11 +1,11 @@
 "use client"
 
+import { AI_ASSISTANT_MODULE_ID, AI_ASSISTANT_VIEW_FEATURE } from '@open-mercato/shared/lib/ai/availability'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../backend/BackendChromeProvider'
 import { useModuleEnabled } from '../backend/modules/useModuleEnabled'
 
-export const AI_ASSISTANT_MODULE_ID = 'ai_assistant'
-export const AI_ASSISTANT_VIEW_FEATURE = 'ai_assistant.view'
+export { AI_ASSISTANT_MODULE_ID, AI_ASSISTANT_VIEW_FEATURE } from '@open-mercato/shared/lib/ai/availability'
 
 export function useAiAssistantAvailable(): boolean {
   const { payload } = useBackendChrome()

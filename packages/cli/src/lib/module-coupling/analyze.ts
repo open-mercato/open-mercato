@@ -394,6 +394,8 @@ export function analyzeModuleCoupling(
           : []))
       const providesDashboardWidget = fileContributions.some((item) =>
         item.kind === 'widget' && item.details.payload === 'dashboard')
+      const providesInboxActions = /^inbox-actions\.[cm]?[jt]s$/.test(file.relative)
+        && file.source.statements.some((statement) => ts.isExportAssignment(statement))
       for (const reference of parseFileReferences(file)) {
         if (integration && reference.kind === 'import'
           && reference.value.startsWith('@open-mercato/core/modules/core/__integration__/')) continue
@@ -403,6 +405,7 @@ export function analyzeModuleCoupling(
               : reference.kind === 'feature' ? features.get(reference.value) : tokens.get(reference.value)
         if (providesDashboardWidget && target === 'dashboards'
           && reference.kind === 'feature' && reference.value === 'analytics.view') continue
+        if (providesInboxActions && target === 'inbox_ops' && reference.kind === 'import') continue
         if (!target) {
           if (!integration && (reference.kind === 'api-path' || reference.kind === 'page-path') && !reference.partial) {
             dangling.push({ ...reference, module })

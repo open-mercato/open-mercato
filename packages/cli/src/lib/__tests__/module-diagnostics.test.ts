@@ -134,3 +134,17 @@ it('prints all six doctor groups, supports JSON, and only blocks optional drift 
   expect(runModuleDiagnostics('doctor', [], resolver)).toBe(0)
   expect(runModuleDiagnostics('doctor', ['--strict'], resolver)).toBe(1)
 })
+
+it('recognizes an InboxOps action contribution without accepting other module imports', () => {
+  register('reader', 'inbox_ops')
+  descriptor('reader')
+  descriptor('inbox_ops')
+  moduleSource('reader', 'inbox-actions.ts', "import { helper } from '../inbox_ops/helpers'; export default [helper]")
+  moduleSource('reader', 'runtime.ts', "import '../inbox_ops/helpers'")
+  moduleSource('inbox_ops', 'helpers.ts', 'export const helper = {}')
+
+  const report = analyzeModuleCoupling(buildModuleIndex(createResolver(root)))
+  expect(report.findings).toEqual([expect.objectContaining({
+    rule: 'R1', module: 'reader', target: 'inbox_ops', file: expect.stringContaining('runtime.ts'),
+  })])
+})
