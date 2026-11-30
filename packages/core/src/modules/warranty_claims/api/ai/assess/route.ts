@@ -15,7 +15,6 @@ import { runRouteMutationGuards, type RouteMutationGuardResult } from '@open-mer
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
-import { resolveToolPrincipalIds } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-key-principal'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AttachmentTargetAccessService } from '@open-mercato/core/modules/attachments/lib/target-access-service'
 import { WarrantyClaimLine } from '../../../data/entities'
@@ -110,7 +109,7 @@ function isSuperAdmin(auth: CommandRuntimeContext['auth']): boolean {
   return Boolean(auth && toRecord(auth).isSuperAdmin === true)
 }
 
-async function buildAuthContext(context: AssessRouteContext): Promise<AiChatRequestContext> {
+function buildAuthContext(context: AssessRouteContext): AiChatRequestContext {
   const userId = context.ctx.auth?.sub
   if (!userId) {
     throw new CrudHttpError(401, { error: context.translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
@@ -119,7 +118,6 @@ async function buildAuthContext(context: AssessRouteContext): Promise<AiChatRequ
     tenantId: context.tenantId,
     organizationId: context.organizationId,
     userId,
-    ...(await resolveToolPrincipalIds(context.container, context.ctx.auth ?? null)),
     features: [],
     isSuperAdmin: isSuperAdmin(context.ctx.auth),
   }
@@ -320,7 +318,7 @@ export async function POST(req: Request) {
         claimId: input.claimId,
         lineId: input.lineId,
         attachmentId: input.attachmentId,
-        authContext: await buildAuthContext(context),
+        authContext: buildAuthContext(context),
       })
       await persistAssessmentPayload(context, line, 'damage', assessment, input.updatedAt)
       await guarded?.runAfterSuccess()
@@ -339,7 +337,7 @@ export async function POST(req: Request) {
       container: context.container,
       scope,
       attachmentId: input.attachmentId,
-      authContext: await buildAuthContext(context),
+      authContext: buildAuthContext(context),
     })
     if (line) {
       await persistAssessmentPayload(context, line, 'proof', extraction, input.updatedAt)

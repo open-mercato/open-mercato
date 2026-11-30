@@ -1,12 +1,9 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { OcrService } from '@open-mercato/core/modules/attachments/lib/ocrService'
-import { createAttachmentAccessContext } from '@open-mercato/core/modules/attachments/lib/access-runner'
-import { assertAttachmentOwnerAccess } from '@open-mercato/core/modules/attachments/lib/access-query'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AgentFileInput } from './fileInput'
 
@@ -66,8 +63,6 @@ export async function stageAttachments(args: {
   if (await rbac.userHasAllFeatures(args.userId, ['attachments.view'], scope) !== true) {
     throw new Error('[internal] attachment staging requires attachments.view')
   }
-  const auth = { sub: args.userId, tenantId: args.tenantId, orgId: args.organizationId }
-  const context = createAttachmentAccessContext(args.container as AwilixContainer)
   const authorized: { entry: AgentFileInput['attachments'][number]; attachment: Attachment }[] = []
 
   for (const entry of args.files.attachments) {
@@ -82,7 +77,6 @@ export async function stageAttachments(args: {
       throw new Error(`[internal] attachment ${entry.attachmentId} not found in this tenant/org; cannot stage`)
     }
 
-    await assertAttachmentOwnerAccess({ em: args.em, context, auth, attachment, action: 'read' })
     authorized.push({ entry, attachment })
   }
 

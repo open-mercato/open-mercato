@@ -14,12 +14,10 @@ const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
-  findWithDecryption: async () => [],
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
   Attachment: class AttachmentStub {},
-  AttachmentPartition: class AttachmentPartition {},
 }))
 
 const resolveAttachmentAbsolutePathMock = jest.fn(
@@ -113,7 +111,7 @@ function makeRow(overrides: RowOverrides = {}): Record<string, unknown> {
 function makeContainer(options?: { signer?: AttachmentSigner | null; omitEm?: boolean }) {
   const registry: Record<string, unknown> = {}
   if (!options?.omitEm) {
-    registry.em = { __label: 'em-stub', find: async () => [] }
+    registry.em = { __label: 'em-stub' }
   }
   if (options?.signer) {
     registry.attachmentSigner = options.signer
