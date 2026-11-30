@@ -1,4 +1,5 @@
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
 import { buildPriceRowFilter, selectBestPrice, type PriceRow } from '@open-mercato/core/modules/catalog/lib/pricing'
@@ -498,35 +499,46 @@ describe('resolveStorefrontPrices — tax mode', () => {
   })
 
   it('leaves only the price whose derived amount is out of the decimal range unresolved', async () => {
-    const largestIntegerAmount = '9'.repeat(300)
-    installFixture({
-      rows: [
-        priceRow({ id: 'p1-net', productId: 'p1', net: largestIntegerAmount, gross: null, taxRate: '23' }),
-        priceRow({ id: 'p2-net', productId: 'p2', net: '100.00', gross: null, taxRate: '23' }),
-        priceRow({ id: 'p3-net', productId: 'p3', net: '9'.repeat(299), gross: null, taxRate: '23' }),
-      ],
-    })
-    const gross = await resolveStorefrontPrices(makeContainer({ omnibus: null }), makeContext({ taxMode: 'gross' }), [
-      { productId: 'p1', variantIds: [] },
-      { productId: 'p2', variantIds: [] },
-      { productId: 'p3', variantIds: [] },
-    ])
-    expect(gross.get('p1')?.price).toBeNull()
-    expect(gross.get('p2')?.price?.amount).toBe(123)
-    expect(Number.isFinite(gross.get('p3')?.price?.amount)).toBe(true)
+    const reportError = jest.fn()
+    const unregister = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    try {
+      const largestIntegerAmount = '9'.repeat(300)
+      installFixture({
+        rows: [
+          priceRow({ id: 'p1-net', productId: 'p1', net: largestIntegerAmount, gross: null, taxRate: '23' }),
+          priceRow({ id: 'p2-net', productId: 'p2', net: '100.00', gross: null, taxRate: '23' }),
+          priceRow({ id: 'p3-net', productId: 'p3', net: '9'.repeat(299), gross: null, taxRate: '23' }),
+        ],
+      })
+      const gross = await resolveStorefrontPrices(makeContainer({ omnibus: null }), makeContext({ taxMode: 'gross' }), [
+        { productId: 'p1', variantIds: [] },
+        { productId: 'p2', variantIds: [] },
+        { productId: 'p3', variantIds: [] },
+      ])
+      expect(gross.get('p1')?.price).toBeNull()
+      expect(gross.get('p2')?.price?.amount).toBe(123)
+      expect(Number.isFinite(gross.get('p3')?.price?.amount)).toBe(true)
 
-    installFixture({
-      rows: [
-        priceRow({ id: 'p1-gross', productId: 'p1', net: null, gross: largestIntegerAmount, taxRate: '-99.9999' }),
-        priceRow({ id: 'p2-gross', productId: 'p2', net: null, gross: '123.00', taxRate: '23' }),
-      ],
-    })
-    const net = await resolveStorefrontPrices(makeContainer({ omnibus: null }), makeContext({ taxMode: 'net' }), [
-      { productId: 'p1', variantIds: [] },
-      { productId: 'p2', variantIds: [] },
-    ])
-    expect(net.get('p1')?.price).toBeNull()
-    expect(net.get('p2')?.price?.amount).toBe(100)
+      installFixture({
+        rows: [
+          priceRow({ id: 'p1-gross', productId: 'p1', net: null, gross: largestIntegerAmount, taxRate: '-99.9999' }),
+          priceRow({ id: 'p2-gross', productId: 'p2', net: null, gross: '123.00', taxRate: '23' }),
+        ],
+      })
+      const net = await resolveStorefrontPrices(makeContainer({ omnibus: null }), makeContext({ taxMode: 'net' }), [
+        { productId: 'p1', variantIds: [] },
+        { productId: 'p2', variantIds: [] },
+      ])
+      expect(net.get('p1')?.price).toBeNull()
+      expect(net.get('p2')?.price?.amount).toBe(100)
+    } finally {
+      unregister()
+    }
+    expect(reportError).toHaveBeenCalledTimes(2)
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'ecommerce', code: 'ecommerce.storefront_price_derivation_failed' }),
+    )
   })
 
   it('formats amounts with the shared currency formatter for the effective locale', async () => {

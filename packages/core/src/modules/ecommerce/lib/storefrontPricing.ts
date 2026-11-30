@@ -200,7 +200,13 @@ function deriveSide(other: DecimalInput, ratePercent: DecimalInput, target: Ecom
     if (compareDecimals(factor, 0) <= 0) return null
     const derived = target === 'gross' ? multiplyDecimals(other, factor) : divideDecimals(other, factor)
     return decimalToNumber(roundDecimal(derived, AMOUNT_PRECISION))
-  } catch {
+  } catch (err) {
+    logger.warn('[internal] ecommerce storefront price derivation failed', { target, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'ecommerce',
+      code: 'ecommerce.storefront_price_derivation_failed',
+      attributes: { target },
+    })
     return null
   }
 }
