@@ -72,13 +72,12 @@ type AgentResolution = {
   agentId: string
   moduleId: string
   allowRuntimeOverride: boolean
-  override?: { baseURL: string | null } | null
+  override?: { baseURL: string | null; updatedAt: string } | null
   providerId: string
   modelId: string
   baseURL: string | null
   baseURLBlocked?: true
   source: string
-  override?: { updatedAt: string } | null
 }
 
 type ToolInfo = {
