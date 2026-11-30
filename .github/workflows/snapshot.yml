@@ -372,6 +372,7 @@ jobs:
       - name: Run integration tests
         env:
           OM_INTEGRATION_TEST: 'true'
+          OM_TEST_MODE: '1'
           OM_TEST_APP_ROOT: /tmp/standalone-app
           AUTO_SPAWN_WORKERS: 'false'
           BASE_URL: http://localhost:3001
@@ -412,7 +413,11 @@ jobs:
           # secret. Mirrors the app .env written above.
           NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: 'ws://127.0.0.1:4101'
           DOCUMENTS_COLLAB_JWT_SECRET_V2: 'ci-standalone-documents-collab-v2-secret-32b'
-        run: yarn test:integration
+        run: |
+          (cd "$OM_TEST_APP_ROOT" && exec node scripts/mercato-cli.mjs queue worker crud-form-section-outbox) > /tmp/standalone-outbox-worker.log 2>&1 &
+          outbox_worker_pid=$!
+          trap 'kill "$outbox_worker_pid" 2>/dev/null || true; wait "$outbox_worker_pid" 2>/dev/null || true' EXIT
+          yarn test:integration
 
       - name: Print standalone app log on test failure
         if: failure()
@@ -436,7 +441,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: standalone-app-log
-          path: /tmp/standalone-app.log
+          path: |
+            /tmp/standalone-app.log
+            /tmp/standalone-outbox-worker.log
           if-no-files-found: ignore
 
       - name: Post-publish canary - yarn ci on a clean scaffold (7 GB cap)

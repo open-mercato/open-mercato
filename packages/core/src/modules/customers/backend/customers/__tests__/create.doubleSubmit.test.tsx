@@ -137,6 +137,7 @@ describe.each([
     jest.mocked(createCrud).mockRejectedValueOnce(new Error('Save failed'))
     const { container, form, getByRole } = renderCreatePage()
     await act(async () => { fireEvent.submit(form) })
+    await waitFor(() => expect(container).toHaveTextContent('Save failed'))
     await waitFor(() => expect(container.querySelector('button[type="submit"]')).toBeEnabled())
     expect(pushMock).not.toHaveBeenCalled()
 
