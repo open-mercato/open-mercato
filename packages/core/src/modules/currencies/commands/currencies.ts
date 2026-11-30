@@ -8,7 +8,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, conflict, forbidden, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { Currency, ExchangeRate } from '../data/entities'
 import {
   currencyCreateSchema,
@@ -251,12 +251,12 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     if (ctx.auth && ctx.auth.isSuperAdmin !== true) {
-      const organization = await em.findOne(
-        Organization,
-        { id: parsed.organizationId, deletedAt: null },
-        { populate: ['tenant'] },
-      )
-      if (!organization || String(organization.tenant.id) !== parsed.tenantId) {
+      const organizationHierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
+      const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+      if (ancestorIds === null) {
         throw forbidden()
       }
     }
