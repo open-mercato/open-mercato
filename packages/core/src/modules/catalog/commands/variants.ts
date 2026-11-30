@@ -6,12 +6,10 @@ import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
   emitCrudSideEffects,
-  emitCrudUndoSideEffects,
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -52,7 +50,8 @@ import {
   getErrorMessage,
 } from './shared'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
+import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
+import { emitRelatedPriceChanges } from './priceSideEffects'
 
 const variantCrudEvents: CrudEventsConfig = {
   module: 'catalog',
@@ -63,21 +62,6 @@ const variantCrudEvents: CrudEventsConfig = {
     organizationId: ctx.identifiers.organizationId,
     tenantId: ctx.identifiers.tenantId,
   }),
-}
-
-const variantPriceCrudEvents: CrudEventsConfig = {
-  module: 'catalog',
-  entity: 'price',
-  persistent: true,
-  buildPayload: (ctx) => ({
-    id: ctx.identifiers.id,
-    organizationId: ctx.identifiers.organizationId,
-    tenantId: ctx.identifiers.tenantId,
-  }),
-}
-
-const variantPriceCrudIndexer: CrudIndexerConfig = {
-  entityType: E.catalog.catalog_product_price,
 }
 
 type VariantSnapshot = {
@@ -807,23 +791,14 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     })
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await resetVariantPriceCustomFields(dataEngine, priceSnapshots)
-    for (const price of priceSnapshots) {
-      await emitCrudUndoSideEffects({
-        dataEngine,
-        action: 'deleted',
-        entity: price,
-        identifiers: { id: price.id, organizationId: price.organizationId, tenantId: price.tenantId },
-        events: variantPriceCrudEvents,
-        indexer: variantPriceCrudIndexer,
-      })
-      await invalidateCrudCache(
-        ctx.container,
-        'catalog.price',
-        { id: price.id, organizationId: price.organizationId, tenantId: price.tenantId },
-        price.tenantId,
-        'command:catalog.variants.create:undo'
-      )
-    }
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: priceSnapshots,
+      action: 'deleted',
+      undo: true,
+      cacheReason: 'command:catalog.variants.create:undo',
+    })
     if (payload?.previousDefaultVariantId) {
       const previousDefault = await em.findOne(CatalogProductVariant, { id: payload.previousDefaultVariantId })
       if (previousDefault) {
@@ -1173,26 +1148,41 @@ const deleteVariantCommand: CommandHandler<
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
 
-    const baseEm = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadVariantSnapshot(baseEm, id, { includePrices: true })
-    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    const priceSnapshots =
-      snapshot?.prices && snapshot.prices.length
-        ? snapshot.prices
-        : await loadVariantPriceSnapshots(baseEm, id, {
-            tenantId: record.tenantId,
-            organizationId: record.organizationId,
+    const variantScope = { tenantId: record.tenantId, organizationId: record.organizationId }
+    const baseEm = ctx.container.resolve('em') as EntityManager
+    const snapshot = await loadVariantSnapshot(baseEm, id, { scopeWhere: variantScope })
+    let priceSnapshots: VariantPriceSnapshot[] = []
+    await withAtomicFlush(em, [
+      async () => {
+        const locked = await findOneWithDecryption(
+          em,
+          CatalogProductVariant,
+          { id, ...variantScope },
+          { lockMode: LockMode.PESSIMISTIC_WRITE },
+          variantScope,
+        )
+        if (!locked) throw new CrudHttpError(404, { error: 'Catalog variant not found' })
+        priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope)
+        if (priceSnapshots.length) {
+          await em.nativeDelete(CatalogProductPrice, {
+            ...variantScope,
+            variant: id,
+            id: { $in: priceSnapshots.map((price) => price.id) },
           })
+        }
+        em.remove(locked)
+      },
+    ], { transaction: true })
 
-    if (priceSnapshots.length) {
-      await em.nativeDelete(CatalogProductPrice, { id: { $in: priceSnapshots.map((price) => price.id) } })
-    } else {
-      await em.nativeDelete(CatalogProductPrice, { variant: record })
-    }
-    em.remove(record)
-    await em.flush()
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await capturePriceHistoryEntries(em, priceSnapshots, 'delete', { cache: resolveOmnibusCache(ctx.container) })
     await resetVariantPriceCustomFields(dataEngine, priceSnapshots)
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: priceSnapshots,
+      action: 'deleted',
+    })
     if (snapshot?.custom && Object.keys(snapshot.custom).length) {
       const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
       if (Object.keys(resetValues).length) {
@@ -1244,6 +1234,7 @@ const deleteVariantCommand: CommandHandler<
           before,
         } satisfies VariantUndoPayload,
       },
+      context: { cacheAliases: ['catalog.price'] },
     }
   },
   undo: async ({ logEntry, ctx }) => {
@@ -1281,14 +1272,22 @@ const deleteVariantCommand: CommandHandler<
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     applyVariantSnapshot(record, before)
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     if (before.prices?.length) {
-      const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
       await restoreVariantPricesFromSnapshots(em, record, before.prices, dataEngine)
     }
     await em.flush()
     await capturePriceHistoryEntries(em, before.prices, 'undo', {
       metadata: { undoneCommand: 'catalog.variants.delete' },
       cache: resolveOmnibusCache(ctx.container),
+    })
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: before.prices ?? [],
+      action: 'created',
+      undo: true,
+      cacheReason: 'command:catalog.variants.delete:undo',
     })
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({

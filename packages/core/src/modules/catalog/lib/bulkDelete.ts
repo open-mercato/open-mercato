@@ -25,7 +25,7 @@ export type CatalogProductBulkDeleteSummary = {
   affectedCount: number
 }
 
-const BULK_DELETE_CACHE_ALIASES = ['catalog.products']
+const BULK_DELETE_CACHE_ALIASES = ['catalog.products', 'catalog.price']
 
 function buildCommandContext(
   scope: CatalogProductBulkDeleteScope,

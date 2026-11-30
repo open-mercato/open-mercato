@@ -5,6 +5,7 @@ import {
   CatalogProductPrice,
   CatalogProductVariant,
 } from '../../data/entities'
+import { E } from '#generated/entities.ids.generated'
 
 const registerCommand = jest.fn()
 
@@ -145,11 +146,12 @@ function buildHarness(options: { historyFlushError?: unknown; cache?: unknown } 
     fork: jest.fn(),
   }
   em.fork.mockReturnValue(em)
+  const dataEngine = { markOrmEntityChange: jest.fn() }
   const ctx = {
     container: {
       resolve: jest.fn((token: string) => {
         if (token === 'em') return em
-        if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+        if (token === 'dataEngine') return dataEngine
         if (token === 'cache') return options.cache
 
         return undefined
@@ -160,7 +162,7 @@ function buildHarness(options: { historyFlushError?: unknown; cache?: unknown } 
     selectedOrganizationId: null,
     organizationIds: null,
   }
-  return { em, ctx, historyRows }
+  return { em, ctx, historyRows, dataEngine }
 }
 
 type DeleteCommand = {
@@ -189,6 +191,19 @@ describe('catalog.products.delete records omnibus price history', () => {
     })
     const priceDeleteOrder = harness.em.nativeDelete.mock.invocationCallOrder[0]
     expect(harness.em.find.mock.invocationCallOrder.some((order) => order < priceDeleteOrder)).toBe(true)
+    expect(harness.em.nativeDelete).toHaveBeenCalledWith(CatalogProductPrice, {
+      id: { $in: [PRODUCT_PRICE_ID, VARIANT_PRICE_ID] },
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    for (const id of [PRODUCT_PRICE_ID, VARIANT_PRICE_ID]) {
+      expect(harness.dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'deleted',
+        identifiers: { id, tenantId: TENANT_ID, organizationId: ORG_ID },
+        events: expect.objectContaining({ module: 'catalog', entity: 'price', persistent: true }),
+        indexer: { entityType: E.catalog.catalog_product_price },
+      }))
+    }
 
     const historyCreates = harness.em.create.mock.calls.filter(([entity]) => entity === CatalogPriceHistoryEntry)
     expect(historyCreates).toHaveLength(2)
@@ -222,7 +237,7 @@ describe('catalog.products.delete records omnibus price history', () => {
     await expect(deleteCommand.execute({ id: PRODUCT_ID }, harness.ctx)).resolves.toEqual({
       productId: PRODUCT_ID,
     })
-    expect(harness.em.nativeDelete).toHaveBeenCalledTimes(2)
+    expect(harness.em.nativeDelete).toHaveBeenCalledTimes(1)
     expect(harness.em.remove).toHaveBeenCalled()
     expect(harness.historyRows).toHaveLength(0)
   })

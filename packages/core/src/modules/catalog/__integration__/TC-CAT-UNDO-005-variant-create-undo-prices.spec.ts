@@ -97,6 +97,19 @@ async function readPriceRows(productId: string): Promise<Item[]> {
   })
 }
 
+async function isPriceIndexed(priceId: string): Promise<boolean> {
+  return withClient(async (client) => {
+    const result = await client.query<{ indexed: boolean }>(
+      `select exists (
+        select 1 from entity_indexes
+        where entity_type = 'catalog:catalog_product_price' and entity_id = $1 and deleted_at is null
+      ) as indexed`,
+      [priceId],
+    )
+    return result.rows[0]?.indexed === true
+  })
+}
+
 async function waitUntilBlockedBy(observer: IntegrationDbClient, blockerPid: number): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const result = await observer.query<{ blocked: boolean }>(
@@ -326,6 +339,67 @@ test.describe('TC-CAT-UNDO-005 variant create undo removes the variant prices', 
       expect(retry.status(), 'retried price create').toBe(404)
 
       expect(await readPriceRows(productId), 'no price survives as a product-wide price').toEqual([])
+    } finally {
+      await cleanupFixtures(request, token, productId, priceKindId)
+    }
+  })
+})
+
+test.describe('catalog price removal maintains the list and index', () => {
+  test.beforeAll(() => {
+    skipIfUndoTestsDisabled()
+  })
+
+  test('removes price projections on price-create undo and variant delete, and restores them on variant-delete undo', async ({
+    request,
+  }) => {
+    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    const token = await getAuthToken(request, 'admin')
+    let productId: string | null = null
+    let priceKindId: string | null = null
+
+    try {
+      priceKindId = await createPriceKind(request, token, stamp)
+      productId = await createProduct(request, token, stamp)
+      const variant = await createEntity(
+        request,
+        token,
+        '/api/catalog/variants',
+        { productId, name: 'Test variant', sku: `QA-PRICE-CLEANUP-${stamp}`, isActive: true },
+        'variant',
+      )
+      const priceInput = { productId, priceKindId, currencyCode: 'USD', minQuantity: 1 }
+      const productPrice = await createEntity(
+        request, token, '/api/catalog/prices', { ...priceInput, unitPriceGross: 11 }, 'product price',
+      )
+      const variantPrice = await createEntity(
+        request, token, '/api/catalog/prices', { ...priceInput, variantId: variant.id, unitPriceGross: 12 }, 'variant price',
+      )
+      const priceCreate = expectOperation(productPrice.response, 'catalog.prices.create')
+      expect(await isPriceIndexed(productPrice.id)).toBe(true)
+      expect(await isPriceIndexed(variantPrice.id)).toBe(true)
+      expect((await listPrices(request, token, productId)).map((price) => price.id)).toEqual(
+        [productPrice.id, variantPrice.id].sort(),
+      )
+
+      await undoOk(request, token, priceCreate.undoToken, 'catalog.prices.create undo')
+      expect(await isPriceIndexed(productPrice.id)).toBe(false)
+      expect(await listPrices(request, token, productId)).toEqual([{ id: variantPrice.id, variantId: variant.id }])
+
+      const response = await apiRequest(request, 'DELETE', `/api/catalog/variants?id=${variant.id}`, { token })
+      expect(response.ok()).toBeTruthy()
+      const variantDelete = expectOperation(response, 'catalog.variants.delete')
+      expect(await isPriceIndexed(variantPrice.id)).toBe(false)
+      expect(await listPrices(request, token, productId)).toEqual([])
+
+      await undoOk(request, token, variantDelete.undoToken, 'catalog.variants.delete undo')
+      expect(await isPriceIndexed(variantPrice.id)).toBe(true)
+      expect(await listPrices(request, token, productId)).toEqual([{ id: variantPrice.id, variantId: variant.id }])
+
+      const productDelete = await apiRequest(request, 'DELETE', `/api/catalog/products?id=${productId}`, { token })
+      expect(productDelete.ok()).toBeTruthy()
+      expect(await isPriceIndexed(variantPrice.id)).toBe(false)
+      expect(await listPrices(request, token, productId)).toEqual([])
     } finally {
       await cleanupFixtures(request, token, productId, priceKindId)
     }

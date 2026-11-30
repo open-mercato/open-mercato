@@ -90,6 +90,7 @@ import {
   type ProductDeleteChildrenSnapshot,
   type ProductDeleteOwner,
 } from "./productDeleteChildren";
+import { emitRelatedPriceChanges } from "./priceSideEffects";
 import { canonicalizeUnitCode } from "../lib/unitCodes";
 import {
   capturePriceHistoryEntries,
@@ -1121,7 +1122,13 @@ async function collectProductVariantCleanup(
   variants: CatalogProductVariant[];
   cleanupEntries: VariantCleanupSnapshot[];
 }> {
-  const variants = await em.find(CatalogProductVariant, { product });
+  const variants = await findWithDecryption(
+    em,
+    CatalogProductVariant,
+    { product, tenantId: product.tenantId, organizationId: product.organizationId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: "asc" } },
+    { tenantId: product.tenantId, organizationId: product.organizationId },
+  );
   if (!variants.length) return { variants: [], cleanupEntries: [] };
   const cleanupEntries: VariantCleanupSnapshot[] = await Promise.all(
     variants.map(async (variant) => {
@@ -1142,22 +1149,6 @@ async function collectProductVariantCleanup(
   return { variants, cleanupEntries };
 }
 
-async function removeProductVariants(
-  em: EntityManager,
-  variants: CatalogProductVariant[],
-): Promise<void> {
-  if (!variants.length) return;
-  const variantIds = variants.map((variant) => variant.id);
-  if (variantIds.length) {
-    await em.nativeDelete(CatalogProductPrice, {
-      variant: { $in: variantIds },
-    });
-  }
-  for (const variant of variants) {
-    em.remove(variant);
-  }
-}
-
 async function loadProductPricesForHistory(
   em: EntityManager,
   product: CatalogProduct,
@@ -1171,7 +1162,7 @@ async function loadProductPricesForHistory(
   const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: product.id }];
   if (variantIds.length) ownership.push({ variant: { $in: variantIds } });
   const prices = await findWithDecryption(
-    em.fork(),
+    em.fork({ keepTransactionContext: true }),
     CatalogProductPrice,
     { ...scope, $or: ownership },
     { populate: ["priceKind", "variant"] },
@@ -2417,21 +2408,36 @@ const deleteProductCommand: CommandHandler<
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    const { variants, cleanupEntries } = await collectProductVariantCleanup(
-      em,
-      record,
-    );
-    const deletedPrices = await loadProductPricesForHistory(
-      em,
-      record,
-      variants,
-    );
+    let cleanupEntries: VariantCleanupSnapshot[] = [];
+    let deletedPrices: PriceHistoryPriceInput[] = [];
     await withAtomicFlush(
       em,
       [
-        () => removeProductVariants(em, variants),
         async () => {
-          await em.nativeDelete(CatalogProductPrice, { product: record.id });
+          const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
+          const locked = await findOneWithDecryption(
+            em,
+            CatalogProduct,
+            { id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            scope,
+          );
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw new CrudHttpError(404, {
+              error: translate("catalog.products.errors.notFound", "Catalog product not found"),
+            });
+          }
+          const cleanup = await collectProductVariantCleanup(em, locked);
+          cleanupEntries = cleanup.cleanupEntries;
+          deletedPrices = await loadProductPricesForHistory(em, locked, cleanup.variants);
+          if (deletedPrices.length) {
+            await em.nativeDelete(CatalogProductPrice, {
+              ...scope,
+              id: { $in: deletedPrices.map((price) => price.id) },
+            });
+          }
+          for (const variant of cleanup.variants) em.remove(variant);
         },
         async () => {
           const templateToRemove = await resolveOptionSchemaTemplateForRemoval(
@@ -2451,6 +2457,12 @@ const deleteProductCommand: CommandHandler<
     );
     await capturePriceHistoryEntries(em, deletedPrices, "delete", {
       cache: resolveOmnibusCache(ctx.container),
+    });
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: deletedPrices,
+      action: "deleted",
     });
     await emitProductVariantCleanupSideEffects({
       dataEngine,
@@ -2586,6 +2598,17 @@ const deleteProductCommand: CommandHandler<
       cache: resolveOmnibusCache(ctx.container),
     });
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: (childrenPlan?.prices ?? []).map(({ id }) => ({
+        id,
+        tenantId: owner.tenantId,
+        organizationId: owner.organizationId,
+      })),
+      action: "created",
+      undo: true,
+    });
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({
         dataEngine,

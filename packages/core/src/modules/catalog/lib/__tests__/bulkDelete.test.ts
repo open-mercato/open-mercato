@@ -39,7 +39,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     jest.clearAllMocks()
   })
 
-  it('invalidates each deleted product cache after the bulk delete finishes', async () => {
+  it('invalidates the product and price caches after the bulk delete finishes', async () => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
     const startJob = jest.fn().mockResolvedValue(undefined)
     const updateProgress = jest.fn().mockResolvedValue(undefined)
@@ -99,7 +99,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       },
       'tenant-1',
       'bulk-delete:catalog.products',
-      ['catalog.products'],
+      ['catalog.products', 'catalog.price'],
     )
     expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
       2,
@@ -112,7 +112,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       },
       'tenant-1',
       'bulk-delete:catalog.products',
-      ['catalog.products'],
+      ['catalog.products', 'catalog.price'],
     )
     expect(completeJob).toHaveBeenCalledWith(
       'job-1',
