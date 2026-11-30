@@ -633,17 +633,17 @@ export async function composeTrustedBuyer(
   const em = requireService<EntityManager>(container, 'em')
   const scope = { tenantId, organizationId }
 
+  const groupsService = resolveCustomerGroupsService(container)
   let customerGroupIds: string[] = []
   let priceKindId: string | null = channel?.priceKindId ?? null
-  if (identity.isAuthenticated) {
-    const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-    const groups = await service.resolveGroups({
+  if (identity.isAuthenticated && groupsService) {
+    const groups = await groupsService.resolveGroups({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
     })
     customerGroupIds = groups.groupIds
-    const terms = await service.resolveTerms({
+    const terms = await groupsService.resolveTerms({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
@@ -660,9 +660,10 @@ export async function composeTrustedBuyer(
     const closed = !!channel?.requireAuthentication && !identity.isAuthenticated
     if (closed) {
       assortmentScope = []
+    } else if (groupsService) {
+      assortmentScope = await resolveEffectiveAssortment(groupsService, tenantId, channel?.assortmentScope ?? null, identity)
     } else {
-      const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-      assortmentScope = await resolveEffectiveAssortment(service, tenantId, channel?.assortmentScope ?? null, identity)
+      assortmentScope = intersectScopes(channel?.assortmentScope ?? null, null)
     }
     assortmentScopeHash = hashEffectiveScope(assortmentScope)
   }

@@ -16,6 +16,7 @@ import { ecommerceStoreSettingsSchema, type EcommercePriceDisplayMode } from '..
 import { emitEcommerceEvent } from '../../events'
 import {
   composeStoreContext,
+  composeTrustedBuyer,
   resolveAnonymousAssortmentScope,
   resolveBuyerContext,
   type BuyerContextContainer,
@@ -678,6 +679,34 @@ describe('resolveBuyerContext', () => {
         approvalRequiredAbove: null,
         assortmentScope: null,
       })
+    })
+  })
+})
+
+describe('composeTrustedBuyer', () => {
+  it('composes an authenticated buyer from the channel terms when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true, priceKinds: { 'kind-retail': 'excluding-tax' } })
+
+    const composed = await composeTrustedBuyer(harness.container, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      storeId: STORE_ID,
+      identity: {
+        customerUserId: 'cu-1',
+        customerId: 'person-1',
+        companyId: null,
+        customerIds: ['person-1'],
+        isAuthenticated: true,
+      },
+      channel: { priceKindId: 'kind-retail', assortmentScope: { categoryIds: ['cat-1'] }, requireAuthentication: false },
+      priceDisplayModeDefault: 'gross',
+    })
+
+    expect(composed).toMatchObject({
+      customerGroupIds: [],
+      priceKindId: 'kind-retail',
+      taxMode: 'net',
+      assortmentScope: [{ categoryIds: ['cat-1'] }],
     })
   })
 })
