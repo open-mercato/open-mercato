@@ -671,6 +671,25 @@ function captureGeneratedFiles(): Map<string, string> {
 }
 
 describe('generator output compatibility', () => {
+  it('only imports the validating workflow registrar when the engine is enabled', async () => {
+    const workflowEngine = { id: 'workflows', from: '@open-mercato/core' }
+    touchFile(pkgModulePath('workflows', 'index.ts'), "export const metadata = { name: 'workflows' }\n")
+    touchFile(
+      pkgModulePath('workflows', 'lib', 'code-registry.ts'),
+      'export function registerCodeWorkflows(_workflows: unknown[]) {}\n',
+    )
+    await generateModuleRegistry({ resolver: createMockResolver([workflowEngine]), quiet: true })
+    expect(readGenerated('workflows.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain(
+      'import { registerCodeWorkflows } from "@open-mercato/core/modules/workflows/lib/code-registry"',
+    )
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('registerCodeWorkflows(allCodeWorkflows)')
+
+    await generateModuleRegistry({ resolver: createMockResolver([]), quiet: true })
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('export function registerGeneratedCodeWorkflows()')
+    expect(readGenerated('workflow-registrations.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+  })
+
   const registryFiles = [
     'ai-tools.generated.ts',
     'ai-agents.generated.ts',

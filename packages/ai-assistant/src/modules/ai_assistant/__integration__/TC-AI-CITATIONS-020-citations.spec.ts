@@ -20,6 +20,8 @@ import {
   waitForConversationRuns,
 } from './helpers/agentRunChat';
 
+export const integrationMeta = { dependsOnModules: ['customers'] };
+
 /**
  * TC-AI-CITATIONS-020: citations end to end.
  *

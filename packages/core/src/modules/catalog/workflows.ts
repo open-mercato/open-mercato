@@ -17,7 +17,7 @@
  */
 
 import { createWorkflowsModuleConfig } from '@open-mercato/shared/modules/workflows'
-import { registerWorkflowSafeCommands } from '@open-mercato/core/modules/workflows/lib/workflow-safe-commands'
+import { registerWorkflowSafeCommands } from '@open-mercato/shared/modules/workflows/safe-commands'
 
 registerWorkflowSafeCommands([
   {

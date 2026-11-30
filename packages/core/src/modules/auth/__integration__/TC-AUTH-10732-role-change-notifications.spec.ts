@@ -11,7 +11,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import { listNotifications } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 import { expectConflictBanner } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 
-export const integrationMeta = { dependsOnModules: ['notifications'] }
+export const integrationMeta = { dependsOnModules: ['dashboards', 'notifications'] }
 
 const USERS = '/api/auth/users'
 const messages = {

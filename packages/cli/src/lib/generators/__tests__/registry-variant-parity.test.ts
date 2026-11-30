@@ -17,7 +17,7 @@ import path from 'node:path'
 import os from 'node:os'
 import ts from 'typescript-js'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
-import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
+import { generateModuleRegistries, generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 
 /** Properties both registry variants must agree on, per module. */
 const SHARED_PROPERTIES = [
@@ -35,9 +35,18 @@ const SHARED_PROPERTIES = [
   'setup',
   'runtime',
   'defaultEncryptionMaps',
+  'upgradeActions',
   'integrations',
   'bundles',
 ] as const
+
+const SERVER_REGISTRY_FILES = [
+  'modules.generated.ts',
+  'modules.runtime.generated.ts',
+  'modules.app.generated.ts',
+  'modules.bootstrap.generated.ts',
+  'modules.cli.generated.ts',
+]
 
 let tmpDir: string
 let outputDir: string
@@ -55,22 +64,28 @@ function pkgModulePath(modId: string, ...segments: string[]): string {
   return path.join(tmpDir, 'packages', 'core', 'src', 'modules', modId, ...segments)
 }
 
-function createMockResolver(enabled: ModuleEntry[]): PackageResolver {
+function appModulePath(modId: string, ...segments: string[]): string {
+  return path.join(tmpDir, 'app', 'src', 'modules', modId, ...segments)
+}
+
+function createMockResolver(enabled: ModuleEntry[], generatedDir = outputDir): PackageResolver {
+  const getPackageName = (entry: ModuleEntry): string =>
+    entry.from?.startsWith('@open-mercato/') ? entry.from : '@open-mercato/core'
   return {
     isMonorepo: () => true,
     getRootDir: () => tmpDir,
     getAppDir: () => path.join(tmpDir, 'app'),
-    getOutputDir: () => outputDir,
+    getOutputDir: () => generatedDir,
     getModulesConfigPath: () => path.join(tmpDir, 'app', 'src', 'modules.ts'),
     discoverPackages: () => [],
     loadEnabledModules: () => enabled,
     getModulePaths: (entry: ModuleEntry) => ({
       appBase: path.join(tmpDir, 'app', 'src', 'modules', entry.id),
-      pkgBase: path.join(tmpDir, 'packages', 'core', 'src', 'modules', entry.id),
+      pkgBase: path.join(tmpDir, 'packages', getPackageName(entry).slice('@open-mercato/'.length), 'src', 'modules', entry.id),
     }),
     getModuleImportBase: (entry: ModuleEntry) => ({
       appBase: `@/modules/${entry.id}`,
-      pkgBase: `@open-mercato/core/modules/${entry.id}`,
+      pkgBase: `${getPackageName(entry)}/modules/${entry.id}`,
     }),
     getPackageOutputDir: () => outputDir,
     getPackageRoot: () => path.join(tmpDir, 'packages', 'core'),
@@ -118,17 +133,36 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(pkgModulePath('orders', 'ce.ts'), "export const entities = [{ id: 'orders:custom', fields: [{ id: 'note', kind: 'text' }] }]\n")
   touchFile(pkgModulePath('orders', 'i18n', 'en.json'), JSON.stringify({ orders: { title: 'Orders' } }))
   touchFile(pkgModulePath('orders', 'cli.ts'), 'export default { command: "orders", run: async () => {} }\n')
+  touchFile(
+    pkgModulePath('orders', 'upgrades.ts'),
+    "import action from './upgrades/0.1.0-backfill'\nexport const upgradeActions = [action]\nexport default upgradeActions\n",
+  )
+  touchFile(
+    pkgModulePath('orders', 'upgrades', '0.1.0-backfill.ts'),
+    "export default { id: 'orders.backfill', version: '0.1.0', messageKey: 'm', ctaKey: 'c', successKey: 's', run: async () => {} }\n",
+  )
+  touchFile(appModulePath('shop', 'index.ts'), "export const metadata = { id: 'shop', label: 'Shop' }\n")
+  touchFile(
+    appModulePath('shop', 'upgrades.ts'),
+    "export const upgradeActions = [{ id: 'shop.seed', version: '0.1.0', messageKey: 'm', ctaKey: 'c', successKey: 's', run: async () => {} }]\n",
+  )
 
   touchFile(pkgModulePath('bare', 'index.ts'), "export const metadata = { id: 'bare', label: 'Bare' }\n")
+  touchFile(
+    path.join(tmpDir, 'packages', 'upgrade-actions', 'src', 'modules', 'upgrade_actions', 'index.ts'),
+    "export const metadata = { id: 'upgrade_actions', label: 'Upgrade actions' }\n",
+  )
 
   return [
     { id: 'orders', from: '@open-mercato/core' },
     { id: 'bare', from: '@open-mercato/core' },
+    { id: 'shop', from: '@app' },
+    { id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
   ]
 }
 
-function readGenerated(fileName: string): string {
-  const filePath = path.join(outputDir, fileName)
+function readGenerated(fileName: string, generatedDir = outputDir): string {
+  const filePath = path.join(generatedDir, fileName)
   if (!fs.existsSync(filePath)) throw new Error(`Expected generated file not found: ${fileName}`)
   return fs.readFileSync(filePath, 'utf8')
 }
@@ -183,6 +217,7 @@ function restrictTo(names: Set<string>, allowed: readonly string[]): string[] {
 }
 
 describe('module registry variant parity', () => {
+  let enabledModules: ModuleEntry[]
   let mainVariant: Map<string, Set<string>>
   let runtimeVariant: Map<string, Set<string>>
   let appVariant: Map<string, Set<string>>
@@ -192,7 +227,8 @@ describe('module registry variant parity', () => {
     outputDir = path.join(tmpDir, 'app', '.mercato', 'generated')
     fs.mkdirSync(outputDir, { recursive: true })
 
-    const resolver = createMockResolver(scaffoldFixture())
+    enabledModules = scaffoldFixture()
+    const resolver = createMockResolver(enabledModules)
     const mainResult = await generateModuleRegistry({ resolver, quiet: true })
     const appResult = await generateModuleRegistryApp({ resolver, quiet: true })
     const cliResult = await generateModuleRegistryCli({ resolver, quiet: true })
@@ -214,7 +250,7 @@ describe('module registry variant parity', () => {
 
   it('discovers the same module ids in every variant', () => {
     const ids = [...mainVariant.keys()].sort()
-    expect(ids).toEqual(['bare', 'orders'])
+    expect(ids).toEqual(['bare', 'orders', 'shop', 'upgrade_actions'])
     expect([...runtimeVariant.keys()].sort()).toEqual(ids)
     expect([...appVariant.keys()].sort()).toEqual(ids)
   })
@@ -247,20 +283,12 @@ describe('module registry variant parity', () => {
   // reads the app and bootstrap registries. A convention file that reaches only some of them is a
   // runtime that starts in some processes and not others, with nothing to say so.
   it('emits the module runtime in every registry a process can read', () => {
-    const registryFiles = [
-      'modules.generated.ts',
-      'modules.runtime.generated.ts',
-      'modules.app.generated.ts',
-      'modules.bootstrap.generated.ts',
-      'modules.cli.generated.ts',
-    ]
-
-    const carriesRuntime = registryFiles.map((fileName) => {
+    const carriesRuntime = SERVER_REGISTRY_FILES.map((fileName) => {
       const byId = parseModulePropertiesById(readGenerated(fileName), fileName)
       return [fileName, byId.get('orders')?.has('runtime'), byId.get('bare')?.has('runtime')]
     })
 
-    expect(carriesRuntime).toEqual(registryFiles.map((fileName) => [fileName, true, false]))
+    expect(carriesRuntime).toEqual(SERVER_REGISTRY_FILES.map((fileName) => [fileName, true, false]))
   })
 
   // The IIFE `namespaceFallback` emits narrows `unknown` to `{}`. That satisfies `setup`, whose
@@ -277,6 +305,54 @@ describe('module registry variant parity', () => {
     for (const fileName of namespaceLookupRegistries) {
       expect(readGenerated(fileName)).toContain("as Module['runtime']")
     }
+  })
+
+  it('emits module-owned upgrade actions in every server registry when the consumer is registered', () => {
+    const carriesUpgradeActions = SERVER_REGISTRY_FILES.map((fileName) => {
+      const byId = parseModulePropertiesById(readGenerated(fileName), fileName)
+      return [
+        fileName,
+        byId.get('orders')?.has('upgradeActions'),
+        byId.get('shop')?.has('upgradeActions'),
+        byId.get('bare')?.has('upgradeActions'),
+      ]
+    })
+
+    expect(carriesUpgradeActions).toEqual(SERVER_REGISTRY_FILES.map((fileName) => [fileName, true, true, false]))
+    expect(readGenerated('modules.cli.generated.ts')).toMatch(/import \* as UPGRADES_orders from ["']@open-mercato\/core\/modules\/orders\/upgrades["']/)
+    expect(readGenerated('modules.cli.generated.ts')).toMatch(/import \* as UPGRADES_shop from ["'][./]*\/?.*modules\/shop\/upgrades["']/)
+  })
+
+  it('omits upgrade action registrations and imports when the installed consumer is disabled', async () => {
+    const disabledOutputDir = path.join(path.dirname(outputDir), 'disabled-generated')
+    fs.cpSync(outputDir, disabledOutputDir, { recursive: true })
+    const resolver = createMockResolver(enabledModules.filter((entry) => entry.id !== 'upgrade_actions'), disabledOutputDir)
+    const results = await generateModuleRegistries({ resolver, quiet: true })
+    expect(results.map((result) => result.errors)).toEqual([[], [], []])
+
+    for (const fileName of SERVER_REGISTRY_FILES) {
+      const content = readGenerated(fileName, disabledOutputDir)
+      const byId = parseModulePropertiesById(content, fileName)
+      expect(byId.get('orders')?.has('upgradeActions')).toBe(false)
+      expect(byId.get('shop')?.has('upgradeActions')).toBe(false)
+      expect(byId.has('upgrade_actions')).toBe(false)
+      expect(content).not.toMatch(/UPGRADES_|@open-mercato\/upgrade-actions/)
+    }
+  })
+
+  it('keeps upgrade action handlers out of client, route-manifest and i18n artifacts', () => {
+    const serverRegistries = new Set(SERVER_REGISTRY_FILES)
+    const leaking = fs
+      .readdirSync(outputDir)
+      .filter((fileName) => fileName.endsWith('.ts') && !serverRegistries.has(fileName))
+      .filter((fileName) => /modules\/(orders|shop)\/upgrades/.test(fs.readFileSync(path.join(outputDir, fileName), 'utf8')))
+    expect(leaking).toEqual([])
+  })
+
+  it('does not renumber existing convention imports when a module adds upgrades.ts', () => {
+    const content = readGenerated('modules.app.generated.ts')
+    expect(content).toContain('UPGRADES_orders')
+    expect(content).not.toMatch(/UPGRADES_orders_\d/)
   })
 
   describe('known, intentional divergences', () => {

@@ -57,7 +57,7 @@ beforeEach(() => {
   em.fork.mockReturnValue(em)
   em.findOne.mockResolvedValue({ layoutJson: savedItems.map((item) => ({ ...item })) })
   allowedWidgets.mockResolvedValue(['visible'])
-  widgetRegistry.mockResolvedValue([{ metadata: { id: 'visible', title: 'Visible' } }])
+  widgetRegistry.mockResolvedValue([{ key: 'example:visible:widget', moduleId: 'example', metadata: { id: 'visible', title: 'Visible' } }])
   rbac.getEffectiveFeatures.mockResolvedValue(['dashboards.view'])
   rbac.userHasAllFeatures.mockResolvedValue(true)
   guard.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })

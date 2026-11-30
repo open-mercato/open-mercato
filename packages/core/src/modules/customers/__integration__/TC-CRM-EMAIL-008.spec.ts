@@ -27,6 +27,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { waitForEmailQueuesToSettle } from './helpers/emailQueueSettle'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-008: a CRM reply may only name a parent the caller can read on
  * that Person's email history.

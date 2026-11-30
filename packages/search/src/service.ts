@@ -345,11 +345,12 @@ export class SearchService {
    * Bulk index multiple records.
    *
    * @param records - Records to index
+   * @param strategyId - Restrict writes to this strategy when provided
    */
-  async bulkIndex(records: IndexableRecord[]): Promise<void> {
+  async bulkIndex(records: IndexableRecord[], strategyId?: SearchStrategyId): Promise<void> {
     if (records.length === 0) return
 
-    const strategies = await this.getAvailableStrategies()
+    const strategies = await this.getAvailableStrategies(strategyId === undefined ? undefined : [strategyId])
 
     const results = await Promise.allSettled(
       strategies.map((strategy) => {

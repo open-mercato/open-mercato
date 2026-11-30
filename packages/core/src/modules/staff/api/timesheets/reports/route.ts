@@ -19,6 +19,8 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { staffTimeReportCrudEvents } from '../../../lib/crud'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -30,7 +32,9 @@ import { staffTimeReportCreateSchema, staffTimeReportUpdateSchema } from '../../
 import { staffTimeReportCommandIds } from '../../../commands/timesheets-reports'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
+import { hasReportMoneySort, isReportMoneyField, omitReportMoneyFilters } from '../../../lib/timesheets-reports/reportListVisibility'
 import { sanitizeSearchTerm } from '../../helpers'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../../openapi'
 
@@ -96,16 +100,10 @@ const IMPOSSIBLE_ID = '00000000-0000-0000-0000-000000000000'
 
 const DENIED_ACCESS: ProjectAccess = { canManageAll: false, projectIds: [], staffMemberId: null }
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
 type ContainerLike = { resolve: (name: string) => unknown }
 
 const accessByRequest = new WeakMap<Request, Promise<ProjectAccess>>()
+const reportMoneyByRequest = new WeakMap<Request, boolean>()
 
 async function resolveAssignmentGraceDays(container: ContainerLike, tenantId: string): Promise<number | null> {
   try {
@@ -264,6 +262,12 @@ export const reportListFields = [
   F.updated_at,
 ] as const
 
+const reportListFieldsWithoutMoney = reportListFields.filter((field) => !isReportMoneyField(field))
+
+function canSeeReportListMoney(ctx: CrudCtx): boolean {
+  return ctx.request !== undefined && reportMoneyByRequest.get(ctx.request) === true
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -279,7 +283,7 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: 'staff:staff_time_report',
-    fields: [...reportListFields],
+    fields: (_query, ctx) => canSeeReportListMoney(ctx) ? [...reportListFields] : reportListFieldsWithoutMoney,
     defaultSort: { field: F.created_at, dir: 'desc' },
     tiebreakSortField: F.id,
     sortFieldMap: {
@@ -293,6 +297,30 @@ const crud = makeCrudRoute({
       totalAmount: F.total_amount,
     },
     buildFilters: buildReportListFilters,
+    cacheScope: (_query, ctx) => canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden',
+  },
+  hooks: {
+    async beforeList(query, ctx) {
+      const { auth, container, request } = ctx
+      const tenantId = auth?.tenantId
+      const organizationId = ctx.selectedOrganizationId ?? auth?.orgId
+      const canSeeMoney = Boolean(auth && tenantId && organizationId &&
+        await resolveMoneyVisibility(container, auth.sub, { tenantId, organizationId }))
+      if (request) reportMoneyByRequest.set(request, canSeeMoney)
+      if (canSeeMoney) return
+
+      const rawQuery = request ? buildQueryParams(new URL(request.url).searchParams) : {}
+      if (hasReportMoneySort({ ...rawQuery, ...query })) throw forbidden()
+      omitReportMoneyFilters(query)
+    },
+    afterList(payload: { items: Record<string, unknown>[] }, ctx) {
+      if (canSeeReportListMoney(ctx)) return
+      for (const row of payload.items) {
+        for (const field of Object.keys(row)) {
+          if (isReportMoneyField(field)) delete row[field]
+        }
+      }
+    },
   },
   actions: {
     create: {

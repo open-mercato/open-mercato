@@ -19,6 +19,7 @@ export interface CustomersToolContext {
   container: AwilixContainer
   userFeatures: string[]
   isSuperAdmin: boolean
+  apiKeyId?: string | null
   apiKeySecret?: string
   sessionId?: string
 }

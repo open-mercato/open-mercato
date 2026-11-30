@@ -7,6 +7,7 @@ import type {
   IndexableRecord,
   SearchResultPresenter,
   SearchResultLink,
+  SearchStrategyId,
 } from '../types'
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
@@ -148,6 +149,7 @@ export type IndexRecordsByIdParams = {
   items: Array<{ entityId: EntityId; recordId: string }>
   tenantId: string
   organizationId?: string | null
+  strategyId?: SearchStrategyId
 }
 
 /**
@@ -591,7 +593,7 @@ export class SearchIndexer {
    * record, at the bounded concurrency SearchService applies.
    */
   async indexRecordsById(params: IndexRecordsByIdParams): Promise<{ indexed: number; skipped: number }> {
-    const { items, tenantId, organizationId } = params
+    const { items, tenantId, organizationId, strategyId } = params
     if (!this.queryEngine || items.length === 0) {
       return { indexed: 0, skipped: items.length }
     }
@@ -653,7 +655,11 @@ export class SearchIndexer {
     }
 
     if (allRecords.length > 0) {
-      await this.searchService.bulkIndex(allRecords)
+      if (strategyId === undefined) {
+        await this.searchService.bulkIndex(allRecords)
+      } else {
+        await this.searchService.bulkIndex(allRecords, strategyId)
+      }
     }
 
     return { indexed: allRecords.length, skipped }

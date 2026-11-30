@@ -92,7 +92,7 @@ escrow_custody_dir='/absolute/offline/escrow/new-backup-key'
 
 Exchange **public recipients only**, using an authenticated channel. On the operator machine, create a new mode 0600 `recipients.txt` containing the operator and escrow public lines, one per line; never copy the escrow private identity to the backup producer. The CLI accepts one to ten recipients. Keep a retained record of each original recipient set and its matching archive identities; recovery exercises use separately authorized escrow custody.
 
-Changing recipients affects new backups; it does not re-encrypt old archives. Resume uses the original authenticated recipient set. Retain old archive identities and historic application DEKs/provider versions independently for every retained recovery point. Neither new archive keys nor a successful backup rotate application encryption keys or authorize retiring old keys. Application-key changes use the [protected-rotation guide and implementation in companion PR #9334](https://github.com/open-mercato/open-mercato/pull/9334).
+Changing recipients affects new backups; it does not re-encrypt old archives. Resume uses the original authenticated recipient set. Retain old archive identities and historic application DEKs/provider versions independently for every retained recovery point. Neither new archive keys nor a successful backup rotate application encryption keys or authorize retiring old keys. Application-key changes use the [protected-rotation guide](../user-guide/key-rotation-protection).
 
 ## Scenario index and runbooks
 
@@ -110,7 +110,7 @@ than inventing a run ID, target, digest or confirmation.
 | Rehearse data and application-key recovery | [Recovery rehearsal](#rehearse-recovery-before-relying-on-it); include separately held historical test DEKs and canaries. |
 | Replace archive recipients | [Recipient change](#archive-recipient-change-runbook); create new archives, retain old identities. |
 | Artifact, key or recovery validation fails | [Failure/quarantine decisions](#failure-and-quarantine-runbook); no automatic promotion or fallback. |
-| Rotate/migrate application roots or Vault DEKs | Follow [the protected application-key rotation implementation (PR #9334)](https://github.com/open-mercato/open-mercato/pull/9334); archive recipient changes do not rotate application data. |
+| Rotate/migrate application roots or Vault DEKs | Follow [protected application-key rotation](../user-guide/key-rotation-protection); archive recipient changes do not rotate application data. |
 
 ### Preflight, create and verify runbook
 
@@ -176,7 +176,7 @@ than inventing a run ID, target, digest or confirmation.
 3. Fully verify and rehearse the new artifact with its independent digest and
    appropriate recovery identity. Retain old archive identities and historical
    application roots/DEKs/provider versions for every retained older archive.
-4. For application-key changes, use [the protected application-key rotation implementation (PR #9334)](https://github.com/open-mercato/open-mercato/pull/9334) separately. Neither operation
+4. For application-key changes, use [protected application-key rotation](../user-guide/key-rotation-protection) separately. Neither operation
    retires old keys or proves recovery of the other's custody domain.
 
 ### Failure and quarantine runbook
@@ -196,6 +196,19 @@ success nor a passing rehearsal automatically promotes a target or retires custo
 
 ## Create and verify
 
+### Start a maintenance window for a quiesced backup
+
+On Enterprise deployments, enable the [maintenance module](../enterprise/maintenance-mode.mdx) and configure the CLI and all running processes to use the same maintenance store. Replace the example counts with your actual web, worker, and scheduler process counts. Run from the deployed app environment.
+
+```sh
+mercato maintenance on --title "Database backup" --message "Service will resume after the backup." --expect-processes web=2,worker=1,scheduler=1 --wait-drain
+mercato maintenance status
+```
+
+Proceed only after the drain succeeds and status shows that bypass is disabled. Keep the window active for the entire backup. Fence integrations, direct database access, and other writers that run outside the application gate. The backup CLI neither opens nor holds a window, and its quiescence checks still apply. If the Enterprise screen is unavailable, stop and keep all writers stopped before using `--quiesced`.
+
+### Run the backup
+
 Put one to ten age X25519 public recipients in a recipients file. Include an independently controlled offline escrow recipient. Private identities and application DEKs belong in separate custody domains; an archive identity cannot decrypt tenant field ciphertext.
 
 ```sh
@@ -208,6 +221,8 @@ Retain the returned `backupId`, artifact path and `manifestSha256` through an in
 ```sh
 mercato-backup verify --artifact /srv/recovery/output/BACKUP_ID --trusted-manifest-sha256 TRUSTED_DIGEST --identity-file /srv/recovery/private/escrow.identity --json
 ```
+
+After the backup and verification finish, run `mercato maintenance off` if you opened the window for this backup. Check that traffic and workers resume.
 
 Backup chunks, schema and index are encrypted independently of application field-encryption maps. The database values are copied as stored ciphertext, so historic application keys must remain retrievable. File names do not include entity names. Whole-database coverage does not include attachments/object-store files, Vault state, Redis, WAL or cluster-global roles. Unsupported external/foreign relation kinds refuse rather than imply complete coverage.
 
@@ -229,7 +244,9 @@ Backup lock acquisition, stale-owner replacement and removal use a private `lock
 
 ## Isolated recovery
 
-Provision an empty target from `template0`, with the matching PostgreSQL major, encoding/collation and required extensions. Keep it isolated from production queues, object stores, SMTP, callbacks and workers at the network/credential layer. No automatic promotion or production overwrite is provided.
+Provision an empty target from `template0`, with the matching PostgreSQL major version, encoding and collation. Make the required extension packages available on the target server. Leave extensions such as `vector` uncreated in the target database. Restore creates the extensions from the backup. Pre-creating them can cause preflight to refuse the target with `BACKUP_TARGET_NOT_EMPTY`.
+
+Keep it isolated from production queues, object stores, SMTP, callbacks and workers at the network/credential layer. No automatic promotion or production overwrite is provided.
 
 ```sh
 mercato-backup preflight --target-service scratch --artifact /srv/recovery/output/BACKUP_ID --trusted-manifest-sha256 TRUSTED_DIGEST --identity-file /srv/recovery/private/escrow.identity --workspace /srv/recovery/private --json
@@ -241,6 +258,8 @@ The challenge binds the target and artifact and expires; obtain a fresh challeng
 An `exercise` adds declarative checks from an owner-only JSON checks file: `artifact-integrity`, `row-count`, `migration-fingerprint` and `encrypted-canary`. Checks are bounded, not SQL/shell execution. Encrypted-canary checks name an entity key, a whitelisted field, exact primary-key values, a custody handle and the expected SHA-256 of a synthetic canary. Supply the historic test DEKs through a separate owner-only `--canary-keys-file` mapping custody handles to base64 keys; do not put key bytes in arguments, artifacts or reports. The implementation uses the platform's authenticated decryption helper. Never substitute synthetic test custody for a deployment's real escrow acceptance.
 
 ## Rotation and retirement
+
+Before changing application keys, open and drain the [Enterprise maintenance window](../enterprise/maintenance-mode.mdx#encryption-key-rotation) on the application deployment. Keep bypass disabled until the operation is complete. The maintenance screen is available only with the Enterprise maintenance module. Follow the separate writer shutdown and recovery requirements for offline protected rotation.
 
 Protected Enterprise rotation requires both a verified quiesced recovery artifact and the separate full data-correctness verifier. Core rotation remains available only through its explicit per-invocation unprotected-risk acknowledgment when Enterprise protection is unavailable. A failed protected operation never silently downgrades.
 

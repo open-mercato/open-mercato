@@ -315,6 +315,8 @@
   "ecommerce.notifications.store.assortmentEmpty.title": "Asortyment sklepu jest pusty dla części kupujących",
   "ecommerce.notifications.store.channelBindingMissing.body": "Sklep nie obsłuży żądań, dopóki nie zostanie skonfigurowane domyślne powiązanie z kanałem.",
   "ecommerce.notifications.store.channelBindingMissing.title": "Sklep nie ma domyślnego kanału sprzedaży",
+  "ecommerce.optionalRequires.customer_accounts": "Logowanie kupujących i obsługa domen sklepu",
+  "ecommerce.optionalRequires.customer_groups": "Ceny, asortyment i warunki zakupów dla grup klientów",
   "ecommerce.search.badge.store": "Sklep",
   "ecommerce.search.status.active": "Aktywny",
   "ecommerce.search.status.archived": "Zarchiwizowany",

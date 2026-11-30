@@ -18,6 +18,8 @@ let mockForm: {
   onSubmit: (values: ProductFormValues) => Promise<void>
 } | null = null
 
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => null }))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => ({ get: () => null }),

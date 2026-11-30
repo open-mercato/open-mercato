@@ -23,6 +23,8 @@ import {
   type OmnibusTenantActor,
 } from './omnibusHelpers';
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 /**
  * TC-CAT-OMNI-002: an announced promotion on an EU channel exposes the lowest prior price.
  * Source: `.ai/specs/2026-06-30-omnibus-price-tracking.md` — Phase 2 (`catalogOmnibusService`,

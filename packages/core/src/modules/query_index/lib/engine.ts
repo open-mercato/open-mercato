@@ -63,7 +63,7 @@ import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { buildContainmentPatterns } from '@open-mercato/shared/lib/search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '@open-mercato/shared/lib/search/tokenContainment'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from '@open-mercato/shared/lib/query/query-extension-runner'
-import { warnOnCiphertextLikeFallback, type CiphertextSearchWarning } from '@open-mercato/shared/lib/query/ciphertext-search-warning'
+import { warnOnCiphertextLikeFallback, warnOnQueryCiphertextEqualityFilters, type CiphertextSearchWarning } from '@open-mercato/shared/lib/query/ciphertext-search-warning'
 import {
   matchEncryptedSortFields,
   resolveEncryptedFieldNames,
@@ -738,7 +738,12 @@ export class HybridQueryEngine implements QueryEngine {
           searchEnabled: await this.searchAvailability().staticEnabled(), searchConfig, encryptedFields,
         }
       })
-      const { baseFilters, joinFilters, groupedJoinFilters } = partitionFilters(baseTable, normalizedFilters, joinMap)
+      const partitionedFilters = partitionFilters(baseTable, normalizedFilters, joinMap)
+      const { baseFilters, joinFilters, groupedJoinFilters } = partitionedFilters
+      await warnOnQueryCiphertextEqualityFilters({
+        ...partitionedFilters, entity, tenantId: opts.tenantId ?? null, joinMap,
+        getService: () => this.getEncryptionService(),
+      })
 
       const searchRuntimeBase = {
         enabled: false,
@@ -2485,6 +2490,10 @@ export class HybridQueryEngine implements QueryEngine {
           next = this.applyColumnFilter(next, column, filter, {
             ...searchRuntime, entity, field: String(filter.field), recordIdColumn: `${alias}.entity_id`,
           })
+          continue
+        }
+        if (filter.op === 'not_ilike') {
+          next = next.where(buildNotIlikeJsonPredicate(this.jsonbSqlAlias(alias, String(filter.field)), filter.value))
           continue
         }
         if (filter.op === 'overlap') {

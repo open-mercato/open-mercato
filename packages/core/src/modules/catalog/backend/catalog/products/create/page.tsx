@@ -1,5 +1,6 @@
 "use client";
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -238,7 +239,8 @@ export default function CreateCatalogProductPage() {
   );
   const router = useRouter();
   const searchParams = useSearchParams();
-  const fromInboxAction = searchParams.get("fromInboxAction");
+  const inboxEnabled = useModuleEnabled("inbox_ops")
+  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
 
   const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
     if (!fromInboxAction) return null;
@@ -642,7 +644,9 @@ export default function CreateCatalogProductPage() {
               for (const priceKind of priceKinds) {
                 const value = variant.prices?.[priceKind.id]?.amount?.trim();
                 if (!value) continue;
-                const amountValidation = validateCatalogPriceAmountInput(value);
+                const amountValidation = validateCatalogPriceAmountInput(
+                  value.replace(",", "."),
+                );
                 if (!amountValidation.ok) {
                   throw createCrudFormError(
                     amountValidation.reason === "negative"
@@ -1795,7 +1799,8 @@ function ProductBuilder({
                               {kind.currencyCode ?? "—"}
                             </span>
                             <Input
-                              type="number"
+                              type="text"
+                              inputMode="decimal"
                               value={variant.prices?.[kind.id]?.amount ?? ""}
                               onChange={(event) =>
                                 setVariantPrice(
@@ -1805,8 +1810,6 @@ function ProductBuilder({
                                 )
                               }
                               placeholder="0.00"
-                              min={0}
-                              step="any"
                             />
                           </div>
                         </td>

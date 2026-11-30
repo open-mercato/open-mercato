@@ -21,6 +21,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { loadEntityFieldsetConfigs, CustomFieldsetDefinition } from '../lib/fieldsets'
 import { installCustomEntitiesFromModules } from '../lib/install-from-ce'
 import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CURRENCY_OPTIONS_URL } from '@open-mercato/shared/modules/entities/kinds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -82,7 +83,7 @@ async function validateDefaultValueByKind(
       if (typeof value !== 'string')
         return 'defaultValue for dictionary fields must be a string'
       const dictionaryId = typeof cfg.dictionaryId === 'string' ? cfg.dictionaryId.trim() : ''
-      if (dictionaryId) {
+      if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
         try {
           const { DictionaryEntry } = await import('@open-mercato/core/modules/dictionaries/data/entities')
           const entry = await em.findOne(DictionaryEntry, {
@@ -102,6 +103,7 @@ async function validateDefaultValueByKind(
     case 'currency': {
       if (typeof value !== 'string')
         return 'defaultValue for currency fields must be a string'
+      if (hasEnabledModulesRegistry() && !isModuleEnabled('currencies')) return null
       try {
         const { Currency } = await import('@open-mercato/core/modules/currencies/data/entities')
         const where: Record<string, string> = { code: value as string }
@@ -452,13 +454,18 @@ export async function GET(req: Request) {
           return normalizedOptions.length ? normalizedOptions : undefined
         })(),
         optionsUrl: (() => {
-          if (d.kind === 'currency') return CURRENCY_OPTIONS_URL
+          if (d.kind === 'currency') {
+            return !hasEnabledModulesRegistry() || isModuleEnabled('currencies') ? CURRENCY_OPTIONS_URL : undefined
+          }
           const dictionaryId = typeof d.configJson?.dictionaryId === 'string' ? d.configJson.dictionaryId : undefined
-          if (dictionaryId) return `/api/dictionaries/${dictionaryId}/entries`
+          if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
+            return `/api/dictionaries/${dictionaryId}/entries`
+          }
           return typeof d.configJson?.optionsUrl === 'string' ? d.configJson.optionsUrl : undefined
         })(),
         filterable: Boolean(d.configJson?.filterable),
         formEditable: d.configJson?.formEditable !== undefined ? Boolean(d.configJson.formEditable) : true,
+        ...(d.configJson?.sectionOnly === true ? { sectionOnly: true } : {}),
         listVisible: d.configJson?.listVisible !== undefined ? Boolean(d.configJson.listVisible) : true,
         editor: typeof d.configJson?.editor === 'string'
           ? d.configJson.editor

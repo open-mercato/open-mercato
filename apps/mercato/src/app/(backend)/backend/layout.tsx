@@ -7,7 +7,6 @@ import { AppShell } from '@open-mercato/ui/backend/AppShell'
 import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -93,13 +92,6 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   const demoModeEnabled = parseBooleanWithDefault(process.env.DEMO_MODE, true)
   const hideBackendFooter = parseBooleanWithDefault(process.env.OM_HIDE_BACKEND_FOOTER, false)
   const deployEnv = process.env.DEPLOY_ENV
-  const grantedFeatures = Array.isArray(auth?.features)
-    ? auth.features.filter((feature): feature is string => typeof feature === 'string')
-    : []
-  const canManageUpgradeActions = authorizeFeatures(['configs.manage'], {
-    grantedFeatures,
-    unrestricted: auth?.isSuperAdmin === true,
-  })
   const baseProductName = translate('appShell.productName', 'Open Mercato')
   const productName = deployEnv && deployEnv !== 'local'
     ? `${baseProductName} (${deployEnv.charAt(0).toUpperCase() + deployEnv.slice(1)})`
@@ -122,7 +114,6 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
       <AppShell
         productName={productName}
         email={auth?.email}
-        canManageUpgradeActions={canManageUpgradeActions}
         groups={[]}
         currentTitle={currentTitle}
         breadcrumb={breadcrumb}

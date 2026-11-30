@@ -371,12 +371,15 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'seed-system-channel') {
     const em = (container.resolve('em') as EntityManager).fork()
-    const credentialsService = container.resolve('integrationCredentialsService') as {
+    const credentialsService = container.resolve<{
       save: (
         integrationId: string,
         credentials: Record<string, unknown>,
         scope: { organizationId: string; tenantId: string; userId?: string | null },
       ) => Promise<void>
+    } | undefined>('integrationCredentialsService', { allowUnregistered: true })
+    if (!credentialsService) {
+      return NextResponse.json({ error: 'integration_credentials_unavailable' }, { status: 503 })
     }
     await credentialsService.save(
       `channel_${TEST_SEED_PROVIDER_KEY}`,

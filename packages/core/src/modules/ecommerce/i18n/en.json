@@ -315,6 +315,8 @@
   "ecommerce.notifications.store.assortmentEmpty.title": "Store assortment is empty for some buyers",
   "ecommerce.notifications.store.channelBindingMissing.body": "The storefront cannot serve requests until a default channel binding is configured.",
   "ecommerce.notifications.store.channelBindingMissing.title": "Store has no default sales channel",
+  "ecommerce.optionalRequires.customer_accounts": "Buyer sign-in and storefront domain routing",
+  "ecommerce.optionalRequires.customer_groups": "Group pricing, assortments, and purchasing terms",
   "ecommerce.search.badge.store": "Store",
   "ecommerce.search.status.active": "Active",
   "ecommerce.search.status.archived": "Archived",

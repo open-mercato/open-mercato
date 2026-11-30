@@ -18,20 +18,20 @@
  * and output shape are unchanged.
  */
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
   type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerPersonProfile,
 } from '../data/entities'
-import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
+import { assertTenantScope, type CustomersAiToolDefinition } from './types'
 import {
   buildRelatedRecords,
-  buildScope,
   resolveEm,
   toCustomerListSummary,
   toIso,
@@ -94,7 +94,7 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
   inputSchema: listPeopleInput,
   requiredFeatures: ['customers.people.view'],
   toOperation: async (input, ctx) => {
-    const { tenantId } = assertTenantScope(ctx as unknown as CustomersToolContext)
+    assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const page = Math.floor(offset / limit) + 1
@@ -107,15 +107,19 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
     if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
 
     if (input.companyId) {
+      const scope = await resolveAiToolScope(ctx)
       const em = resolveEm(ctx)
-      const profiles = await findWithDecryption<CustomerPersonProfile>(
-        em,
-        CustomerPersonProfile,
-        { tenantId, company: input.companyId } as never,
-        undefined,
-        buildScope(ctx, tenantId),
-      )
+      const profiles = scope.denyAll
+        ? []
+        : await findWithDecryption(
+            em,
+            CustomerPersonProfile,
+            { ...scope.where, company: input.companyId },
+            undefined,
+            scope,
+          )
       const ids = profiles
+        .filter((profile) => isInAiToolScope(profile, scope))
         .map((profile) => {
           const entity = (profile as { entity?: unknown }).entity
           if (!entity) return null

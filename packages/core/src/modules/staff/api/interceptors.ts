@@ -1,6 +1,8 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
+import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
 type RbacServiceLike = {
   userHasAllFeatures: (
@@ -126,6 +128,20 @@ export const interceptors: ApiInterceptor[] = [
     priority: 70,
     async before(request, context) {
       return scopeTimeEntryList(request.query, context)
+    },
+  },
+  {
+    id: 'staff.timesheets.reports-money-sort',
+    targetRoute: 'staff/timesheets/reports',
+    methods: ['GET'],
+    async before(request, context) {
+      const query = request.query
+      if (!query || !hasReportMoneySort(query)) return { ok: true }
+      const { container, userId, tenantId, organizationId } = context
+      if (tenantId && organizationId && await resolveMoneyVisibility(container, userId, { tenantId, organizationId })) {
+        return { ok: true }
+      }
+      return { ok: true, query: { ...query, sortField: 'createdAt', sortDir: 'desc' } }
     },
   },
 ]

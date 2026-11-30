@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
+import { emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCommandWrite'
 import { LockMode } from '@mikro-orm/core'
@@ -60,6 +61,8 @@ type AvailabilityPolicySnapshot = {
 }
 
 type AvailabilityPolicyUndoPayload = UndoPayload<AvailabilityPolicySnapshot>
+
+const lockedUpdateSnapshots = new WeakMap<{ policyId: string }, AvailabilityPolicySnapshot>()
 
 function toSnapshot(record: AvailabilityPolicy): AvailabilityPolicySnapshot {
   return {
@@ -289,85 +292,91 @@ const createPolicyCommand: CommandHandler<AvailabilityPolicyCreateInput, { polic
 
 const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { policyId: string }> = {
   id: 'availability.policies.update',
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Availability policy ID is required')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const before = await loadSnapshot(em, input.id, ctx)
     return { before }
   },
   async execute(input, ctx) {
+    requireId(input.id, 'Availability policy ID is required')
     const parsed = availabilityPolicyUpdateSchema.parse(input)
-    requireId(parsed.id, 'Availability policy ID is required')
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(AvailabilityPolicy, buildAvailabilityPolicyCommandWhere<AvailabilityPolicy>(ctx, { id: parsed.id }))
-    if (!record) throw new CrudHttpError(404, { error: 'Availability policy not found' })
-    ensureAvailabilityPolicyCommandScope(ctx, record)
-
-    const merged = {
-      storeId: parsed.storeId !== undefined ? parsed.storeId : record.storeId,
-      productId: parsed.productId !== undefined ? parsed.productId : record.productId,
-      variantId: parsed.variantId !== undefined ? parsed.variantId : record.variantId,
-      isStockManaged: parsed.isStockManaged !== undefined ? parsed.isStockManaged : record.isStockManaged,
-      allowBackorder: parsed.allowBackorder !== undefined ? parsed.allowBackorder : record.allowBackorder,
-      backorderLeadTimeDays:
-        parsed.backorderLeadTimeDays !== undefined ? parsed.backorderLeadTimeDays : record.backorderLeadTimeDays,
-      minOrderQuantity: parsed.minOrderQuantity !== undefined ? parsed.minOrderQuantity : record.minOrderQuantity,
-      maxOrderQuantity: parsed.maxOrderQuantity !== undefined ? parsed.maxOrderQuantity : record.maxOrderQuantity,
-    }
-    availabilityPolicyMergedConstraintsSchema.parse(merged)
-    if (parsed.productId !== undefined || parsed.variantId !== undefined) {
-      await assertPolicyCatalogTarget(em, ctx, {
-        tenantId: record.tenantId,
-        organizationId: record.organizationId,
-        productId: merged.productId,
-        variantId: merged.variantId,
-      })
-    }
+    const result = { policyId: parsed.id }
+    let record!: AvailabilityPolicy
 
     try {
-      await runCrudCommandWrite({
-        ctx,
-        em,
-        entityId: AVAILABILITY_POLICY_ENTITY_ID,
-        action: 'updated',
-        scope: { tenantId: record.tenantId, organizationId: record.organizationId },
-        events: policyCrudEvents,
-        sideEffect: () => ({
-          entity: record,
-          identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
-        }),
-        phases: [
-          ({ em: forkedEm }) => {
-            const target = forkedEm.getReference(AvailabilityPolicy, record.id)
-            if (parsed.storeId !== undefined) target.storeId = parsed.storeId
-            if (parsed.productId !== undefined) target.productId = parsed.productId
-            if (parsed.variantId !== undefined) target.variantId = parsed.variantId
-            if (parsed.isStockManaged !== undefined) target.isStockManaged = parsed.isStockManaged
-            if (parsed.allowBackorder !== undefined) target.allowBackorder = parsed.allowBackorder
-            if (parsed.backorderLeadTimeDays !== undefined) target.backorderLeadTimeDays = parsed.backorderLeadTimeDays
-            if (parsed.preorderReleaseAt !== undefined) target.preorderReleaseAt = parsed.preorderReleaseAt
-            if (parsed.lowStockThreshold !== undefined) target.lowStockThreshold = parsed.lowStockThreshold
-            if (parsed.minOrderQuantity !== undefined) target.minOrderQuantity = parsed.minOrderQuantity
-            if (parsed.maxOrderQuantity !== undefined) target.maxOrderQuantity = parsed.maxOrderQuantity
-            if (parsed.quantityIncrement !== undefined) target.quantityIncrement = parsed.quantityIncrement
-            if (parsed.hideWhenOutOfStock !== undefined) target.hideWhenOutOfStock = parsed.hideWhenOutOfStock
-            if (parsed.isActive !== undefined) target.isActive = parsed.isActive
-            target.updatedAt = new Date()
-          },
-        ],
-      })
+      await withAtomicFlush(em, [
+        async () => {
+          const current = await findOneWithDecryption(
+            em,
+            AvailabilityPolicy,
+            buildAvailabilityPolicyCommandWhere<AvailabilityPolicy>(ctx, { id: parsed.id }),
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+          )
+          if (!current) throw new CrudHttpError(404, { error: 'Availability policy not found' })
+          ensureAvailabilityPolicyCommandScope(ctx, current)
+          record = current
+          result.policyId = record.id
+          await ctx.beforeTransactionalWrite?.(em, input)
+
+          const merged = {
+            storeId: parsed.storeId !== undefined ? parsed.storeId : record.storeId,
+            productId: parsed.productId !== undefined ? parsed.productId : record.productId,
+            variantId: parsed.variantId !== undefined ? parsed.variantId : record.variantId,
+            isStockManaged: parsed.isStockManaged !== undefined ? parsed.isStockManaged : record.isStockManaged,
+            allowBackorder: parsed.allowBackorder !== undefined ? parsed.allowBackorder : record.allowBackorder,
+            backorderLeadTimeDays:
+              parsed.backorderLeadTimeDays !== undefined ? parsed.backorderLeadTimeDays : record.backorderLeadTimeDays,
+            minOrderQuantity: parsed.minOrderQuantity !== undefined ? parsed.minOrderQuantity : record.minOrderQuantity,
+            maxOrderQuantity: parsed.maxOrderQuantity !== undefined ? parsed.maxOrderQuantity : record.maxOrderQuantity,
+          }
+          availabilityPolicyMergedConstraintsSchema.parse(merged)
+          if (parsed.productId !== undefined || parsed.variantId !== undefined) {
+            await assertPolicyCatalogTarget(em, ctx, {
+              tenantId: record.tenantId,
+              organizationId: record.organizationId,
+              productId: merged.productId,
+              variantId: merged.variantId,
+            })
+          }
+
+          if (parsed.storeId !== undefined) record.storeId = parsed.storeId
+          if (parsed.productId !== undefined) record.productId = parsed.productId
+          if (parsed.variantId !== undefined) record.variantId = parsed.variantId
+          if (parsed.isStockManaged !== undefined) record.isStockManaged = parsed.isStockManaged
+          if (parsed.allowBackorder !== undefined) record.allowBackorder = parsed.allowBackorder
+          if (parsed.backorderLeadTimeDays !== undefined) record.backorderLeadTimeDays = parsed.backorderLeadTimeDays
+          if (parsed.preorderReleaseAt !== undefined) record.preorderReleaseAt = parsed.preorderReleaseAt
+          if (parsed.lowStockThreshold !== undefined) record.lowStockThreshold = parsed.lowStockThreshold
+          if (parsed.minOrderQuantity !== undefined) record.minOrderQuantity = parsed.minOrderQuantity
+          if (parsed.maxOrderQuantity !== undefined) record.maxOrderQuantity = parsed.maxOrderQuantity
+          if (parsed.quantityIncrement !== undefined) record.quantityIncrement = parsed.quantityIncrement
+          if (parsed.hideWhenOutOfStock !== undefined) record.hideWhenOutOfStock = parsed.hideWhenOutOfStock
+          if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+          record.updatedAt = new Date()
+        },
+        () => { lockedUpdateSnapshots.set(result, toSnapshot(record)) },
+      ], { transaction: true, label: 'availability.policies.update' })
     } catch (err) {
       if (isUniqueViolation(err, 'availability_policies_scope_target_unique')) await throwDuplicateTargetConflict()
       throw err
     }
 
-    return { policyId: record.id }
+    await emitCrudSideEffects({
+      dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+      action: 'updated',
+      entity: record,
+      identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+      syncOrigin: null,
+      events: policyCrudEvents,
+    })
+
+    return result
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadSnapshot(em, result.policyId, ctx)
-  },
+  captureAfter: (_input, result) => lockedUpdateSnapshots.get(result),
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as AvailabilityPolicySnapshot | undefined
     const after = snapshots.after as AvailabilityPolicySnapshot | undefined

@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import {
   DummyDriver,
   Kysely,
@@ -7,6 +8,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { createStoreContextService } from '../storeContextService'
 import { emitEcommerceEvent } from '../../events'
 import {
   DEV_STORE_SLUG_ENV,
@@ -118,15 +120,11 @@ function createHarness(options: {
       ? { domainMappingId: MAPPING_ID, hostname: HOST, tenantId: TENANT_ID, organizationId: ORG_ID, status: 'active' }
       : options.mapping
   const resolveByHostname = jest.fn(async () => mapping)
-  const services: Record<string, unknown> = { em, cache }
-  if (options.withDomainService !== false) services.domainMappingService = { resolveByHostname }
-
-  const container: StoreContextContainer = {
-    resolve: (name: string) => {
-      if (!(name in services)) throw new Error(`[internal] unregistered ${name}`)
-      return services[name]
-    },
+  const container = createContainer().register({ em: asValue(em), cache: asValue(cache) })
+  if (options.withDomainService !== false) {
+    container.register('domainMappingService', asValue({ resolveByHostname }))
   }
+
   return { container, queries, cacheSets, resolveByHostname }
 }
 
@@ -424,6 +422,26 @@ describe('resolveStoreFromRequest — dev store slug', () => {
     await expectResolutionError(resolveStoreBySlug(harness.container, 'store-root'), 400, 'store_slug_not_allowed')
     expect(harness.queries).toHaveLength(0)
     expect(harness.resolveByHostname).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('resolves anonymous buyers without customer modules (authentication required: %s)', async (requireAuthentication) => {
+    process.env[DEV_STORE_SLUG_ENV] = 'true'
+    const { container } = createHarness({
+      withDomainService: false,
+      slugRows: [storeRow({ channel_require_authentication: requireAuthentication })],
+    })
+    const service = createStoreContextService(container)
+
+    await expectResolutionError(service.resolve(request('/')), 404, 'store_not_found')
+    const context = await service.resolve(request('/?storeSlug=store-root'))
+
+    expect(context.store.slug).toBe('store-root')
+    expect(context.buyer).toMatchObject({
+      isAuthenticated: false,
+      customerGroupIds: [],
+      allowPurchaseOnAccount: false,
+      assortmentScope: requireAuthentication ? [] : null,
+    })
   })
 
   it('accepts ?storeSlug= with the flag, bypassing DomainMapping', async () => {

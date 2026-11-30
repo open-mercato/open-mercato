@@ -39,6 +39,7 @@ jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => {
   ]
   return {
     llmProviderRegistry: {
+      register: jest.fn(),
       list: jest.fn(() => providers),
       get: jest.fn((id: string) => providers.find((provider) => provider.id === id) ?? null),
     },
@@ -59,6 +60,7 @@ jest.mock('../../../../../../data/repositories/AiAgentRuntimeOverrideRepository'
 }))
 
 jest.mock('../../../../../../lib/model-factory', () => ({
+  AiModelFactoryError: jest.requireActual('../../../../../../lib/model-factory').AiModelFactoryError,
   createModelFactory: jest.fn(() => ({
     resolveModel: resolveModelMock,
   })),
@@ -70,6 +72,7 @@ jest.mock('../../../../../../lib/model-factory', () => ({
 }))
 
 import { GET } from '../route'
+import { AiModelFactoryError } from '../../../../../../lib/model-factory'
 
 function makeAgent(
   overrides: Partial<AiAgentDefinition> & Pick<AiAgentDefinition, 'id' | 'moduleId'>,
@@ -128,6 +131,24 @@ describe('GET /api/ai_assistant/ai/agents/[agentId]/models', () => {
 
   afterAll(() => {
     resetAgentRegistryForTests()
+  })
+
+  it.each(['no_provider_configured', 'api_key_missing'] as const)('leaves the default unset when model resolution reports %s', async (code) => {
+    seedAgentRegistryForTests([makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' })])
+    resolveModelMock.mockImplementationOnce(() => { throw new AiModelFactoryError(code, 'Credential is unavailable') })
+
+    const response = await GET(
+      new Request('http://localhost/api/ai_assistant/ai/agents/catalog.assistant/models') as Parameters<typeof GET>[0],
+      buildParams('catalog.assistant'),
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      defaultProviderId: null,
+      defaultModelId: null,
+      defaultProviderName: null,
+      defaultModelName: null,
+      providers: expect.arrayContaining([expect.objectContaining({ id: 'openai', isDefault: false })]),
+    })
   })
 
   it('uses the tenant runtime override when resolving the picker default', async () => {

@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Valid from",
   "dashboards.catalog.fields.validUntil": "Valid until",
   "dashboards.catalog.fields.valueAmount": "Value",
+  "dashboards.cli.analytics.exampleDataUnavailable": "Analytics example data is unavailable. Enable the module that provides it.",
   "dashboards.cli.repairRoleWidgets.applied": "Removed {removed} foreign role assignments and restored {restored} missing local defaults.",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "Organization does not belong to the selected tenant or has been deleted.",
   "dashboards.cli.repairRoleWidgets.invalidTenant": "Tenant does not exist or has been deleted.",

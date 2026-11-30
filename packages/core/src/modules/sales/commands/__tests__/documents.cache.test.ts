@@ -3,7 +3,7 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
-import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesQuote } from '../../data/entities'
 import type { DocumentUpdateInput } from '../documents'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
@@ -72,7 +72,7 @@ describe('sales quote update cache + snapshot refresh', () => {
 
     const findOne = jest.fn(async (entityClass: unknown) => {
       if (entityClass === SalesQuote) return quote
-      if (entityClass === CustomerEntity) {
+      if (typeof entityClass === 'function' && entityClass.name === 'CustomerEntity') {
         return {
           id: customerId,
           kind: 'person',
@@ -83,7 +83,7 @@ describe('sales quote update cache + snapshot refresh', () => {
           companyProfile: null,
         }
       }
-      if (entityClass === CustomerPersonProfile) return null
+      if (typeof entityClass === 'function' && entityClass.name === 'CustomerPersonProfile') return null
       return null
     })
 
@@ -100,6 +100,7 @@ describe('sales quote update cache + snapshot refresh', () => {
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
       em: asValue(em),
+      customerReferenceReader: asValue(customerReferenceReader),
       dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     })
 
@@ -116,11 +117,14 @@ describe('sales quote update cache + snapshot refresh', () => {
 
     await handler?.execute({ id: quoteId, customerEntityId: customerId }, ctx)
 
-    expect(findOne).toHaveBeenCalledWith(
-      CustomerEntity,
-      { id: customerId, organizationId, tenantId },
-      { populate: ['personProfile', 'companyProfile'] }
+    const customerRead = findOne.mock.calls.find(
+      ([entity]) => typeof entity === 'function' && entity.name === 'CustomerEntity',
     )
+    expect(customerRead).toEqual([
+      expect.any(Function),
+      { id: customerId, organizationId, tenantId },
+      { populate: ['personProfile', 'companyProfile'] },
+    ])
     expect(quote.customerSnapshot?.customer?.primaryEmail).toBe('new@example.com')
 
     expect(invalidateMock).toHaveBeenCalledWith(

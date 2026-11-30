@@ -5,9 +5,9 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { ecommercePriceDisplayModeSchema, ecommerceStorefrontContextQuerySchema } from '../../../data/validators'
+import { findScopedStorefrontCustomerUser } from '../../../lib/buyerContext'
 import { parseStorefrontContextQuery } from '../../../lib/storefrontQuery'
 import { enforceStorefrontRateLimit } from '../../../lib/storefrontRateLimit'
 import type { StoreContextService } from '../../../lib/storeContextService'
@@ -95,13 +95,7 @@ async function loadBuyerNames(em: EntityManager, context: StoreContext): Promise
   const { buyer } = context
   if (!buyer.isAuthenticated || !buyer.customerUserId) return { displayName: null, companyName: null }
   const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
-  const user = await findOneWithDecryption(
-    em,
-    CustomerUser,
-    { id: buyer.customerUserId, ...scope, deletedAt: null },
-    undefined,
-    scope,
-  )
+  const user = await findScopedStorefrontCustomerUser(em, buyer.customerUserId, scope, false)
   const company = buyer.companyId
     ? await findOneWithDecryption(
         em,

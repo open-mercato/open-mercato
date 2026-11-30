@@ -14,7 +14,7 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesOrder, SalesQuote } from '../../data/entities'
 import '../documents'
 import type { DocumentUpdateInput } from '../documents'
@@ -116,11 +116,11 @@ function makeEm(document: DocumentRecord, documentClass: unknown): Record<string
   const em: Record<string, unknown> = {
     findOne: jest.fn(async (requested: unknown, where: LookupWhere) => {
       if (requested === documentClass) return document
-      if (requested === CustomerEntity) {
+      if (typeof requested === 'function' && requested.name === 'CustomerEntity') {
         const customer = lookupById(CUSTOMERS, where)
         return customer ? { primaryPhone: null, personProfile: null, companyProfile: null, ...customer } : null
       }
-      if (requested === CustomerPersonProfile) {
+      if (typeof requested === 'function' && requested.name === 'CustomerPersonProfile') {
         const contact = lookupById(CONTACTS, where)
         return contact ? { preferredName: null, jobTitle: null, department: null, ...contact } : null
       }
@@ -142,12 +142,13 @@ function makeEm(document: DocumentRecord, documentClass: unknown): Record<string
   return em
 }
 
-function makeCtx(em: unknown): CommandRuntimeContext {
+function makeCtx(em: unknown, registerCustomerReader = true): CommandRuntimeContext {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   container.register({
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
   })
+  if (registerCustomerReader) container.register({ customerReferenceReader: asValue(customerReferenceReader) })
   return {
     container,
     auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
@@ -172,6 +173,30 @@ async function updateDocument(
   await handler!.execute({ id: document.id, ...input } as never, makeCtx(em))
   return document
 }
+
+it('updates a quote using snapshots when Catalog and Customers are not registered', async () => {
+  const quote = makeDocument('quote')
+  const em = makeEm(quote, SalesQuote)
+  const handler = commandRegistry.get<DocumentUpdateInput, unknown>('sales.quotes.update')
+  const providedAddress = { addressLine1: '2 Dock Rd', city: 'Boston' }
+
+  await handler!.execute({
+    id: QUOTE_ID,
+    customerEntityId: OTHER_CUSTOMER_ID,
+    shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    shippingAddressSnapshot: providedAddress,
+  } as never, makeCtx(em, false))
+
+  expect(quote).toMatchObject({
+    customerEntityId: OTHER_CUSTOMER_ID,
+    customerSnapshot: null,
+    shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    shippingAddressSnapshot: providedAddress,
+  })
+  expect(em.findOne).not.toHaveBeenCalledWith(
+    expect.any(Function), expect.objectContaining({ id: OTHER_CUSTOMER_ID }), expect.anything(),
+  )
+})
 
 const KEPT_ADDRESSES = {
   billingAddressId: BILLING_ADDRESS_ID,

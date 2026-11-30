@@ -157,6 +157,7 @@
   "dashboards.catalog.fields.validFrom": "Ważne od",
   "dashboards.catalog.fields.validUntil": "Ważne do",
   "dashboards.catalog.fields.valueAmount": "Wartość",
+  "dashboards.cli.analytics.exampleDataUnavailable": "Dane przykładowe analiz są niedostępne. Włącz moduł, który je udostępnia.",
   "dashboards.cli.repairRoleWidgets.applied": "Usunięto przypisania do ról innych najemców ({removed}) i przywrócono brakujące lokalne ustawienia domyślne ({restored}).",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "Organizacja nie należy do wybranego najemcy lub została usunięta.",
   "dashboards.cli.repairRoleWidgets.invalidTenant": "Dzierżawa nie istnieje lub została usunięta.",

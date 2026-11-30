@@ -138,7 +138,7 @@ Typed AI agents live in each module's root `ai-agents.ts`. The generator auto-di
 
 ### How to Add an AI Tool Pack
 
-Typed tools live under `<module>/ai-tools/` and register via `defineAiTool`. Tool packs are exposed to agents through the agent's `allowedTools` array.
+Typed packs live in `<module>/ai-tools/`. Get `defineApiBackedAiTool` from `@open-mercato/shared/lib/ai/api-backed-tool`.
 
 ```typescript
 import { defineAiTool } from '@open-mercato/ai-assistant'
@@ -346,7 +346,7 @@ The unified AI runtime picks the first configured provider from `llmProviderRegi
 |----------|----------|---------------|-------------------|
 | `ANTHROPIC_API_KEY` | Anthropic (Claude) | `claude-haiku-4-5-20251001` | N/A (Messages-protocol relays only — set `baseURL` on the agent or pass `baseUrlOverride` to `runAiAgentText`) |
 | `OPENAI_API_KEY` | OpenAI | `gpt-5-mini` | `OPENAI_BASE_URL` |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | Google | `gemini-3-flash` | N/A (pass `baseUrlOverride` to `runAiAgentText` when using a Vertex AI proxy) |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Google | `gemini-3-flash-preview` | N/A (Vertex AI proxy: pass `baseUrlOverride` to `runAiAgentText`) |
 | `DEEPINFRA_API_KEY` | DeepInfra | `zai-org/GLM-5.1` | `DEEPINFRA_BASE_URL` |
 | `ATLASCLOUD_API_KEY` | Atlas Cloud | `qwen/qwen3.7-plus` | `ATLASCLOUD_BASE_URL` |
 | `GROQ_API_KEY` | Groq | `llama-3.3-70b-versatile` | `GROQ_BASE_URL` |
@@ -578,7 +578,7 @@ Use 2 meta-tools instead of individual endpoint/schema tools. The AI writes Java
 | `search` | `spec` (OpenAPI paths + entity schemas) | When discovering endpoints, understanding schemas, or exploring the API surface |
 | `execute` | `api.request()`, `context` | When making API calls to read or write data |
 
-**Example workflow the agent follows**:
+**Example with Customers enabled**:
 1. Agent receives: "Find all customers in New York"
 2. Agent calls `search({ code: 'async () => Object.keys(spec.paths).filter(p => p.includes("customer"))' })`
 3. Agent calls `search({ code: 'async () => spec.paths["/api/customers/companies"]?.get' })` to see endpoint details

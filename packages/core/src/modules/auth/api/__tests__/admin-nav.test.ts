@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET } from '@open-mercato/core/modules/auth/api/admin/nav'
+import * as enabledRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import * as backendChrome from '@open-mercato/core/modules/auth/lib/backendChrome'
 
 type AuthContext = {
@@ -180,6 +181,16 @@ describe('GET /api/auth/admin/nav', () => {
 
   afterEach(() => {
     jest.restoreAllMocks()
+  })
+
+  it('returns deployment module IDs, including modules without navigation routes', async () => {
+    jest.spyOn(enabledRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    jest.spyOn(enabledRegistry, 'getEnabledModuleIds').mockReturnValue(['auth', 'scheduler'])
+    mockGetBackendRouteManifests.mockReturnValue([])
+
+    const response = await GET(makeRequest())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ enabledModuleIds: ['auth', 'scheduler'] })
   })
 
   it('attaches dynamic user entity links for the new data-designer group layout', async () => {
@@ -508,8 +519,8 @@ describe('GET /api/auth/admin/nav', () => {
       headers: { cookie: 'om_selected_org=org-1' },
     }))
     const concreteSelectionKey = mockCacheGet.mock.calls[mockCacheGet.mock.calls.length - 1][0]
-    expect(concreteSelectionKey).toMatch(/^nav:sidebar:v7:[^:]+:pl:user-1:tenant-1:org-1:org-1$/)
-    expect(concreteSelectionKey).not.toContain('nav:sidebar:v6:')
+    expect(concreteSelectionKey).toMatch(/^nav:sidebar:v8:[^:]+:pl:user-1:tenant-1:org-1:org-1$/)
+    expect(concreteSelectionKey).not.toContain('nav:sidebar:v7:')
 
     mockCacheGet.mockClear()
     setupCustomEntities([])
@@ -518,7 +529,7 @@ describe('GET /api/auth/admin/nav', () => {
       headers: { cookie: 'om_selected_org=__all__' },
     }))
     const allOrganizationsKey = mockCacheGet.mock.calls[mockCacheGet.mock.calls.length - 1][0]
-    expect(allOrganizationsKey).toMatch(/^nav:sidebar:v7:[^:]+:pl:user-1:tenant-1:org-1:__all__$/)
+    expect(allOrganizationsKey).toMatch(/^nav:sidebar:v8:[^:]+:pl:user-1:tenant-1:org-1:__all__$/)
     expect(allOrganizationsKey).not.toBe(concreteSelectionKey)
   })
 

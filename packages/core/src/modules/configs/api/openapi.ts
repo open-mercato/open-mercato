@@ -1,4 +1,10 @@
 import { z } from 'zod'
+import {
+  upgradeActionSchema as upgradeActionSchemaDefinition,
+  upgradeActionsListResponseSchema as upgradeActionsListResponseSchemaDefinition,
+  executeUpgradeActionRequestSchema as executeUpgradeActionRequestSchemaDefinition,
+  executeUpgradeActionResponseSchema as executeUpgradeActionResponseSchemaDefinition,
+} from '../lib/upgrade-actions-contract'
 
 export const configsTag = 'Configs'
 
@@ -8,6 +14,22 @@ export const configErrorSchema = z
     details: z.unknown().optional(),
   })
   .passthrough()
+
+export const modulesResponseSchema = z.object({
+  modules: z.array(z.object({
+    id: z.string(),
+    title: z.string().nullable(),
+    requires: z.array(z.string()),
+    optionalRequires: z.array(z.string()),
+    requiredBy: z.array(z.string()),
+    inactiveOptional: z.array(z.object({
+      moduleId: z.string(),
+      capabilityKey: z.string(),
+    })),
+  })),
+})
+
+export type ModulesResponse = z.infer<typeof modulesResponseSchema>
 
 const systemStatusCategoryKeySchema = z.enum([
   'profiling',
@@ -97,29 +119,17 @@ export const cachePurgeSegmentResponseSchema = z.object({
   stats: cacheStatsResponseSchema,
 })
 
-export const upgradeActionSchema = z.object({
-  id: z.string().describe('Upgrade action unique identifier'),
-  version: z.string().describe('Version this action applies to'),
-  message: z.string().describe('Localized description of the upgrade action'),
-  ctaLabel: z.string().describe('Call-to-action button label'),
-  successMessage: z.string().describe('Success message after execution'),
-  loadingLabel: z.string().describe('Loading state label during execution'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+export const upgradeActionSchema = upgradeActionSchemaDefinition
 
-export const upgradeActionsListResponseSchema = z.object({
-  version: z.string().describe('Current application version'),
-  actions: z.array(upgradeActionSchema).describe('List of pending upgrade actions'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+export const upgradeActionsListResponseSchema = upgradeActionsListResponseSchemaDefinition
 
-export const executeUpgradeActionRequestSchema = z.object({
-  actionId: z.string().min(1).describe('Upgrade action ID to execute'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+export const executeUpgradeActionRequestSchema = executeUpgradeActionRequestSchemaDefinition
 
-export const executeUpgradeActionResponseSchema = z.object({
-  status: z.string().describe('Execution status'),
-  message: z.string().describe('Localized success message'),
-  version: z.string().describe('Application version'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+export const executeUpgradeActionResponseSchema = executeUpgradeActionResponseSchemaDefinition
 
 const moduleResourceSurfaceSchema = z.enum(['api', 'subscriber', 'worker', 'custom'])
 

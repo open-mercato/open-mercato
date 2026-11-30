@@ -1,8 +1,9 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   DndContext,
@@ -444,11 +445,12 @@ export default function DealsKanbanPage(): React.ReactElement {
     ViewTabsRow,
   )
   const router = useRouter()
+  const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
 
-  const [selectedPipelineId, setSelectedPipelineId] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState('')
   const [sortBy, setSortBy] = React.useState<SortOption>(DEFAULT_SORT)
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
@@ -509,19 +511,25 @@ export default function DealsKanbanPage(): React.ReactElement {
     },
   })
 
-  React.useEffect(() => {
-    if (selectedPipelineId) return
-    const pipelines = pipelinesQuery.data
-    if (!pipelines || !pipelines.length) return
-    const defaultPipeline = pipelines.find((pipeline) => pipeline.isDefault) ?? pipelines[0]
-    if (defaultPipeline) setSelectedPipelineId(defaultPipeline.id)
-  }, [pipelinesQuery.data, selectedPipelineId])
+  const activePipeline = pipelinesQuery.data?.find((pipeline) => pipeline.id === requestedPipelineId)
+    ?? pipelinesQuery.data?.find((pipeline) => pipeline.isDefault)
+    ?? pipelinesQuery.data?.[0]
+  const selectedPipelineId = activePipeline?.id ?? null
+  const activePipelineName = activePipeline?.name ?? ''
+
+  const handlePipelineChange = React.useCallback((pipelineId: string | null) => {
+    const url = new URL(window.location.href)
+    if (pipelineId === url.searchParams.get('pipelineId')) return
+    if (pipelineId) url.searchParams.set('pipelineId', pipelineId)
+    else url.searchParams.delete('pipelineId')
+    window.history.replaceState(null, '', url)
+  }, [])
 
   const staffQuery = useQuery<AssignableStaffMember[]>({
-    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     enabled: canViewAssignableStaff,
-    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
   })
 
   const ownerNamesById = React.useMemo(() => {
@@ -1746,11 +1754,6 @@ export default function DealsKanbanPage(): React.ReactElement {
     setSortBy(DEFAULT_SORT)
   }, [])
 
-  const activePipelineName = React.useMemo(() => {
-    if (!selectedPipelineId) return ''
-    return pipelinesQuery.data?.find((pipeline) => pipeline.id === selectedPipelineId)?.name ?? ''
-  }, [pipelinesQuery.data, selectedPipelineId])
-
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
     for (const lane of lanes) map.set(lane.id, lane.label)
@@ -2438,7 +2441,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // Async loaders for entity-filter popovers (Owner / People / Companies)
   const loadOwnerOptions = React.useCallback(
     async (query: string, _signal: AbortSignal): Promise<EntityFilterOption[]> => {
-      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
       const opts: EntityFilterOption[] = items
         .filter((user) => !!user.userId && !!user.displayName)
         .map((user) => ({ value: user.userId!, label: user.displayName! }))
@@ -2450,7 +2453,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       })
       return opts
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
   const loadPeopleOptions = React.useCallback(
     async (query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {
@@ -2519,7 +2522,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       <PipelineFilterPopover
         pipelines={pipelineFilterOptions}
         selectedPipelineId={selectedPipelineId}
-        onApply={setSelectedPipelineId}
+        onApply={handlePipelineChange}
       />
       {boardSummary && boardSummary.rows.length > 0 ? (
         <CurrencyFilterPopover
@@ -2563,11 +2566,6 @@ export default function DealsKanbanPage(): React.ReactElement {
   )
 
   const sortNode = <SortByPopover value={sortBy} onApply={setSortBy} />
-
-  const activePipeline = React.useMemo(() => {
-    if (!selectedPipelineId) return null
-    return pipelinesQuery.data?.find((pipeline) => pipeline.id === selectedPipelineId) ?? null
-  }, [pipelinesQuery.data, selectedPipelineId])
 
   const quickDealDefaultProbability = React.useMemo(() => {
     if (!activePipeline?.stageProbabilitiesEnabled || !quickDealContext) return undefined
@@ -2745,7 +2743,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               </span>
               <Select
                 value={selectedPipelineId ?? undefined}
-                onValueChange={(value) => setSelectedPipelineId(value || null)}
+                onValueChange={handlePipelineChange}
               >
                 <SelectTrigger className="w-auto min-w-48">
                   <SelectValue />

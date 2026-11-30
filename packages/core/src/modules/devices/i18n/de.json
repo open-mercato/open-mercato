@@ -42,5 +42,6 @@
   "devices.list.noValue": "—",
   "devices.list.success.deactivated": "Gerät deaktiviert",
   "devices.list.title": "Geräte",
-  "devices.nav.devices": "Geräte"
+  "devices.nav.devices": "Geräte",
+  "devices.optionalRequires.entities": "Aktualisierungen der Verschlüsselungszuordnungen"
 }

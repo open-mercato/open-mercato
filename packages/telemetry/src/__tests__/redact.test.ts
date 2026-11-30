@@ -109,6 +109,28 @@ describe('URL redaction', () => {
     expect(redactUrl(`/reset/${'a'.repeat(31)}`)).toBe(`/reset/${'a'.repeat(31)}`)
   })
 
+  it.each([
+    [`/quote/${uuid}`, '/quote/[redacted]'],
+    [`/api/sales/quotes/public/${uuid}/`, '/api/sales/quotes/public/[redacted]/'],
+    [`api/sales/quotes/public/${uuid}`, 'api/sales/quotes/public/[redacted]'],
+    [`https://example.com/%71uote/${uuid.replace(/-/g, '%2D')}?page=2#section`,
+      'https://example.com/%71uote/[redacted]?page=[redacted]#[redacted]'],
+  ])('redacts quote credentials in URL paths', (url, expected) => {
+    expect(redactUrl(url)).toBe(expected)
+    expect(redactUrl(expected)).toBe(expected)
+  })
+
+  it.each([
+    `/api/sales/quotes/${uuid}`,
+    `/api/sales/quotes/publications/${uuid}`,
+    `/quotes/${uuid}`,
+    `/records/quote/${uuid}`,
+    `/api/sales/quotes/public/[token]`,
+    '/quote/:token',
+  ])('preserves record UUIDs and route templates in %s', (path) => {
+    expect(redactUrl(path)).toBe(path)
+  })
+
   it('handles absolute, relative, encoded and malformed URLs without retaining values', () => {
     expect(redactUrl(`https://example.com/reset/${token}?token=a%26b&flag#secret`)).toBe(
       'https://example.com/reset/[redacted]?token=[redacted]&flag#[redacted]',
