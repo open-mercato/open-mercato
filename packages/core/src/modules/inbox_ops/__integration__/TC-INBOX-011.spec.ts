@@ -12,15 +12,16 @@ import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integrat
  * total: proposals tied on createdAt come back ordered by id descending.
  * Fixtures are seeded directly, so no extraction provider is needed. Older
  * proposals are inserted first, as in a tenant with history, and the tied
- * proposals get one shared created_at far in the future so they fill the
- * first pages.
+ * proposals get one shared created_at in the future so they fill the first
+ * pages.
  */
 
 const TIED_PROPOSAL_COUNT = 6
 const OLDER_PROPOSAL_COUNT = 20
 const PAGE_SIZE = 2
-const TIED_CREATED_AT = '2099-01-01T00:00:00.000Z'
-const OLDER_CREATED_AT_MS = Date.UTC(2098, 0, 1)
+const DAY_MS = 86_400_000
+const TIED_CREATED_AT_MS = Date.now() + 365 * DAY_MS
+const OLDER_CREATED_AT_MS = TIED_CREATED_AT_MS - 30 * DAY_MS
 
 type Scope = { tenantId: string; organizationId: string }
 
@@ -85,7 +86,7 @@ test.describe('TC-INBOX-011: proposals pagination stays stable when createdAt ti
     const tiedIds = Array.from({ length: TIED_PROPOSAL_COUNT }, () => randomUUID()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
     const rows: ProposalRow[] = [
       ...olderIds.map((id, index) => ({ id, createdAt: new Date(OLDER_CREATED_AT_MS - index * 60_000).toISOString() })),
-      ...tiedIds.map((id) => ({ id, createdAt: TIED_CREATED_AT })),
+      ...tiedIds.map((id) => ({ id, createdAt: new Date(TIED_CREATED_AT_MS).toISOString() })),
     ]
 
     try {

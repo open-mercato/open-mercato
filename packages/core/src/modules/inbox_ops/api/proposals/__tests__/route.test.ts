@@ -214,6 +214,8 @@ describe('GET /api/inbox_ops/proposals', () => {
       }),
       expect.any(Object),
     )
+    const options = mockFindAndCountWithDecryption.mock.lastCall?.[3] as { orderBy?: Record<string, string> } | undefined
+    expect(Object.keys(options?.orderBy ?? {})).toEqual(['createdAt', 'id'])
   })
 
   it('includes tenant scope in sub-queries', async () => {
