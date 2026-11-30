@@ -263,6 +263,7 @@ async function findExistingActiveReservationByIdempotencyKey(
     InventoryReservation,
     {
       organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       idempotencyKey,
       status: 'active',
       deletedAt: null,
@@ -969,18 +970,39 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
+      const { lotId, serialNumber, ...untargetedInput } = input
+      const targetLotId = lotId?.toLowerCase()
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      let existingReservation = await findExistingActiveReservationByIdempotencyKey(
         trx,
         scope,
         reservationIdempotencyKey,
       )
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && (targetLotId || serialNumber)) {
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          trx,
+          scope,
+          buildReservationIdempotencyKey(untargetedInput),
+        )
+        if (legacyReservation) {
+          const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+          if (Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+            (bucket) => (!targetLotId || bucket?.lotId === targetLotId) &&
+              (!serialNumber || bucket?.serialNumber === serialNumber),
+          )) {
+            existingReservation = legacyReservation
+          }
+        }
+        if (!existingReservation) {
+          lockedBalances = await listCandidateBalances(trx, ctx, input, scope)
+          existingReservation = await findExistingActiveReservationByIdempotencyKey(
+            trx,
+            scope,
+            reservationIdempotencyKey,
+          )
+        }
+      }
       if (existingReservation) {
         const metadata = extractReservationMetadata(existingReservation)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -1000,7 +1022,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         }
       }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
-      const balances = await listCandidateBalances(trx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
