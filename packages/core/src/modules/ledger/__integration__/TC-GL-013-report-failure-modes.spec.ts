@@ -10,6 +10,7 @@ import {
   createAccountTypeFixture,
   createFiscalPeriodFixture,
   seedJournalEntryInDb,
+  setLedgerScopeStateInDb,
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
 
 /**
@@ -53,6 +54,7 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       const scope = { tenantId, organizationId };
       const headers = scopedHeaders(tenantId, organizationId);
 
+      await setLedgerScopeStateInDb({ ...scope, idempotencyKeyRequired: true });
       const firstCurrency = await createCurrencyFixture(request, token, {
         code: generateUniqueCurrencyCode(), name: 'QA TC-GL-013 First', organizationId, tenantId, headers,
       });

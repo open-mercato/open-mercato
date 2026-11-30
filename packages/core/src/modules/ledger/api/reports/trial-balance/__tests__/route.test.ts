@@ -78,6 +78,7 @@ describe('GET /api/ledger/reports/trial-balance', () => {
   })
 
   it.each([
+    ['reporting_not_activated', 503],
     ['period_not_found', 404],
     ['report_future_date_unsupported', 422],
     ['accounting_policy_unavailable', 422],

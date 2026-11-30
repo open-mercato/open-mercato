@@ -182,7 +182,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'No live fiscal period with that id in the selected organization (period_not_found)', schema: reportErrorBodySchema },
         { status: 409, description: 'The report changed since page one, or the version is invalid, expired or foreign (report_changed); restart from page one', schema: reportErrorBodySchema },
         { status: 422, description: 'Period ends after the current UTC day (report_future_date_unsupported), no single base currency (accounting_policy_unavailable), fiscal year cannot be determined (fiscal_year_unavailable), or the period starts on or before the first posting (go_live_reporting_unsupported)', schema: reportErrorBodySchema },
-        { status: 503, description: 'Postings on an account or type missing from the chart (report_hierarchy_invalid)', schema: reportErrorBodySchema },
+        { status: 503, description: 'Reports not activated for the organization: its account creation does not yet require Idempotency-Key (reporting_not_activated), or postings on an account or type missing from the chart (report_hierarchy_invalid)', schema: reportErrorBodySchema },
       ],
     },
   },

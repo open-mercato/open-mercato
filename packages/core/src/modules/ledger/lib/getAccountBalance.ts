@@ -23,6 +23,7 @@ import {
   runInReportSnapshot,
   type BalanceScope,
 } from './accountBalances'
+import { readScopeState } from './scopeState'
 
 export type AccountBalanceDto = {
   accountId: string
@@ -39,6 +40,7 @@ export type AccountBalanceDto = {
  * the future date, then the base-currency coverage.
  */
 export type AccountBalanceFailure =
+  | 'reporting_not_activated'
   | 'account_not_found'
   | 'report_future_date_unsupported'
   | 'accounting_policy_unavailable'
@@ -54,6 +56,9 @@ export async function getAccountBalance(
 ): Promise<AccountBalanceResult> {
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
   return runInReportSnapshot(em, async (tem) => {
+    const state = await readScopeState(tem, scope)
+    if (!state.idempotencyKeyRequired) return { ok: false, error: 'reporting_not_activated' }
+
     const account = await findOneWithDecryption(
       tem,
       LedgerAccount,

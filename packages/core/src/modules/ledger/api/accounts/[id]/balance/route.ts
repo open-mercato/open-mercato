@@ -134,7 +134,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing ledger.reports.view' },
         { status: 404, description: 'No live account with that id in the selected organization (account_not_found)', schema: reportErrorBodySchema },
         { status: 422, description: 'asOf after the current UTC day (report_future_date_unsupported) or no single base currency (accounting_policy_unavailable)', schema: reportErrorBodySchema },
-        { status: 503, description: 'The account type of the account is missing (report_hierarchy_invalid)', schema: reportErrorBodySchema },
+        { status: 503, description: 'Reports not activated for the organization: its account creation does not yet require Idempotency-Key (reporting_not_activated), or the account type of the account is missing (report_hierarchy_invalid)', schema: reportErrorBodySchema },
       ],
     },
   },

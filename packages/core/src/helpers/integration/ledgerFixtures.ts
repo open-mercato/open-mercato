@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { apiRequest } from './api';
 import { expectId, readJsonSafe } from './generalFixtures';
 import { withClient } from './dbFixtures';
@@ -78,16 +78,34 @@ export async function createAccountTypeFixture(
   return expectId(body?.id, 'Ledger account type creation response should include id');
 }
 
+/**
+ * Mints an `Idempotency-Key` (`<epoch>.<issue date>.<random>`) for the
+ * organization selected by `headers`, from `GET /api/ledger/idempotency`.
+ */
+export async function mintLedgerIdempotencyKey(
+  request: APIRequestContext,
+  token: string,
+  headers?: Record<string, string>,
+): Promise<string> {
+  const response = await apiRequest(request, 'GET', '/api/ledger/idempotency', { token, headers });
+  const body = await readJsonSafe<{ epoch?: string; issueDate?: string }>(response);
+  expect(response.status(), `Failed to read ledger idempotency parameters: ${response.status()} ${JSON.stringify(body)}`).toBe(200);
+  return `${body?.epoch}.${body?.issueDate}.${randomBytes(16).toString('base64url')}`;
+}
+
 export async function createAccountFixture(
   request: APIRequestContext,
   token: string,
   input: { organizationId: string; tenantId: string; number: string; accountTypeId: string; description?: string },
   opts: { headers?: Record<string, string> } = {},
 ): Promise<string> {
+  // An account-create caller: it always sends an Idempotency-Key, so it keeps
+  // working after the organization switches to required keys.
+  const idempotencyKey = await mintLedgerIdempotencyKey(request, token, opts.headers);
   const response = await apiRequest(request, 'POST', '/api/ledger/accounts', {
     token,
     data: input,
-    headers: opts.headers,
+    headers: { ...(opts.headers ?? {}), 'Idempotency-Key': idempotencyKey },
   });
   const body = await readJsonSafe<{ id?: string }>(response);
   expect(response.status(), `Failed to create ledger account fixture: ${response.status()} ${JSON.stringify(body)}`).toBe(201);
@@ -227,4 +245,34 @@ export async function seedAccountGroupInDb(input: {
     );
   });
   return id;
+}
+
+/**
+ * Sets the per-scope ledger state (`ledger_scope_states`) directly, the way the
+ * `mercato ledger idempotency-cutover` / `bump-epoch` CLI commands do. With
+ * `idempotencyKeyRequired: true` the reports are enabled and keyless account
+ * creates are refused with 428.
+ */
+export async function setLedgerScopeStateInDb(input: {
+  tenantId: string;
+  organizationId: string;
+  idempotencyKeyRequired?: boolean;
+  bumpEpoch?: boolean;
+  bumpReportRevision?: boolean;
+}): Promise<{ idempotencyEpoch: string; reportRevision: string; idempotencyKeyRequired: boolean }> {
+  return withClient(async (client) => {
+    const result = await client.query<{ idempotency_epoch: string; report_revision: string; idempotency_key_required: boolean }>(
+      `insert into ledger_scope_states (tenant_id, organization_id, idempotency_epoch, report_revision, idempotency_key_required, key_required_since, created_at, updated_at)
+            values ($1, $2, 1, 0, coalesce($3, false), case when coalesce($3, false) then now() else null end, now(), now())
+       on conflict (tenant_id, organization_id) do update set
+         idempotency_key_required = coalesce($3, ledger_scope_states.idempotency_key_required),
+         idempotency_epoch = ledger_scope_states.idempotency_epoch + case when $4 then 1 else 0 end,
+         report_revision = ledger_scope_states.report_revision + case when $5 then 1 else 0 end,
+         updated_at = now()
+       returning idempotency_epoch::text, report_revision::text, idempotency_key_required`,
+      [input.tenantId, input.organizationId, input.idempotencyKeyRequired ?? null, Boolean(input.bumpEpoch), Boolean(input.bumpReportRevision)],
+    );
+    const row = result.rows[0];
+    return { idempotencyEpoch: row.idempotency_epoch, reportRevision: row.report_revision, idempotencyKeyRequired: row.idempotency_key_required };
+  });
 }

@@ -53,6 +53,11 @@ export const reportErrorBodySchema = z.object({
 })
 
 export const SHARED_REPORT_FAILURES = {
+  reporting_not_activated: {
+    status: 503,
+    key: 'ledger.reports.errors.notActivated',
+    fallback: 'Ledger reports are not enabled for this organization yet. They become available once account creation requires an Idempotency-Key.',
+  },
   report_future_date_unsupported: {
     status: 422,
     key: 'ledger.reports.errors.futureDateUnsupported',

@@ -5,11 +5,12 @@
 //
 // ⚠ The fingerprint below is the Commerce Weavers proposal recorded in
 // ~/drafts/om-mvp-status/tb-step1.md, not text from the spec: the highest
-// `journal_entries.sequence_number` of the scope at page one, plus the id of
-// that entry as the scope epoch (a restore followed by new postings reuses the
-// number but not the generated id), plus a digest of the report-visible chart,
-// period and base-currency state. It is stateless: nothing is kept in process
-// memory, so a restart or failover cannot lose it.
+// `journal_entries.sequence_number` of the scope at page one, plus the scope's
+// durable idempotency epoch and report revision (`ledger_scope_states`, see
+// lib/scopeState.ts: the epoch is raised after every restore or failover, the
+// revision by writers that leave no other trace), plus a digest of the
+// report-visible chart, period and base-currency state. Nothing is kept in
+// process memory, so a restart or failover cannot lose it.
 //
 // The token is HMAC-signed and bound to tenant, organization, principal,
 // period, page size and contract version. It is never an authorization
@@ -22,6 +23,7 @@ import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { deriveJwtAudienceSecret } from '@open-mercato/shared/lib/auth/jwt'
 import type { BalanceScope } from './accountBalances'
+import type { ScopeState } from './scopeState'
 
 export const REPORT_TOKEN_CONTRACT_VERSION = 1
 export const REPORT_TOKEN_TTL_SECONDS = 60 * 60
@@ -47,7 +49,8 @@ type TokenPayload = {
 
 export type ScopeFingerprintParts = {
   headSequenceNumber: string | null
-  headEntryId: string | null
+  scopeEpoch: string
+  reportRevision: string
   chart: string
   periods: string
   baseCurrency: string
@@ -134,7 +137,7 @@ export function verifyReportToken(
   )
 }
 
-type HeadRow = { head_sequence: string | null; head_id: string | null }
+type HeadRow = { head_sequence: string | null }
 type DigestRow = { digest: string | null }
 
 /**
@@ -144,10 +147,14 @@ type DigestRow = { digest: string | null }
  * deleting a type, account or period changes it, as does a committed change
  * of the base currency.
  */
-export async function readScopeFingerprint(em: EntityManager, scope: BalanceScope): Promise<string> {
+export async function readScopeFingerprint(
+  em: EntityManager,
+  scope: BalanceScope,
+  state: Pick<ScopeState, 'idempotencyEpoch' | 'reportRevision'>,
+): Promise<string> {
   const params = [scope.tenantId, scope.organizationId]
   const head = await em.execute<HeadRow[]>(
-    `select je.sequence_number::text as head_sequence, je.id::text as head_id
+    `select je.sequence_number::text as head_sequence
        from journal_entries je
       where je.tenant_id = ? and je.organization_id = ?
       order by je.sequence_number desc
@@ -176,7 +183,8 @@ export async function readScopeFingerprint(em: EntityManager, scope: BalanceScop
   )
   return fingerprintFromParts({
     headSequenceNumber: head[0]?.head_sequence ?? null,
-    headEntryId: head[0]?.head_id ?? null,
+    scopeEpoch: state.idempotencyEpoch,
+    reportRevision: state.reportRevision,
     chart: chart[0]?.digest ?? '',
     periods: periods[0]?.digest ?? '',
     baseCurrency: currency[0]?.digest ?? '',

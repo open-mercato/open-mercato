@@ -12,6 +12,7 @@ import { ledgerAccountCreateSchema, ledgerAccountUpdateSchema } from '../../data
 import { createLedgerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { withIdempotencyKey } from '../../lib/idempotency'
 
 // `/api/ledger/accounts` — chart-of-accounts CRUD. Hand-written GET mirrors
 // currencies/api/currencies/route.ts's reference pattern rather than the
@@ -183,7 +184,11 @@ export async function GET(req: Request) {
   return NextResponse.json({ items, total, page, pageSize, totalPages })
 }
 
-export const POST = crud.POST
+// Optional `Idempotency-Key` (required once the scope's cutover flag is on):
+// see lib/idempotency.ts and the spec's "Approved account-create migration".
+export async function POST(req: Request) {
+  return withIdempotencyKey(req, { operation: 'ledger.accounts.create', handle: (request) => crud.POST(request) })
+}
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
 
@@ -206,7 +211,8 @@ export const openApi = createLedgerCrudOpenApi({
   listResponseSchema: createPagedListResponseSchema(ledgerAccountListItemSchema),
   create: {
     schema: ledgerAccountCreateSchema,
-    description: 'Creates a new chart-of-accounts account.',
+    description:
+      'Creates a new chart-of-accounts account. Optional `Idempotency-Key` header `<epoch>.<issue date YYYY-MM-DD>.<random, 22+ base64url chars>` (epoch from GET /api/ledger/idempotency): a retry with the same key and body replays the original status and body with `Idempotency-Replayed: true`; 503 idempotency_outcome_unknown (Retry-After) while the original is pending; 422 idempotency_key_mismatch for another body; 409 idempotency_key_expired after the 24-hour replay window; 409 idempotency_key_unverifiable for an old epoch or an issue date outside 30 days; 400 idempotency_key_invalid for a malformed key; 428 idempotency_key_required without the header once the organization requires keys.',
   },
   update: {
     schema: ledgerAccountUpdateSchema,

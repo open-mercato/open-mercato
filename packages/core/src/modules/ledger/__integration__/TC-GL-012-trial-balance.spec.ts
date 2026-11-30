@@ -13,6 +13,7 @@ import {
   createAccountTypeFixture,
   createFiscalPeriodFixture,
   seedJournalEntryInDb,
+  setLedgerScopeStateInDb,
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
 
 /**
@@ -180,6 +181,13 @@ test.describe('TC-GL-012: trial balance', () => {
         return { status: 200, rows, first: first.body };
       };
 
+      // Reports stay disabled until the organization requires Idempotency-Key on account creates.
+      const gated = await fetchPage(mar, 1, 3);
+      expect(gated.status).toBe(503);
+      expect(gated.body.error).toBe('reporting_not_activated');
+      expect(gated.body).not.toHaveProperty('rows');
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true });
+
       // Working rule (a): the period containing go-live is refused, with no figures.
       const january = await fetchPage(jan, 1, 100);
       expect(january.status).toBe(422);
@@ -287,6 +295,21 @@ test.describe('TC-GL-012: trial balance', () => {
         { accountId: cash1, debit: '0', credit: '1.0000' },
       ]);
       expect((await fetchPage(mar, 2, 3, restart.body.reportVersion)).status).toBe(409);
+
+      // A new scope epoch (published after a restore or failover) invalidates outstanding tokens.
+      const beforeEpoch = await fetchPage(mar, 1, 3);
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, bumpEpoch: true });
+      expect((await fetchPage(mar, 2, 3, beforeEpoch.body.reportVersion)).status).toBe(409);
+
+      // So does a report revision bump (writers that leave no other durable trace).
+      const beforeRevision = await fetchPage(mar, 1, 3);
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, bumpReportRevision: true });
+      expect((await fetchPage(mar, 2, 3, beforeRevision.body.reportVersion)).status).toBe(409);
+
+      // Switching the cutover flag off disables the reports again.
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: false });
+      expect((await fetchPage(mar, 1, 3)).body.error).toBe('reporting_not_activated');
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true });
 
       // A report-visible chart change without posting: renaming a displayed type.
       const beforeRename = await fetchPage(mar, 1, 3);

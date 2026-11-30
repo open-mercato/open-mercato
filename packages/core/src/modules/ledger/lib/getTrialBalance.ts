@@ -10,8 +10,9 @@
 // read-only snapshot (`runInReportSnapshot`), including the continuation-token
 // fingerprint, so a concurrent posting can either be wholly visible to the
 // page (and then the fingerprint differs from page one → `report_changed`) or
-// wholly invisible (and the page matches page one). Check order follows the
-// spec: period (404), future end (422), base currency (422), fiscal year
+// wholly invisible (and the page matches page one). The activation gate comes
+// first (503 `reporting_not_activated`, ⚠ code not defined by the spec); then
+// the spec's order: period (404), future end (422), base currency (422), fiscal year
 // (422), go-live (422), continuation (409), chart integrity (503).
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -28,6 +29,7 @@ import {
   type BalanceScope,
 } from './accountBalances'
 import { issueReportToken, readScopeFingerprint, verifyReportToken } from './reportContinuationToken'
+import { readScopeState } from './scopeState'
 import {
   assembleTrialBalanceRows,
   isChartConsistent,
@@ -57,6 +59,7 @@ export type TrialBalanceDto = {
 }
 
 export type TrialBalanceFailure =
+  | 'reporting_not_activated'
   | 'period_not_found'
   | 'report_future_date_unsupported'
   | 'accounting_policy_unavailable'
@@ -81,6 +84,9 @@ const toDay = (value: Date | string): string =>
 export async function getTrialBalance(em: EntityManager, input: TrialBalanceInput): Promise<TrialBalanceResult> {
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
   return runInReportSnapshot(em, async (tem): Promise<TrialBalanceResult> => {
+    const state = await readScopeState(tem, scope)
+    if (!state.idempotencyKeyRequired) return { ok: false, error: 'reporting_not_activated' }
+
     const period = await findOneWithDecryption(tem, FiscalPeriod, { id: input.periodId, ...scope, deletedAt: null }, undefined, scope)
     if (!period) return { ok: false, error: 'period_not_found' }
     const periodStart = toDay(period.startDate)
@@ -104,7 +110,7 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
       return { ok: false, error: 'go_live_reporting_unsupported' }
     }
 
-    const fingerprint = await readScopeFingerprint(tem, scope)
+    const fingerprint = await readScopeFingerprint(tem, scope, state)
     const binding = { ...scope, principal: input.principal, periodId: period.id, pageSize: input.pageSize }
     if (input.reportVersion !== undefined && !verifyReportToken(input.reportVersion, binding, fingerprint)) {
       return { ok: false, error: 'report_changed' }

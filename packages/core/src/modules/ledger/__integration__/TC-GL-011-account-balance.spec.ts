@@ -17,6 +17,7 @@ import {
   createAccountFixture,
   createAccountTypeFixture,
   seedJournalEntryInDb,
+  setLedgerScopeStateInDb,
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
 
 /**
@@ -146,6 +147,14 @@ test.describe('TC-GL-011: account balance as of a date', () => {
         );
         return { status: response.status(), body: (await readJsonSafe<BalanceBody>(response)) ?? {} };
       };
+
+      // Reports stay disabled until the organization requires Idempotency-Key on account creates.
+      const gated = await balance(cashId, '?asOf=2026-01-31');
+      expect(gated.status).toBe(503);
+      expect(gated.body.error).toBe('reporting_not_activated');
+      expect(gated.body).not.toHaveProperty('balance');
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: organizationId as string, idempotencyKeyRequired: true });
+      await setLedgerScopeStateInDb({ tenantId: tenantId as string, organizationId: otherOrganizationId as string, idempotencyKeyRequired: true });
 
       // Before the first posting every balance is zero.
       const beforeFirst = await balance(cashId, '?asOf=2026-01-14');

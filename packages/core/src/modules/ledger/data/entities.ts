@@ -486,3 +486,136 @@ export class JournalEntrySequence {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 }
+
+/**
+ * Durable per-scope (tenant + organization) state of the account-create
+ * idempotency migration and of the reporting pilot. Spec:
+ * .ai/specs/2026-09-09-general-ledger-account-balances.md, "Approved
+ * account-create migration" and "Phase 1 reporting pilot".
+ *
+ * - `idempotencyEpoch` only ever increases (operator action after a restore
+ *   or failover). Keys and report tokens minted under an older epoch are
+ *   refused.
+ * - `reportRevision` only ever increases; bumping it invalidates every
+ *   outstanding report continuation token of the scope (for writers whose
+ *   change leaves no other durable trace, e.g. a refused base-currency change).
+ * - `idempotencyKeyRequired` is the per-scope cutover flag
+ *   `ledger.accounts.create.idempotency_key_required` (default off). The
+ *   reports stay disabled in the scope until it is on.
+ *
+ * A missing row means epoch 1, revision 0, flag off. Operator-managed state,
+ * not user-editable: no optimistic lock.
+ */
+@Entity({ tableName: 'ledger_scope_states' })
+@Unique({
+  name: 'ledger_scope_states_scope_unique',
+  properties: ['tenantId', 'organizationId'],
+})
+export class LedgerScopeState {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'idempotency_epoch', type: 'bigint', default: 1 })
+  idempotencyEpoch: string = '1'
+
+  @Property({ name: 'report_revision', type: 'bigint', default: 0 })
+  reportRevision: string = '0'
+
+  @Property({ name: 'idempotency_key_required', type: 'boolean', default: false })
+  idempotencyKeyRequired: boolean = false
+
+  @Property({ name: 'key_required_since', type: 'timestamptz', nullable: true })
+  keyRequiredSince?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/**
+ * One reserved `Idempotency-Key` of a scoped, actor-bound write operation
+ * (`ledger.accounts.create`, `ledger.accounts.import_default_chart`). Only
+ * the SHA-256 of the key is stored. `status` is `pending` from reservation
+ * until the operation's own transaction (success) or the route (terminal
+ * 4xx) records the outcome; `attemptId` fences a reclaimed reservation so at
+ * most one attempt can complete it. The full response is kept for the 24-hour
+ * replay window, then dropped by the sweep; the spent-key record (hash,
+ * digest, outcome reference, reservation time) is deleted after 31 days.
+ * Pending rows are never swept.
+ */
+@Entity({ tableName: 'ledger_idempotency_receipts' })
+@Unique({
+  name: 'ledger_idempotency_receipts_key_unique',
+  properties: ['tenantId', 'organizationId', 'actorId', 'operation', 'keyHash'],
+})
+@Index({
+  name: 'ledger_idempotency_receipts_sweep_idx',
+  properties: ['status', 'reservedAt'],
+})
+@Check({
+  name: 'ledger_idempotency_receipts_status_check',
+  expression: `status in ('pending', 'completed')`,
+})
+export class LedgerIdempotencyReceipt {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'actor_id', type: 'text' })
+  actorId!: string
+
+  @Property({ type: 'text' })
+  operation!: string
+
+  @Property({ name: 'key_hash', type: 'text' })
+  keyHash!: string
+
+  @Property({ name: 'key_epoch', type: 'bigint' })
+  keyEpoch!: string
+
+  @Property({ name: 'key_issue_date', type: 'date' })
+  keyIssueDate!: string
+
+  @Property({ name: 'request_digest', type: 'text' })
+  requestDigest!: string
+
+  @Property({ type: 'text' })
+  status!: 'pending' | 'completed'
+
+  @Property({ name: 'attempt_id', type: 'uuid' })
+  attemptId!: string
+
+  @Property({ name: 'attempt_started_at', type: 'timestamptz' })
+  attemptStartedAt!: Date
+
+  @Property({ name: 'response_status', type: 'int', nullable: true })
+  responseStatus?: number | null
+
+  @Property({ name: 'response_body', type: 'json', nullable: true })
+  responseBody?: unknown
+
+  @Property({ name: 'outcome_ref', type: 'text', nullable: true })
+  outcomeRef?: string | null
+
+  @Property({ name: 'reserved_at', type: 'timestamptz' })
+  reservedAt!: Date
+
+  @Property({ name: 'completed_at', type: 'timestamptz', nullable: true })
+  completedAt?: Date | null
+
+  @Property({ name: 'response_purged_at', type: 'timestamptz', nullable: true })
+  responsePurgedAt?: Date | null
+}
