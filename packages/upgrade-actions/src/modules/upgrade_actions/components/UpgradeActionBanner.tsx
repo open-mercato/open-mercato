@@ -58,7 +58,7 @@ export function UpgradeActionBanner() {
     if (!canManageConfigs) return
     if (!upgradeActionsEnabled()) return
     if (typeof window === 'undefined' || typeof fetch === 'undefined') return
-    const call = await apiCall<UpgradeActionResponse>('/api/configs/upgrade-actions', {
+    const call = await apiCall<UpgradeActionResponse>('/api/upgrade_actions/actions', {
       headers: forbiddenRedirectOptOutHeader,
     })
     if (cancelledRef.current) return
@@ -89,7 +89,7 @@ export function UpgradeActionBanner() {
         context: { formId: mutationContextId, resourceKind: 'upgrade_actions.action', retryLastMutation },
         mutationPayload,
         operation: async () => {
-          const call = await apiCall<RunActionResponse>('/api/configs/upgrade-actions', {
+          const call = await apiCall<RunActionResponse>('/api/upgrade_actions/actions', {
             method: 'POST',
             headers: { ...forbiddenRedirectOptOutHeader, 'Content-Type': 'application/json' },
             body: JSON.stringify(mutationPayload),
