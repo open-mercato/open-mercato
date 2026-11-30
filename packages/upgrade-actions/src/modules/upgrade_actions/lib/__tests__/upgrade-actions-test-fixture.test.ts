@@ -1,7 +1,8 @@
 import type { UpgradeActionDefinition } from '@open-mercato/shared/modules/upgrade-actions'
 import fixture, { TEST_FIXTURE_MARKER } from '../../upgrades/0.0.1-test-reversible-fixture'
 
-function loadManifest(flag: string | undefined, variable = 'OM_UPGRADE_ACTION_TEST_FIXTURES'): UpgradeActionDefinition[] {
+function loadManifest(flag: string | undefined): UpgradeActionDefinition[] {
+  const variable = 'OM_UPGRADE_ACTION_TEST_FIXTURES'
   const previous = process.env[variable]
   if (flag === undefined) delete process.env[variable]
   else process.env[variable] = flag
@@ -31,13 +32,6 @@ describe('test-only reversible upgrade action', () => {
     expect(loadManifest(undefined)).toEqual([])
     expect(loadManifest('0')).toEqual([])
     expect(loadManifest('1').map((action) => action.id)).toEqual(['upgrade_actions.test-reversible-fixture'])
-  })
-
-  it('registers the schedule rollback fixture only under its own flag', () => {
-    expect(loadManifest(undefined, 'OM_UPGRADE_ACTION_ROLLBACK_FIXTURE')).toEqual([])
-    expect(loadManifest('1', 'OM_UPGRADE_ACTION_ROLLBACK_FIXTURE').map((action) => action.id)).toEqual([
-      'upgrade_actions.test-schedule-rollback-fixture',
-    ])
   })
 
   it('refuses to adopt a pre-existing row on apply', async () => {

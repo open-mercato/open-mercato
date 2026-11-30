@@ -282,7 +282,7 @@ test.describe.serial('TC-CONF-011: upgrade actions CLI', () => {
   test('rolls back a schedule written by a failing action together with its ledger row', async () => {
     const tenant = tenantId as string
     const organizationId = await createOrganizationInDb({ name: 'QA upgrade CLI rollback', tenantId: tenant })
-    const action = 'upgrade_actions.test-schedule-rollback-fixture'
+    const action = 'scheduler.test-schedule-rollback-fixture'
     const result = runCli(['up', ...scope(tenant, organizationId), '--action', action, '--version', '0.0.1'], {
       OM_UPGRADE_ACTION_ROLLBACK_FIXTURE: '1',
     })
@@ -291,7 +291,7 @@ test.describe.serial('TC-CONF-011: upgrade actions CLI', () => {
     const schedules = await withClient(async (client) =>
       (
         await client.query<{ id: string }>(
-          `select id from scheduled_jobs where tenant_id = $1 and organization_id = $2 and source_module = 'configs'`,
+          `select id from scheduled_jobs where tenant_id = $1 and organization_id = $2 and target_queue = 'configs-upgrade-rollback-fixture'`,
           [tenant, organizationId],
         )
       ).rows,

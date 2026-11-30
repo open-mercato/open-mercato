@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-actions'
 
-export const ROLLBACK_FIXTURE_ACTION_ID = 'upgrade_actions.test-schedule-rollback-fixture'
+export const ROLLBACK_FIXTURE_ACTION_ID = 'scheduler.test-schedule-rollback-fixture'
 export const ROLLBACK_FIXTURE_QUEUE = 'configs-upgrade-rollback-fixture'
 
 type SchedulerServiceLike = {
@@ -42,7 +42,7 @@ export default defineUpgradeAction({
         targetType: 'queue',
         targetQueue: ROLLBACK_FIXTURE_QUEUE,
         sourceType: 'module',
-        sourceModule: 'configs',
+        sourceModule: 'scheduler',
         isEnabled: true,
       },
       { em, afterCommit: deferAfterCommit },
