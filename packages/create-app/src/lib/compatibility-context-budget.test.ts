@@ -48,12 +48,15 @@ test('compatibility cases fit their exact required files without broad read or i
   }
 })
 
-test('OMH-057 accommodates the measured compatibility footprint without broader access', () => {
+test('OMH-057 keeps its exact compatibility context paths', () => {
   const record = cases.find(record => record.id === 'OMH-057')
   assert.ok(record)
+<<<<<<< HEAD
   const measuredRequiredBytes = 123913
   assert.ok(record.maxTotalContextBytes >= measuredRequiredBytes)
   assert.ok(record.maxTotalContextBytes - measuredRequiredBytes <= 4096)
+=======
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   assert.equal(record.maxInitialContextBytes, 40960)
   assert.deepEqual(record.context.required, [
     'AGENTS.md',

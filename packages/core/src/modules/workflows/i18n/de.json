@@ -1740,11 +1740,7 @@
   "workflows.tasks.detail.validation.requiredField": "Pflichtfeld fehlt: {{field}}",
   "workflows.tasks.detail.workflowInstance": "Workflow-Instanz",
   "workflows.tasks.dueDate": "Fälligkeitsdatum",
-<<<<<<< HEAD
-=======
-  "workflows.tasks.errors.completionBlocked": "Die Aufgabe kann wegen einer nicht erfüllten Vorbedingung nicht abgeschlossen werden.",
   "workflows.tasks.errors.invalidFormData": "Die Eingabe enthält Felder, die diese Aufgabe nicht erlaubt.",
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
   "workflows.tasks.fields.assignment": "Zuweisung",
   "workflows.tasks.fields.createdAt": "Erstellt am",
   "workflows.tasks.fields.dueDate": "Fälligkeitsdatum",

@@ -1740,11 +1740,7 @@
   "workflows.tasks.detail.validation.requiredField": "Falta el campo obligatorio: {{field}}",
   "workflows.tasks.detail.workflowInstance": "Instancia del flujo de trabajo",
   "workflows.tasks.dueDate": "Fecha limite",
-<<<<<<< HEAD
-=======
-  "workflows.tasks.errors.completionBlocked": "No se puede completar la tarea porque no se cumple una condición previa.",
   "workflows.tasks.errors.invalidFormData": "El envío contiene campos que esta tarea no permite.",
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
   "workflows.tasks.fields.assignment": "Asignacion",
   "workflows.tasks.fields.createdAt": "Fecha de creacion",
   "workflows.tasks.fields.dueDate": "Fecha limite",

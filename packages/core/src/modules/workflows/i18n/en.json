@@ -1740,11 +1740,7 @@
   "workflows.tasks.detail.validation.requiredField": "Required field is missing: {{field}}",
   "workflows.tasks.detail.workflowInstance": "Workflow Instance",
   "workflows.tasks.dueDate": "Due Date",
-<<<<<<< HEAD
-=======
-  "workflows.tasks.errors.completionBlocked": "Task completion is blocked by a precondition",
   "workflows.tasks.errors.invalidFormData": "The submission contains fields that this task does not allow.",
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
   "workflows.tasks.fields.assignment": "Assignment",
   "workflows.tasks.fields.createdAt": "Created At",
   "workflows.tasks.fields.dueDate": "Due Date",
