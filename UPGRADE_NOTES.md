@@ -95,6 +95,21 @@ feature to intended custom roles. Superadministrator access is preserved. Client
 that link to the backend page must allow for permission denial. No database
 migration, environment change, or startup-command change is required.
 
+## Payment gateway scoped not-found responses (#9441)
+
+Capture, refund and cancel now return HTTP 404 when the transaction is missing,
+deleted or outside the caller's tenant/organization scope. Previously the scoped
+lookup failure was reported as a provider 502. Missing and foreign records share
+the same localized not-found response, before provider calls or operation writes.
+Treat this 404 as a final invalid transaction/scope request rather than retrying it
+as a provider outage; genuine provider errors remain 502. Status refresh also
+preserves the scoped not-found 404 if the transaction disappears after its first
+read. Missing-adapter and unrelated typed provider failures retain their previous
+502 response. Cancel refuses a payment that is `partially_captured` or holds a
+captured amount or capture reservation with `409 payment_cancel_captured_funds`;
+refund the captured amount instead.
+No schema, configuration, route or successful-payment migration is required.
+
 ## Event-triggered workflow execution identity (#9137)
 
 Event payload `userId` and `actorUserId` remain data and no longer supply
