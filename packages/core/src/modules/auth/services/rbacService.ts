@@ -79,6 +79,13 @@ function isAclData(value: unknown): value is AclData {
   return true
 }
 
+function aclAllowsOrganizationScope(acl: AclData, organizationId: string | null): boolean {
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  if (acl.organizations.includes('__all__')) return true
+  if (!organizationId) return acl.organizations.length > 0
+  return acl.organizations.includes(organizationId)
+}
+
 function isRestrictedRoleAcl(acl: Pick<RoleAcl, 'organizationsJson'>): boolean {
   return Array.isArray(acl.organizationsJson)
     && acl.organizationsJson.length > 0
