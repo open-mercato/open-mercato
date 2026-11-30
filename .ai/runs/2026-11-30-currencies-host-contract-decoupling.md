@@ -49,3 +49,5 @@ Refs #10144 (Phase 0 exit gate: "currencies shown working against host contracts
 
 - [x] 2.1 Add no-cross-module-imports contract test — aa2798cd52
 - [x] 2.2 Run module-coupling check — aa2798cd52 (no currencies pairs before or after; only the 3 unrelated pairs fixed by #11293)
+
+- [x] Post-review fix: integration evidence TC-CUR-021 for the risk-high scoping paths — dc5047a99a
