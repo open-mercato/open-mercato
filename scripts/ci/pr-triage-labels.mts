@@ -122,12 +122,7 @@ export function parseTrustedTriageAuthors(raw: string): Set<string> {
       throw new Error('agentic.config.json humanQaPolicy.trustedTriageAuthors entries must be non-empty strings')
     }
     const lowered = entry.trim().toLowerCase()
-    authors.add(lowered)
-    if (lowered.endsWith('[bot]')) {
-      authors.add(lowered.slice(0, -'[bot]'.length))
-    } else {
-      authors.add(`${lowered}[bot]`)
-    }
+    authors.add(lowered.endsWith('[bot]') ? lowered : `${lowered}[bot]`)
   }
   return authors
 }
@@ -175,6 +170,7 @@ export function isTrustedTriageAuthor(
   const login = user?.login?.toLowerCase()
   if (!login) return false
   if (isValidHumanAcceptor(user, coreTeam)) return true
+  if (user?.type !== 'Bot' || !login.endsWith('[bot]')) return false
   return Boolean(trustedTriageAuthors?.has(login))
 }
 
@@ -299,6 +295,9 @@ export function decide({
       return { kind: 'noop', reason: `label ${labelName ?? '(unknown)'} is not ${HUMAN_TRIAGE_ACCEPTED_LABEL}` }
     }
     if (isValidHumanAcceptor(sender, coreTeam)) {
+      if (!labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)) {
+        return { kind: 'noop', reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} is no longer present` }
+      }
       if (!labels.includes(NEEDS_TRIAGE_LABEL)) {
         return { kind: 'noop', reason: `${NEEDS_TRIAGE_LABEL} is not present` }
       }
@@ -362,23 +361,29 @@ export type TriageRunOptions = {
   coreTeam: ReadonlySet<string>
   trustedBots?: ReadonlySet<string>
   trustedTriageAuthors?: ReadonlySet<string>
+  maxPages?: number
 }
 
 function isNotFound(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 404
 }
 
-async function listAllPages<T>(
+export type PagedResult<T> = {
+  items: T[]
+  truncated: boolean
+}
+
+export async function listAllPages<T>(
   fetchPage: (page: number) => Promise<{ data: T[] }>,
   maxPages = 20,
-): Promise<T[]> {
-  const results: T[] = []
+): Promise<PagedResult<T>> {
+  const items: T[] = []
   for (let page = 1; page <= maxPages; page += 1) {
     const { data } = await fetchPage(page)
-    results.push(...data)
-    if (data.length < 100) break
+    items.push(...data)
+    if (data.length < 100) return { items, truncated: false }
   }
-  return results
+  return { items, truncated: true }
 }
 
 export async function run({
@@ -388,6 +393,7 @@ export async function run({
   coreTeam,
   trustedBots,
   trustedTriageAuthors,
+  maxPages,
 }: TriageRunOptions): Promise<TriageDecision> {
   const { action, label, pull_request: pullRequest, sender } = context.payload
   const repo = context.repo
@@ -443,10 +449,13 @@ export async function run({
   if (action === 'synchronize' && labels.includes(TRIAGED_LABEL)) {
     const { data: livePr } = await github.rest.pulls.get({ ...repo, pull_number: pullRequest.number })
     const liveHeadSha = livePr.head?.sha
-    const comments = await listAllPages((page) =>
-      github.rest.issues.listComments({ ...issue, per_page: 100, page }),
+    const { items: comments, truncated } = await listAllPages(
+      (page) => github.rest.issues.listComments({ ...issue, per_page: 100, page }),
+      maxPages,
     )
-    currentHeadTriaged = hasTrustedTriageForHead(comments, liveHeadSha, coreTeam, trustedTriageAuthors)
+    currentHeadTriaged = truncated
+      ? false
+      : hasTrustedTriageForHead(comments, liveHeadSha, coreTeam, trustedTriageAuthors)
   }
 
   let acceptanceVerification: AcceptanceVerification | undefined
@@ -454,10 +463,13 @@ export async function run({
     (action === 'opened' || action === 'reopened' || action === 'ready_for_review') &&
     labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)
   ) {
-    const events = await listAllPages((page) =>
-      github.rest.issues.listEvents({ ...issue, per_page: 100, page }),
+    const { items: events, truncated } = await listAllPages(
+      (page) => github.rest.issues.listEvents({ ...issue, per_page: 100, page }),
+      maxPages,
     )
-    acceptanceVerification = verifyEffectiveAcceptance(events, coreTeam)
+    acceptanceVerification = truncated
+      ? { verified: false }
+      : verifyEffectiveAcceptance(events, coreTeam)
   }
 
   const decision = decide({
