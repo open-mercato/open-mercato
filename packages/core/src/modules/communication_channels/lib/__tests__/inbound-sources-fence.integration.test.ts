@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
-import { CommunicationChannel } from '../../data/entities'
+import { ChannelIngestDeadLetter, CommunicationChannel } from '../../data/entities'
+import { writeIngestDeadLetter } from '../dead-letter'
 import { withLockedChannel } from '../channel-state-write'
 import {
   InboundSourcesWritesFrozenError,
@@ -54,7 +55,7 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
       .withExposedPorts(5432)
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
-    orm = await MikroORM.init({ driver: PostgreSqlDriver, entities: [CommunicationChannel], ...connection() })
+    orm = await MikroORM.init({ driver: PostgreSqlDriver, entities: [CommunicationChannel, ChannelIngestDeadLetter], ...connection() })
     await orm.schema.create()
   }, 120_000)
 
@@ -212,7 +213,7 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
   }, 30_000)
 
   it('ingests with a one-connection pool, because no connection is held across writes', async () => {
-    const single = await MikroORM.init({ driver: PostgreSqlDriver, entities: [CommunicationChannel], ...connection(), pool: { min: 0, max: 1 } })
+    const single = await MikroORM.init({ driver: PostgreSqlDriver, entities: [CommunicationChannel, ChannelIngestDeadLetter], ...connection(), pool: { min: 0, max: 1 } })
     const em = single.em.fork() as EntityManager
     const channel = await createChannel(em, null)
     try {
@@ -235,6 +236,66 @@ describeWithPostgres('inbound sources ingest fence against PostgreSQL', () => {
     } finally {
       await cleanup(channel)
       await single.close(true)
+    }
+  }, 30_000)
+
+  it('makes a save wait for a dead-letter past its check, and stores no dead-letter after the save', async () => {
+    const em = orm!.em.fork() as EntityManager
+    const channel = await createChannel(em, STARTING_VERSION)
+    const order: string[] = []
+    const releaseCheck = deferred()
+    const deadLetter = (externalMessageId: string, guard: (transaction: EntityManager) => Promise<void>) =>
+      writeIngestDeadLetter({
+        em: em.fork({ clear: true }) as EntityManager,
+        scope: { tenantId: channel.tenantId, organizationId: null },
+        channel: { id: channel.id, providerKey: 'imap' },
+        message: { externalMessageId, body: 'content from Offers' } as never,
+        err: new Error('malformed MIME body'),
+        errorMessage: 'malformed MIME body',
+        guard,
+      })
+    const stored = async () =>
+      (await orm!.em.fork({ clear: true }).find(ChannelIngestDeadLetter, { channelId: channel.id })).map((row) => row.externalMessageId)
+    try {
+      const first = deadLetter('before-save', async (transaction) => {
+        await assertInboundSourcesVersion(transaction, channel, STARTING_VERSION.getTime())
+        order.push('checked')
+        await releaseCheck.promise
+      })
+      await waitFor(() => order.includes('checked'))
+      const save = narrow(em, channel, order)
+      await sleep(200)
+      expect(order).toEqual(['checked'])
+      releaseCheck.resolve()
+      await first
+      await save
+      expect(order).toEqual(['checked', 'saved'])
+      expect(await stored()).toEqual(['before-save'])
+
+      await expect(
+        deadLetter('after-save', (transaction) => assertInboundSourcesVersion(transaction, channel, STARTING_VERSION.getTime())),
+      ).rejects.toMatchObject({ code: 'inbound_sources_changed' })
+      expect(await stored()).toEqual(['before-save'])
+    } finally {
+      await orm!.em.fork({ clear: true }).nativeDelete(ChannelIngestDeadLetter, { channelId: channel.id })
+      await cleanup(channel)
+    }
+  }, 30_000)
+
+  it('sees no pending change for a loaded, unchanged row, so an empty guarded flush is skipped', async () => {
+    const em = orm!.em.fork() as EntityManager
+    const channel = await createChannel(em, STARTING_VERSION)
+    try {
+      const reader = orm!.em.fork({ clear: true }) as EntityManager
+      const loaded = await reader.findOneOrFail(CommunicationChannel, { id: channel.id })
+      const unitOfWork = reader.getUnitOfWork()
+      unitOfWork.computeChangeSets()
+      expect(unitOfWork.getChangeSets()).toHaveLength(0)
+      loaded.displayName = 'changed'
+      unitOfWork.computeChangeSets()
+      expect(unitOfWork.getChangeSets()).toHaveLength(1)
+    } finally {
+      await cleanup(channel)
     }
   }, 30_000)
 

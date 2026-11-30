@@ -16,9 +16,8 @@ import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { formatInboundSourceIssuesError, isInboundSourceIssueError, readStoredInboundSources } from '../lib/inbound-sources'
 import {
-  InboundSourcesChangedError,
+  assertInboundSourcesVersion,
   isInboundSourcesChangedError,
-  readInboundSourcesStaleReason,
   withInboundSourcesFence,
 } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -184,10 +183,16 @@ export default async function handle(
             // retry re-runs from a safe point.
             throw err
           }
-          const staleReason = await readInboundSourcesStaleReason(em, channel, startingInboundSourcesUpdatedAt)
-          if (staleReason) throw new InboundSourcesChangedError(staleReason)
           logger.warn('permanent ingest failure for channel', { channelId: channel.id, reason: classification.message })
-          await writeIngestDeadLetter({ em, scope, channel, message, err, errorMessage: classification.message })
+          await writeIngestDeadLetter({
+            em,
+            scope,
+            channel,
+            message,
+            err,
+            errorMessage: classification.message,
+            guard: (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesUpdatedAt),
+          })
         }
       }
     })

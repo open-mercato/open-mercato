@@ -1314,7 +1314,12 @@ describe('ingestInboundMessageCommand — inbound sources version check (spec D7
       begin: jest.fn(async () => undefined),
       commit: jest.fn(async () => undefined),
       rollback: jest.fn(async () => undefined),
-      getUnitOfWork: () => ({ computeChangeSets: () => undefined, getChangeSets: () => Array.from({ length: pending }) }),
+      getUnitOfWork: () => ({
+        computeChangeSets: () => undefined,
+        getChangeSets: () => Array.from({ length: pending }),
+        getCollectionUpdates: () => [],
+        getExtraUpdates: () => new Set(),
+      }),
       execute: jest.fn(async (sql: string) => {
         statements.push(sql)
         if (sql.includes('select inbound_sources_updated_at')) {
@@ -1430,6 +1435,17 @@ describe('ingestInboundMessageCommand — inbound sources version check (spec D7
       code: 'inbound_sources_changed',
       reason: 'missing',
     })
+  })
+
+  it('treats a channel deleted since the run started as stale', async () => {
+    mockIngestFindOne.mockReset()
+    mockIngestFindOne.mockResolvedValueOnce(null as never).mockResolvedValueOnce(null as never)
+    const { ctx, commandBus } = makeCtx({ version: VERSION })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toMatchObject({
+      code: 'inbound_sources_changed',
+      reason: 'missing',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
   it('reaches compose without a guarded transaction when nothing is pending, so a retry completes a message accepted before a change', async () => {

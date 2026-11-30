@@ -108,7 +108,11 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       }
       const unitOfWork = em.getUnitOfWork()
       unitOfWork.computeChangeSets()
-      if (unitOfWork.getChangeSets().length === 0) return
+      const nothingPending =
+        unitOfWork.getChangeSets().length === 0 &&
+        unitOfWork.getCollectionUpdates().length === 0 &&
+        unitOfWork.getExtraUpdates().size === 0
+      if (nothingPending) return
       await em.begin()
       try {
         await writeGuard(em)
@@ -224,6 +228,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       dscope,
     )
     if (!channel) {
+      if (writeGuard) throw new InboundSourcesChangedError('missing')
       throw new Error(
         `[internal] Channel ${input.channelId} not found for tenant ${input.scope.tenantId} (or has been deleted)`,
       )

@@ -110,13 +110,6 @@ export type InboundSourcesFenceResult<T> =
   | { current: false; reason: InboundSourcesStaleReason }
 
 /**
- * Worker-side wrapper around a page of ingests started from `startingVersion`.
- * A cheap unlocked read skips the page when the setting already moved; the
- * authoritative check is the one each ingest write runs (see above). An
- * `InboundSourcesChangedError` thrown by an ingest ends the page and becomes a
- * `{ current: false }` result, so the worker writes no cursor or error for it.
- */
-/**
  * Unlocked read of the setting state a run started from: `null` while it is
  * still current, otherwise why it is not. Used to skip work early; the locked
  * check in each write stays authoritative.
@@ -135,6 +128,13 @@ export async function readInboundSourcesStaleReason(
   return versionOf(row.inbound_sources_updated_at) === startingVersion ? null : 'changed'
 }
 
+/**
+ * Worker-side wrapper around a page of ingests started from `startingVersion`.
+ * A cheap unlocked read skips the page when the setting already moved; the
+ * authoritative check is the one each ingest write runs (see above). An
+ * `InboundSourcesChangedError` thrown by an ingest ends the page and becomes a
+ * `{ current: false }` result, so the worker writes no cursor or error for it.
+ */
 export async function withInboundSourcesFence<T>(
   em: EntityManager,
   channel: Pick<CommunicationChannel, 'id' | 'tenantId'>,

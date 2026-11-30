@@ -26,9 +26,10 @@ const ROLLBACK = {
     )
     update communication_channels_inbound_sources_backup b set paused_by_rollback = true from paused where b.id = paused.id`,
   clear: `update communication_channels set inbound_sources = null, inbound_sources_updated_at = null
-     where id in (select id from communication_channels_inbound_sources_backup)`,
+     where inbound_sources is not null`,
   restore: `update communication_channels c
-       set inbound_sources = b.inbound_sources, inbound_sources_updated_at = b.inbound_sources_updated_at
+       set inbound_sources = b.inbound_sources,
+           inbound_sources_updated_at = greatest(now(), b.inbound_sources_updated_at + interval '1 millisecond')
       from communication_channels_inbound_sources_backup b
      where c.id = b.id and c.inbound_sources is null and c.deleted_at is null`,
   resume: `update communication_channels c
@@ -128,6 +129,8 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     const mixed = make('Offers and INBOX', ['INBOX', 'Offers'], true)
     const inactive = make('Inactive Offers', ['Offers'], false)
     const defaults = make('Default', null, true)
+    const deleted = make('Deleted Offers', ['Offers'], true)
+    deleted.deletedAt = new Date()
     await em.flush()
 
     await connection.execute(ROLLBACK.backup)
@@ -151,9 +154,10 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     )
     const byId = Object.fromEntries(rows.map((row: { id: string }) => [row.id, row]))
     expect(byId[offersOnly.id]).toMatchObject({ is_active: true, last_error: null, inbound_sources: ['Offers'] })
-    expect(new Date(byId[offersOnly.id].inbound_sources_updated_at).getTime()).toBe(version.getTime())
+    expect(new Date(byId[offersOnly.id].inbound_sources_updated_at).getTime()).toBeGreaterThan(version.getTime())
     expect(byId[mixed.id]).toMatchObject({ is_active: true, last_error: null, inbound_sources: ['INBOX', 'Offers'] })
-    expect(new Date(byId[mixed.id].inbound_sources_updated_at).getTime()).toBe(version.getTime())
+    expect(new Date(byId[mixed.id].inbound_sources_updated_at).getTime()).toBeGreaterThan(version.getTime())
+    expect(byId[deleted.id]).toMatchObject({ inbound_sources: null })
     expect(byId[inactive.id]).toMatchObject({ is_active: false, last_error: 'disconnected by its owner', inbound_sources: ['Offers'] })
     expect(byId[defaults.id]).toMatchObject({ is_active: true, inbound_sources: null, inbound_sources_updated_at: null })
   }, 60_000)

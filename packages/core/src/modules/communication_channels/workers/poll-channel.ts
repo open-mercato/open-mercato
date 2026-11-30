@@ -19,9 +19,8 @@ import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
 import {
-  InboundSourcesChangedError,
+  assertInboundSourcesVersion,
   isInboundSourcesChangedError,
-  readInboundSourcesStaleReason,
   withInboundSourcesFence,
 } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -301,11 +300,9 @@ export default async function handle(
               transientIngestAbort = true
               return
             }
-            // A dead-letter keeps the message content: skip it for a run whose
-            // setting moved on (the page stops like any other stale page).
-            const staleReason = await readInboundSourcesStaleReason(em, channel, startingProgress.inboundSourcesUpdatedAt)
-            if (staleReason) throw new InboundSourcesChangedError(staleReason)
             // Permanent — write to dead-letter so an operator can replay later.
+            // The dead-letter keeps the message content, so it runs the same
+            // version check as the ingest writes; a stale run stops the page.
             // The shared helper is best-effort (never throws) and idempotent on
             // `(channelId, externalMessageId)`, so a replayed page that fails the
             // same message again does not insert a duplicate row.
@@ -316,6 +313,8 @@ export default async function handle(
               message,
               err,
               errorMessage: classification.message,
+              guard: (transaction) =>
+                assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
             })
             logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
           }
