@@ -200,6 +200,22 @@ describe('GET /api/inbox_ops/proposals', () => {
     )
   })
 
+  it('orders by createdAt with an id tiebreaker so tied rows page deterministically', async () => {
+    mockFindAndCountWithDecryption.mockResolvedValueOnce([[], 0])
+
+    await GET(makeRequest({ page: '2', pageSize: '10' }))
+
+    expect(mockFindAndCountWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      InboxProposal,
+      expect.any(Object),
+      expect.objectContaining({
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
+      }),
+      expect.any(Object),
+    )
+  })
+
   it('includes tenant scope in sub-queries', async () => {
     const proposals = [{ id: 'proposal-1', inboxEmailId: 'email-1', summary: 'Test', status: 'pending', createdAt: new Date() }]
     mockFindAndCountWithDecryption.mockResolvedValueOnce([proposals, 1])
