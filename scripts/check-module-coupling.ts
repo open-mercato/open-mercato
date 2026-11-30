@@ -24,7 +24,7 @@ export function currentCouplingFindings(): {
   const shipped = new Set(['empty', 'crm', 'wms'].flatMap((preset) => resolvePreset(preset).modules.map((module) => module.id)))
   const findings = report.findings
   const blocking = findings.filter((finding) => finding.rule !== 'R4' || shipped.has(finding.module))
-  return { findings, blocking: [...new Set(blocking.map(key))].sort() }
+  return { findings, blocking: [...new Set(blocking.map(key))].sort((left, right) => left.localeCompare(right)) }
 }
 
 function readBaseline(): Baseline {
