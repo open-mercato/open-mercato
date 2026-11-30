@@ -24,10 +24,10 @@ test.describe('TC-DBUSAGE-002: Database Usage browser UI', () => {
     await recordsButton.click()
     await expect(recordsButton).toHaveAttribute('aria-pressed', 'true')
 
-    // Filter by search and open an entity detail drawer via table trigger
+    // Filter by search and open the Access Log entity detail drawer via table trigger
     const searchInput = page.getByLabel('Search entities or tables')
     await searchInput.fill('access_logs')
-    const trigger = page.locator('[data-entity-row-trigger]').first()
+    const trigger = page.locator('[data-entity-row-trigger]', { hasText: 'Access Log' }).first()
     await expect(trigger).toBeVisible()
     await trigger.click()
 

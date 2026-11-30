@@ -6,9 +6,9 @@ import {
   buildDatabaseUsageJsonResponse,
 } from '../../lib/authorization'
 import {
-  DatabaseUsageCooldownError,
-  DatabaseUsageRefreshDisabledError,
-  DatabaseUsageUnavailableError,
+  isDatabaseUsageCooldownError,
+  isDatabaseUsageRefreshDisabledError,
+  isDatabaseUsageUnavailableError,
   type DatabaseUsageService,
 } from '../../lib/snapshotService'
 import { refreshBodySchema } from '../../lib/types'
@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     const refreshed = await service.refresh()
     return buildDatabaseUsageJsonResponse(refreshed, { status: 200 })
   } catch (error) {
-    if (error instanceof DatabaseUsageCooldownError) {
+    if (isDatabaseUsageCooldownError(error)) {
       return buildDatabaseUsageJsonResponse(
         {
           code: 'cooldown',
@@ -63,7 +63,7 @@ export async function POST(req: Request) {
         },
       )
     }
-    if (error instanceof DatabaseUsageRefreshDisabledError) {
+    if (isDatabaseUsageRefreshDisabledError(error)) {
       return buildDatabaseUsageJsonResponse(
         {
           code: 'refresh_disabled',
@@ -76,7 +76,7 @@ export async function POST(req: Request) {
         },
       )
     }
-    if (error instanceof DatabaseUsageUnavailableError) {
+    if (isDatabaseUsageUnavailableError(error)) {
       return buildDatabaseUsageJsonResponse(
         { error: 'Database usage snapshot is currently unavailable.' },
         { status: 503 },

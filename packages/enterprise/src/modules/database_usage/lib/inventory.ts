@@ -94,13 +94,21 @@ function resolveSchemaName(meta: EntityMetadata, defaultSchema: string): string 
   return raw
 }
 
+function getStampedEntityName(ctor: unknown): string | null {
+  const raw =
+    typeof (ctor as { entityName?: unknown } | undefined)?.entityName === 'string'
+      ? (ctor as { entityName: string }).entityName.trim()
+      : ''
+  if (!raw || !raw.includes('.')) return null
+  return raw
+}
+
 function resolveFallbackClaim(
   meta: EntityMetadata,
   enabledModuleIds: ReadonlySet<string>,
 ): RawEntityClaim | null {
-  const ctor = meta.class as { entityName?: unknown; name?: string } | undefined
-  const rawEntityName = typeof ctor?.entityName === 'string' ? ctor.entityName.trim() : ''
-  if (!rawEntityName.includes('.')) return null
+  const rawEntityName = getStampedEntityName(meta.class)
+  if (!rawEntityName) return null
   const dotIdx = rawEntityName.indexOf('.')
   const moduleId = rawEntityName.slice(0, dotIdx).trim()
   const exportName = rawEntityName.slice(dotIdx + 1).trim()
@@ -156,6 +164,28 @@ export function buildDatabaseUsageInventory(deps: BuildInventoryDependencies): D
     }
   }
 
+  const claimsByStampedKey = new Map<string, RawEntityClaim[]>()
+  for (const [ctor, claims] of claimsByCtor.entries()) {
+    const keys = new Set<string>()
+    const stamped = getStampedEntityName(ctor)
+    if (stamped) keys.add(stamped)
+    for (const claim of claims) {
+      keys.add(`${claim.moduleId}.${claim.exportName}`)
+    }
+    for (const key of keys) {
+      const existing = claimsByStampedKey.get(key) ?? []
+      for (const claim of claims) {
+        const duplicate = existing.some(
+          (item) => item.moduleId === claim.moduleId && item.exportName === claim.exportName,
+        )
+        if (!duplicate) {
+          existing.push(claim)
+        }
+      }
+      claimsByStampedKey.set(key, existing)
+    }
+  }
+
   const defaultSchema = deps.defaultSchema ?? resolveDefaultSchema(deps.em)
   const allMetas = deps.entityMetas ?? listEntityMetadata(deps.em)
 
@@ -173,9 +203,13 @@ export function buildDatabaseUsageInventory(deps: BuildInventoryDependencies): D
 
   for (const meta of allMetas) {
     const directClaims = claimsByCtor.get(meta.class)
+    const stampedKey = !directClaims?.length ? getStampedEntityName(meta.class) : null
+    const crossChunkClaims = stampedKey ? claimsByStampedKey.get(stampedKey) : undefined
     let resolvedClaims: RawEntityClaim[] = []
     if (directClaims && directClaims.length > 0) {
       resolvedClaims = directClaims
+    } else if (crossChunkClaims && crossChunkClaims.length > 0) {
+      resolvedClaims = crossChunkClaims
     } else if (rollingOwnershipFallback) {
       const fallback = resolveFallbackClaim(meta, enabledModuleIds)
       if (fallback) {

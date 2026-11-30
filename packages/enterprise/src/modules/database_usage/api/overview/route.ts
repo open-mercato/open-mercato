@@ -6,7 +6,7 @@ import {
   buildDatabaseUsageJsonResponse,
 } from '../../lib/authorization'
 import {
-  DatabaseUsageUnavailableError,
+  isDatabaseUsageUnavailableError,
   type DatabaseUsageService,
 } from '../../lib/snapshotService'
 import { overviewQuerySchema } from '../../lib/types'
@@ -44,7 +44,7 @@ export async function GET(req: Request) {
     const overview = await service.getOverview(parsed.data)
     return buildDatabaseUsageJsonResponse(overview, { status: 200 })
   } catch (error) {
-    if (error instanceof DatabaseUsageUnavailableError) {
+    if (isDatabaseUsageUnavailableError(error)) {
       return buildDatabaseUsageJsonResponse(
         { error: 'Database usage snapshot is currently unavailable.' },
         { status: 503 },

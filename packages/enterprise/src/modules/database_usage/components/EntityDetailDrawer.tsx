@@ -31,19 +31,11 @@ export interface EntityDetailDrawerProps {
   onClose: () => void
 }
 
-function retentionBadgeVariant(
-  status: DatabaseUsageRetentionStatus,
-): 'default' | 'secondary' | 'outline' | 'destructive' {
-  switch (status) {
-    case 'active':
-      return 'default'
-    case 'disabled':
-      return 'secondary'
-    case 'unavailable':
-      return 'destructive'
-    default:
-      return 'outline'
-  }
+function retentionBadgeVariant(status: DatabaseUsageRetentionStatus): 'default' | 'secondary' | 'outline' | 'destructive' {
+  if (status === 'active') return 'default'
+  if (status === 'disabled') return 'secondary'
+  if (status === 'unavailable') return 'destructive'
+  return 'outline'
 }
 
 export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDetailDrawerProps) {
@@ -68,12 +60,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
         if (cancelled) return
         if (!res.ok || !res.result) {
           setDetail(null)
-          setError(
-            t(
-              'database_usage.detail.loadError',
-              'Unable to load entity storage details. The snapshot may have refreshed.',
-            ),
-          )
+          setError(t('database_usage.detail.loadError', 'Unable to load entity storage details. The snapshot may have refreshed.'))
           return
         }
         setDetail(res.result)
@@ -81,9 +68,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
       .catch(() => {
         if (!cancelled) {
           setDetail(null)
-          setError(
-            t('database_usage.detail.loadError', 'Unable to load entity storage details.'),
-          )
+          setError(t('database_usage.detail.loadError', 'Unable to load entity storage details.'))
         }
       })
       .finally(() => {
@@ -95,24 +80,33 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
   }, [entityId, t])
 
   const open = Boolean(entityId)
+  const wasOpenRef = React.useRef(false)
+  const lastEntityIdRef = React.useRef<string | null>(null)
+
+  React.useEffect(() => {
+    if (entityId) lastEntityIdRef.current = entityId
+    if (wasOpenRef.current && !open) {
+      const targetId = lastEntityIdRef.current
+      const raf1 = requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const trigger =
+            (triggerRef.current?.isConnected ? triggerRef.current : null)
+            ?? (targetId
+              ? document.querySelector<HTMLElement>(`[data-entity-row-trigger="${CSS.escape(targetId)}"]`)
+              : null)
+          trigger?.focus()
+        })
+      })
+      wasOpenRef.current = false
+      return () => cancelAnimationFrame(raf1)
+    }
+    wasOpenRef.current = open
+    return undefined
+  }, [entityId, open, triggerRef])
 
   return (
-    <Drawer
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose()
-      }}
-    >
-      <DrawerContent
-        side="right"
-        onCloseAutoFocus={(event) => {
-          const trigger = triggerRef.current
-          if (trigger && trigger.isConnected) {
-            event.preventDefault()
-            trigger.focus()
-          }
-        }}
-      >
+    <Drawer open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
+      <DrawerContent side="right" onCloseAutoFocus={(event) => event.preventDefault()}>
         <DrawerHeader>
           <DrawerTitle>
             {detail?.entity.displayLabel ?? t('database_usage.detail.title', 'Entity footprint')}

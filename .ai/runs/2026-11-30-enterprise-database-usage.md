@@ -31,6 +31,8 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ## Progress
 
+PR: #11260
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Foundation — Discovery, Module Scaffolding & Authorization
@@ -59,3 +61,8 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 - [x] 5.1 Add self-contained PostgreSQL, API, performance, bundle, and Playwright browser integration tests — 351af556db
 - [x] 5.2 Archive Delta into `.ai/specs/enterprise/capabilities/enterprise-database-usage.md` — cdb9e02307
+
+### Post-review & live QA follow-ups
+
+- Addressed all 13 code-review findings (3 Blockers, 4 Majors, 6 Minors) in `8d67c5a56c` and `934fc3fd9a` (MikroORM `jsonb` parameter formatting verified against live PostgreSQL 17, dispatcher-level `Cache-Control: private, no-store`, `user.kind === 'human'` + UUID + deterministic `UserAcl` ordering, `pg_class.reltuples` fallback, sanitized telemetry/logging, full partial-coverage banner & error surfacing, refresh coalescing, `notFound()` when disabled).
+- Fixed live Next.js production / Playwright QA findings: cross-chunk Turbopack entity ownership matching via generator-stamped `entityName`, cross-chunk `.code` error guards for 429/503 API responses, and animation-frame focus restoration after Escape closes `EntityDetailDrawer`. All 4 Playwright integration tests (`TC-DBUSAGE-001`, `TC-DBUSAGE-002`) pass in 7.5s with full-page screenshot evidence attached to PR #11260.

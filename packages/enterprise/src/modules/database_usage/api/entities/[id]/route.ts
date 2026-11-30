@@ -6,7 +6,7 @@ import {
   buildDatabaseUsageJsonResponse,
 } from '../../../lib/authorization'
 import {
-  DatabaseUsageUnavailableError,
+  isDatabaseUsageUnavailableError,
   type DatabaseUsageService,
 } from '../../../lib/snapshotService'
 import { entityIdParamSchema } from '../../../lib/types'
@@ -41,7 +41,7 @@ export async function GET(
     }
     return buildDatabaseUsageJsonResponse(detail, { status: 200 })
   } catch (error) {
-    if (error instanceof DatabaseUsageUnavailableError) {
+    if (isDatabaseUsageUnavailableError(error)) {
       return buildDatabaseUsageJsonResponse(
         { error: 'Database usage snapshot is currently unavailable.' },
         { status: 503 },

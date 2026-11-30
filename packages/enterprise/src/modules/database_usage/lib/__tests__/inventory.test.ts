@@ -164,4 +164,57 @@ describe('buildDatabaseUsageInventory', () => {
     expect(inv.relations[0].source).toBe('inferred')
     expect(inv.rollingOwnershipFallback).toBe(true)
   })
+
+  it('matches entities across distinct Turbopack/RSC chunk class copies via generated entityName without falling back', () => {
+    class AccessLogApiChunk {
+      static entityName = 'audit_logs.AccessLog'
+    }
+    class AccessLogRscChunk {
+      static entityName = 'audit_logs.AccessLog'
+    }
+    class SharedApiChunk {
+      static entityName = 'sales.SharedOrder'
+    }
+    class SharedRscChunk {
+      static entityName = 'sales.SharedOrder'
+    }
+    class DisabledApiChunk {
+      static entityName = 'disabled_mod.Hidden'
+    }
+    class DisabledRscChunk {
+      static entityName = 'disabled_mod.Hidden'
+    }
+
+    const inv = buildDatabaseUsageInventory({
+      em: mockEm,
+      modules: [
+        makeModule('audit_logs', 'Audit Logs'),
+        makeModule('sales', 'Sales'),
+        makeModule('billing', 'Billing'),
+      ],
+      // Ownership was re-registered by the RSC chunk while MikroORM metadata retains API chunk constructors
+      ownershipEntries: [
+        { moduleId: 'audit_logs', exportName: 'AccessLog', entity: AccessLogRscChunk, source: 'package' },
+        { moduleId: 'sales', exportName: 'SharedOrder', entity: SharedRscChunk, source: 'package' },
+        { moduleId: 'billing', exportName: 'SharedOrder', entity: SharedRscChunk, source: 'app' },
+        { moduleId: 'disabled_mod', exportName: 'Hidden', entity: DisabledRscChunk, source: 'package' },
+      ],
+      entityMetas: [
+        makeMeta({ cls: AccessLogApiChunk, collection: 'access_logs' }),
+        makeMeta({ cls: SharedApiChunk, collection: 'shared_orders' }),
+        makeMeta({ cls: DisabledApiChunk, collection: 'hidden_rows' }),
+      ],
+    })
+
+    expect(inv.rollingOwnershipFallback).toBe(false)
+    expect(inv.relations).toHaveLength(2)
+    const accessLog = inv.relations.find((r) => r.tableName === 'access_logs')
+    expect(accessLog?.moduleId).toBe('audit_logs')
+    expect(accessLog?.source).toBe('package')
+
+    const shared = inv.relations.find((r) => r.tableName === 'shared_orders')
+    expect(shared?.moduleId).toBe(DATABASE_USAGE_SHARED_MODULE_ID)
+    expect(shared?.ownerClaims).toEqual(['billing', 'sales'])
+    expect(shared?.source).toBe('mixed')
+  })
 })

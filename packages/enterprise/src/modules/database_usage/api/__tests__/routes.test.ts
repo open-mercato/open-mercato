@@ -120,4 +120,41 @@ describe('database_usage API routes', () => {
     const json = await res.json()
     expect(json.error).toBe('Database usage snapshot is currently unavailable.')
   })
+
+  it('recognizes cooldown and refresh-disabled errors by code across separate bundle chunks', async () => {
+    const crossChunkCooldown = Object.assign(new Error('cooldown'), {
+      code: 'DATABASE_USAGE_COOLDOWN',
+      retryAfterSeconds: 31,
+    })
+    const crossChunkDisabled = Object.assign(new Error('disabled'), {
+      code: 'DATABASE_USAGE_REFRESH_DISABLED',
+      retryAfterSeconds: 60,
+    })
+    const service = {
+      refresh: jest
+        .fn()
+        .mockRejectedValueOnce(crossChunkCooldown)
+        .mockRejectedValueOnce(crossChunkDisabled),
+    }
+    mockedAuthorize.mockResolvedValue({
+      ok: true,
+      auth: { sub: 'u1' } as never,
+      ownerTenantId: 't1',
+      container: { resolve: () => service } as never,
+    })
+
+    const cooldownRes = await postRefresh(
+      new Request('http://localhost/api/database_usage/refresh', { method: 'POST', body: '{}' }),
+    )
+    expect(cooldownRes.status).toBe(429)
+    expect(cooldownRes.headers.get('Retry-After')).toBe('31')
+    expect((await cooldownRes.json()).code).toBe('cooldown')
+
+    const disabledRes = await postRefresh(
+      new Request('http://localhost/api/database_usage/refresh', { method: 'POST', body: '{}' }),
+    )
+    expect(disabledRes.status).toBe(429)
+    expect(disabledRes.headers.get('Retry-After')).toBe('60')
+    expect((await disabledRes.json()).code).toBe('refresh_disabled')
+  })
 })

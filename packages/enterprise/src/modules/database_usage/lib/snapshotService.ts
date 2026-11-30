@@ -70,6 +70,36 @@ export class DatabaseUsageRefreshDisabledError extends Error {
   }
 }
 
+export function isDatabaseUsageCooldownError(error: unknown): error is DatabaseUsageCooldownError {
+  if (error instanceof DatabaseUsageCooldownError) return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { code?: unknown; retryAfterSeconds?: unknown }
+  return candidate.code === 'DATABASE_USAGE_COOLDOWN' && typeof candidate.retryAfterSeconds === 'number'
+}
+
+export function isDatabaseUsageRefreshDisabledError(
+  error: unknown,
+): error is DatabaseUsageRefreshDisabledError {
+  if (error instanceof DatabaseUsageRefreshDisabledError) return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { code?: unknown; retryAfterSeconds?: unknown }
+  return (
+    candidate.code === 'DATABASE_USAGE_REFRESH_DISABLED'
+    && typeof candidate.retryAfterSeconds === 'number'
+  )
+}
+
+export function isDatabaseUsageUnavailableError(
+  error: unknown,
+): error is DatabaseUsageUnavailableError {
+  if (error instanceof DatabaseUsageUnavailableError) return true
+  return Boolean(
+    error
+      && typeof error === 'object'
+      && (error as { code?: unknown }).code === 'DATABASE_USAGE_UNAVAILABLE',
+  )
+}
+
 function runInGlobalCacheScope<T>(fn: () => Promise<T>): Promise<T> {
   const scope = globalThis as Record<symbol, unknown>
   const storage = scope[TENANT_STORAGE_KEY] as AsyncLocalStorage<string | null> | undefined
