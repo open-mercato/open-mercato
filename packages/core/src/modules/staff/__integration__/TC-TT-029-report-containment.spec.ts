@@ -25,8 +25,10 @@ async function containment(page: Page, card: Locator) {
 }
 
 async function reachableColumns(page: Page, card: Locator) {
-  const scrollport = card.getByTestId('report-locked-entries-scroll')
   const table = card.getByRole('table')
+  const scrollport = card.getByTestId('report-locked-entries-scroll')
+    .locator('div.overflow-x-auto')
+    .filter({ has: page.getByRole('table') })
   await expect(table.getByRole('columnheader')).toHaveCount(6)
   await scrollport.evaluate((element) => { element.scrollLeft = 0 })
   await scrollport.hover()
