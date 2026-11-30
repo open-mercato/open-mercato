@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { compare as bcryptCompare } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -34,9 +34,6 @@ const logger = createLogger('customer_accounts').child({ component: 'signup' })
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
-// Precomputed bcrypt cost-10 hash of an unknowable random 32-byte input; used to equalize
-// response latency between new and existing registrations.
-const TIMING_EQUALIZATION_HASH = '$2b$10$.F2A6UHFzk.d8trNdfqt4OLz05Nf3IOuMmN6VJKflhD4.rz.prR8i'
 function resolvePortalLoginUrl(baseUrl: string, organizationSlug?: string | null): string {
   return organizationSlug
     ? `${baseUrl}/${organizationSlug}/portal/login`
@@ -116,7 +113,7 @@ export async function POST(req: Request) {
   }
 
   let existing = await customerUserService.findByEmail(email, tenantId)
-  await bcryptCompare(password ?? '', TIMING_EQUALIZATION_HASH)
+  await getPasswordHasher().equalizeTiming(password ?? '')
   const now = new Date()
   const cutoff = signupExpiryCutoff(now)
   if (existing?.isActive && !existing.emailVerifiedAt
