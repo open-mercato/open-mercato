@@ -29,7 +29,9 @@ export interface ProgressService {
    * (nothing is written then). Optional so existing implementations keep
    * compiling; a caller whose stored error depends on the precondition MUST
    * detect it (`typeof service.failJobGuarded === 'function'`) and, when it is
-   * absent, store only text that is safe without the check.
+   * absent, store only text that is safe without the check. A replacement
+   * that overrides `failJob` must provide its own `failJobGuarded` or leave
+   * it out, so guarded failures do not bypass its `failJob`.
    */
   failJobGuarded?(
     jobId: string,
