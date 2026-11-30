@@ -289,23 +289,11 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   )
 
   React.useEffect(() => {
-<<<<<<< HEAD
-=======
     if (!isPeopleAccessReady || canViewPeople) return
     setActiveTab((current) => (current === 'people' ? 'notes' : current))
   }, [isPeopleAccessReady, canViewPeople])
 
-  // Bumped per request and on effect cleanup so only the latest response lands.
-  const loadRequestRef = React.useRef(0)
-  // The company whose overview is on screen; null while an error or not-found state replaces it.
-  const loadedCompanyIdRef = React.useRef<string | null>(null)
-  // The company the page currently targets. A child may still hold a previous
-  // company's loadData (e.g. a Mark done that resolves after navigation); such
-  // a call must not start a request that would replace this company's overview.
-  const activeCompanyIdRef = React.useRef(id)
-  activeCompanyIdRef.current = id
-  const loadData = React.useCallback(async () => {
->>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
+  React.useEffect(() => {
     if (!id) {
       setIsNotFound(true)
       setIsLoading(false)

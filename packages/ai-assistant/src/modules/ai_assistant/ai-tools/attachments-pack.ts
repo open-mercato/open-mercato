@@ -8,13 +8,10 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-<<<<<<< HEAD
-=======
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { filterAiToolAttachments, resolveAiToolAttachmentActor } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { defineAiTool } from '../lib/ai-tool-definition'
 import type { AiToolDefinition } from '../lib/types'
@@ -62,13 +59,6 @@ type AttachmentRow = {
   createdAt?: Date
 }
 
-function assertTenantScope(ctx: { tenantId: string | null }): string {
-  if (!ctx.tenantId) {
-    throw new Error('Tenant context is required for attachments tools')
-  }
-  return ctx.tenantId
-}
-
 function resolveEm(ctx: {
   container: { resolve: <T = unknown>(name: string) => T }
 }): EntityManager {
@@ -89,35 +79,29 @@ const listRecordAttachmentsTool = defineAiTool({
   requiredFeatures: ['attachments.view'],
   tags: ['read', 'attachments'],
   handler: async (rawInput, ctx) => {
-    const tenantId = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listInput.parse(rawInput)
+    if (scope.denyAll) return { entityType: input.entityType, recordId: input.recordId, total: 0, items: [] }
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
-    const where: Record<string, unknown> = {
+    const where = {
       entityId: input.entityType,
       recordId: input.recordId,
-      tenantId,
+      ...scope.where,
     }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
-    const rows = (await findWithDecryption<AttachmentRow>(
+    const rows = await findWithDecryption<AttachmentRow>(
       em,
       Attachment as unknown as new () => AttachmentRow,
       where,
-<<<<<<< HEAD
-      { orderBy: { createdAt: 'desc' } as any },
-      { tenantId, organizationId: ctx.organizationId },
-    )) as AttachmentRow[]
-=======
       { orderBy: { createdAt: 'desc' } },
       scope,
     )
     const visibleRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     return {
       entityType: input.entityType,
       recordId: input.recordId,
-      total: rows.length,
-      items: rows.map((row) => ({
+      total: visibleRows.length,
+      items: visibleRows.map((row) => ({
         id: row.id,
         entityType: row.entityId,
         recordId: row.recordId,
@@ -148,30 +132,22 @@ const readAttachmentTool = defineAiTool({
   requiredFeatures: ['attachments.view'],
   tags: ['read', 'attachments'],
   handler: async (rawInput, ctx) => {
-    const tenantId = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = readInput.parse(rawInput)
+    const notFound = { found: false as const, attachmentId: input.attachmentId }
+    if (scope.denyAll) return notFound
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
     const { readAttachmentMetadata } = await loadAttachmentMetadata()
-    const where: Record<string, unknown> = { id: input.attachmentId, tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
-    const row = (await findOneWithDecryption<AttachmentRow>(
+    const row = await findOneWithDecryption<AttachmentRow>(
       em,
       Attachment as unknown as new () => AttachmentRow,
-      where,
+      { id: input.attachmentId, ...scope.where },
       undefined,
-<<<<<<< HEAD
-      { tenantId, organizationId: ctx.organizationId },
-    )) as AttachmentRow | null
-    if (!row) {
-      return { found: false as const, attachmentId: input.attachmentId }
-    }
-=======
       scope,
     )
     const access = input.includeExtractedText === true ? 'metadata-and-read' : 'metadata'
     if (!row || (await filterAiToolAttachments(ctx, scope, [row], access)).length === 0) return notFound
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     const metadata = readAttachmentMetadata(row.storageMetadata)
     return {
       found: true as const,
@@ -215,15 +191,13 @@ const transferRecordAttachmentsTool = defineAiTool({
   requiredFeatures: ['attachments.manage'],
   tags: ['write', 'attachments'],
   handler: async (rawInput, ctx) => {
-    const tenantId = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = transferInput.parse(rawInput)
     if (input.fromEntityType !== input.toEntityType) {
       throw new Error(
         'attachments.transfer_record_attachments requires fromEntityType and toEntityType to match',
       )
     }
-<<<<<<< HEAD
-=======
     const transfer = {
       fromEntityType: input.fromEntityType,
       fromRecordId: input.fromRecordId,
@@ -234,55 +208,17 @@ const transferRecordAttachmentsTool = defineAiTool({
     const service = ctx.container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
     if (!service?.reassignScopedAttachments) return { transferred: 0, ...transfer }
     const reassignScopedAttachments = service.reassignScopedAttachments.bind(service)
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
     const { ATTACHMENT_ROW_WRITE_LOCK } = await import('@open-mercato/core/modules/attachments/lib/access-rows')
     const where: Record<string, unknown> = {
       entityId: input.fromEntityType,
       recordId: input.fromRecordId,
-      tenantId,
+      ...scope.where,
     }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
     if (input.attachmentIds && input.attachmentIds.length > 0) {
       where.id = { $in: input.attachmentIds }
     }
-<<<<<<< HEAD
-    const rows = (await findWithDecryption<AttachmentRow>(
-      em,
-      Attachment as unknown as new () => AttachmentRow,
-      where,
-      undefined,
-      { tenantId, organizationId: ctx.organizationId },
-    )) as AttachmentRow[]
-    if (!rows.length) {
-      return {
-        transferred: 0,
-        fromEntityType: input.fromEntityType,
-        fromRecordId: input.fromRecordId,
-        toEntityType: input.toEntityType,
-        toRecordId: input.toRecordId,
-      }
-    }
-    for (const row of rows) {
-      const previousRecordId = row.recordId
-      row.recordId = input.toRecordId
-      const metadata = readAttachmentMetadata(row.storageMetadata)
-      const nextAssignments =
-        metadata.assignments?.map((assignment) => {
-          const matchesType = assignment.type === input.fromEntityType
-          const matchesRecord = assignment.id === previousRecordId
-          if (matchesType && matchesRecord) {
-            return { ...assignment, id: input.toRecordId }
-          }
-          return assignment
-        }) ?? []
-      row.storageMetadata = mergeAttachmentMetadata(row.storageMetadata, {
-        assignments: nextAssignments,
-      })
-    }
-    await em.persist(rows).flush()
-=======
     const rows = await em.transactional(async (transaction) => {
       const candidates = await findWithDecryption<AttachmentRow>(
         transaction,
@@ -324,13 +260,9 @@ const transferRecordAttachmentsTool = defineAiTool({
       return movedRows
     })
     if (!rows.length) return { transferred: 0, ...transfer }
->>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
     return {
       transferred: rows.length,
-      fromEntityType: input.fromEntityType,
-      fromRecordId: input.fromRecordId,
-      toEntityType: input.toEntityType,
-      toRecordId: input.toRecordId,
+      ...transfer,
       attachmentIds: rows.map((row) => row.id),
     }
   },

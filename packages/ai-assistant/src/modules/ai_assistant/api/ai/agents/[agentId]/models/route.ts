@@ -9,12 +9,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { llmProviderRegistry } from '../../../../../lib/llm-registry'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
-<<<<<<< HEAD
 import { createModelFactory, resolveAllowRuntimeOverride } from '../../../../../lib/model-factory'
-import { resolveAllowlistedBaseurl } from '../../../../../lib/baseurl-allowlist'
-=======
-import { AiModelFactoryError, createModelFactory, resolveAllowRuntimeOverride } from '../../../../../lib/model-factory'
->>>>>>> 9dfdca96f1 (fix(ai-assistant): scope runtime origins to providers (#7617) (#11022))
 import {
   hasAllowlistSnapshotRestrictions,
   intersectEffectiveAllowlistWithSnapshot,
