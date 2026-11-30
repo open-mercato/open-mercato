@@ -8,7 +8,7 @@ export const metadata: ModuleInfo = {
   author: 'Open Mercato Team',
   license: 'MIT',
   requires: ['progress', 'dictionaries', 'feature_toggles'],
-  optionalRequires: ['communication_channels', 'resources', 'staff', 'translations'],
+  optionalRequires: ['communication_channels', 'example', 'resources', 'staff', 'translations'],
   ejectable: true,
 }
 
