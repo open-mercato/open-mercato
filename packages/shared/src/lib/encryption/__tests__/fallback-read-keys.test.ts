@@ -2,7 +2,9 @@ import crypto from 'node:crypto'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { registerEntityIds } from '../entityIds'
 import { createDerivedKeyKmsService, createKmsService, type KmsService } from '../kms'
+import { TenantEncryptionSubscriber } from '../subscriber'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
@@ -108,6 +110,60 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const resealed = await service.encryptEntityPayload(entityId, decrypted, tenantId)
     expect(decryptWithAesGcm(resealed.secret as string, vaultKey)).toBe('sealed during the outage')
     expect(decryptWithAesGcm(resealed.secret as string, derived)).toBeNull()
+  })
+
+  it('re-seals a raw derived-sealed row under the Vault key when it is encrypted without a prior decrypt', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-raw-reseal'
+    installVault({ [tenantId]: vaultKey })
+    const derived = await derivedKeyFor(tenantId)
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const vaultSealed = encryptWithAesGcm('sealed by vault', vaultKey).value
+    const raw = { secret: encryptWithAesGcm('sealed during the outage', derived).value, note: vaultSealed }
+
+    const encrypted = await service.encryptEntityPayload(entityId, raw, tenantId)
+
+    expect(decryptWithAesGcm(encrypted.secret as string, vaultKey)).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(encrypted.secret as string, derived)).toBeNull()
+    expect(encrypted.note).toBe(vaultSealed)
+  })
+
+  it('still refuses to encrypt a raw row holding a value that no read key opens', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-raw-foreign'
+    installVault({ [tenantId]: vaultKey })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const raw = { secret: encryptWithAesGcm('sealed with an unknown key', unrelatedKey).value }
+
+    await expect(service.encryptEntityPayload(entityId, raw, tenantId))
+      .rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.WRONG_KEY })
+  })
+
+  it('decrypts a derived-sealed entity on load and writes it back under the Vault key on flush', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-subscriber'
+    installVault({ [tenantId]: vaultKey })
+    registerEntityIds({ test: { fallback_read_entity: entityId } })
+    const derived = await derivedKeyFor(tenantId)
+    const em = { ...makePolicyEm(tenantId), getComparator: () => undefined, getMetadata: () => undefined }
+    const subscriber = new TenantEncryptionSubscriber(new TenantDataEncryptionService(em as never, { kms: createKmsService() }))
+    const meta = {
+      className: 'FallbackReadEntity',
+      tableName: 'fallback_read_entities',
+      properties: { secret: { name: 'secret', fieldName: 'secret' }, note: { name: 'note', fieldName: 'note' } },
+    }
+    const entity: Record<string, unknown> = { tenantId, secret: encryptWithAesGcm('sealed during the outage', derived).value, note: null }
+
+    await subscriber.onLoad({ entity, meta, em } as never)
+    expect(entity.secret).toBe('sealed during the outage')
+
+    entity.note = 'edited after recovery'
+    const changeSet: { payload: Record<string, unknown> } = { payload: { note: 'edited after recovery' } }
+    await subscriber.beforeUpdate({ entity, meta, em, changeSet } as never)
+
+    expect(decryptWithAesGcm(changeSet.payload.secret as string, vaultKey)).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(changeSet.payload.secret as string, derived)).toBeNull()
+    expect(decryptWithAesGcm(changeSet.payload.note as string, vaultKey)).toBe('edited after recovery')
   })
 
   it('keeps a value that no read key opens as stored, and an empty derived-sealed value as empty', async () => {

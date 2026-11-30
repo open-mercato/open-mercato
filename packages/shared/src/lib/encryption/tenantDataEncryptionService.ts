@@ -179,6 +179,13 @@ function isUnopenedEnvelope(
   return value === original[key] && isEncryptedPayloadShape(value)
 }
 
+function isSealedUnderAnotherKey(payload: Record<string, unknown>, field: string, dek: TenantDek): boolean {
+  const key = findKey(payload, field)
+  if (!key) return false
+  const value = payload[key]
+  return isEncryptedPayloadShape(value) && !isEncryptedWithDek(value, dek)
+}
+
 function normalizeEncryptedFieldRules(
   fields: readonly { field?: unknown; hashField?: unknown }[] | null | undefined,
 ): EncryptedFieldRule[] {
@@ -686,7 +693,27 @@ export class TenantDataEncryptionService {
       return payload
     }
     debug('🔒 encrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
-    return this.encryptFields(payload, fields, dek)
+    return this.encryptFields(await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId), fields, dek)
+  }
+
+  /**
+   * Opens fields still sealed under one of the tenant's other read keys (the derived key that sealed
+   * values during a Vault outage) so the write re-seals them under the current key. Raw rows reach
+   * the encrypt path untouched by a decrypt, e.g. index rebuilds. A value no read key opens stays as
+   * stored, and the encrypt path still refuses it with `WRONG_KEY`.
+   */
+  private async reopenSealedUnderOtherReadKeys(
+    payload: Record<string, unknown>,
+    fields: EncryptedFieldRule[],
+    dek: TenantDek,
+    keyId: string | null,
+  ): Promise<Record<string, unknown>> {
+    const sealedElsewhere = fields.filter((rule) => isSealedUnderAnotherKey(payload, rule.field, dek))
+    if (!sealedElsewhere.length || !keyId) return payload
+    const otherDeks = await this.getOtherReadDeks(keyId, dek)
+    if (!otherDeks.length) return payload
+    debug('🔒 encrypt_entity.reseal_other_keys', { fields: sealedElsewhere.length })
+    return this.decryptFields(payload, sealedElsewhere, otherDeks)
   }
 
   async decryptEntityPayload(
