@@ -7,8 +7,8 @@ export function buildModuleInventory(modules: readonly Module[]): ModulesRespons
     id,
     locators: info?.locator ? [info.locator] : [],
     title: info?.title ?? null,
-    requires: [...new Set(info?.requires ?? [])].sort(),
-    optionalRequires: [...new Set(info?.optionalRequires ?? [])].sort(),
+    requires: [...new Set(info?.requires ?? [])].sort((left, right) => left.localeCompare(right)),
+    optionalRequires: [...new Set(info?.optionalRequires ?? [])].sort((left, right) => left.localeCompare(right)),
   }))
   const requiredBy = new Map<string, string[]>()
   for (const entry of entries) {
@@ -27,7 +27,7 @@ export function buildModuleInventory(modules: readonly Module[]): ModulesRespons
       title,
       requires,
       optionalRequires,
-      requiredBy: (requiredBy.get(id) ?? []).sort(),
+      requiredBy: (requiredBy.get(id) ?? []).sort((left, right) => left.localeCompare(right)),
       inactiveOptional: optionalRequires
         .filter((requirement) => !resolveModuleRequirement(requirement, entries))
         .map((moduleId) => ({ moduleId, capabilityKey: `${id}.optionalRequires.${moduleId}` })),

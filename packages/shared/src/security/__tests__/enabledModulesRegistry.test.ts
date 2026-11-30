@@ -18,6 +18,13 @@ describe('enabledModulesRegistry', () => {
     jest.resetAllMocks()
   })
 
+  it('honors the explicit module list used by a CLI bootstrap', () => {
+    mockGetModules.mockReturnValue([{ id: 'customer_accounts' } as Module])
+
+    expect(isModuleEnabled('customer_accounts', [{ id: 'auth' }])).toBe(false)
+    expect(isModuleEnabled('customer_accounts', [{ id: 'customer_accounts' }])).toBe(true)
+  })
+
   it('derives the owning module from the feature id prefix when the registry has no declarations', () => {
     mockGetModules.mockReturnValue([{ id: 'auth' } as Module])
     expect(getOwningModuleId('ai_assistant.view')).toBe('ai_assistant')

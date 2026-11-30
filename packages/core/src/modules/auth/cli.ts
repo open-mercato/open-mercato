@@ -1,4 +1,4 @@
-import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -851,11 +851,7 @@ async function syncCustomerRoleAcls(
   tenantId: string,
   modules: Module[],
 ): Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] } | null> {
-  if (hasEnabledModulesRegistry()) {
-    if (!isModuleEnabled('customer_accounts')) return null
-  } else if (!modules.some((mod) => mod.id === 'customer_accounts')) {
-    return null
-  }
+  if (!isModuleEnabled('customer_accounts', modules)) return null
   // Imported lazily so a portal-less deployment never loads the module's entities.
   const { ensureDefaultCustomerRoleAcls } = await import(
     '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'

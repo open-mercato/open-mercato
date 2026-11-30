@@ -135,7 +135,8 @@ export function getEnabledModuleIds(): string[] {
   return registry ? [...registry.enabledModuleIds] : []
 }
 
-export function isModuleEnabled(moduleId: string): boolean {
+export function isModuleEnabled(moduleId: string, modules?: readonly Pick<Module, 'id'>[]): boolean {
+  if (modules) return modules.some((module) => module.id === moduleId)
   return getRegistry()?.enabledModuleSet.has(moduleId) ?? false
 }
 
