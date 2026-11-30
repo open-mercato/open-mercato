@@ -186,6 +186,23 @@ describeWithPostgres('Xero Contacts written as Companies through the customers c
     return rows.map((row) => row.code ?? '')
   }
 
+  async function waitUntilBlockedBy(blockerPid: number, pending: Promise<unknown>): Promise<void> {
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    const observer = fork()
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const rows = await observer.execute<Array<{ waiting: number }>>(
+        `select count(*)::int as waiting from pg_stat_activity
+         where ? = any(pg_blocking_pids(pid)) and query ilike '%customer_addresses%'`,
+        [blockerPid],
+      )
+      if (rows[0].waiting > 0) return
+      if (settled) throw new Error('[internal] The Xero write finished without waiting for the address row')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw new Error('[internal] The Xero write never waited for the address row')
+  }
+
   beforeAll(async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = randomBytes(32).toString('base64')
@@ -337,6 +354,57 @@ describeWithPostgres('Xero Contacts written as Companies through the customers c
       entityId: otherCompanyId,
       addressLine1: '1 High Street',
       city: 'Manchester',
+      isPrimary: false,
+    })
+    const repointedId = await readAddressMapping(scope, addressExternalId)
+    expect(repointedId).not.toBe(xeroAddressId)
+    expect(await readAddress(scope, String(repointedId))).toEqual({
+      id: repointedId,
+      entityId: companyId,
+      addressLine1: '1 High Street',
+      city: 'London',
+      isPrimary: false,
+    })
+  }, CASE_TIMEOUT_MS)
+
+  it('leaves an address moved to another Company while the update waits at the write boundary untouched and maps a new row', async () => {
+    const scope = await createScope()
+    const contactId = randomUUID()
+    const addressExternalId = formatAddressExternalId(XERO_ORGANISATION_ID, contactId, 'STREET')
+    const street = (city: string) => ({ Addresses: [{ AddressType: 'STREET', AddressLine1: '1 High Street', City: city, Country: 'GB' }] })
+
+    const [created] = await runPage(scope, [contact(contactId, street('Leeds'))])
+    const companyId = String(created.data?.localId)
+    const xeroAddressId = String(await readAddressMapping(scope, addressExternalId))
+    const otherCompanyId = await createCompany(scope, 'Other Company', 'OTHER-1')
+
+    const changed = contact(contactId, street('London'))
+    const writer = await createWriter(scope)
+    await writer.preparePage([changed])
+
+    const mover = fork()
+    let pending: Promise<ImportItem> | undefined
+    await mover.begin()
+    try {
+      await mover.execute('update "customer_addresses" set "entity_id" = ? where "id" = ?', [otherCompanyId, xeroAddressId])
+      const [{ pid }] = await mover.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      pending = writer.write(changed)
+      const settled = Promise.allSettled([pending])
+      await waitUntilBlockedBy(pid, pending)
+      await mover.commit()
+      const [outcome] = await settled
+      if (outcome.status === 'rejected') throw outcome.reason
+      expect(outcome.value).toMatchObject({ action: 'update', data: { localId: companyId } })
+    } finally {
+      if (mover.isInTransaction()) await mover.rollback()
+      if (pending) await Promise.allSettled([pending])
+    }
+
+    expect(await readAddress(scope, xeroAddressId)).toEqual({
+      id: xeroAddressId,
+      entityId: otherCompanyId,
+      addressLine1: '1 High Street',
+      city: 'Leeds',
       isPrimary: false,
     })
     const repointedId = await readAddressMapping(scope, addressExternalId)

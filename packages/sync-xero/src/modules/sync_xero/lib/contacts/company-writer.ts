@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { ADDRESS_OWNER_CHANGED_ERROR_CODE } from '@open-mercato/core/modules/customers/data/validators'
 import type { ImportItem } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
@@ -119,6 +120,10 @@ function isMissingRow(error: unknown): boolean {
   return isCrudHttpError(error) && error.status === 404
 }
 
+function isAddressOwnerChanged(error: unknown): boolean {
+  return isCrudHttpError(error) && error.status === 409 && error.body?.code === ADDRESS_OWNER_CHANGED_ERROR_CODE
+}
+
 /**
  * Writes Xero Contacts as Companies (App Spec § 6.1, § 6.2, § 6.2a). A mapped Contact updates its
  * Company only where a Xero-owned value differs; an unmapped one is matched by its marker, then by
@@ -186,7 +191,8 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
 
   /**
    * The page preload only decides whether a write is needed. Before an update the row is read again,
-   * and a row that now belongs to another customer is left untouched: the Company gets a new row.
+   * and the update itself names the expected owner, which the customers command checks under a row
+   * lock. A row that now belongs to another customer is left untouched: the Company gets a new row.
    */
   async function writeAddress(address: MappedXeroAddress, addressExternalId: string, entityId: string): Promise<boolean> {
     const mappedAddressId = pageAddresses.addressIdByExternalId.get(addressExternalId) ?? null
@@ -199,7 +205,7 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
       if (current && current.entityId === entityId) {
         const update = diffAddress(address, current)
         if (!update) return false
-        if (await updateExistingAddress(current.id, update)) {
+        if (await updateExistingAddress(current.id, entityId, update)) {
           pageAddresses.addresses.set(current.id, { ...current, ...update })
           return true
         }
@@ -234,12 +240,18 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
     pageAddresses.addresses.set(created.addressId, { id: created.addressId, entityId, ...address.values })
   }
 
-  async function updateExistingAddress(addressId: string, update: Record<string, unknown>): Promise<boolean> {
+  async function updateExistingAddress(addressId: string, entityId: string, update: Record<string, unknown>): Promise<boolean> {
     try {
-      await execute('customers.addresses.update', { id: addressId, organizationId: scope.organizationId, tenantId: scope.tenantId, ...update })
+      await execute('customers.addresses.update', {
+        id: addressId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        expectedEntityId: entityId,
+        ...update,
+      })
       return true
     } catch (error) {
-      if (isMissingRow(error)) return false
+      if (isMissingRow(error) || isAddressOwnerChanged(error)) return false
       throw error
     }
   }

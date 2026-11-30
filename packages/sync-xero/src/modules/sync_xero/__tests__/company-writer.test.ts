@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { companyCreateSchema, companyUpdateSchema } from '@open-mercato/core/modules/customers/data/validators'
+import { ADDRESS_OWNER_CHANGED_ERROR_CODE, companyCreateSchema, companyUpdateSchema } from '@open-mercato/core/modules/customers/data/validators'
 import type { ImportItem } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import type { AddressSnapshot } from '../lib/contacts/addresses'
 import type { ClaimCompanyMappingInput } from '../lib/contacts/claim'
@@ -131,7 +131,7 @@ const commandBus = {
       return { result: { addressId } as TResult, logEntry: null }
     }
     if (id === 'customers.addresses.update') {
-      const { id: addressId, organizationId: _organizationId, tenantId: _tenantId, ...values } = input
+      const { id: addressId, organizationId: _organizationId, tenantId: _tenantId, expectedEntityId: _expectedEntityId, ...values } = input
       addresses.set(String(addressId), { ...addresses.get(String(addressId))!, ...(values as Partial<StoredAddress>) })
       return { result: { addressId } as TResult, logEntry: null }
     }
@@ -781,7 +781,10 @@ describe('createXeroContactWriter', () => {
       const [item] = await writePage(createWriter(), [record('c1', { Addresses: [street] })])
 
       expect(commands).toEqual([
-        { id: 'customers.addresses.update', input: { id: 'a-street', organizationId: scope.organizationId, tenantId: scope.tenantId, city: 'London' } },
+        {
+          id: 'customers.addresses.update',
+          input: { id: 'a-street', organizationId: scope.organizationId, tenantId: scope.tenantId, expectedEntityId: entityId, city: 'London' },
+        },
       ])
       expect(addresses.get('a-street')).toMatchObject({ city: 'London', isPrimary: true })
       expect(item).toMatchObject({ action: 'update', data: { localId: entityId } })
@@ -803,6 +806,32 @@ describe('createXeroContactWriter', () => {
       expect(commands.map((command) => command.id)).toEqual(['customers.addresses.update', 'customers.addresses.create'])
       expect(addressMappings.get(`${externalIdOf('c1')}:STREET`)).not.toBe('a-street')
       expect(item).toMatchObject({ action: 'update', data: { localId: entityId } })
+    })
+
+    it('re-creates the row when the customers command reports the address moved to another customer at the write', async () => {
+      const entityId = mappedCompany('c1')
+      addresses.set('a-street', { id: 'a-street', entityId, addressLine1: '1 High Street', city: 'Leeds', postalCode: 'SW1A 1AA', country: 'GB' })
+      addressMappings.set(`${externalIdOf('c1')}:STREET`, 'a-street')
+      failNextCommand = new CrudHttpError(409, { error: 'The address now belongs to another customer.', code: ADDRESS_OWNER_CHANGED_ERROR_CODE })
+
+      const [item] = await writePage(createWriter(), [record('c1', { Addresses: [street] })])
+
+      expect(commands.map((command) => command.id)).toEqual(['customers.addresses.update', 'customers.addresses.create'])
+      expect(commands[0].input).toMatchObject({ id: 'a-street', expectedEntityId: entityId })
+      expect(commands[1].input).toMatchObject({ entityId, isPrimary: false })
+      expect(addresses.get('a-street')).toMatchObject({ city: 'Leeds' })
+      expect(addressMappings.get(`${externalIdOf('c1')}:STREET`)).not.toBe('a-street')
+      expect(item).toMatchObject({ action: 'update', data: { localId: entityId } })
+    })
+
+    it('fails the run on any other conflict from a mapped address update', async () => {
+      const entityId = mappedCompany('c1')
+      addresses.set('a-street', { id: 'a-street', entityId, addressLine1: '1 High Street', city: 'Leeds', postalCode: 'SW1A 1AA', country: 'GB' })
+      addressMappings.set(`${externalIdOf('c1')}:STREET`, 'a-street')
+      failNextCommand = new CrudHttpError(409, { error: 'Record changed', code: 'OPTIMISTIC_LOCK_CONFLICT' })
+
+      await expect(writePage(createWriter(), [record('c1', { Addresses: [street] })])).rejects.toBeInstanceOf(CrudHttpError)
+      expect(commands.map((command) => command.id)).toEqual(['customers.addresses.update'])
     })
 
     it('fails the run when a mapped address update fails for any other reason', async () => {
