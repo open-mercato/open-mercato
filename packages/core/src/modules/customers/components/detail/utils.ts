@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import type { CustomerDictionaryKind } from '../../lib/dictionaries'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, CUSTOMER_INTERACTION_TASK_TYPE } from '../../lib/interactionCompatibility'
@@ -46,6 +47,7 @@ export function resolveTodoHref(source: string, todoId: string | null | undefine
   const [module] = source.split(':')
   if (!module) return null
   if (module === 'example') {
+    if (isClientModuleEnabled('example') === false) return null
     return `/backend/todos/${encodeURIComponent(todoId)}/edit`
   }
   if (source === WORKFLOW_TASK_TODO_SOURCE) return workflowTaskHref(todoId)
