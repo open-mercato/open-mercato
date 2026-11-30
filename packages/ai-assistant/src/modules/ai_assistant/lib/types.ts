@@ -15,6 +15,10 @@ export interface McpToolContext {
   isSuperAdmin: boolean
   /** API key secret for authenticating HTTP requests to internal APIs */
   apiKeySecret?: string
+  /** Key whose ACL produced userFeatures, including for session-token calls. */
+  principalApiKeyId?: string
+  /** Verified user a session-bound principalApiKeyId acts for. */
+  apiKeyUserId?: string
   /** Session token for memory layer (deduplication of search/GET calls) */
   sessionId?: string
   /** Pending action that the operator explicitly confirmed before this handler invocation. */
