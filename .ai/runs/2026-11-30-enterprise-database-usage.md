@@ -57,5 +57,5 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ### Phase 5: Integration Tests, Verification & Delta Archive
 
-- [ ] 5.1 Add self-contained PostgreSQL, API, performance, bundle, and Playwright browser integration tests
-- [ ] 5.2 Archive Delta into `.ai/specs/enterprise/capabilities/enterprise-database-usage.md`
+- [x] 5.1 Add self-contained PostgreSQL, API, performance, bundle, and Playwright browser integration tests — 351af556db
+- [x] 5.2 Archive Delta into `.ai/specs/enterprise/capabilities/enterprise-database-usage.md` — cdb9e02307
