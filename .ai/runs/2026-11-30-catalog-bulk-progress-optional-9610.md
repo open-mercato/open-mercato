@@ -41,6 +41,6 @@ Running "without progress" is not sound for these operations: bulk create's retr
 
 ### Phase 1: Soft-resolve progress in catalog bulk operations
 
-- [ ] 1.1 Add `lib/bulkProgress.ts` helper + i18n key
-- [ ] 1.2 Guard routes (503), libraries (internal error) and workers (ack with warning)
-- [ ] 1.3 Unit tests for enabled/disabled progress (helper, routes, workers)
+- [x] 1.1 Add `lib/bulkProgress.ts` helper + i18n key — bf43b3cfe3
+- [x] 1.2 Guard routes (503), libraries (internal error) and workers (ack with warning) — abd759d116
+- [x] 1.3 Unit tests for enabled/disabled progress (helper, routes, workers) — ecc1013602
