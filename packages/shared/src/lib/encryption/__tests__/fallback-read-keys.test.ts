@@ -196,3 +196,21 @@ describe('reads of values sealed with the env fallback key while Vault is config
       .rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.WRONG_KEY })
   })
 })
+
+describe('custom field decrypt with an explicitly pinned key', () => {
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    jest.restoreAllMocks()
+  })
+
+  it('does not fall back to the current key when the caller pinned another key', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-pinned-key'
+    installVault({ [tenantId]: vaultKey })
+    const service = new TenantDataEncryptionService({} as never, { kms: createKmsService() })
+    const vaultSealed = encryptWithAesGcm('current value', vaultKey).value
+
+    await expect(decryptCustomFieldValue(vaultSealed, tenantId, service, new Map([[tenantId, unrelatedKey]]), { kind: 'text' }))
+      .resolves.toBe(vaultSealed)
+  })
+})
