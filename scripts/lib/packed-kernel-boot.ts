@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { ensureVerdaccioPublished } from './verdaccio'
+import { ensureVerdaccioPublished, runCommand } from './verdaccio'
 
 async function freePort(): Promise<number> {
   const server = createServer()
@@ -17,10 +17,10 @@ async function freePort(): Promise<number> {
   return port
 }
 
-export async function withPackedKernelRegistry(rootDir: string, callback: (registryUrl: string) => Promise<void>): Promise<void> {
+export async function withPackedStandaloneRegistry(rootDir: string, callback: (registryUrl: string) => Promise<void>): Promise<void> {
   const port = await freePort()
   const registryUrl = `http://127.0.0.1:${port}`
-  const stack = `om-kernel-smoke-${randomBytes(5).toString('hex')}`
+  const stack = `om-packed-smoke-${randomBytes(5).toString('hex')}`
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     COMPOSE_PROJECT_NAME: stack,
@@ -51,12 +51,26 @@ export async function assertKernelRegistration(appDir: string, expected: string[
   assert.deepEqual([...enabledModuleIds].sort(), [...expected].sort(), 'Generated registry must contain exactly the kernel smoke modules')
 }
 
-export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+export async function withPackedStandaloneApp(
+  appDir: string,
+  env: NodeJS.ProcessEnv,
+  run: (baseUrl: string, runtimeEnv: NodeJS.ProcessEnv) => void | Promise<void>,
+): Promise<void> {
   const port = await freePort()
   const baseUrl = `http://127.0.0.1:${port}`
+  const runtimeEnv = {
+    ...env,
+    NODE_ENV: 'production',
+    PORT: String(port),
+    HOSTNAME: '127.0.0.1',
+    APP_URL: baseUrl,
+    NEXT_PUBLIC_APP_URL: baseUrl,
+    PLATFORM_PORTAL_BASE_URL: baseUrl,
+  }
+  runCommand('yarn', ['build'], { cwd: appDir, env: runtimeEnv })
   const child = spawn('yarn', ['start'], {
     cwd: appDir,
-    env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1', APP_URL: baseUrl, NEXT_PUBLIC_APP_URL: baseUrl },
+    env: runtimeEnv,
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'inherit', 'inherit'],
   })
@@ -68,7 +82,7 @@ export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEn
     let ready = false
     while (Date.now() < deadline) {
       if (startError) throw startError
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Packed kernel app exited before readiness.')
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Packed standalone app exited before readiness.')
       const response = await fetch(`${baseUrl}/login`, { signal: AbortSignal.timeout(5_000) }).catch(() => null)
       if (response?.ok) {
         ready = true
@@ -76,8 +90,24 @@ export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEn
       }
       await delay(500)
     }
-    if (!ready) throw new Error('Packed kernel app did not become ready within 180 seconds.')
+    if (!ready) throw new Error('Packed standalone app did not become ready within 180 seconds.')
 
+    await run(baseUrl, runtimeEnv)
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const pid = process.platform === 'win32' ? child.pid : -child.pid
+      try { process.kill(pid, 'SIGTERM') } catch { /* Process already exited. */ }
+      const terminated = await Promise.race([closed.then(() => true), delay(5_000).then(() => false)])
+      if (!terminated) {
+        try { process.kill(pid, 'SIGKILL') } catch { /* Process already exited. */ }
+        await closed
+      }
+    }
+  }
+}
+
+export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await withPackedStandaloneApp(appDir, env, async (baseUrl) => {
     const login = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
@@ -95,15 +125,5 @@ export async function probePackedKernelApp(appDir: string, env: NodeJS.ProcessEn
     })
     assert.equal(profile.status, 200, 'Kernel auth profile must serve authenticated requests')
     console.log('Packed kernel app built and started, and authenticated profile returned 200.')
-  } finally {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      const pid = process.platform === 'win32' ? child.pid : -child.pid
-      try { process.kill(pid, 'SIGTERM') } catch { /* Process already exited. */ }
-      const terminated = await Promise.race([closed.then(() => true), delay(5_000).then(() => false)])
-      if (!terminated) {
-        try { process.kill(pid, 'SIGKILL') } catch { /* Process already exited. */ }
-        await closed
-      }
-    }
-  }
+  })
 }
