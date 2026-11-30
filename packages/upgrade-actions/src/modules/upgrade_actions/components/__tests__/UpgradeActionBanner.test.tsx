@@ -3,21 +3,37 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
-import { UpgradeActionBanner } from '../upgrades/UpgradeActionBanner'
-import { useBackendChrome } from '../BackendChromeProvider'
-import { apiCall } from '../utils/apiCall'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { UpgradeActionBanner } from '../UpgradeActionBanner'
+import bannerWidget from '../../widgets/injection/banner/widget'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
-jest.mock('../utils/apiCall', () => ({
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
 }))
 
-jest.mock('../FlashMessages', () => ({
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
-jest.mock('../BackendChromeProvider', () => ({
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: async ({
+      operation,
+      onSuccess,
+    }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> }) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    },
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   BackendChromeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useBackendChrome: jest.fn(),
 }))
@@ -143,4 +159,36 @@ describe('UpgradeActionBanner — feature guard', () => {
       )
     })
   })
+})
+
+it('retains the action on a failed write and refreshes after a successful retry', async () => {
+  mockChrome({ grantedFeatures: ['configs.manage'] })
+  const mockedCall = jest.mocked(apiCall)
+  mockedCall
+    .mockResolvedValueOnce({ ok: true, result: UPGRADE_ACTIONS_RESPONSE } as Awaited<ReturnType<typeof apiCall>>)
+    .mockResolvedValueOnce({ ok: false, result: { error: 'Could not apply.' } } as Awaited<ReturnType<typeof apiCall>>)
+    .mockResolvedValueOnce({ ok: true, result: { message: 'Applied.' } } as Awaited<ReturnType<typeof apiCall>>)
+    .mockResolvedValueOnce({ ok: true, result: { actions: [] } } as Awaited<ReturnType<typeof apiCall>>)
+
+  renderWithProviders(<UpgradeActionBanner />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Install now' }))
+  await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not apply.', 'error'))
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Install now' }))
+  expect(mockedCall).toHaveBeenNthCalledWith(3, '/api/configs/upgrade-actions', {
+    method: 'POST',
+    headers: { 'x-om-forbidden-redirect': '0', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionId: 'seed-catalog' }),
+  })
+  await waitFor(() => expect(flash).toHaveBeenCalledWith('Applied.', 'success'))
+  expect(screen.queryByRole('button', { name: 'Install now' })).not.toBeInTheDocument()
+  expect(mockedCall).toHaveBeenCalledTimes(4)
+})
+
+it('does not fetch when an existing AppShell explicitly suppresses the registered widget', () => {
+  mockChrome({ grantedFeatures: ['configs.manage'] })
+  const BannerWidget = bannerWidget.Widget!
+  renderWithProviders(<BannerWidget context={{ canManageUpgradeActions: false }} />)
+  expect(screen.queryByRole('button', { name: 'Install now' })).not.toBeInTheDocument()
+  expect(apiCall).not.toHaveBeenCalled()
 })
