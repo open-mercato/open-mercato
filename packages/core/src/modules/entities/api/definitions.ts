@@ -543,6 +543,13 @@ export async function GET(req: Request) {
   return NextResponse.json(responseBody)
 }
 
+function dictionaryFieldError(input: z.infer<typeof upsertCustomFieldDefSchema>): NextResponse | null {
+  const dictionaryId = input.configJson?.dictionaryId
+  return input.kind === 'dictionary' && (typeof dictionaryId !== 'string' || !dictionaryId.trim())
+    ? NextResponse.json({ error: 'dictionaryId is required for dictionary custom fields' }, { status: 400 })
+    : null
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -550,18 +557,14 @@ export async function POST(req: Request) {
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
   const parsed = upsertCustomFieldDefSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
-  const input = parsed.data
+  let input = parsed.data
 
   if (!isSystemEntitySelectable(input.entityId)) {
     return NextResponse.json({ error: 'Custom fields are not supported for this entity' }, { status: 400 })
   }
 
-  if (input.kind === 'dictionary') {
-    const dictionaryId = input.configJson?.dictionaryId
-    if (typeof dictionaryId !== 'string' || dictionaryId.trim().length === 0) {
-      return NextResponse.json({ error: 'dictionaryId is required for dictionary custom fields' }, { status: 400 })
-    }
-  }
+  const dictionaryError = dictionaryFieldError(input)
+  if (dictionaryError) return dictionaryError
 
   const container = await createRequestContainer()
   const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
@@ -585,6 +588,15 @@ export async function POST(req: Request) {
     mutationPayload: input as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  if (guard.modifiedPayload) {
+    const transformed = upsertCustomFieldDefSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId, key: input.key })
+    if (!transformed.success) {
+      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+    }
+    input = transformed.data
+    const error = dictionaryFieldError(input)
+    if (error) return error
+  }
 
   if (!def) def = em.create(CustomFieldDef, { ...where, createdAt: new Date() })
   def.kind = input.kind
