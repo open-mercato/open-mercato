@@ -1,5 +1,5 @@
 import type { AgentFactView } from './types'
-import { findProposalOption, leadProposalOption } from '../data/proposalEnvelope'
+import { findProposalOption, leadProposalOption, proposalPayloadSource } from '../data/proposalEnvelope'
 
 /**
  * Pure helpers behind the Caseload facts panel. Resolve an agent's declared
@@ -77,11 +77,13 @@ type ProposalShapedPayload = {
  * Accepts the option envelope (`{ options: [...] }`, flattened onto the option the
  * operator picked — or, absent a pick, the leading one) and the pre-envelope
  * `{ actions }` shape, which still reaches here through workflow input mapping
- * carrying an upstream agent's raw findings.
+ * carrying an upstream agent's raw findings. An encrypted payload arrives as a
+ * decrypted JSON string, so the value is resolved through `proposalPayloadSource`.
  */
 function asProposalShaped(value: unknown, selectedOptionId?: string | null): ProposalShapedPayload | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const candidate = value as Record<string, unknown>
+  const source = proposalPayloadSource(value)
+  if (source.kind !== 'record') return null
+  const candidate = source.record
   if (Array.isArray(candidate.options)) {
     const option = selectedOptionId
       ? findProposalOption(candidate, selectedOptionId)
