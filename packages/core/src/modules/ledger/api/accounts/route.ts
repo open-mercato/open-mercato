@@ -12,7 +12,7 @@ import { ledgerAccountCreateSchema, ledgerAccountUpdateSchema } from '../../data
 import { createLedgerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
-import { withIdempotencyKey } from '../../lib/idempotency'
+import { withIdempotencyKey } from '../../lib/idempotencyHttp'
 
 // `/api/ledger/accounts` — chart-of-accounts CRUD. Hand-written GET mirrors
 // currencies/api/currencies/route.ts's reference pattern rather than the
