@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## IMAP and Gmail declare their host dependencies (#8784)
+
+Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
+
 ## The upgrade-action banner moves to an optional module (#2071)
 
 Apps that use the banner now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:

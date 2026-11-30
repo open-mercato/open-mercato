@@ -5,7 +5,7 @@ const logger = createLogger('shared').child({ component: 'analytics-registry' })
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
-export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type { DateGranularity } from './analytics/granularity'
 
 export type AnalyticsFieldType = 'numeric' | 'text' | 'uuid' | 'timestamp' | 'jsonb'
 

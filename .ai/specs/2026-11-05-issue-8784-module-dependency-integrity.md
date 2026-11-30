@@ -203,7 +203,7 @@ The rule engine reads the value from `extension-points.ts` with the static reade
 
 `scripts/test-create-app-integration.ts` gains a preset mode, `--preset <id>`. In that mode it passes the preset to `create-mercato-app` and skips the steps that only make sense for `classic`: adding the enterprise dependency, the `OM_ENABLE_ENTERPRISE_MODULES*` flags and the example-module activation. It builds once, initializes and starts the app, and sets `OM_PRESET_BOOT=<id>`. For each of `empty`, `crm` and `wms` it runs three layers:
 
-1. **The backend crawl**, `TC-CONF-007`, in `packages/core/src/modules/configs/__integration__/` (`configs` is in every preset). Its metadata declares `requiredEnvVars: ['OM_PRESET_BOOT']`, so the normal integration job never runs it. It signs in as the admin, reads `groups`, `settingsSections` and `profileSections` from `/api/auth/admin/nav`, opens every listed page, and fails on an `/api/**` response with status `404` or `5xx`, an uncaught page error, or a console error outside a short allowlist.
+1. **The backend crawl**, `TC-CONF-8784`, in `packages/core/src/modules/configs/__integration__/` (`configs` is in every preset). Its metadata declares `requiredEnvVars: ['OM_PRESET_BOOT']`, so the normal integration job never runs it. It signs in as the admin, reads `groups`, `settingsSections` and `profileSections` from `/api/auth/admin/nav`, opens every listed page, and fails on an `/api/**` response with status `404` or `5xx`, an uncaught page error, or a console error outside a short allowlist.
 2. **Preset golden paths**, one spec per preset, also gated on `OM_PRESET_BOOT`. Each performs the preset's primary user actions and creates fixtures only through the APIs of modules in the preset. For `crm` (`TC-CRM-8784` in `customers/__integration__/`): create a company, a person and a deal; move the deal to another stage; mark it lost with a reason; schedule an activity and add every offered link type; open the dictionary entries editor; open the communication-channels profile page. For `empty`: create a role and a user, upload an organization logo, open global search. For `wms`: the primary flow of `catalog`, `sales` and `wms`, defined in the Phase 1 PR.
 3. **The module suites.** The standard discovered integration suite runs for the preset. Specs are excluded by their `dependsOnModules` metadata when a module is absent.
 
@@ -453,7 +453,7 @@ Each phase is delivered as one or more implementation PRs, and each PR leaves a 
 ### Phase 1 — Preset boot suite
 
 1. Add the preset mode to `scripts/test-create-app-integration.ts` and `--preset` to `scripts/test-create-app.ts`; the default behavior is unchanged.
-2. Add the crawl spec `TC-CONF-007` with its `OM_PRESET_BOOT` gate and console-error allowlist.
+2. Add the crawl spec `TC-CONF-8784` with its `OM_PRESET_BOOT` gate and console-error allowlist.
 3. Add the golden-path specs. Steps that fail on E1 to E3 land with the fixes for those defects.
 4. Sweep the integration specs of modules in the three presets and add `dependsOnModules` wherever a spec uses a module outside its module's `requires` closure.
 5. Add `.github/workflows/preset-boot.yml` with a `[empty, crm, wms]` matrix: nightly on `main` (all three layers), pull requests matching `packages/create-app/src/lib/starter-presets.ts`, `packages/*/src/modules/*/index.ts`, `packages/create-app/template/src/modules.ts` and the gated specs (layers 1 and 2), and manual dispatch. Add the failure-issue step.
@@ -465,7 +465,7 @@ Exit: layers 1 and 2 are green for all three presets, and the nightly run is gre
 
 Tooling (one PR):
 
-1. Land `optionalRequires` (PR #6863 merged, or the same change as the first commit; see Q2).
+1. Land `optionalRequires` using the same additive type and facts as PR #6863.
 2. Add `isModuleEnabled`, `useModuleEnabled` and the `enabledModuleIds` payload field with unit tests; move `customers/backend/calendar/page.tsx` and `useAiAssistantAvailable` onto them.
 3. Add the coupling extractor and rule engine with unit tests over fixture modules for every reference kind, type-only imports, template literals, dangling paths, structural contributions, kernel references and upstream references.
 4. Confirm the kernel list from the extractor's first report, add `yarn check:module-coupling`, generate `.ai/module-coupling-baseline.json`, and add the CI step.
@@ -490,7 +490,7 @@ Exit: a fixture app produces a finding in each of the six groups.
 
 ### Phase 4 — Visibility
 
-1. Generate `preset-inventory.json` in the `create-mercato-app` build with a freshness test; print it after preset selection and store it in `.mercato/starter-preset.json`.
+1. Generate `dist/preset-inventory.json` in the `create-mercato-app` build with a freshness test; print it after preset selection and store it in `.mercato/starter-preset.json`.
 2. Add `GET /api/configs/modules`, the page, the client table, the host declaration and the locale keys.
 3. Refresh the standalone harness guidance.
 
@@ -508,12 +508,12 @@ All specs are self-contained, create what they need through the API and clean up
 
 | Path | Spec | Covers |
 |---|---|---|
-| Preset apps (`empty`, `crm`, `wms`) | `TC-CONF-007` | Sign-in; every sidebar, settings and profile page loads without a failed API call, page error or console error. |
+| Preset apps (`empty`, `crm`, `wms`) | `TC-CONF-8784` | Sign-in; every sidebar, settings and profile page loads without a failed API call, page error or console error. |
 | `crm` preset | `TC-CRM-8784` | The golden path above, including: a deal is marked lost with a reason (E1); the activity link types offered are exactly those of enabled modules (E2); the dictionary entries editor shows no Translate action (E3); the communication-channels profile page offers at least one provider. |
 | `empty` and `wms` presets | one golden-path spec each | The preset's primary actions. |
 | Monorepo app, all modules enabled | additions to the existing customers, dictionaries and entities specs | The Offer link type and the Translate actions are still present when `sales` and `translations` are enabled. |
 | Preset apps, nightly | the discovered module suites, gated by `dependsOnModules` | Each enabled module's own flows on the preset's module set. |
-| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` without the feature, response shape, `requires` and `requiredBy` consistency. In the `crm` preset run: an inactive `communication_channels` → `scheduler` entry. |
+| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` without the feature, response shape, `requires` and `requiredBy` consistency. The stock CRM run reports inactive Staff and Resources capabilities. A custom CRM fixture with Scheduler removed reports inactive mailbox polling. |
 | `/backend/config/modules` | `TC-CONF-009` | Route load and hydration, the filter, row expansion, the copy control. |
 | `mercato module list` / `doctor` | a CLI integration test beside `TC-INT-007` and `TC-INT-008` in `packages/cli/src/lib/__integration__/` | A fixture app produces a finding in each of the six groups; `--strict` and `--json` behave as specified. |
 | `create-mercato-app --preset crm` | an addition to `starter-preset-example-delivery.test.ts` | The inactive-capability list is printed and stored. |
@@ -661,6 +661,14 @@ None against AGENTS rules. The scope-cohesion review returned SPLIT (Q1); the sp
 - **Fully compliant**: Approved for specification review. Both flagged decisions (Q1 and Q10) are made. Phase 2 waits for the `optionalRequires` outcome in Q2.
 
 ## Changelog
+
+### 2026-11-30 — Preset verification and capability visibility
+
+- Run the reduced starter presets through the packed standalone runner. The workflow exercises the navigation crawl and golden paths on relevant PRs and adds the discovered module suites nightly. `TC-CONF-8784` identifies the crawl because the cache provider integration already uses `TC-CONF-007`.
+- Verify concrete preset requirements and connection-widget providers using the shared module index and scanner. Integration discovery recognizes required metadata before execution. The coupling scanner also recognizes `optionalModules` for explicit absence probes, which stay discoverable in reduced deployments.
+- Report inactive optional features in the scaffolder, the module CLI and the Modules settings page. The stock CRM preset enables Scheduler. The Scheduler omission case uses a custom module set.
+- Discover ten `dashboards.analytics.*` widgets from their data owners. Widget IDs, `dashboards:<slug>:widget` loader keys, catalog owner IDs and legacy import paths remain supported. The existing `dashboards seed-analytics` and `debug-analytics` flags resolve an enabled module's example-data provider. `AnalyticsModuleConfig.exampleData` is additive, and the existing Dashboard formatter and notice paths forward to shared UI implementations.
+- Keep the prior locale and workflow-safe command entry points as compatibility re-exports of shared implementations. Gmail and IMAP now declare the Communications Hub and Integrations as required modules, which their presets already include.
 
 ### 2026-11-15 — Schedule link ownership (#8802)
 - Implemented resolution-table row E2 independently: customers declares `schedule:customers.link-types`; sales owns the Offer endpoint, label resolution, and translations.

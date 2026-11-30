@@ -9,6 +9,7 @@ export function createStandaloneInstallEnv(cacheRoot: string): NodeJS.ProcessEnv
     YARN_ENABLE_IMMUTABLE_INSTALLS: '0',
     YARN_ENABLE_HARDENED_MODE: '0',
     YARN_ENABLE_GLOBAL_CACHE: '0',
+    YARN_GLOBAL_FOLDER: path.join(cacheRoot, '.yarn-global'),
     YARN_ENABLE_MIRROR: '0',
     YARN_CACHE_FOLDER: path.join(cacheRoot, '.yarn-cache'),
   }

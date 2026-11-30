@@ -1,5 +1,5 @@
 import { type DateRangePreset, isValidDateRangePreset } from '@open-mercato/ui/backend/date-range'
-import { type DateGranularity, isValidGranularity } from '@open-mercato/core/modules/dashboards/lib/aggregations'
+import { type DateGranularity, isValidGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 
 export type RevenueTrendSettings = {
   dateRange: DateRangePreset
