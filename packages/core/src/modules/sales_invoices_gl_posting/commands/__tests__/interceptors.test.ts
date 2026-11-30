@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
-import { changedPostedInvoiceFields, interceptors } from '../interceptors'
+import { changedPostedInvoiceFields, interceptors, resolveInvoiceId } from '../interceptors'
 
 const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -131,6 +131,93 @@ describe('posted invoice guard', () => {
     expect(prePosting.error).toMatchObject({ status: 409, body: expect.objectContaining({ fields: ['grandTotalGrossAmount'] }) })
     const dueDateOnly = await undoOf({ ...storedInvoice, order: undefined, orderId: ORDER, dueDate: '2027-01-01' })
     expect(dueDateOnly.ok).toBe(true)
+  })
+})
+
+const idShapes: Array<[string, (id: string) => Row]> = [
+  ['{ id }', (id) => ({ id })],
+  ['{ recordId }', (id) => ({ recordId: id })],
+  ['{ body: { id } }', (id) => ({ body: { id } })],
+  ['{ body: {}, query: { id } }', (id) => ({ body: {}, query: { id } })],
+]
+
+const expectPosted = (result: { ok: boolean; error?: unknown }) =>
+  expect(result.error).toMatchObject({ status: 409, body: expect.objectContaining({ code: 'INVOICE_POSTED' }) })
+const expectIdRequired = (result: { ok: boolean; error?: unknown }) =>
+  expect(result.error).toMatchObject({ status: 400, body: expect.objectContaining({ code: 'INVOICE_ID_REQUIRED' }) })
+
+describe('posted invoice guard: invoice id shapes', () => {
+  it('resolves the id the way requireId does', () => {
+    for (const [, shape] of idShapes) expect(resolveInvoiceId(shape(POSTED))).toBe(POSTED)
+    expect(resolveInvoiceId(undefined, { query: { id: POSTED } })).toBe(POSTED)
+    expect(resolveInvoiceId(POSTED)).toBe(POSTED)
+    expect(resolveInvoiceId({}, { body: {} }, null)).toBeNull()
+  })
+
+  it.each(idShapes)('update with %s refuses a posting-field change on a posted invoice', async (_label, shape) => {
+    expectPosted(await update({ ...shape(POSTED), invoiceNumber: 'FV/2' }))
+  })
+
+  it('update without an invoice id is refused with 400 INVOICE_ID_REQUIRED', async () => {
+    expectIdRequired(await update({ invoiceNumber: 'FV/2' }))
+    expectIdRequired(await update({ body: {}, query: {} }))
+  })
+
+  it.each(idShapes)('delete with %s refuses a posted invoice', async (_label, shape) => {
+    const result = await runCommandInterceptorsBefore(interceptors, 'sales.invoices.delete', shape(POSTED), context('sales.invoices.delete'), [])
+    expectPosted(result)
+  })
+
+  it.each(idShapes)('delete with %s lets an unposted invoice go', async (_label, shape) => {
+    const result = await runCommandInterceptorsBefore(interceptors, 'sales.invoices.delete', shape(UNPOSTED), context('sales.invoices.delete'), [])
+    expect(result.ok).toBe(true)
+  })
+
+  it('delete without an invoice id is refused with 400 INVOICE_ID_REQUIRED', async () => {
+    const result = await runCommandInterceptorsBefore(interceptors, 'sales.invoices.delete', { body: {}, query: {} }, context('sales.invoices.delete'), [])
+    expectIdRequired(result)
+  })
+
+  it.each(idShapes)('undo of a create or delete with the id only in the input as %s refuses a posted invoice', async (_label, shape) => {
+    for (const commandId of ['sales.invoices.create', 'sales.invoices.delete']) {
+      const result = await runCommandInterceptorsBeforeUndo(
+        interceptors,
+        commandId,
+        { input: shape(POSTED), logEntry: {}, undoToken: 't' },
+        context(commandId),
+        [],
+      )
+      expectPosted(result)
+    }
+  })
+
+  it.each(idShapes)('undo of an update with the id only in the input as %s refuses restoring other posting values', async (_label, shape) => {
+    const result = await runCommandInterceptorsBeforeUndo(
+      interceptors,
+      'sales.invoices.update',
+      { input: shape(POSTED), logEntry: { commandPayload: { undo: { before: { invoice: { ...storedInvoice, order: undefined, orderId: ORDER, invoiceNumber: 'FV/0' } } } } }, undoToken: 't' },
+      context('sales.invoices.update'),
+      [],
+    )
+    expect(result.error).toMatchObject({ status: 409, body: expect.objectContaining({ code: 'INVOICE_POSTED', fields: ['invoiceNumber'] }) })
+  })
+
+  it('undo without any invoice id is refused with 400 INVOICE_ID_REQUIRED', async () => {
+    for (const commandId of ['sales.invoices.create', 'sales.invoices.update', 'sales.invoices.delete']) {
+      const result = await runCommandInterceptorsBeforeUndo(
+        interceptors,
+        commandId,
+        { input: {}, logEntry: {}, undoToken: 't' },
+        context(commandId),
+        [],
+      )
+      expectIdRequired(result)
+    }
+  })
+
+  it('a create needs no invoice id', async () => {
+    const result = await runCommandInterceptorsBefore(interceptors, 'sales.invoices.create', { lines: [] }, context('sales.invoices.create'), [])
+    expect(result.ok).toBe(true)
   })
 })
 

@@ -9,6 +9,7 @@
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Las facturas en moneda extranjera podrán contabilizarse cuando ventas guarde el tipo de cambio de la factura.",
   "sales_invoices_gl_posting.errors.forbidden": "Prohibido",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Asigna exactamente una cuenta de ingresos a cada línea de la factura.",
+  "sales_invoices_gl_posting.errors.invoiceIdRequired": "No se pudo identificar la factura a la que se refiere este cambio, por lo que no se aplicó.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "No se encontró la factura de venta.",
   "sales_invoices_gl_posting.errors.invoicePosted": "Esta factura está contabilizada. Corrígela con una nota de crédito en lugar de modificarla.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "El total bruto de la factura no coincide con la suma de los importes netos e impuestos de las líneas.",

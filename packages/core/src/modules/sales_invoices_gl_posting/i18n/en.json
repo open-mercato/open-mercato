@@ -9,6 +9,7 @@
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Foreign-currency invoices can be posted once sales stores the invoice exchange rate.",
   "sales_invoices_gl_posting.errors.forbidden": "Forbidden",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Assign exactly one revenue account to every invoice line.",
+  "sales_invoices_gl_posting.errors.invoiceIdRequired": "The invoice this change targets could not be identified, so it was not applied.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "Sales invoice not found.",
   "sales_invoices_gl_posting.errors.invoicePosted": "This invoice is posted to the ledger. Correct it with a credit memo instead of changing it.",
   "sales_invoices_gl_posting.errors.invoiceTotalsMismatch": "The invoice gross total differs from the sum of its line net totals and taxes.",
