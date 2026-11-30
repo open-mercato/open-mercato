@@ -5,7 +5,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createDictionaryFixture } from '@open-mercato/core/helpers/integration/dictionariesFixtures'
 import { deleteEntityByPathIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { dependsOnModules: ['dictionaries'] }
+export const integrationMeta = { optionalModules: ['translations'], dependsOnModules: ['dictionaries'] }
 
 test('TC-DICT-8803: dictionary entries have no Translate action without translations', async ({ page, request, baseURL }) => {
   const token = await getAuthToken(request, 'superadmin')
