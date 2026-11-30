@@ -37,6 +37,8 @@ Running "without progress" is not sound for these operations: bulk create's retr
 
 ## Progress
 
+PR: #11301
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Soft-resolve progress in catalog bulk operations
