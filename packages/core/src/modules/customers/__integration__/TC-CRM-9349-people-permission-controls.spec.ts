@@ -16,7 +16,9 @@ import {
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { requiredModules: ['messages'] }
+export const integrationMeta = {
+  dependsOnModules: ['attachments', 'audit_logs', 'communication_channels', 'dashboards', 'messages', 'staff'],
+}
 
 const restrictedRequests = [
   '/api/staff/team-members/assignable',
