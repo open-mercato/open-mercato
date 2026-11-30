@@ -342,7 +342,7 @@ describe('channel-import-history worker', () => {
     )
   })
 
-  it('fails the job naming the sources the adapter skipped as unreadable, after importing the rest', async () => {
+  it('fails the job naming the sources the adapter skipped as unreadable, after importing the rest, under the source check', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers', 'Invoices'] })
     const importHistory = jest
       .fn()
@@ -352,14 +352,70 @@ describe('channel-import-history worker', () => {
     await handler(buildJob(), ctx as never)
     expect(commandBus.execute).toHaveBeenCalledTimes(2)
     expect(progressService.completeJob).not.toHaveBeenCalled()
-    expect(progressService.failJob).toHaveBeenCalledWith(
+    expect(progressService.failJob).not.toHaveBeenCalled()
+    expect(progressService.failJobGuarded).toHaveBeenCalledWith(
       'progress-1',
       {
         errorMessage:
           'History import finished, but these sources could not be read and were skipped: Offers. Messages imported: 2. Start it again once the sources are available.',
       },
       expect.any(Object),
+      expect.any(Function),
     )
+  })
+
+  it('ends with the stop message when the sources change during a last provider call that returns no messages', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    ;(readInboundSourcesStaleReason as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce('changed')
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import stopped because the channel inbound sources changed. Messages imported before the stop: 0. Start it again to import from the new sources.',
+      },
+      expect.any(Object),
+    )
+  })
+
+  it('stores no source names when the sources change during a last provider call that reports unreadable sources', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    ;(readInboundSourcesStaleReason as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce('changed')
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'not_found' }] })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(progressService.failJobGuarded).not.toHaveBeenCalled()
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    const stored = (progressService.failJob as jest.Mock).mock.calls.map((call) => (call[1] as { errorMessage: string }).errorMessage)
+    expect(stored).toEqual([
+      'History import stopped because the channel inbound sources changed. Messages imported before the stop: 0. Start it again to import from the new sources.',
+    ])
+  })
+
+  it('stores the stop message instead of source names when a save commits between the final check and the failure write', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'not_found' }] })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    ;(progressService.failJobGuarded as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
+    await handler(buildJob(), ctx as never)
+    const stored = (progressService.failJob as jest.Mock).mock.calls.map((call) => (call[1] as { errorMessage: string }).errorMessage)
+    expect(stored).toHaveLength(1)
+    expect(stored[0]).toContain('inbound sources changed')
+    expect(stored[0]).not.toContain('Offers')
+  })
+
+  it('stores a generic failure without source names when a legacy progress service cannot guard the write', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'not_found' }] })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    delete progressService.failJobGuarded
+    await handler(buildJob(), ctx as never)
+    expect((progressService.failJob as jest.Mock).mock.calls.map((call) => call[1])).toEqual([
+      { errorMessage: 'History import failed. Messages imported before the failure: 0.' },
+    ])
   })
 
   it('reads no further page from the old sources once the setting moved', async () => {

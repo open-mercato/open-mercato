@@ -15,6 +15,7 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
  * them in step with the spec so the documented procedure is what this test runs.
  */
 const ROLLBACK = {
+  lock: `lock table communication_channels in share row exclusive mode`,
   backup: `create table communication_channels_inbound_sources_backup as
     select id, tenant_id, organization_id, user_id, provider_key, is_active, inbound_sources, inbound_sources_updated_at, false as paused_by_rollback
       from communication_channels
@@ -333,5 +334,63 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     await connection.execute(`drop owned by om_gate_app_writer`)
     await connection.execute(`drop role om_gate_app_writer`)
     expect(await connection.execute(`select tgname from pg_trigger where tgname = 'communication_channels_inbound_sources_gate'`)).toEqual([])
+  }, 60_000)
+
+  it('makes a delete and reconnect during the snapshot wait for the gate, so the successor of a channel live at the start stays paused', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const connection = orm.em.getConnection()
+    await connection.execute('delete from communication_channels')
+    const em = orm.em.fork()
+    const tenantId = randomUUID()
+    const live = em.create(CommunicationChannel, {
+      tenantId, organizationId: null, userId: randomUUID(), providerKey: 'imap', channelType: 'email', displayName: 'Live Offers',
+      externalIdentifier: 'live@example.com', inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'), isActive: true,
+    })
+    await em.flush()
+
+    let concurrentDone = false
+    let concurrent: Promise<CommunicationChannel> | undefined
+    await orm.em.fork().transactional(async (trx) => {
+      const trxConnection = trx.getConnection()
+      const context = trx.getTransactionContext()
+      const inTransaction = (sql: string) => trxConnection.execute(sql, [], 'all', context)
+      await inTransaction(ROLLBACK.lock)
+      concurrent = (async () => {
+        await connection.execute('update communication_channels set deleted_at = now() where id = ?', [live.id])
+        const successor = await createConnectedChannelRow({
+          em: orm!.em.fork(),
+          adapter: { channelType: 'email', capabilities: {} as CommunicationChannel['capabilities'] } as never,
+          providerKey: 'imap',
+          displayName: 'Live Offers',
+          externalIdentifier: 'live@example.com',
+          credentialsRefId: randomUUID(),
+          userId: live.userId ?? null,
+          scope: { tenantId, organizationId: null },
+        })
+        concurrentDone = true
+        return successor
+      })()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(concurrentDone).toBe(false)
+      await inTransaction(ROLLBACK.backup)
+      await inTransaction(ROLLBACK.gateTable)
+      await inTransaction(ROLLBACK.gateFunction)
+      await inTransaction(ROLLBACK.gateTrigger)
+      await inTransaction(ROLLBACK.pause)
+    })
+    const successor = await concurrent!
+    expect(successor.id).not.toBe(live.id)
+    const rows = await connection.execute(
+      'select id, is_active, last_error, deleted_at is not null as deleted from communication_channels where external_identifier = ? order by created_at',
+      ['live@example.com'],
+    )
+    const byId = Object.fromEntries(rows.map((row: { id: string }) => [row.id, row]))
+    expect(byId[live.id]).toMatchObject({ is_active: false, last_error: 'inbound_sources_paused_for_rollback', deleted: true })
+    expect(byId[successor.id]).toMatchObject({ is_active: false, last_error: 'inbound_sources_paused_for_rollback', deleted: false })
+    const [gate] = await connection.execute('select match_mailbox from communication_channels_inbound_sources_gate where id = ?', [live.id])
+    expect(gate).toEqual({ match_mailbox: true })
+
+    for (const statement of ROLLBACK.dropGate) await connection.execute(statement)
+    await connection.execute(ROLLBACK.drop)
   }, 60_000)
 })

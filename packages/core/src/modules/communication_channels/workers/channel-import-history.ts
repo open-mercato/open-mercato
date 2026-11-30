@@ -141,6 +141,86 @@ export default async function handle(
   let readStaleReason: (() => Promise<InboundSourcesStaleReason | null>) | null = null
   let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
   let importedCount = 0
+
+  /**
+   * Stores failure detail that depends on the setting the run started from
+   * (provider text, source names) only in a write whose transaction first
+   * passes `guard`. After a change it stores the stop message instead; when
+   * the check cannot run (including a progress service without
+   * `failJobGuarded`) it stores a generic failure without that detail.
+   */
+  const storeGuardedFailure = async (
+    guard: (transaction: EntityManager) => Promise<void>,
+    detail: { errorMessage: string; errorStack?: string },
+    failure: { errorName: string; code?: unknown },
+  ): Promise<'stored' | 'stale' | 'unchecked'> => {
+    let checkPassed = false
+    try {
+      if (typeof progressService.failJobGuarded !== 'function') {
+        throw new Error('[internal] the progress service cannot guard the failure write')
+      }
+      await progressService.failJobGuarded(progressJobId, detail, progressContext, async (transaction) => {
+        await guard(transaction)
+        checkPassed = true
+      })
+      return 'stored'
+    } catch (failErr) {
+      if (checkPassed) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+        // The check passed but the write may not have committed (the update
+        // or COMMIT failed): make sure the job does not stay running.
+        let stored: Awaited<ReturnType<typeof progressService.getJob>> = null
+        try {
+          stored = await progressService.getJob(progressJobId, progressContext)
+        } catch (readErr) {
+          logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
+        }
+        if (!stored || stored.status === 'running' || stored.status === 'pending') {
+          try {
+            await progressService.failJob(
+              progressJobId,
+              { errorMessage: await fenceStopMessage('failed', importedCount, payload.locale) },
+              progressContext,
+            )
+          } catch (secondErr) {
+            logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+          }
+        }
+        return 'stored'
+      }
+      const stale = isInboundSourcesChangedError(failErr)
+      logger.warn(
+        stale
+          ? 'history import failed after its inbound sources changed; storing the stop message only'
+          : 'could not check the inbound sources before storing an import error; storing a generic failure',
+        { channelId, errorName: failure.errorName, code: failure.code },
+      )
+      try {
+        const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
+          name: failure.errorName,
+          code: failure.code,
+        })
+        getTelemetryRuntime()?.reportError(reported, {
+          module: 'communication_channels',
+          code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
+          attributes: { channelId },
+        })
+      } catch {
+        logger.warn('could not report an import history failure', { channelId })
+      }
+      const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
+      try {
+        await progressService.failJob(
+          progressJobId,
+          { errorMessage: await fenceStopMessage(stop, importedCount, payload.locale) },
+          progressContext,
+        )
+      } catch (secondErr) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+      }
+      return stale ? 'stale' : 'unchecked'
+    }
+  }
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
   try {
@@ -227,7 +307,8 @@ export default async function handle(
     const inboundSources = readStoredInboundSources(channel.inboundSources)
     const startingInboundSourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
     readStaleReason = () => readInboundSourcesStaleReason(em, channel, startingInboundSourcesVersion)
-    failureGuard = (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion)
+    const sourcesGuard = (transaction: EntityManager) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion)
+    failureGuard = sourcesGuard
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -353,6 +434,16 @@ export default async function handle(
       }
     }
 
+    if (!fenceStop) {
+      // The last provider call may have overlapped a save; a run whose setting
+      // moved ends with the stop message, not a summary of the old sources.
+      const staleAtEnd = await readStaleReason()
+      if (staleAtEnd) {
+        fenceStop = staleAtEnd === 'missing' ? 'channel_removed' : 'sources_changed'
+        truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
+      }
+    }
+
     if (truncationReason) {
       // Surfaced as a failed job on purpose: the operator must see that the
       // backlog is incomplete rather than a clean "imported N" summary.
@@ -372,15 +463,17 @@ export default async function handle(
     if (unreadableSources.size > 0) {
       // Skipped sources leave the backlog incomplete, so the operator sees a
       // failed job naming them rather than a clean summary.
-      logger.warn('history import skipped unreadable sources', { channelId: channel.id, sources: Array.from(unreadableSources), processedCount })
-      await progressService.failJob(
-        progressJobId,
+      // The message names sources of the setting the run started from, so it
+      // is stored only under the same-transaction check (spec D7).
+      logger.warn('history import skipped unreadable sources', { channelId: channel.id, sourceCount: unreadableSources.size, processedCount })
+      await storeGuardedFailure(
+        sourcesGuard,
         {
           errorMessage: await fenceStopMessage('sources_unreadable', importedCount, payload.locale, {
             sources: Array.from(unreadableSources).join(', '),
           }),
         },
-        progressContext,
+        { errorName: 'InboundSourcesUnreadable' },
       )
       return
     }
@@ -397,79 +490,13 @@ export default async function handle(
     if (failureGuard) {
       // The provider error is stored only together with a check, in the same
       // transaction, that the setting is unchanged; otherwise the job keeps a
-      // message without provider text (spec D7). A progress service that
-      // cannot run the check in its write is treated as a check that cannot run.
-      let checkPassed = false
-      const guard = failureGuard
-      try {
-        if (typeof progressService.failJobGuarded !== 'function') {
-          throw new Error('[internal] the progress service cannot guard the failure write')
-        }
-        await progressService.failJobGuarded(
-          progressJobId,
-          { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
-          progressContext,
-          async (transaction) => {
-            await guard(transaction)
-            checkPassed = true
-          },
-        )
-      } catch (failErr) {
-        if (checkPassed) {
-          logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
-          // The check passed but the write may not have committed (the update
-          // or COMMIT failed): make sure the job does not stay running.
-          let stored: Awaited<ReturnType<typeof progressService.getJob>> = null
-          try {
-            stored = await progressService.getJob(progressJobId, progressContext)
-          } catch (readErr) {
-            logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
-          }
-          if (!stored || stored.status === 'running' || stored.status === 'pending') {
-            try {
-              await progressService.failJob(
-                progressJobId,
-                { errorMessage: await fenceStopMessage('failed', importedCount, payload.locale) },
-                progressContext,
-              )
-            } catch (secondErr) {
-              logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
-            }
-          }
-          throw err
-        }
-        const stale = isInboundSourcesChangedError(failErr)
-        logger.warn(
-          stale
-            ? 'history import failed after its inbound sources changed; storing the stop message only'
-            : 'could not check the inbound sources before storing an import error; storing a generic failure',
-          { channelId, errorName, code: (err as { code?: unknown } | null)?.code },
-        )
-        try {
-          const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
-            name: errorName,
-            code: (err as { code?: unknown } | null)?.code,
-          })
-          getTelemetryRuntime()?.reportError(reported, {
-            module: 'communication_channels',
-            code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
-            attributes: { channelId },
-          })
-        } catch {
-          logger.warn('could not report an import history failure', { channelId })
-        }
-        const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : 'failed'
-        try {
-          await progressService.failJob(
-            progressJobId,
-            { errorMessage: await fenceStopMessage(stop, importedCount, payload.locale) },
-            progressContext,
-          )
-        } catch (secondErr) {
-          logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
-        }
-        if (stale) return
-      }
+      // message without provider text (spec D7).
+      const outcome = await storeGuardedFailure(
+        failureGuard,
+        { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
+        { errorName, code: (err as { code?: unknown } | null)?.code },
+      )
+      if (outcome === 'stale') return
       throw err
     }
     try {
