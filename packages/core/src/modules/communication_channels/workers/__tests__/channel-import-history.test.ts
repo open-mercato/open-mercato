@@ -10,6 +10,7 @@ jest.mock('../../lib/inbound-sources-fence', () => {
   const actual = jest.requireActual('../../lib/inbound-sources-fence')
   return {
     ...actual,
+    readInboundSourcesStaleReason: jest.fn(async () => null),
     withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => {
       try {
         return { current: true, value: await work() }
@@ -25,7 +26,7 @@ jest.mock('../../lib/credential-refresh', () => ({
 }))
 
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { InboundSourcesChangedError, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+import { InboundSourcesChangedError, readInboundSourcesStaleReason, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
@@ -246,6 +247,32 @@ describe('channel-import-history worker', () => {
       expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),
       expect.any(Object),
     )
+  })
+
+  it('reads no further page from the old sources once the setting moved', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    ;(readInboundSourcesStaleReason as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce('changed')
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [{ externalMessageId: 'm1' }], nextCursor: 'p2', hasMore: true })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(importHistory).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      expect.objectContaining({ errorMessage: expect.stringContaining('inbound sources changed') }),
+      expect.any(Object),
+    )
+  })
+
+  it('stores only the stop message when reading a removed source fails after the setting moved', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    ;(readInboundSourcesStaleReason as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce('changed')
+    const importHistory = jest.fn().mockRejectedValueOnce(new Error('Mailbox "Offers" does not exist'))
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await expect(handler(buildJob(), ctx as never)).resolves.toBeUndefined()
+    const failure = (progressService.failJob as jest.Mock).mock.calls[0][1] as { errorMessage: string; errorStack?: string }
+    expect(failure.errorMessage).toContain('inbound sources changed')
+    expect(failure.errorMessage).not.toContain('Offers')
+    expect(failure.errorStack).toBeUndefined()
   })
 
   it('words the stop message in the locale of the operator who queued the import', async () => {

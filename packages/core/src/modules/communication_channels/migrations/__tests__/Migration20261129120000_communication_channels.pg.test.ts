@@ -16,7 +16,7 @@ const ROLLBACK = {
   backup: `create table communication_channels_inbound_sources_backup as
     select id, tenant_id, organization_id, user_id, provider_key, is_active, inbound_sources, inbound_sources_updated_at, false as paused_by_rollback
       from communication_channels
-     where inbound_sources is not null and deleted_at is null`,
+     where inbound_sources is not null`,
   pause: `with paused as (
       update communication_channels c
          set is_active = false, last_error = 'inbound_sources_paused_for_rollback'
@@ -31,7 +31,7 @@ const ROLLBACK = {
        set inbound_sources = b.inbound_sources,
            inbound_sources_updated_at = greatest(now(), b.inbound_sources_updated_at + interval '1 millisecond')
       from communication_channels_inbound_sources_backup b
-     where c.id = b.id and c.inbound_sources is null and c.deleted_at is null`,
+     where c.id = b.id and c.inbound_sources is null`,
   resume: `update communication_channels c
        set is_active = true, last_error = null
       from communication_channels_inbound_sources_backup b
@@ -113,7 +113,7 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     ])
   }, 60_000)
 
-  it('keeps every selection and the inactive state of already-inactive channels across the rollback, down and up', async () => {
+  it('keeps every selection, deleted channels included, and the inactive state of already-inactive channels across the rollback, down and up', async () => {
     if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
     const connection = orm.em.getConnection()
     await connection.execute('delete from communication_channels')
@@ -140,6 +140,7 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
       [offersOnly.id]: true,
       [mixed.id]: false,
       [inactive.id]: false,
+      [deleted.id]: true,
     })
 
     await connection.execute(ROLLBACK.clear)
@@ -157,7 +158,11 @@ describeWithPostgres('Migration20261129120000_communication_channels against Pos
     expect(new Date(byId[offersOnly.id].inbound_sources_updated_at).getTime()).toBeGreaterThan(version.getTime())
     expect(byId[mixed.id]).toMatchObject({ is_active: true, last_error: null, inbound_sources: ['INBOX', 'Offers'] })
     expect(new Date(byId[mixed.id].inbound_sources_updated_at).getTime()).toBeGreaterThan(version.getTime())
-    expect(byId[deleted.id]).toMatchObject({ inbound_sources: null })
+    expect(byId[deleted.id]).toMatchObject({ is_active: false, last_error: 'inbound_sources_paused_for_rollback', inbound_sources: ['Offers'] })
+
+    await connection.execute('update communication_channels set deleted_at = null where id = ?', [deleted.id])
+    const [undeleted] = await connection.execute(`select is_active, inbound_sources from communication_channels where id = ?`, [deleted.id])
+    expect(undeleted).toMatchObject({ is_active: false, inbound_sources: ['Offers'] })
     expect(byId[inactive.id]).toMatchObject({ is_active: false, last_error: 'disconnected by its owner', inbound_sources: ['Offers'] })
     expect(byId[defaults.id]).toMatchObject({ is_active: true, inbound_sources: null, inbound_sources_updated_at: null })
   }, 60_000)

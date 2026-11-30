@@ -12,6 +12,7 @@ function makeEm() {
     flush: jest.fn(async () => undefined),
   }
   em.transactional = jest.fn(async (work: (transaction: unknown) => Promise<unknown>) => work(em))
+  em.fork = jest.fn(() => em)
   return em
 }
 
@@ -49,7 +50,28 @@ describe('writeIngestDeadLetter', () => {
     expect(em.persist).not.toHaveBeenCalled()
   })
 
-  it('stays best-effort for other failures', async () => {
+  it('rethrows a check that fails for another reason, so the caller keeps its cursor', async () => {
+    const em = makeEm()
+    const lockTimeout = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+    await expect(
+      writeIngestDeadLetter({
+        ...base,
+        em,
+        guard: async () => {
+          throw lockTimeout
+        },
+      }),
+    ).rejects.toBe(lockTimeout)
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('runs the guarded write on a cleared fork', async () => {
+    const em = makeEm()
+    await writeIngestDeadLetter({ ...base, em, guard: async () => undefined })
+    expect(em.fork).toHaveBeenCalledWith({ clear: true })
+  })
+
+  it('stays best-effort when the insert itself fails', async () => {
     const em = makeEm()
     em.flush.mockRejectedValueOnce(new Error('connection reset'))
     await expect(writeIngestDeadLetter({ ...base, em, guard: async () => undefined })).resolves.toBeUndefined()

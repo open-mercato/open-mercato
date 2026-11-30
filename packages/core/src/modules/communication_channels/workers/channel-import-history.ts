@@ -28,7 +28,12 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
 import { readStoredInboundSources } from '../lib/inbound-sources'
-import { isInboundSourcesChangedError, withInboundSourcesFence } from '../lib/inbound-sources-fence'
+import {
+  isInboundSourcesChangedError,
+  readInboundSourcesStaleReason,
+  withInboundSourcesFence,
+  type InboundSourcesStaleReason,
+} from '../lib/inbound-sources-fence'
 
 const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during the import'
 const INBOUND_SOURCES_CHANGED_REASON =
@@ -111,6 +116,8 @@ export default async function handle(
   }
 
   const em = (ctx.resolve('em') as EntityManager).fork()
+  let readStaleReason: (() => Promise<InboundSourcesStaleReason | null>) | null = null
+  let processedSoFar = 0
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
   try {
@@ -196,6 +203,7 @@ export default async function handle(
 
     const inboundSources = readStoredInboundSources(channel.inboundSources)
     const startingInboundSourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+    readStaleReason = () => readInboundSourcesStaleReason(em, channel, startingInboundSourcesVersion)
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -216,6 +224,13 @@ export default async function handle(
         return
       }
 
+      // A run whose setting moved reads no further page from the old sources.
+      const staleBeforePage = await readStaleReason()
+      if (staleBeforePage) {
+        fenceStop = staleBeforePage === 'missing' ? 'channel_removed' : 'sources_changed'
+        truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
+        break
+      }
       const requestedCursor = cursor
       const page = await adapter.importHistory!({
         credentials,
@@ -283,6 +298,7 @@ export default async function handle(
               logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
             }
             processedCount += 1
+            processedSoFar = processedCount
           }
         })
         if (!fenced.current) {
@@ -328,6 +344,29 @@ export default async function handle(
       progressContext,
     )
   } catch (err) {
+    // An error raised while reading a source the setting has since removed is
+    // not stored; the job stops with the same message as a fenced stop.
+    let staleReason: InboundSourcesStaleReason | null = null
+    if (readStaleReason) {
+      try {
+        staleReason = await readStaleReason()
+      } catch (readErr) {
+        logger.warn('could not re-read the inbound sources state after a failed import', { channelId, err: readErr })
+      }
+    }
+    if (staleReason) {
+      logger.warn('history import failed after its inbound sources changed; storing the stop message only', { channelId })
+      try {
+        await progressService.failJob(
+          progressJobId,
+          { errorMessage: await fenceStopMessage(staleReason === 'missing' ? 'channel_removed' : 'sources_changed', processedSoFar, payload.locale) },
+          progressContext,
+        )
+      } catch (failErr) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+      }
+      return
+    }
     const message = err instanceof Error ? err.message : 'Import history job failed'
     const stack = err instanceof Error ? err.stack : undefined
     try {

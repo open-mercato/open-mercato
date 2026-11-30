@@ -39,8 +39,10 @@ export interface WriteIngestDeadLetterArgs {
   errorMessage: string
   /**
    * Runs first inside the dead-letter's own transaction (the inbound sources
-   * version check, spec D7). Its `InboundSourcesChangedError` is rethrown, so a
-   * run whose setting moved stores no message content.
+   * version check, spec D7). A failure of the check or of opening the
+   * transaction is rethrown: `InboundSourcesChangedError` means the run is stale
+   * and stores no message content; anything else is the caller's transient
+   * failure.
    */
   guard?: (transaction: EntityManager) => Promise<void>
 }
@@ -48,8 +50,9 @@ export interface WriteIngestDeadLetterArgs {
 /**
  * Persist a `ChannelIngestDeadLetter` row for a permanently-failed inbound
  * message so an operator can replay it later. Best-effort: a failure to write
- * the dead-letter is logged but never thrown, so a bad message cannot block the
- * caller from advancing its cursor.
+ * the dead-letter row is logged but never thrown, so a bad message cannot block
+ * the caller from advancing its cursor (with a `guard`, only the insert itself
+ * is best-effort).
  *
  * Idempotent on `(channelId, externalMessageId)`: a replayed page that fails the
  * same message again is a no-op, so the dead-letter table never accumulates
@@ -57,17 +60,26 @@ export interface WriteIngestDeadLetterArgs {
  */
 export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Promise<void> {
   const { em, channel, guard } = args
-  try {
-    if (!guard) {
+  if (!guard) {
+    try {
       await insertDeadLetter(em, args)
-      return
+    } catch (ddlErr) {
+      logger.error('failed to record dead-letter for channel', { channelId: channel.id, err: ddlErr })
     }
-    await em.transactional(async (transaction) => {
+    return
+  }
+  // Failures before the insert (the check, opening the transaction) belong to
+  // the caller: a stale check stops the page, anything else is handled like a
+  // transient ingest failure so the cursor does not move past the message.
+  let inserting = false
+  try {
+    await em.fork({ clear: true }).transactional(async (transaction) => {
       await guard(transaction as EntityManager)
+      inserting = true
       await insertDeadLetter(transaction as EntityManager, args)
     })
   } catch (ddlErr) {
-    if (isInboundSourcesChangedError(ddlErr)) throw ddlErr
+    if (!inserting || isInboundSourcesChangedError(ddlErr)) throw ddlErr
     logger.error('failed to record dead-letter for channel', { channelId: channel.id, err: ddlErr })
   }
 }
