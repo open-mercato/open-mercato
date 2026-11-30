@@ -9,8 +9,7 @@ import {
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import type { CustomerGroupsService } from '@open-mercato/core/modules/customer_groups/services/customerGroupsService'
@@ -30,7 +29,9 @@ import type { BuyerContext, StoreContext } from './types'
  * `composeStoreContext` because it includes the effective locale.
  */
 
-export type BuyerContextContainer = CacheContainer
+export type BuyerContextContainer = CacheContainer & {
+  hasRegistration?: (name: string) => boolean
+}
 
 export const ASSORTMENT_EMPTY_THROTTLE_MS = 3_600_000
 
@@ -64,6 +65,14 @@ function tryResolve<T>(container: BuyerContextContainer, name: string): T | null
   } catch {
     return null
   }
+}
+
+function resolveCustomerGroupsService(container: BuyerContextContainer): CustomerGroupsService | null {
+  const serviceName = 'customerGroupsService'
+  if (container.hasRegistration?.(serviceName) === false) return null
+  const service = container.resolve(serviceName) as CustomerGroupsService | null | undefined
+  if (service == null) throw new Error(`[internal] ecommerce buyer context requires the DI service ${serviceName}`)
+  return service
 }
 
 function requireService<T>(container: BuyerContextContainer, name: string): T {
@@ -130,18 +139,29 @@ export function buyerIdentityFromCustomerUser(user: {
 
 async function loadBuyerIdentity(em: EntityManager, customerUserId: string, store: ResolvedStore): Promise<BuyerIdentity> {
   const scope = { tenantId: store.tenantId, organizationId: store.organizationId }
-  const user = await findOneWithDecryption(
-    em,
-    CustomerUser,
-    { id: customerUserId, ...scope, isActive: true, deletedAt: null },
-    undefined,
-    scope,
-  )
+  const user = await findScopedStorefrontCustomerUser(em, customerUserId, scope)
   if (!user) {
     logger.debug('Portal session points at a missing or inactive customer user', { storeId: store.store.id })
     throw new StorefrontResolutionError(401, 'portal_session_invalid')
   }
   return buyerIdentityFromCustomerUser(user)
+}
+
+export async function findScopedStorefrontCustomerUser(
+  em: EntityManager,
+  customerUserId: string,
+  scope: TenantOrganizationScope,
+  activeOnly = true,
+) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
+  const { CustomerUser } = await import('@open-mercato/core/modules/customer_accounts/data/entities')
+  return findOneWithDecryption(
+    em,
+    CustomerUser,
+    { id: customerUserId, ...scope, deletedAt: null, ...(activeOnly ? { isActive: true } : {}) },
+    undefined,
+    scope,
+  )
 }
 
 export function taxModeFromPriceKindDisplayMode(displayMode: string | null | undefined): EcommercePriceDisplayMode | null {
@@ -251,7 +271,8 @@ export async function resolveAnonymousAssortmentScope(
   input: { tenantId: string; channelAssortmentScope: AssortmentScope | null; requireAuthentication: boolean },
 ): Promise<EffectiveAssortmentScope> {
   if (input.requireAuthentication) return []
-  const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
+  const service = resolveCustomerGroupsService(container)
+  if (!service) return intersectScopes(input.channelAssortmentScope, null)
   return resolveEffectiveAssortment(service, input.tenantId, input.channelAssortmentScope, ANONYMOUS_IDENTITY)
 }
 
@@ -319,7 +340,16 @@ async function resolveBuyerGroupLayer(
       assortmentScope: [],
     }
   }
-  const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
+  const service = resolveCustomerGroupsService(container)
+  if (!service) {
+    return {
+      customerGroupIds: [],
+      priceKindId: store.channel.priceKindId ?? null,
+      allowPurchaseOnAccount: false,
+      approvalRequiredAbove: null,
+      assortmentScope: intersectScopes(store.channel.assortmentScope, null),
+    }
+  }
   const groups = await service.resolveGroups({
     customerId: identity.customerId,
     customerIds: identity.customerIds,
@@ -382,6 +412,7 @@ async function buildBuyerContext(
 }
 
 async function readPortalSession(request: Request) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
   const { getCustomerAuthFromRequest } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
   return getCustomerAuthFromRequest(request)
 }
@@ -497,7 +528,14 @@ async function resolveTrustedPersonCompanyId(
 ): Promise<string | null> {
   const candidate = await loadPersonCompanyEntityId(em, personEntityId, scope)
   if (!candidate) return null
-  return (await isOwnedCompanyEntity(em, candidate, scope)) ? candidate : null
+  const company = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: candidate, ...scope, kind: 'company', deletedAt: null },
+    undefined,
+    scope,
+  )
+  return company ? candidate : null
 }
 
 async function resolveTrustedCustomerIdentity(
@@ -540,13 +578,7 @@ export async function resolveTrustedBuyerIdentity(
   const scope = { tenantId, organizationId }
   const em = requireService<EntityManager>(container, 'em')
   if (customerUserId) {
-    const user = await findOneWithDecryption(
-      em,
-      CustomerUser,
-      { id: customerUserId, ...scope, isActive: true, deletedAt: null },
-      undefined,
-      scope,
-    )
+    const user = await findScopedStorefrontCustomerUser(em, customerUserId, scope)
     if (!user) throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
     const identity = buyerIdentityFromCustomerUser(user)
     if (customerId && !identity.customerIds.includes(customerId)) {
@@ -601,17 +633,17 @@ export async function composeTrustedBuyer(
   const em = requireService<EntityManager>(container, 'em')
   const scope = { tenantId, organizationId }
 
+  const groupsService = resolveCustomerGroupsService(container)
   let customerGroupIds: string[] = []
   let priceKindId: string | null = channel?.priceKindId ?? null
-  if (identity.isAuthenticated) {
-    const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-    const groups = await service.resolveGroups({
+  if (identity.isAuthenticated && groupsService) {
+    const groups = await groupsService.resolveGroups({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
     })
     customerGroupIds = groups.groupIds
-    const terms = await service.resolveTerms({
+    const terms = await groupsService.resolveTerms({
       customerId: identity.customerId,
       customerIds: identity.customerIds,
       tenantId,
@@ -628,9 +660,10 @@ export async function composeTrustedBuyer(
     const closed = !!channel?.requireAuthentication && !identity.isAuthenticated
     if (closed) {
       assortmentScope = []
+    } else if (groupsService) {
+      assortmentScope = await resolveEffectiveAssortment(groupsService, tenantId, channel?.assortmentScope ?? null, identity)
     } else {
-      const service = requireService<CustomerGroupsService>(container, 'customerGroupsService')
-      assortmentScope = await resolveEffectiveAssortment(service, tenantId, channel?.assortmentScope ?? null, identity)
+      assortmentScope = intersectScopes(channel?.assortmentScope ?? null, null)
     }
     assortmentScopeHash = hashEffectiveScope(assortmentScope)
   }

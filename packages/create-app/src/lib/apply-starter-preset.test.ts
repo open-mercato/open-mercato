@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { resolvePreset, generateModulesTs, applyStarterPreset } from './apply-starter-preset.js'
 import { STARTER_PRESETS, type ModuleEntry } from './starter-presets.js'
+import { findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
+import { buildModuleIndex, missingModuleRequirements, resolveIndexedModule } from '../../../cli/src/lib/module-index.js'
+import { createResolver } from '../../../cli/src/lib/resolver.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -451,72 +454,28 @@ test('any preset enabling ai_assistant also enables search', () => {
   }
 })
 
-// Drift guard: `ModuleInfo.requires` is enforced by the generator at `yarn generate`
-// time (packages/cli/src/lib/generators/module-registry.ts:4222), so a preset whose
-// module set does not satisfy it produces an app that hard-fails on the very first
-// command the CLI prints. Issue #6094 is how that escaped review — no test runs the
-// generator against a non-classic preset.
-function declaredRequires(entry: ModuleEntry): string[] {
-  const indexFile = join(moduleSourceDir(entry), 'index.ts')
-  if (!existsSync(indexFile)) return []
-  const match = readFileSync(indexFile, 'utf-8').match(/requires:\s*\[([^\]]*)\]/)
-  if (!match) return []
-  return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
-}
-
-test('every non-classic preset satisfies the declared `requires` of every module it enables', () => {
-  // Premise assertion, so a future refactor turns this red rather than vacuously green.
-  assert.ok(declaredRequires({ id: 'customers', from: '@open-mercato/core' }).includes('progress'))
-
-  for (const presetId of ['empty', 'crm', 'wms']) {
-    const modules = resolvePreset(presetId).modules
-    const enabledIds = new Set(modules.map((m) => m.id))
-    for (const entry of modules) {
-      const missing = declaredRequires(entry).filter((id) => !enabledIds.has(id))
-      assert.deepEqual(
-        missing,
-        [],
-        `preset "${presetId}" enables "${entry.id}", which declares requires: [${declaredRequires(entry).join(', ')}] — ` +
-          `${missing.join(', ')} is not in the preset, so \`yarn generate\` fails with "Module dependency check failed"`,
-      )
+test('every reduced preset closes hard dependencies and satisfies required extension hosts', () => {
+  const repository = join(__dirname, '..', '..', '..', '..')
+  const installed = buildModuleIndex(createResolver(repository))
+  for (const presetId of Object.keys(STARTER_PRESETS)) {
+    const preset = resolvePreset(presetId)
+    if (preset.isClassic) continue
+    const byId = new Map(preset.modules.map((entry) => [entry.id, entry.from]))
+    const modules = installed.map((entry) => ({
+      ...entry,
+      enabled: byId.get(entry.id) === entry.packageName,
+    }))
+    for (const entry of preset.modules) {
+      assert.ok(resolveIndexedModule(entry.id, modules)?.enabled, `${presetId} has no metadata for ${entry.id}`)
     }
-  }
-})
 
-// Drift guard: a preset that enables `communication_channels` without also enabling
-// `integrations` (which registers `integrationCredentialsService`) and at least one module
-// that injects a connect button into the profile page's spot ships an app where the
-// Communications Hub renders with no way to ever connect a channel — that silent gap is how
-// issue #6169 escaped review.
-
-const CONNECT_SPOT = 'profile:communication-channels:connect'
-
-function moduleInjectsIntoSpot(entry: ModuleEntry, spotId: string): boolean {
-  const injectionTable = join(moduleSourceDir(entry), 'widgets', 'injection-table.ts')
-  return existsSync(injectionTable) && readFileSync(injectionTable, 'utf-8').includes(`'${spotId}'`)
-}
-
-test('any preset enabling communication_channels also enables integrations and a connect-widget provider', () => {
-  // The guard is only meaningful while a real provider really does inject a connect button;
-  // assert that premise so a future refactor turns this test red rather than vacuously green.
-  assert.ok(
-    moduleInjectsIntoSpot({ id: 'channel_imap', from: '@open-mercato/channel-imap' }, CONNECT_SPOT),
-    `expected channel_imap to inject a connect button into "${CONNECT_SPOT}"`,
-  )
-
-  for (const presetId of ['empty', 'crm', 'wms']) {
-    const modules = resolvePreset(presetId).modules
-    const ids = new Set(modules.map((m) => m.id))
-    if (!ids.has('communication_channels')) continue
-    assert.ok(
-      ids.has('integrations'),
-      `preset "${presetId}" enables communication_channels but not integrations — the hub can't persist channel credentials without integrationCredentialsService`,
-    )
-    const providers = modules.filter((m) => moduleInjectsIntoSpot(m, CONNECT_SPOT)).map((m) => m.id)
-    assert.ok(
-      providers.length > 0,
-      `preset "${presetId}" enables communication_channels but no enabled module injects a connect button into "${CONNECT_SPOT}" — the profile page has no way to connect a channel`,
-    )
+    const missingKernel = PLATFORM_KERNEL.filter((id) => !byId.has(id))
+    assert.deepEqual(missingKernel, [], `${presetId} is missing kernel modules`)
+    const missingHard = modules.filter((entry) => entry.enabled)
+      .flatMap((entry) => missingModuleRequirements(entry, modules).map(({ path }) => path.join(' → ')))
+    assert.deepEqual(missingHard, [], `${presetId} is missing hard dependencies`)
+    const missingContributions = findMissingModuleContributions(modules)
+    assert.deepEqual(missingContributions, [], `${presetId} is missing required extension contributions`)
   }
 })
 
