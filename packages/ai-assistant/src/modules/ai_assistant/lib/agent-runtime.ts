@@ -47,7 +47,6 @@ import {
   readSynthesizedResultMetadata,
   type ModelCallObserverHooks,
 } from './agent-call-observer'
-import { resolveStoredAiBaseUrl, StoredAiBaseUrlNotAllowlistedError } from './baseurl-allowlist'
 import { reportAiAssistantError } from './report-ai-assistant-error'
 import { computeEndUserIdentifier } from '@open-mercato/shared/lib/ai/safety-identifier'
 import { llmProviderRegistry } from './llm-registry'
@@ -1233,16 +1232,6 @@ function resolveAgentModel(
   tenantAllowlist?: TenantAllowlistSnapshot | null,
   endUserIdentifier?: string,
 ): ResolvedAgentModel {
-  const allowRuntimeOverride = resolveAllowRuntimeOverride(agent)
-  if (
-    allowRuntimeOverride &&
-    !requestOverride?.baseURL?.trim() &&
-    !baseUrlOverride?.trim() &&
-    resolveStoredAiBaseUrl(tenantOverride?.baseURL).blocked
-  ) {
-    throw new StoredAiBaseUrlNotAllowlistedError()
-  }
-
   const effectiveContainer = container ?? createContainer()
   const resolution = createModelFactory(effectiveContainer).resolveModel({
     moduleId: agent.moduleId,
@@ -1252,7 +1241,8 @@ function resolveAgentModel(
     callerOverride: modelOverride,
     providerOverride,
     baseUrlOverride,
-    allowRuntimeOverride,
+    allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
+    rejectDisallowedSavedBaseURL: true,
     tenantOverride: tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
