@@ -1,3 +1,4 @@
+import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
 import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -79,6 +80,8 @@ import {
   resolveStandaloneSourceMirrorBase,
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
+import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
+import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
 import {
   renderRouteManifestShardOutputs,
@@ -99,8 +102,10 @@ export interface ModuleRegistryOptions {
 interface ModuleRegistryDiscovery {
   enabled: ModuleEntry[]
   modules: ModuleRegistryDiscoveryEntry[]
+  hasUpgradeActionsModule: boolean
   identities: ReturnType<typeof getEnabledModuleIdentities>
   getStructureChecksum: () => string
+  getCrudFormSections: () => ReturnType<typeof prepareCrudFormSectionRegistries>
 }
 
 type DiscoveredSubscriber = {
@@ -127,6 +132,7 @@ type ModuleRegistryDiscoveryEntry = {
   imps: ModuleImports
   appImportBase: string
   isAppModule: boolean
+  formSectionOverrides?: ModuleEntry['formSectionOverrides']
   resolve: (relativePath: string) => ResolvedFile | null
   frontendFiles: ScannedFile[]
   backendFiles: ScannedFile[]
@@ -317,7 +323,7 @@ function scanDashboardWidgetEntries(options: {
     const importPath = sanitizeGeneratedModuleSpecifier(
       `${fromApp ? appImportBase : pkgImportBase}/widgets/dashboard/${[...segs, base].join('/')}`
     )
-    const key = [modId, ...segs, base].filter(Boolean).join(':')
+    const key = resolveDashboardWidgetKey(modId, roots, { relPath, fromApp })
     const source = fromApp ? 'app' : 'package'
     return { moduleId: modId, key, source, importPath }
   })
@@ -597,12 +603,15 @@ function findExportedMetadataSource(parsed: ts.SourceFile): ExportedMetadataSour
 }
 
 /**
- * Reads `metadata.requires` from a module `index` source purely syntactically — the file is parsed,
+ * Reads a module dependency declaration from its `index` source; the file is parsed,
  * never executed, so packaged TypeScript sources and module side effects are both safe. Only the
  * exported `metadata` object is consulted, and only string-literal entries are accepted: anything
  * computed is reported as unresolvable instead of being guessed.
  */
-export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequiresExtraction {
+export function extractModuleRequiresFromSource(
+  sourceFile: string,
+  propertyName: 'requires' | 'optionalRequires' = 'requires',
+): ModuleRequiresExtraction {
   let source = ''
   try {
     source = fs.readFileSync(sourceFile, 'utf8')
@@ -643,9 +652,9 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
       return { status: 'unresolvable', reason: 'exported metadata uses a computed key' }
     }
     const key = ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null
-    if (key !== 'requires') continue
+    if (key !== propertyName) continue
     if (!ts.isPropertyAssignment(property)) {
-      return { status: 'unresolvable', reason: 'metadata.requires is not a property assignment' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} is not a property assignment` }
     }
     requiresInitializer = property.initializer
   }
@@ -653,14 +662,14 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
 
   const requiresArray = unwrapExpression(requiresInitializer)
   if (!ts.isArrayLiteralExpression(requiresArray)) {
-    return { status: 'unresolvable', reason: 'metadata.requires is not an array literal' }
+    return { status: 'unresolvable', reason: `metadata.${propertyName} is not an array literal` }
   }
 
   const requires: string[] = []
   for (const element of requiresArray.elements) {
     const value = unwrapExpression(element)
     if (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value)) {
-      return { status: 'unresolvable', reason: 'metadata.requires contains a non-literal entry' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} contains a non-literal entry` }
     }
     requires.push(value.text)
   }
@@ -1923,6 +1932,7 @@ function buildManifestRouteLoader(importPath: string): WriterFunction {
 function buildManifestApiLoader(importPath: string): WriterFunction {
   return arrowFunction({
     async: true,
+    returnType: "ReturnType<ApiRouteManifestEntry['load']>",
     body: importExpression(sanitizeGeneratedModuleSpecifier(importPath)),
   })
 }
@@ -2190,6 +2200,7 @@ async function createModuleRegistryDiscovery(
       imps,
       appImportBase,
       isAppModule: entry.from === '@app',
+      formSectionOverrides: entry.formSectionOverrides,
       resolve,
       frontendFiles: scanModuleDir(roots, SCAN_CONFIGS.frontendPages),
       backendFiles: scanModuleDir(roots, SCAN_CONFIGS.backendPages),
@@ -2207,11 +2218,23 @@ async function createModuleRegistryDiscovery(
   }
 
   let structureChecksum: string | undefined
+  let crudFormSections: ReturnType<typeof prepareCrudFormSectionRegistries> | undefined
+  function getCrudFormSections() {
+    if (crudFormSections) return crudFormSections
+    const requiresByModule = new Map<string, string[]>()
+    for (const module of modules) {
+      const index = module.resolve('index.ts')
+      if (index) collectDeclaredModuleRequires(module.modId, index.absolutePath, requiresByModule, quiet)
+    }
+    return crudFormSections = prepareCrudFormSectionRegistries({ modules, identities, requiresByModule })
+  }
   return {
     enabled,
     modules,
+    hasUpgradeActionsModule: enabled.some((entry) => entry.id === 'upgrade_actions'),
     identities,
     getStructureChecksum: () => structureChecksum ??= calculateStructureChecksum(Array.from(trackedRoots)),
+    getCrudFormSections,
   }
 }
 
@@ -2718,6 +2741,7 @@ function buildModuleCustomFieldSetsValue(options: {
   fieldsImportName?: string | null
   customEntitiesImportName?: string | null
   moduleId: string
+  compiledFields?: readonly import('@open-mercato/shared/modules/entities').CustomFieldSet[]
 }): WriterFunction {
   const parts: WriterFunction[] = []
 
@@ -2772,7 +2796,12 @@ function buildModuleCustomFieldSetsValue(options: {
     parts.push(spreadExpression(mappedEntities))
   }
 
+  if (options.compiledFields?.length) parts.push(spreadExpression(identifier(compiledFieldSetsExpression(options.compiledFields))))
   return arrayLiteral(parts, writeValue)
+}
+
+function compiledFieldSetsExpression(fields: readonly import('@open-mercato/shared/modules/entities').CustomFieldSet[]): string {
+  return `(${JSON.stringify(fields)} satisfies import('@open-mercato/shared/modules/entities').CustomFieldSet[])`
 }
 
 function buildModuleDashboardWidgetsValue(entries: DashboardWidgetEntry[]): WriterFunction {
@@ -3690,6 +3719,27 @@ function resolveConventionFile(
   return { importName, importPath, fromApp: resolved.fromApp }
 }
 
+function resolveUpgradeActionsFile(
+  resolved: ResolvedFile | null,
+  modId: string,
+  importTargets: string[][],
+): string | null {
+  if (!resolved) return null
+  const importName = `UPGRADES_${toVar(modId)}`
+  const statement = buildImportStatement(`* as ${importName}`, sanitizeGeneratedModuleSpecifier(resolved.importPath))
+  for (const target of importTargets) target.push(statement)
+  return importName
+}
+
+function buildUpgradeActionsValue(importName: string): WriterFunction {
+  return namespaceFallback({
+    importName,
+    members: ['default', 'upgradeActions'],
+    fallback: emptyArray(),
+    castType: "import('@open-mercato/shared/modules/upgrade-actions').UpgradeActionDefinition[]",
+  })
+}
+
 type ModuleRegistryRenderOptions = ModuleRegistryOptions & {
   discovery: ModuleRegistryDiscovery
   skipCommands?: boolean
@@ -3769,6 +3819,22 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const backendRouteMetadataEntries: RouteManifestShardEntry[] = []
   const apiRouteShardEntries: RouteManifestShardEntry[] = []
   const apiRouteMetadataEntries: RouteManifestShardEntry[] = []
+  const needsDerivedRoutes = ['main', 'runtime', 'api-routes'].some((group) => selectsRegistryOutput(options, group))
+  const derivedCrudRoutes = needsDerivedRoutes ? writeDerivedCrudFormSectionRoutes({
+    modules: discovery.modules,
+    identities: discovery.identities,
+    requiresByModule: new Map(),
+    outputDir,
+    structureChecksum: discovery.getStructureChecksum(),
+    result,
+    quiet,
+  }) : []
+  for (const { routePath } of derivedCrudRoutes) {
+    if (!/^(?:\/[A-Za-z0-9_.-]+)+$/.test(routePath) || routePath.split('/').some((segment) => segment === '.' || segment === '..')) {
+      throw new Error(`[generate] Derived CrudForm route requires a literal API path without parameters: "${routePath}"`)
+    }
+  }
+
   // Mutable ref so extracted helper functions can increment the shared counter
   const importIdRef = { value: 0 }
   const requiresByModule = new Map<string, string[]>()
@@ -3931,6 +3997,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       if (encryption) encryptionImportName = encryption.importName
     }
 
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
+      : null
+
     // 11b. Integration manifest: integration.ts
     {
       const resolved = discovered.resolve('integration.ts')
@@ -4012,6 +4082,25 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       apiRouteManifestDecls.push(...generatedApis.manifestApis)
       apiRouteShardEntries.push(...generatedApis.manifestShardApis)
       apiRouteMetadataEntries.push(...generatedApis.metadataApis)
+      for (const derived of derivedCrudRoutes.filter((route) => route.moduleId === modId)) {
+        const importPath = `./${stripModuleCodeExtension(derived.fileName)}`
+        const importName = `DERIVED_CRUD_${importIdRef.value++}`
+        imports.push(buildImportStatement(`* as ${importName}`, importPath))
+        runtimeImports.push(buildImportStatement(`* as ${importName}`, importPath))
+        const entry = `{ path: ${toLiteral(derived.routePath)}, metadata: ${importName}.metadata, handlers: ${importName}, docs: ${importName}.openApi }`
+        apis.push(entry)
+        runtimeApis.push(entry)
+        const entries: GeneratedObjectEntry[] = [
+          { name: 'moduleId', value: modId },
+          { name: 'kind', value: 'route-file' },
+          { name: 'path', value: derived.routePath },
+          { name: 'methods', value: arrayLiteral(derived.methods, writeValue) },
+        ]
+        const manifestEntry = objectLiteral([...entries, { name: 'load', value: buildManifestApiLoader(importPath) }])
+        apiRouteManifestDecls.push(manifestEntry)
+        apiRouteShardEntries.push({ path: derived.routePath, declaration: renderGeneratedValue(manifestEntry) })
+        apiRouteMetadataEntries.push({ path: derived.routePath, declaration: renderGeneratedValue(objectLiteral(entries)) })
+      }
     }
 
     // 15. CLI
@@ -4051,6 +4140,8 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         parts.push(
           `((( ${customEntitiesImportName}.default ?? ${customEntitiesImportName}.entities) as any) || []).filter((e: any) => Array.isArray(e.fields) && e.fields.length).map((e: any) => ({ entity: e.id, fields: e.fields, source: ${toLiteral(modId)} }))`
         )
+      const compiledFields = discovery.getCrudFormSections().compiled.customFieldSetsByModule.get(modId)
+      if (compiledFields?.length) parts.push(compiledFieldSetsExpression(compiledFields))
       customFieldSetsExpr = parts.length ? `[...${parts.join(', ...')}]` : '[]'
     }
 
@@ -4126,6 +4217,9 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
           castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
         }),
       })
+    }
+    if (upgradeActionsImportName) {
+      setupAndBeyondEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationExports) {
       setupAndBeyondEntries.push({
@@ -4330,6 +4424,11 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     imports: backendRouteManifestImports,
     entries: backendRouteManifestDecls,
   }))
+  for (const derived of derivedCrudRoutes) {
+    if (apiRouteMetadataEntries.filter(({ path: routePath }) => matchRoutePattern(routePath, derived.routePath) !== undefined).length !== 1) {
+      throw new Error(`[generate] Derived CrudForm route conflicts with an existing API route "${derived.routePath}"`)
+    }
+  }
   writeOutput('api-routes', 'api-routes.generated.ts', () => renderAstManifestFile({
     fileName: 'api-routes.generated.ts',
     typeName: 'ApiRouteManifestEntry',
@@ -4516,6 +4615,10 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (encryption) encryptionImportName = encryption.importName
     }
 
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
+      : null
+
     {
       const resolved = discovered.resolve('integration.ts')
       if (resolved) {
@@ -4638,7 +4741,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
 
     const moduleEntries: GeneratedObjectEntry[] = [
       { name: 'id', value: modId },
-      { name: 'customFieldSets', value: buildModuleCustomFieldSetsValue({ fieldsImportName, customEntitiesImportName, moduleId: modId }) },
+      { name: 'customFieldSets', value: buildModuleCustomFieldSetsValue({ fieldsImportName, customEntitiesImportName, moduleId: modId, compiledFields: discovery.getCrudFormSections().compiled.customFieldSetsByModule.get(modId) }) },
     ]
     const i18nModuleEntries: GeneratedObjectEntry[] = [
       { name: 'id', value: modId },
@@ -4723,6 +4826,9 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
+    }
     if (integrationImportName) {
       moduleEntries.push({
         name: 'integrations',
@@ -4759,8 +4865,20 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     i18nModuleDecls.push(objectLiteral(i18nModuleEntries))
   }
 
-
   exitOnMissingModuleRequires(discovery.identities, requiresByModule)
+
+  if (selectsRegistryOutput(options, 'app')) {
+    writeCrudFormSectionRegistries({
+      prepared: discovery.getCrudFormSections(),
+      modules: discovery.modules,
+      identities: discovery.identities,
+      requiresByModule,
+      outputDir,
+      structureChecksum: discovery.getStructureChecksum(),
+      result,
+      quiet,
+    })
+  }
 
   writeOutput('app', 'modules.app.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.app.generated.ts',
@@ -4901,6 +5019,10 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
       if (encryption) encryptionImportName = encryption.importName
     }
 
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports])
+      : null
+
     // Integration manifest: integration.ts
     {
       const resolved = discovered.resolve('integration.ts')
@@ -4991,7 +5113,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
 
     const moduleEntries: GeneratedObjectEntry[] = [
       { name: 'id', value: modId },
-      { name: 'customFieldSets', value: buildModuleCustomFieldSetsValue({ fieldsImportName, customEntitiesImportName, moduleId: modId }) },
+      { name: 'customFieldSets', value: buildModuleCustomFieldSetsValue({ fieldsImportName, customEntitiesImportName, moduleId: modId, compiledFields: discovery.getCrudFormSections().compiled.customFieldSetsByModule.get(modId) }) },
     ]
 
     if (infoImportName) {
@@ -5086,6 +5208,9 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
+    }
     if (integrationImportName) {
       moduleEntries.push({
         name: 'integrations',
@@ -5109,7 +5234,6 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
 
     moduleDecls.push(objectLiteral(moduleEntries))
   }
-
 
   exitOnMissingModuleRequires(discovery.identities, requiresByModule)
 
