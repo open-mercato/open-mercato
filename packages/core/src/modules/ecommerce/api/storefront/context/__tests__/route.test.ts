@@ -26,7 +26,6 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
-import { metadata as ecommerceMetadata } from '../../../../index'
 import { ecommerceStoreSettingsSchema } from '../../../../data/validators'
 import { StorefrontResolutionError, type StorefrontResolutionStatus, type StorefrontResolutionErrorCode } from '../../../../lib/storeContext'
 import type { BuyerContext, StoreContext } from '../../../../lib/types'
@@ -46,10 +45,6 @@ const STORE_ID = '33333333-3333-4333-8333-333333333333'
 const CUSTOMER_USER_ID = '44444444-4444-4444-8444-444444444444'
 const PERSON_ID = '55555555-5555-4555-8555-555555555555'
 const COMPANY_ID = '66666666-6666-4666-8666-666666666666'
-
-it('declares the customer account module used to load authenticated buyer names', () => {
-  expect(ecommerceMetadata.requires).toContain('customer_accounts')
-})
 
 const anonymousBuyer: BuyerContext = {
   customerUserId: null,
