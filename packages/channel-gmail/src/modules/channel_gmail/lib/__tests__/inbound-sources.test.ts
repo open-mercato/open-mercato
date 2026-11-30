@@ -410,6 +410,13 @@ describe('Gmail source helpers', () => {
     expect(configuredGmailSources(['inbox'])).toBeNull()
   })
 
+  it('rejects spam and trash even when they carry a selected label', () => {
+    expect(acceptsGmailMessage(['SPAM', 'Label_1'], ['Label_1'])).toBe(false)
+    expect(acceptsGmailMessage(['TRASH', 'Label_1'], ['Label_1'])).toBe(false)
+    expect(acceptsGmailMessage(['TRASH', 'INBOX'], ['INBOX', 'Label_1'])).toBe(false)
+    expect(acceptsGmailMessage(['Label_1', 'UNREAD'], ['Label_1'])).toBe(true)
+  })
+
   it('drops page tokens and the label index when the set changes, keeping historyId and the snapshot', () => {
     expect(
       getGmailChannelAdapter().applyInboundSourcesChange({

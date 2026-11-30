@@ -14,6 +14,7 @@ export const GMAIL_INBOX = 'INBOX'
 
 const NON_INBOUND_SYSTEM_LABELS = new Set(['SENT', 'DRAFT', 'SPAM', 'TRASH', 'CHAT'])
 const OUTBOUND_LABELS = ['SENT', 'DRAFT']
+const DISCARDED_LABELS = ['SPAM', 'TRASH']
 
 /**
  * The configured label ids, or `null` when the channel uses the default
@@ -61,11 +62,13 @@ export function buildGmailInboundSourceOptions(labels: GmailLabel[]): InboundSou
  * Whether a fetched message belongs to the selected labels. Labelling a whole
  * conversation also labels the user's own sent replies and drafts in it, so a
  * message carrying SENT or DRAFT counts only when it is also in INBOX and INBOX
- * is selected (mail the user sent to themselves).
+ * is selected (mail the user sent to themselves). Spam and trash never count,
+ * even when they also carry a selected label.
  */
 export function acceptsGmailMessage(labelIds: string[] | undefined, sources: string[]): boolean {
   const labels = new Set(labelIds ?? [])
   if (!sources.some((source) => labels.has(source))) return false
+  if (DISCARDED_LABELS.some((label) => labels.has(label))) return false
   if (OUTBOUND_LABELS.some((label) => labels.has(label))) {
     return labels.has(GMAIL_INBOX) && sources.includes(GMAIL_INBOX)
   }

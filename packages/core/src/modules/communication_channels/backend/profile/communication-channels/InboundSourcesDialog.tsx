@@ -209,7 +209,7 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
       flash(t('communication_channels.profile.inboundSources.flash.success', 'Inbound sources saved.'), 'success')
     }
     onSaved()
-  }, [channel, view, selected, submitting, runMutation, retryLastMutation, t, load, onSaved])
+  }, [channel, view, selected, submitting, loading, loadError, runMutation, retryLastMutation, t, load, onSaved])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {
