@@ -14,7 +14,7 @@
  * and emitted output shapes stay identical.
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AiToolExecutionContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDeal } from '../data/entities'

@@ -260,6 +260,7 @@
   "catalog.omnibus.settings.readOnly": "Puedes ver estos ajustes, pero no modificarlos.",
   "catalog.omnibus.settings.removeCountry": "Eliminar {{code}}",
   "catalog.omnibus.settings.title": "Seguimiento de precios Omnibus",
+  "catalog.optionalRequires.inbox_ops": "Crear productos a partir de propuestas del buzón",
   "catalog.options.list.title": "Opciones",
   "catalog.priceKinds.actions.add": "Agregar tipo de precio",
   "catalog.priceKinds.actions.cancel": "Cancelar",
