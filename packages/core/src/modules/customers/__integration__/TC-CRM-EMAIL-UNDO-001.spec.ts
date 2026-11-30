@@ -23,6 +23,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectOperation, redoOk, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-UNDO-001: deleting a Person or Company and undoing the delete restores
  * every interaction row exactly as it was — email channel linkage, email visibility and
