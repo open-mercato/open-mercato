@@ -5,6 +5,7 @@ jest.mock('../api/_shared', () => ({
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveDocumentsContext } from '../api/_shared'
 
 const mockIsDocumentEntityRegistryModuleEnabled = jest.fn((_entry: unknown) => true)
 
@@ -328,6 +329,14 @@ describe('server entity-registry verification', () => {
       href: PRODUCT_HREF,
     })).rejects.toMatchObject({ status: 503 })
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('returns an empty result without looking up scope for an empty selection batch', async () => {
+    jest.mocked(resolveDocumentsContext).mockClear()
+
+    await expect(verifyEntityRegistrySelections(request(), [])).resolves.toEqual(new Map())
+
+    expect(resolveDocumentsContext).not.toHaveBeenCalled()
   })
 
   it('deduplicates selections and never runs more than four offer lookups concurrently', async () => {

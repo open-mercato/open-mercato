@@ -7,7 +7,7 @@ jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
 
 import '../people/route'
 import '../companies/route'
-import '../deals/route'
+import { buildDealListFilters, dealListQuerySchema } from '../deals/route'
 
 type RouteConfig = {
   list: {
@@ -31,6 +31,13 @@ const context = {
 describe('customers exact organization owner reads (#7780)', () => {
   it('registers every built-in owner route', () => {
     expect(routes).toHaveLength(3)
+  })
+
+  it('keeps owner qualifiers local to the deals list route', async () => {
+    const query = dealListQuerySchema.parse({ id: recordId, exactOrganizationId: 'other', exactTenantId: tenantId })
+    const filters = await buildDealListFilters(query, context)
+    expect(filters).not.toHaveProperty('organization_id')
+    expect(filters).not.toHaveProperty('tenant_id')
   })
 
   it.each(routes.map(([config], index) => [index, config] as const))('narrows owner route %s before pagination without changing caller scope', async (_index, config) => {

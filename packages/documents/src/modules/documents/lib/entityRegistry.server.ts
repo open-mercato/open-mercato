@@ -1,4 +1,3 @@
-import { resolveDocumentsContext } from '../api/_shared'
 import { z } from 'zod'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -118,6 +117,11 @@ function buildForwardedHeaders(request: Request): Headers {
 
 export type EntityRegistryVerificationScope = { tenantId: string; organizationId: string }
 
+async function resolveRegistryVerificationScope(request: Request): Promise<EntityRegistryVerificationScope> {
+  const { resolveDocumentsContext } = await import('../api/_shared')
+  return resolveDocumentsContext(request, ['documents.view'])
+}
+
 type RegistryVerificationOptions = {
   scope?: EntityRegistryVerificationScope
   fetchImpl?: RegistryFetch
@@ -138,7 +142,7 @@ async function verifyEntityRegistryTarget(
     throw new CrudHttpError(503, { error: 'documents.links.targetUnavailable' })
   }
 
-  const scope = options.scope ?? await resolveDocumentsContext(request, ['documents.view'])
+  const scope = options.scope ?? await resolveRegistryVerificationScope(request)
   const exactScope = z.object({ tenantId: z.string().uuid(), organizationId: z.string().uuid() }).parse(scope)
   const timeoutMs = Math.min(
     resolveTimeoutMs(options.timeoutMs, DEFAULT_REGISTRY_LOOKUP_TIMEOUT_MS),
@@ -257,9 +261,11 @@ export async function verifyEntityRegistrySelections(
     throw new CrudHttpError(400, { error: 'documents.templates.tooManySlots' })
   }
 
-  const scope = options.scope ?? await resolveDocumentsContext(request, ['documents.view'])
-  const concurrency = Math.max(1, Math.min(4, options.concurrency ?? 4))
   const verified = new Map<string, VerifiedEntityRegistrySelection>()
+  if (deduped.length === 0) return verified
+
+  const scope = options.scope ?? await resolveRegistryVerificationScope(request)
+  const concurrency = Math.max(1, Math.min(4, options.concurrency ?? 4))
   let nextIndex = 0
   const workers = Array.from({ length: Math.min(concurrency, deduped.length) }, async () => {
     while (nextIndex < deduped.length) {
