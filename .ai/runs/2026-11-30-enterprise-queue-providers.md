@@ -25,7 +25,7 @@ PR: #11289
 ### Phase 1: Stock packages
 
 - [x] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
-- [ ] 1.2 Package Local and BullMQ and validate default and standalone consumers
+- [x] 1.2 Package Local and BullMQ and validate default and standalone consumers — `5a3a373235`
 
 ### Phase 2: Provider host
 
@@ -49,7 +49,9 @@ PR: #11289
 
 ## Verification record
 
-- Local and BullMQ retained-file and retained-Redis tests passed in both directions against `5bc43e26d9`. The OSS stock regression runner passed 81 Local and 31 BullMQ tests with a disposable Redis Testcontainer.
+- Local and BullMQ retained-file and retained-Redis tests passed in both directions against `5bc43e26d9`. The OSS stock regression runner passed 83 Local and 31 BullMQ tests with a disposable Redis Testcontainer.
+- Both npm tarballs passed in a fresh standalone installation from an isolated Verdaccio registry. Separate producer and worker processes used Local with `QUEUE_STRATEGY` unset and BullMQ with disposable Redis. The registry and its volumes were removed.
 - The independent packed OSS fixture passed between separate producer and worker processes with Enterprise disabled and enabled.
 - RabbitMQ 4.3.8 passed 17 tests. LocalStack 4.8.1 and Azurite 3.35.0 passed the shared delivery, lease, quarantine and redrive smoke. Pub/Sub passed two emulator scenarios.
+- All 56 workspace type checks passed. The affected CLI, queue, events, scheduler and search suites passed. The root unit-test gate stops on two `api-request-gate.test.ts` cases reproduced at `5bc43e26d9`.
 - Hosted SQS, Azure Queue Storage and Pub/Sub qualification still requires approved disposable resources and protected runner identities. The local evidence does not promote any managed profile.
