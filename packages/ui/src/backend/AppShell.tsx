@@ -97,7 +97,7 @@ export type AppShellProps = {
   productName?: string
   logo?: ShellLogo
   email?: string
-  /** @deprecated Register the optional upgrade_actions module in the app instead. */
+  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. */
   canManageUpgradeActions?: boolean
   groups: {
     id?: string
