@@ -695,7 +695,13 @@ async function persistAcceptedDelivery(
     }
     await em.flush()
   } catch (error) {
-    const validated = acceptedOutboundDeliverySchema.safeParse(receipt)
+    const { providerConversationId: conversationIdSchema, messageIdHeader: messageIdHeaderSchema } =
+      acceptedOutboundDeliverySchema.shape
+    const validated = acceptedOutboundDeliverySchema.safeParse({
+      ...receipt,
+      providerConversationId: conversationIdSchema.safeParse(receipt.providerConversationId).data,
+      messageIdHeader: messageIdHeaderSchema.safeParse(receipt.messageIdHeader).data,
+    })
     throw new AcceptedOutboundPersistenceError(
       validated.success ? validated.data : undefined,
       classifyOutboundError(error).transient,

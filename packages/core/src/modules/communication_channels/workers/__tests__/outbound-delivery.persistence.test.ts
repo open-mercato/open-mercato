@@ -45,16 +45,20 @@ function makeDelivery({
   writeErrors = [],
   status = 'sent',
   linkStatus = 'pending',
+  providerConversationId = 'provider-conversation',
+  providerMessageIdHeader = '<sent@example.com>',
 }: {
   writeErrors?: string[]
   status?: 'sent' | 'queued'
   linkStatus?: 'pending' | 'failed'
+  providerConversationId?: string
+  providerMessageIdHeader?: string
 } = {}) {
   const sendMessage = jest.fn(async () => ({
     externalMessageId: 'provider-message',
-    conversationId: 'provider-conversation',
+    conversationId: providerConversationId,
     status,
-    metadata: { messageId: '<sent@example.com>', token: 'provider-secret' },
+    metadata: { messageId: providerMessageIdHeader, token: 'provider-secret' },
   }))
   const convertOutbound = jest.fn(async () => ({
     content: { body: 'private-content' },
@@ -184,6 +188,25 @@ it.each([
   expect(mockEmit).toHaveBeenCalledWith(sentEvent, expect.objectContaining({
     ...scope, providerTimestamp: enqueueMock.mock.calls[0][0].acceptedDelivery.providerTimestamp,
   }), { persistent: true })
+})
+
+it('recovers accepted delivery when optional identifiers cannot be included in the receipt', async () => {
+  const delivery = makeDelivery({
+    writeErrors: ['57P01'],
+    providerConversationId: 'provider conversation',
+    providerMessageIdHeader: 'm'.repeat(1025),
+  })
+
+  await delivery.run()
+  const [retry] = enqueueMock.mock.calls[0]
+  expect(retry.acceptedDelivery.providerConversationId).toBeUndefined()
+  expect(retry.acceptedDelivery.messageIdHeader).toBeUndefined()
+
+  await delivery.run(JSON.parse(JSON.stringify(retry)))
+
+  expect(delivery.sendMessage).toHaveBeenCalledTimes(1)
+  expect(delivery.link().deliveryStatus).toBe('sent')
+  expect(delivery.persistedMessages).toHaveLength(1)
 })
 
 it('keeps a committed send successful when event publication fails', async () => {
