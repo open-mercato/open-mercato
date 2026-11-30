@@ -138,12 +138,27 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         })))
         const orderSeries = original.find((record) => record.document_kind === 'order')
         if (!orderSeries) throw new Error('[internal] Order series was not provisioned')
-        const response = await page.request.post('/api/sales/document-numbers', {
-          headers: { Origin: runtime.baseUrl },
-          data: { kind: 'order', tenantId: workspace.tenant_id, organizationId: workspace.organization_id },
+        const documentNumber = await page.evaluate(async (scope) => {
+          const response = await fetch('/api/sales/document-numbers', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'order', ...scope }),
+          })
+          const payload: unknown = response.headers.get('content-type')?.includes('application/json')
+            ? await response.json()
+            : null
+          return { status: response.status, payload }
+        }, {
+          tenantId: workspace.tenant_id,
+          organizationId: workspace.organization_id,
         })
-        expect(response.ok()).toBe(true)
-        expect(await response.json()).toMatchObject({ sequence: orderSeries.current_value + 1, number: expect.any(String) })
+        const { payload, status } = documentNumber
+        const error = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+          ? payload.error
+          : 'No JSON error message'
+        expect(status, `Sales document numbering response: ${error}`).toBe(200)
+        expect(payload).toMatchObject({ sequence: orderSeries.current_value + 1, number: expect.any(String) })
         expect(await readSeries(workspace)).toEqual(original.map((record) =>
           record.document_kind === 'order' ? { ...record, current_value: record.current_value + 1 } : record,
         ))

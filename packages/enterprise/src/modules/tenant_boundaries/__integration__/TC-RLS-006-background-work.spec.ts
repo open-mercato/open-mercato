@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { Pool } from 'pg'
 import { createSalesOrderFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { COVERAGE_ORG_PLACEHOLDER } from '@open-mercato/core/modules/query_index/lib/coverage'
 import { startRlsLiveRuntime } from './helpers/liveRuntime'
 
 test('TC-RLS-006: an order workflow advances and projection and access-log writes persist with FORCE RLS', async ({ browser }, testInfo) => {
@@ -34,11 +35,6 @@ test('TC-RLS-006: an order workflow advances and projection and access-log write
       { id: expect.any(String), status: 'PAUSED', current_step_id: 'pending_approval' },
     ])
     const [workflow] = await readWorkflow()
-    await expect.poll(async () => (await admin.query(
-      "select 1 from entity_index_coverage where tenant_id=$1 and organization_id is null and entity_type='sales:sales_order' and refreshed_at is not null",
-      [actor.tenantId],
-    )).rowCount).toBe(1)
-
     const page = await context.newPage()
     await page.goto(`/backend/instances/${workflow.id}`)
     await expect(page.getByText('pending_approval', { exact: true }).first()).toBeVisible()
@@ -47,7 +43,14 @@ test('TC-RLS-006: an order workflow advances and projection and access-log write
       body: await page.screenshot({ fullPage: true }),
       contentType: 'image/png',
     })
+    await expect.poll(async () => (await admin.query(
+      "select organization_id, base_count, indexed_count from entity_index_coverage where tenant_id=$1 and entity_type='sales:sales_order' and not with_deleted",
+      [actor.tenantId],
+    )).rows).toContainEqual({ organization_id: COVERAGE_ORG_PLACEHOLDER, base_count: 1, indexed_count: 1 })
     expect(await runtime.serverLog()).not.toContain('Tenant boundary invocation has completed')
+  } catch (error) {
+    await testInfo.attach('restricted-server-log', { body: await runtime.serverLog(), contentType: 'text/plain' })
+    throw error
   } finally {
     try {
       if (orderId) await deleteSalesEntityIfExists(context.request, actor.token, '/api/sales/orders', orderId)
