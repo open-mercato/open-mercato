@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '../lib/logger'
 
 const logger = createLogger('shared').child({ component: 'analytics-registry' })
@@ -41,8 +42,35 @@ export type AnalyticsEntityConfig = {
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
 }
 
+export type AnalyticsExampleScope = {
+  tenantId: string
+  organizationId: string
+}
+
+export type AnalyticsExampleOptions = {
+  months?: number
+  ordersPerMonth?: number
+  customersCount?: number
+  productsCount?: number
+  dealsCount?: number
+}
+
+export type AnalyticsExampleResult = {
+  orders: number
+  customers: number
+  products: number
+  deals: number
+}
+
+export type AnalyticsExampleData = {
+  id: string
+  seed: (em: EntityManager, scope: AnalyticsExampleScope, options: AnalyticsExampleOptions) => Promise<AnalyticsExampleResult>
+  debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }) => Promise<void>
+}
+
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
+  exampleData?: AnalyticsExampleData
 }
 
 let _analyticsModuleConfigs: AnalyticsModuleConfig[] | null = null

@@ -1,3 +1,4 @@
+import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -10,6 +11,7 @@ import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { customerReferenceReader } from './services/customerReferenceReader'
+import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -74,6 +76,8 @@ const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   container.register({
+    customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
+    'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),

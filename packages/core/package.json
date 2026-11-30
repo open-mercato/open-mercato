@@ -148,6 +148,51 @@
       "types": "./src/modules/widgets/lib/injection.ts",
       "default": "./dist/modules/widgets/lib/injection.js"
     },
+    "./modules/dashboards/widgets/dashboard/new-customers-kpi/*.ts": {
+      "types": "./src/modules/customers/widgets/dashboard/new-customers-kpi/*.ts",
+      "default": "./dist/modules/customers/widgets/dashboard/new-customers-kpi/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/new-customers-kpi/*.tsx": {
+      "types": "./src/modules/customers/widgets/dashboard/new-customers-kpi/*.tsx",
+      "default": "./dist/modules/customers/widgets/dashboard/new-customers-kpi/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/new-customers-kpi/*": {
+      "types": [
+        "./src/modules/customers/widgets/dashboard/new-customers-kpi/*.ts",
+        "./src/modules/customers/widgets/dashboard/new-customers-kpi/*.tsx"
+      ],
+      "default": "./dist/modules/customers/widgets/dashboard/new-customers-kpi/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/pipeline-summary/*.ts": {
+      "types": "./src/modules/customers/widgets/dashboard/pipeline-summary/*.ts",
+      "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/pipeline-summary/*.tsx": {
+      "types": "./src/modules/customers/widgets/dashboard/pipeline-summary/*.tsx",
+      "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/pipeline-summary/*": {
+      "types": [
+        "./src/modules/customers/widgets/dashboard/pipeline-summary/*.ts",
+        "./src/modules/customers/widgets/dashboard/pipeline-summary/*.tsx"
+      ],
+      "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/*.ts": {
+      "types": "./src/modules/sales/widgets/dashboard/*.ts",
+      "default": "./dist/modules/sales/widgets/dashboard/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/*.tsx": {
+      "types": "./src/modules/sales/widgets/dashboard/*.tsx",
+      "default": "./dist/modules/sales/widgets/dashboard/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/*": {
+      "types": [
+        "./src/modules/sales/widgets/dashboard/*.ts",
+        "./src/modules/sales/widgets/dashboard/*.tsx"
+      ],
+      "default": "./dist/modules/sales/widgets/dashboard/*.js"
+    },
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"

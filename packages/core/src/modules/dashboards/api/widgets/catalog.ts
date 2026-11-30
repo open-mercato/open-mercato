@@ -34,7 +34,9 @@ export async function GET(req: Request) {
       defaultEnabled: !!widget.metadata.defaultEnabled,
       defaultSettings: widget.metadata.defaultSettings ?? null,
       features: widget.metadata.features ?? [],
-      moduleId: widget.moduleId,
+      moduleId: widget.key.startsWith('dashboards:') && widget.metadata.id.startsWith('dashboards.analytics.')
+        ? 'dashboards'
+        : widget.moduleId,
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,
