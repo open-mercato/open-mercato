@@ -157,7 +157,7 @@ export async function POST(req: Request) {
 }
 
 export const openApi: OpenApiRouteDoc = {
-  tag: configsTag,
+  tag: 'Upgrade Actions',
   summary: 'Upgrade actions management',
   methods: {
     GET: {
