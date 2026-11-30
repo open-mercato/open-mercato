@@ -871,39 +871,48 @@ function resolveOptional<T>(resolve: (name: string) => unknown, name: string): T
   }
 }
 
+async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<void> {
+  try {
+    await step()
+  } catch (err) {
+    console.warn(
+      `⚠️  Role ACLs synced for tenant ${tenantId}, but the ${label} cache could not be invalidated; ` +
+        'run `mercato configs cache purge --all` or wait for the cache TTL.',
+      err,
+    )
+  }
+}
+
 /**
  * The sync writes `role_acls` (and portal role ACLs) directly, outside the ACL
  * commands, so it has to drop the cached grants itself — the same invalidation
  * `auth.acl.updateRole` runs. Without it the running app keeps serving the old
  * feature set until the RBAC entry expires.
+ *
+ * Each cache is invalidated on its own, so one failure does not skip the
+ * others. The portal cache is invalidated on every run while the portal module
+ * is enabled, not only when this run changed rows: a re-run must be able to
+ * repair grants that an earlier run committed but failed to invalidate.
  */
 async function invalidateSyncedRoleAclCaches(
   resolve: (name: string) => unknown,
   tenantId: string,
-  portalChanged: boolean,
+  portalEnabled: boolean,
 ): Promise<void> {
-  try {
-    const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
-    if (typeof rbacService?.invalidateTenantCache === 'function') {
-      await rbacService.invalidateTenantCache(tenantId)
+  const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
+  if (typeof rbacService?.invalidateTenantCache === 'function') {
+    await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId))
+  }
+  // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
+  const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
+  if (typeof cache?.deleteByTags === 'function') {
+    await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`]))
+  }
+  if (portalEnabled) {
+    const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
+    if (typeof customerRbacService?.invalidateTenantCache === 'function') {
+      await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId))
     }
-    // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
-    const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
-    if (typeof cache?.deleteByTags === 'function') {
-      await cache.deleteByTags([`rbac:tenant:${tenantId}`])
-    }
-    if (portalChanged) {
-      const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
-      if (typeof customerRbacService?.invalidateTenantCache === 'function') {
-        await customerRbacService.invalidateTenantCache(tenantId)
-      }
-    }
-  } catch (err) {
-    console.warn(
-      `⚠️  Role ACLs synced for tenant ${tenantId}, but the RBAC cache could not be invalidated; ` +
-        'run `mercato configs cache purge --all` or wait for the cache TTL.',
-      err,
-    )
   }
 }
 
@@ -965,7 +974,8 @@ const syncRoleAcls: ModuleCli = {
       await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
       await ensureCustomRoleAcls(em, tenantId, modules)
       const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-      await invalidateSyncedRoleAclCaches(resolve, tenantId, Boolean(portal?.updatedRoleSlugs.length))
+      // `portal` is null only when customer_accounts is disabled.
+      await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
       console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
       if (portal && portal.addedFeatures.length) {
         console.log(
