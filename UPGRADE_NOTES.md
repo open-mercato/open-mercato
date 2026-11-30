@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Overdue staff MFA enrollment denies business API requests (#9152)
+
+When enterprise MFA enforcement requires an interactive staff user to enroll, their business API requests now return HTTP 403. The staff session and its refresh flow remain available. Complete enrollment through the existing security profile flow, then retry the request. Enrollment policies apply to staff accounts with a stored tenant. API keys continue to follow their own issuance, scope, and revocation rules.
+
+Operators using a custom API catch-all should adopt the request-scoped interceptor invocation from the updated create-app template. The framework dispatcher already includes it. This change requires no database migration or credential reissue.
+
 ## File-agent attachment inputs enforce read permissions (#9117)
 
 OpenCode file-agent runs with nonempty `__files.attachments` now require the
@@ -548,6 +554,31 @@ The bulk delete is also recorded in the action log under that user.
 and `scope.userId`. A job missing any of them now fails before deleting anything instead of running
 without a tenant check. `POST /api/catalog/bulk-delete` already sends all three, so no action is
 needed if you only use the API.
+
+### Password-reset and magic-link lookup, token minting and delivery moved to a queue worker (#8889)
+
+`POST /api/customer_accounts/password/reset-request` and `POST /api/customer_accounts/magic-link/request`
+used to look up the account, mint the token and await email delivery inline, all only when the email
+matched an account — an unknown email returned immediately with no work done. That made the response
+time account-dependent: a slow or blocked email transport leaked whether an email was registered. Both
+routes now only validate the request and enqueue `{ email, tenantId, locale }` on a new queue
+(`customer-accounts-password-reset-delivery` / `customer-accounts-magic-link-delivery`), then answer
+`200 { ok: true }` immediately — identically whether the account exists or not. `locale` is resolved
+from the request's cookie/Accept-Language, identically for a known and an unknown account, so the
+worker renders the recovery email in the requester's language instead of always falling back to the
+default locale once delivery moves outside the HTTP request. The lookup, token mint and `sendEmail`
+call now run inside `workers/passwordResetDelivery.ts` / `workers/magicLinkDelivery.ts`; the raw token
+is minted only inside the worker and never serialized into the queue payload.
+
+**Action for operators:** these two queues process like any other `@open-mercato/queue` queue —
+automatically under the local (dev) strategy, or via a running worker process under `QUEUE_STRATEGY=async`
+(`yarn mercato customer_accounts worker customer-accounts-password-reset-delivery` and the magic-link
+equivalent, or `worker --all`). If no worker processes these queues in production, password-reset and
+magic-link emails are silently never sent even though the request still answers `200`.
+
+**Action for module authors:** none, unless your app enqueues directly on these queue names — the
+payload shape (`{ email: string; tenantId: string; locale: Locale }`) is new and additive; it does not
+replace any existing contract.
 
 ### Redoing an `auth.users.create` no longer restores the account's password
 
@@ -3630,3 +3661,11 @@ With `NODE_ENV=production`, `mercato init` now rejects missing, blank, or built-
 Operators using starter or generated-app full-app Compose deployments must set a unique `OM_INIT_SUPERADMIN_PASSWORD` securely before first initialization or reinstall; the Compose `password` fallback is only usable outside production. On this release line, ordinary init retains the existing-users abort message before credential validation, allowing entrypoint scripts to continue with migrations when a seed marker is missing. Bootstrap scripts must supply the secret via environment or `--password` and handle initialization failures. Do not store secrets in source control or logs.
 
 This does not rotate existing credentials. If a deployment previously initialized with a predictable password, rotate the superadmin credential and review account access separately. No schema migration is needed. See [the specification](.ai/specs/2026-11-06-production-bootstrap-credentials.md#migration--backward-compatibility). Maintainer @pkarw approved the production-only emergency security exception on 2026-11-06; see the specification for the approval record. QA and validation remain required.
+
+## Task fields (#9142)
+
+Staff and portal task completion (`POST /api/workflows/tasks/:id/complete`, `POST /api/workflows/portal/tasks/:id/complete`) now refuse, with HTTP 400, any `formData` key the task's form schema does not declare, and every engine-reserved key (`__`-prefixed keys, `_pendingAsyncActivities`). The response lists the refused keys in `invalidFields`. Previously every submitted key was merged into the run context, so an assignee could overwrite values later steps act on. A task without a form schema now accepts only empty `formData`. The built-in task page, portal task page and order-approval widget already send only declared fields and need no change.
+
+Integrations that call these endpoints must send only fields declared in the task's `formSchema` (either the JSON Schema `properties` shape or the Studio `fields` shape) and submit a decision through `decisionId`, never `formData.__decision`. To pass a value into the run, declare it as a form field on the USER_TASK step. This includes steps rendered by a custom `registerTaskFormRenderer` renderer (`userTaskConfig.formKey`): every key the renderer emits must be declared in the step's `formSchema`, and a renderer step with no `formSchema` now accepts only empty `formData`. A task copies its schema when it is created, so editing a definition does not change tasks that are already pending; review pending tasks before rollout. No database migration, environment variable or configuration change is required. Existing run context is not rewritten; review suspicious past completions separately.
+
+**Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).

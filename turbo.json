@@ -79,7 +79,8 @@
     },
     "initialize": {
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["OM_INIT_DEV_AUTOSTART", "DATABASE_URL", "APP_URL", "NEXT_PUBLIC_APP_URL"]
     },
     "seed:defaults": {
       "cache": false,
