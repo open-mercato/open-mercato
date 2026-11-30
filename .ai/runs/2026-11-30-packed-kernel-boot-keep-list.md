@@ -36,6 +36,8 @@ Excluded: `widgets` (library directory, no module index), `ledger` and `assisted
 
 ## Progress
 
+PR: #11306
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Kernel module set
@@ -45,4 +47,4 @@ Excluded: `widgets` (library directory, no module index), `ledger` and `assisted
 
 ### Phase 2: Proof
 
-- [ ] 2.1 Run the packed kernel boot and record findings
+- [x] 2.1 Run the packed kernel boot and record findings — local `yarn test:create-app:kernel` passed (Node 26), no keep module failed
