@@ -48,7 +48,7 @@ PR: #11320
 
 ### Phase 2: Repair and verify
 
-- [ ] 2.1 Repair reproducible current-snapshot CI failures with focused regression coverage.
+- [x] 2.1 Repair reproducible current-snapshot CI failures with focused regression coverage. — 71e057d9b6, 465c2ec95a
 - [ ] 2.2 Run the configured local validation gate and all current-head PR workflows, fixing failures until green.
 
 ### Phase 3: Review and finalize
@@ -59,3 +59,7 @@ PR: #11320
 
 - Runner: local; ordered compose probes found no running app container. Immutable dependency installation is in progress.
 - Atomic claim: run `ab585bbc-15bd-4b4f-9a00-2351bd17bf30`, ref `refs/om-locks/pr-11320`, SHA `8a2c83a93673e5700420e310d327460e48e46b96`. Independent investigation: `b61390b3-f306-4df1-83d7-1a11222579d1`; final review slot reserved.
+
+- Main-snapshot CI `46476979366` reproduced the optional `accessRestricted` type mismatch in prepare and raw notification cleanup console output in lint. Both repaired in `71e057d9b6`; 29 focused tests and strict logger check passed. The restarted local gate has passed build/generate/build/i18n/typecheck and is running unit tests.
+- Earlier #11293 shard 7 (`141970459575`) failed schedule reopen: screenshot shows 08:00 after a 15:00 save, consistent with the deliberate deferred timeline refresh. The existing browser test now waits for the timeline row to show 15:00 before reopening, preserving its scrolling and saved-selection assertions. Full exact-head CI verifies this change.
+- Investigation child `b61390b3` failed before model startup because this runner does not support restricted Read/Bash grants. Parent performed the investigation; final review remains reserved and will omit unsupported grants.
