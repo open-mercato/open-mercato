@@ -15,6 +15,22 @@ export const configErrorSchema = z
   })
   .passthrough()
 
+export const modulesResponseSchema = z.object({
+  modules: z.array(z.object({
+    id: z.string(),
+    title: z.string().nullable(),
+    requires: z.array(z.string()),
+    optionalRequires: z.array(z.string()),
+    requiredBy: z.array(z.string()),
+    inactiveOptional: z.array(z.object({
+      moduleId: z.string(),
+      capabilityKey: z.string(),
+    })),
+  })),
+})
+
+export type ModulesResponse = z.infer<typeof modulesResponseSchema>
+
 const systemStatusCategoryKeySchema = z.enum([
   'profiling',
   'logging',
