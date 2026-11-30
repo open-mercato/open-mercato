@@ -10070,6 +10070,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@open-mercato/upgrade-actions@workspace:packages/upgrade-actions"
   dependencies:
+    "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/core": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
@@ -10083,10 +10084,13 @@ __metadata:
     lucide-react: "npm:^1.34.0"
     react: "npm:19.2.8"
     react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
     typescript: "npm:7.0.2"
   peerDependencies:
+    "@open-mercato/ai-assistant": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
