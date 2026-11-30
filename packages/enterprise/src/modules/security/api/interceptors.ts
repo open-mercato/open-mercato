@@ -1,6 +1,8 @@
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig } from '../lib/security-config'
+import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 type JwtClaims = {
   sub: string
@@ -99,6 +101,38 @@ export const interceptors: ApiInterceptor[] = [
       } catch {
         return {}
       }
+    },
+  },
+  {
+    id: 'security.mfa.enrollment.api',
+    targetRoute: '*',
+    scope: 'request',
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    priority: 100,
+    async before(_request, context) {
+      const auth = context.auth
+      if (!auth || auth.isApiKey || auth.mfa_pending) return { ok: true }
+      const routePattern = context.routePattern?.replace(/^\/+|\/+$/g, '').replace(/^api\//, '') ?? ''
+      if (
+        routePattern === 'auth/login'
+        || routePattern === 'auth/logout'
+        || routePattern === 'auth/profile'
+        || routePattern === 'auth/session/refresh'
+        || routePattern === 'security/profile'
+        || routePattern === 'security/profile/password'
+        || routePattern === 'security/mfa'
+        || routePattern.startsWith('security/mfa/')
+      ) return { ok: true }
+
+      const enrollmentRedirect = await resolveMfaEnrollmentRedirect({
+        auth,
+        pathname: `/api/${routePattern}`,
+        container: context.container,
+        failClosed: true,
+      })
+      if (!enrollmentRedirect) return { ok: true }
+      const { t } = await resolveTranslations()
+      return { ok: false, statusCode: 403, message: t('security.profile.mfa.enforcement.notice.text') }
     },
   },
 ]
