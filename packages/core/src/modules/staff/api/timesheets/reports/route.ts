@@ -18,6 +18,7 @@
 
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
@@ -296,8 +297,11 @@ const crud = makeCrudRoute({
       status: F.status,
       totalAmount: F.total_amount,
     },
-    buildFilters: buildReportListFilters,
-    cacheScope: (_query, ctx) => canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden',
+    async buildFilters(query, ctx) {
+      const filters = await buildReportListFilters(query, ctx)
+      return mergeAdvancedFilterTree(filters, consumeAdvancedFilterState(query))
+    },
+    disableListCache: true,
   },
   hooks: {
     async beforeList(query, ctx) {

@@ -63,10 +63,9 @@ const find = jest.fn(async (entity: unknown) => {
 })
 const em = { fork: () => em, find }
 const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({ items: [{ ...row }], total: 1 }))
-const store = new Map<string, unknown>()
 const cache = {
-  get: async (key: string) => store.get(key),
-  set: async (key: string, value: unknown) => { store.set(key, value) },
+  get: jest.fn(),
+  set: jest.fn(),
 }
 const services: Record<string, unknown> = {
   em,
@@ -89,7 +88,6 @@ describe('time report list money visibility', () => {
 
   beforeEach(() => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
-    store.clear()
     jest.clearAllMocks()
     grantedFeatures = [reportsView]
     ratesLookupFails = false
@@ -193,14 +191,14 @@ describe('time report list money visibility', () => {
   it('uses a fresh list when the same caller loses rates access', async () => {
     grantedFeatures.push(RATES_FEATURE)
     expect((await list()).items[0]).toHaveProperty('total_amount', '25.00')
-    await list()
-    expect(query).toHaveBeenCalledTimes(1)
+    expect((await list()).items[0]).toHaveProperty('total_amount', '25.00')
 
     grantedFeatures = [reportsView]
     expect((await list()).items[0]).not.toHaveProperty('total_amount')
-    expect(query).toHaveBeenCalledTimes(2)
     expect((await list()).items[0]).not.toHaveProperty('total_amount')
-    expect(query).toHaveBeenCalledTimes(2)
+    expect(query).toHaveBeenCalledTimes(4)
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
   })
 
   it('keeps nonfinancial conditions in the legacy advanced-filter format', async () => {
@@ -215,7 +213,7 @@ describe('time report list money visibility', () => {
     expect(query.mock.calls[0]?.[1].filters).toEqual({
       $and: [
         { id: { $in: [reportId] } },
-        { status: { $eq: 'closed' }, title: { $eq: 'Weekly report' } },
+        { $and: [{ status: { $eq: 'closed' } }, { title: { $eq: 'Weekly report' } }] },
       ],
     })
   })
