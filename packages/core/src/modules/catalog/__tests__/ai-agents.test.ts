@@ -214,6 +214,7 @@ describe('catalog.catalog_assistant agent definition', () => {
       recordId: 'fake-record-id',
       container: {} as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -377,6 +378,7 @@ describe('catalog.merchandising_assistant agent definition (Step 4.9 / Spec §10
       recordId: 'uuid-a,uuid-b',
       container: {} as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -387,9 +389,11 @@ describe('catalog.merchandising_assistant agent definition (Step 4.9 / Spec §10
 const VALID_UUID_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VALID_UUID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
-function buildContainer() {
+function buildContainer(features = ['catalog.products.view']) {
+  const loadAcl = jest.fn().mockResolvedValue({ features, isSuperAdmin: false })
   return {
-    resolve: (name: string) => (name === 'em' ? { count: jest.fn() } : null),
+    loadAcl,
+    resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
   }
 }
 
@@ -406,6 +410,7 @@ async function mockCatalogTool(
       {
         name: toolName,
         description: 'mock',
+        requiredFeatures: ['catalog.products.view'],
         inputSchema: { parse: (value: unknown) => value },
         handler,
       },
@@ -414,6 +419,7 @@ async function mockCatalogTool(
       {
         name: toolName,
         description: 'mock',
+        requiredFeatures: ['catalog.products.view'],
         inputSchema: { parse: (value: unknown) => value },
         handler,
       },
@@ -457,6 +463,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(handler).toHaveBeenCalledTimes(1)
@@ -474,6 +481,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -492,6 +500,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -512,6 +521,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: `${VALID_UUID_A},${VALID_UUID_B}`,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(handler).toHaveBeenCalledTimes(1)
@@ -535,6 +545,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: manyIds.join(','),
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(handler).toHaveBeenCalledTimes(1)
@@ -549,6 +560,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       recordId: 'not-a-uuid,also-bad',
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -583,6 +595,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(handler).toHaveBeenCalledWith(
@@ -610,6 +623,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       recordId: `${VALID_UUID_A},${VALID_UUID_B}`,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(handler).toHaveBeenCalledTimes(1)
@@ -650,6 +664,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
@@ -667,6 +682,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       recordId: VALID_UUID_A,
       container: buildContainer() as any,
       tenantId: 'tenant-1',
+      userId: 'user-1',
       organizationId: 'org-1',
     })
     expect(result).toBeNull()
