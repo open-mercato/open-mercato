@@ -100,6 +100,7 @@ export default async function handle(
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
+    ...(retryingPersistence ? { systemActor: true } : {}),
   }
 
   let outcome: DeliverOutboundMessageResult

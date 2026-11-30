@@ -145,6 +145,7 @@ const deliverOutboundMessageCommand: CommandHandler<
   id: COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
   async execute(rawInput, ctx) {
     const input = deliverInputSchema.parse(rawInput) as DeliverOutboundMessageInput
+    if (input.acceptedDelivery && (ctx.auth || !ctx.systemActor)) return NO_THREAD_MAPPING_RESULT
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const dscope = {
       tenantId: input.scope.tenantId,
@@ -261,9 +262,6 @@ const deliverOutboundMessageCommand: CommandHandler<
         }
         throw flushErr
       }
-    } else if (link.deliveryStatus === 'failed') {
-      link.deliveryStatus = 'pending'
-      await em.flush()
     }
 
     // (2 cont.) Decrypted credentials via the integrations module (if available).
@@ -510,6 +508,11 @@ const deliverOutboundMessageCommand: CommandHandler<
           ...(replyToExternalId ? { replyToExternalId } : {}),
         },
       })
+
+      if (link.deliveryStatus === 'failed') {
+        link.deliveryStatus = 'pending'
+        await em.flush()
+      }
 
       // NOTE — at-least-once delivery (accepted v1 semantics). This provider
       // send is a non-transactional external side effect. The terminal-status

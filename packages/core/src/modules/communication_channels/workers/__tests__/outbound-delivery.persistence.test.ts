@@ -1,3 +1,4 @@
+import { createContainer } from 'awilix'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -258,4 +259,27 @@ it('fails closed on a malformed persistence job', async () => {
   expect(delivery.sendMessage).not.toHaveBeenCalled()
   expect(delivery.persistedMessages).toHaveLength(0)
   expect(enqueueMock).not.toHaveBeenCalled()
+})
+
+it('accepts recovery receipts only in trusted worker contexts', async () => {
+  const delivery = makeDelivery({ writeErrors: ['57P01'] })
+  await delivery.run()
+  const [{ acceptedDelivery }] = enqueueMock.mock.calls[0]
+  const context = {
+    container: createContainer(),
+    auth: null,
+    organizationScope: null,
+    selectedOrganizationId: scope.organizationId,
+    organizationIds: [scope.organizationId],
+  }
+  mockFindOne.mockClear()
+
+  await expect(deliverOutboundMessage.execute({ messageId, scope, acceptedDelivery }, context))
+    .resolves.toEqual({ status: 'no_channel_link' })
+  await expect(deliverOutboundMessage.execute({ messageId, scope, acceptedDelivery }, {
+    ...context,
+    auth: { sub: 'staff-user', tenantId: scope.tenantId, orgId: scope.organizationId },
+    systemActor: true,
+  })).resolves.toEqual({ status: 'no_channel_link' })
+  expect(mockFindOne).not.toHaveBeenCalled()
 })
