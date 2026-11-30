@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR } from '../../packages/cli/src/lib/testing/integration-discovery'
 
 import { withPackedStandaloneApp, withPackedStandaloneRegistry } from './packed-kernel-boot'
 import { runStandalonePresetInitialization } from './standalone-preset-initialization'
@@ -6,6 +8,12 @@ import { runCommand } from './verdaccio'
 
 const bootPresets = ['empty', 'crm', 'wms'] as const
 type BootPreset = typeof bootPresets[number]
+const requiredGoldenPath: Record<BootPreset, string> = {
+  empty: 'TC-AUTH-8784-preset-boot-empty.spec.ts',
+  crm: 'TC-CRM-8784-preset-boot-crm.spec.ts',
+  wms: 'TC-WMS-8784-preset-boot-fulfillment.spec.ts',
+}
+const requiredCrawl = 'TC-CONF-8784-preset-boot-navigation.spec.ts'
 const goldenPathRegressions: Record<BootPreset, string[]> = {
   empty: ['TC-DIR-015'],
   crm: ['TC-CRM-8801', 'TC-CRM-8802', 'TC-DICT-8803', 'TC-CONF-008', 'TC-CONF-009'],
@@ -44,6 +52,7 @@ export function runPresetBoot(rootDir: string, options: PresetBootOptions, nodeO
         const args = options.full
           ? options.playwrightArgs
           : ['preset-boot', ...goldenPathRegressions[options.preset], ...options.playwrightArgs]
+        const discoveryReport = path.join(appDir, '.mercato', 'preset-integration-discovery.json')
         runCommand('yarn', ['test:integration', ...args], {
           cwd: rootDir,
           env: {
@@ -52,8 +61,14 @@ export function runPresetBoot(rootDir: string, options: PresetBootOptions, nodeO
             BASE_URL: baseUrl,
             OM_INTEGRATION_TEST: 'true',
             OM_TEST_APP_ROOT: appDir,
+            [DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR]: discoveryReport,
           },
         })
+        const report: { paths: string[] } = JSON.parse(readFileSync(discoveryReport, 'utf8'))
+        const selected = new Set(report.paths.map((file) => path.basename(file)))
+        for (const required of [requiredCrawl, requiredGoldenPath[options.preset]]) {
+          if (!selected.has(required)) throw new Error(`${options.preset} did not select the required integration spec ${required}`)
+        }
       })
     },
   }))

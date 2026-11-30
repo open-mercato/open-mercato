@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { resolveModuleRequirement, type ModuleIdentity } from '@open-mercato/shared/modules/module-locators'
+import { resolveModuleIdentity, type ModuleIdentity } from '@open-mercato/shared/modules/module-locators'
 import { extractModuleRequiresFromSource } from './generators/module-registry'
 import { MODULE_CODE_EXTENSIONS } from './generators/scanner'
 import { discoverModulesInPackage } from './module-package'
@@ -101,8 +101,7 @@ export function buildModuleIndex(resolver: PackageResolver = createResolver(), i
 export function resolveIndexedModule(requirement: string, modules: IndexedModule[]): IndexedModule | undefined {
   // The enabled instance takes precedence over any other installed provider for the same id.
   const activeFirst = [...modules.filter((entry) => entry.enabled), ...modules.filter((entry) => !entry.enabled)]
-  const id = resolveModuleRequirement(requirement, activeFirst)
-  return id ? activeFirst.find((entry) => entry.id === id) : undefined
+  return resolveModuleIdentity(requirement, activeFirst)
 }
 
 export function missingModuleRequirements(

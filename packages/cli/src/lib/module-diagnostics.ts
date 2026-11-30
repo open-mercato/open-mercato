@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { parseModuleLocator } from '@open-mercato/shared/modules/module-locators'
+import { getModuleRequirementHint } from '@open-mercato/shared/modules/module-locators'
 import { analyzeModuleCoupling, optionalCapabilityLabel, PLATFORM_KERNEL } from './module-coupling/analyze'
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from './module-index'
 import { createResolver, type PackageResolver } from './resolver'
@@ -64,9 +64,8 @@ function listModules(modules: IndexedModule[], json: boolean, all: boolean): voi
 function instructionFor(target: string, modules: IndexedModule[]): string {
   const installed = resolveIndexedModule(target, modules)
   if (installed?.packageName === '@app') return `Enable '${installed.id}' in src/modules.ts.`
-  const locator = !installed ? parseModuleLocator(target) : null
-  const packageName = installed?.packageName ?? (locator?.kind === 'npm' ? locator.installSpecifier : '@open-mercato/core')
-  return `yarn mercato module enable ${packageName} --module ${installed?.id ?? target}`
+  if (installed) return `yarn mercato module enable ${installed.packageName} --module ${installed.id}`
+  return getModuleRequirementHint(target)
 }
 
 function doctorFindings(modules: IndexedModule[], root: string): Finding[] {

@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { analyzeModuleCoupling, type CouplingFinding, type CouplingRule } from '../packages/cli/src/lib/module-coupling/analyze'
 import { buildModuleIndex } from '../packages/cli/src/lib/module-index'
 import { createResolver } from '../packages/cli/src/lib/resolver'
-import { resolvePreset } from '../packages/create-app/src/lib/apply-starter-preset'
+import { resolvePreset, STARTER_PRESETS } from '../packages/create-app/src/lib/starter-presets'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const baselinePath = path.join(root, '.ai', 'module-coupling-baseline.json')
@@ -18,13 +18,26 @@ function key(finding: CouplingFinding): string {
 export function currentCouplingFindings(): {
   findings: CouplingFinding[]
   blocking: string[]
+  presetBreaks: string[]
 } {
   const modules = buildModuleIndex(createResolver(root))
   const report = analyzeModuleCoupling(modules, new Set(modules.map((module) => module.id)))
-  const shipped = new Set(['empty', 'crm', 'wms'].flatMap((preset) => resolvePreset(preset).modules.map((module) => module.id)))
+  const presets = Object.keys(STARTER_PRESETS).map(resolvePreset).filter((preset) => !preset.isClassic)
+  const enabledByPreset = presets.map((preset) => ({
+    id: preset.id,
+    modules: new Set(preset.modules.map((module) => module.id)),
+  }))
+  const shipped = new Set(enabledByPreset.flatMap(({ modules }) => [...modules]))
   const findings = report.findings
   const blocking = findings.filter((finding) => finding.rule !== 'R4' || shipped.has(finding.module))
-  return { findings, blocking: [...new Set(blocking.map(key))].sort((left, right) => left.localeCompare(right)) }
+  const presetBreaks = enabledByPreset.flatMap(({ id, modules }) => blocking
+    .filter(({ module, target }) => modules.has(module) && !modules.has(target))
+    .map((finding) => `${id}: ${key(finding)}`))
+  return {
+    findings,
+    blocking: [...new Set(blocking.map(key))].sort((left, right) => left.localeCompare(right)),
+    presetBreaks: [...new Set(presetBreaks)].sort((left, right) => left.localeCompare(right)),
+  }
 }
 
 function readBaseline(): Baseline {
@@ -49,7 +62,8 @@ function main(args: string[]): void {
   const summary: Partial<Record<CouplingRule, number>> = {}
   for (const finding of report.findings) summary[finding.rule] = (summary[finding.rule] ?? 0) + 1
   console.log('Module coupling findings', summary)
-  console.log(`${added.length} new blocking pairs, ${stale.length} stale baseline pairs.`)
+  console.log(`${added.length} new blocking pairs, ${stale.length} stale baseline pairs, ${report.presetBreaks.length} preset-breaking pairs.`)
+  for (const entry of report.presetBreaks) console.error(entry)
   for (const entry of added) {
     const sample = report.findings.find((finding) => key(finding) === entry)
     console.error(`${entry} ${sample ? path.relative(root, sample.file) + ':' + (sample.line ?? 1) : ''}`)
@@ -60,7 +74,7 @@ function main(args: string[]): void {
   } else if (stale.length) {
     console.error('Remove resolved entries with yarn check:module-coupling --prune-baseline.')
   }
-  if (args.includes('--fail') && (added.length || (stale.length && !args.includes('--prune-baseline')))) process.exitCode = 1
+  if (args.includes('--fail') && (added.length || report.presetBreaks.length || (stale.length && !args.includes('--prune-baseline')))) process.exitCode = 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main(process.argv.slice(2))

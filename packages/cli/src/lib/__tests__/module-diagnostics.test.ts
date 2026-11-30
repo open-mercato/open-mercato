@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { analyzeModuleCoupling } from '../module-coupling/analyze'
 import { runModuleDiagnostics } from '../module-diagnostics'
-import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements } from '../module-index'
+import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from '../module-index'
 import { createResolver } from '../resolver'
 
 let root: string
@@ -162,4 +162,46 @@ it('recognizes an InboxOps action contribution without accepting other module im
   expect(report.findings).toEqual([expect.objectContaining({
     rule: 'R1', module: 'reader', target: 'inbox_ops', file: expect.stringContaining('runtime.ts'),
   })])
+})
+
+it('keeps a package-qualified requirement bound to its intended provider', () => {
+  const base = { id: 'provider', version: '1.0.0', roots: [], requires: [], optionalRequires: [] }
+  const enabled: IndexedModule = { ...base, packageName: '@example/alternate', locators: ['@example/alternate'], enabled: true }
+  const installed: IndexedModule = { ...base, packageName: '@example/provider', locators: ['@example/provider'], enabled: false }
+  const entries = [enabled, installed]
+  expect(resolveIndexedModule('@example/provider', entries)).toBe(installed)
+  expect(resolveIndexedModule('provider', entries)).toBe(enabled)
+  expect(missingModuleRequirements({ ...enabled, id: 'reader', requires: ['@example/provider'] }, entries))
+    .toEqual([{ requirement: '@example/provider', path: ['reader', 'provider'] }])
+})
+
+it('reads the feature ID in a hasFeature call', () => {
+  register('reader', 'provider')
+  descriptor('reader')
+  descriptor('provider')
+  moduleSource('provider', 'acl.ts', "export const features = [{ id: 'provider.view', title: 'View', module: 'provider' }]")
+  moduleSource('reader', 'runtime.ts', "export const canView = (grants) => hasFeature(grants, 'provider.view')")
+  const report = analyzeModuleCoupling(buildModuleIndex(createResolver(root)))
+  expect(report.findings).toEqual([expect.objectContaining({
+    rule: 'R1', module: 'reader', target: 'provider', kind: 'feature',
+  })])
+})
+
+it('does not count a widget whose required module is absent', () => {
+  register('reader', 'provider')
+  descriptor('reader')
+  descriptor('provider')
+  descriptor('addon')
+  moduleSource('reader', 'extension-points.ts',
+    "export const extensionPoints = defineModuleExtensionPoints({ moduleId: 'reader', hosts: { index: injectionExtensionHost({ family: 'generic', spotId: 'reader:host', supported: ['render-widget'], source: 'references.ts', minContributions: 1 }) } })")
+  moduleSource('provider', 'widgets/injection-table.ts',
+    "export const injectionTable = { 'reader:host': ['provider.widget'] }")
+  moduleSource('provider', 'widgets/injection/example/widget.ts',
+    "export default { metadata: { id: 'provider.widget', requiredModules: ['addon'] } }")
+  const resolver = createResolver(root)
+  expect(analyzeModuleCoupling(buildModuleIndex(resolver)).contributions)
+    .toEqual([expect.objectContaining({ count: 0, minimum: 1, spotId: 'reader:host' })])
+
+  register('reader', 'provider', 'addon')
+  expect(analyzeModuleCoupling(buildModuleIndex(resolver)).contributions).toEqual([])
 })

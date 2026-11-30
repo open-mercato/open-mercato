@@ -8,7 +8,7 @@ import { resolveModuleDependenciesForSpec } from '../testing/integration-discove
 
 export const PLATFORM_KERNEL = ['auth', 'directory', 'api_keys'] as const
 const kernel = new Set<string>(PLATFORM_KERNEL)
-const excludedDirectories = new Set(['__tests__', '__mocks__', 'migrations', 'i18n', 'node_modules'])
+const excludedDirectories = new Set(['__tests__', '__mocks__', '__benchmarks__', 'migrations', 'i18n', 'node_modules'])
 const testsOrGenerated = /(?:\.(?:test|generated|d)\.[cm]?[jt]sx?)$/
 
 export type CouplingRule = 'R1' | 'R2' | 'R4' | 'R5'
@@ -175,7 +175,8 @@ function parseFileReferences(file: ParsedFile): Reference[] {
       } else if (name === 'resolve' || name === 'hasRegistration') {
         add('di-token', arg, literalValue(arg))
       } else if (name === 'hasFeature') {
-        add('feature', arg, literalValue(arg))
+        const feature = node.arguments[1]
+        add('feature', feature, literalValue(feature))
       }
     } else if (ts.isPropertyAssignment(node) && featureProperties.has(propertyText(node.name) ?? '')
       && ts.isArrayLiteralExpression(node.initializer)) {
@@ -304,8 +305,32 @@ export function optionalCapabilityLabel(entry: IndexedModule, target: string): s
   return undefined
 }
 
+function readWidgetModuleRequirements(files: ParsedFile[]): Map<string, string[]> {
+  const requirements = new Map<string, string[]>()
+  for (const file of files) {
+    if (!file.relative.startsWith('widgets/injection/')) continue
+    function visit(node: ts.Node): void {
+      if (ts.isPropertyAssignment(node) && propertyText(node.name) === 'metadata' && ts.isObjectLiteralExpression(node.initializer)) {
+        const metadata = node.initializer.properties.filter(ts.isPropertyAssignment)
+        const id = literalValue(metadata.find((entry) => propertyText(entry.name) === 'id')?.initializer)
+        const dependencies = metadata.find((entry) => propertyText(entry.name) === 'requiredModules')?.initializer
+        if (id && dependencies && ts.isArrayLiteralExpression(dependencies)) {
+          requirements.set(id, dependencies.elements.map(literalValue).filter((value): value is string => !!value))
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(file.source)
+  }
+  return requirements
+}
+
 function hostContributions(modules: AnalyzedModule[], enabledIds: Set<string>): MissingContribution[] {
   const result: MissingContribution[] = []
+  const candidates = modules.filter((module) => enabledIds.has(module.entry.id)).map((module) => ({
+    contributions: module.contributions?.contributions ?? [],
+    requirements: readWidgetModuleRequirements(module.files),
+  }))
   for (const module of modules) {
     if (!enabledIds.has(module.entry.id)) continue
     const declaration = module.files.find((file) => /^extension-points\.[cm]?[jt]sx?$/.test(file.relative))
@@ -320,12 +345,12 @@ function hostContributions(modules: AnalyzedModule[], enabledIds: Set<string>): 
         const spotId = spot ? literalValue(spot.initializer) : undefined
         if (spotId && min && ts.isNumericLiteral(min.initializer)) {
           const minimum = Number(min.initializer.text)
-          let count = 0
-          for (const candidate of modules) {
-            if (!enabledIds.has(candidate.entry.id)) continue
-            count += candidate.contributions?.contributions.filter((contribution) =>
-              'targets' in contribution && contribution.targets.some((target) => target.id === spotId)).length ?? 0
-          }
+          const suffix = `@${spotId}`
+          const count = candidates.reduce((total, { contributions, requirements }) => total + contributions.filter((contribution) => {
+            if (!('targets' in contribution) || !contribution.id.endsWith(suffix)) return false
+            const widgetId = contribution.id.slice(0, -suffix.length)
+            return requirements.get(widgetId)?.every((id) => enabledIds.has(id)) ?? true
+          }).length, 0)
           if (count < minimum) result.push({ module: module.entry.id, spotId, minimum, count, file: file.absolute, line: lineOf(file, node) })
         }
       }

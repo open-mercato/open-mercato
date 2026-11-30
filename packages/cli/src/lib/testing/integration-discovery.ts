@@ -539,9 +539,9 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     }
   }
 
-  return discovered
+  const selected = discovered
     .filter((file) => {
-      if (file.requiredModules.some((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))) {
+      if (file.requiredModules.some((moduleId) => !(testAppModules ?? enabledModules).has(normalizeModuleId(moduleId)))) {
         return false
       }
       if (testAppModules && !file.isOverlay) {
@@ -574,4 +574,6 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
       return enabledModules.has(normalizeModuleId(file.moduleName))
     })
     .sort((left, right) => left.path.localeCompare(right.path))
+  writeDiscoverySelectionReport(projectRoot, selected)
+  return selected
 }
