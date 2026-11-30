@@ -233,22 +233,28 @@ describeWithPostgres('poll-channel cursor commit against real Postgres', () => {
         'create trigger poll_channel_race_fail_commit before update on communication_channels for each row execute function poll_channel_race_fail_commit()',
       )
       try {
-        await expect(
-          handler(
-            makeJob(seed),
-            makeCtx(async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 666 }), hasMore: true })),
-          ),
-        ).rejects.toThrow('injected commit failure')
+        const readStatus = async () =>
+          (await connection.execute<Array<{ status: string; last_error: string | null }>>(
+            'select status, last_error from communication_channels where id = ?',
+            [seed.channelId],
+          ))[0]
+
+        await handler(
+          makeJob(seed),
+          makeCtx(async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 666 }), hasMore: true })),
+        )
 
         expect(await readChannelState(seed)).toEqual({ uidValidity: 7, uidNext: 5 })
         expect(await readLastPolledAt()).toEqual(lastPolledAtBefore)
         expect(enqueueMock).not.toHaveBeenCalled()
+        expect(await readStatus()).toEqual({ status: 'error', last_error: expect.stringContaining('injected commit failure') })
 
         await handler(
           makeJob(seed),
           makeCtx(async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: false })),
         )
         expect(await readChannelState(seed)).toEqual({ uidValidity: 7, uidNext: 8 })
+        expect(await readStatus()).toEqual({ status: 'connected', last_error: null })
       } finally {
         await connection.execute('drop trigger if exists poll_channel_race_fail_commit on communication_channels')
         await connection.execute('drop function if exists poll_channel_race_fail_commit()')
