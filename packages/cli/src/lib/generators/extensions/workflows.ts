@@ -24,7 +24,7 @@ export function createWorkflowsExtension(): GeneratorExtension {
 
   return {
     id: 'registry.workflows',
-    outputFiles: ['workflows.generated.ts'],
+    outputFiles: ['workflows.generated.ts', 'workflow-registrations.generated.ts'],
     scanModule(ctx) {
       if (ctx.moduleId === 'workflows') {
         const registrar = ctx.resolveModuleFile(ctx.roots, ctx.imps, 'lib/code-registry.ts')
@@ -69,10 +69,6 @@ export function createWorkflowsExtension(): GeneratorExtension {
             moduleSpecifier: '@open-mercato/shared/modules/workflows',
           },
           ...imports,
-          ...(registrarImport ? [{
-            namedImports: [{ name: 'registerCodeWorkflows' }],
-            moduleSpecifier: registrarImport,
-          }] : []),
         ],
         build(sourceFile) {
           sourceFile.addTypeAlias({
@@ -141,6 +137,16 @@ export function createWorkflowsExtension(): GeneratorExtension {
               },
             ],
           })
+        },
+      })
+
+      const registrationOutput = renderGeneratedTsSource({
+        fileName: 'workflow-registrations.generated.ts',
+        imports: registrarImport ? [
+          { namedImports: [{ name: 'allCodeWorkflows' }], moduleSpecifier: './workflows.generated' },
+          { namedImports: [{ name: 'registerCodeWorkflows' }], moduleSpecifier: registrarImport },
+        ] : [],
+        build(sourceFile) {
           sourceFile.addFunction({
             name: 'registerGeneratedCodeWorkflows',
             isExported: true,
@@ -150,7 +156,10 @@ export function createWorkflowsExtension(): GeneratorExtension {
         },
       })
 
-      return new Map([['workflows.generated.ts', output]])
+      return new Map([
+        ['workflows.generated.ts', output],
+        ['workflow-registrations.generated.ts', registrationOutput],
+      ])
     },
   }
 }

@@ -679,14 +679,15 @@ describe('generator output compatibility', () => {
       'export function registerCodeWorkflows(_workflows: unknown[]) {}\n',
     )
     await generateModuleRegistry({ resolver: createMockResolver([workflowEngine]), quiet: true })
-    expect(readGenerated('workflows.generated.ts')).toContain(
+    expect(readGenerated('workflows.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain(
       'import { registerCodeWorkflows } from "@open-mercato/core/modules/workflows/lib/code-registry"',
     )
-    expect(readGenerated('workflows.generated.ts')).toContain('registerCodeWorkflows(allCodeWorkflows)')
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('registerCodeWorkflows(allCodeWorkflows)')
 
     await generateModuleRegistry({ resolver: createMockResolver([]), quiet: true })
-    expect(readGenerated('workflows.generated.ts')).toContain('export function registerGeneratedCodeWorkflows()')
-    expect(readGenerated('workflows.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('export function registerGeneratedCodeWorkflows()')
+    expect(readGenerated('workflow-registrations.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
   })
 
   const registryFiles = [
