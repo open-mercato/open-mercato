@@ -1098,6 +1098,42 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(driver.read).not.toHaveBeenCalled()
   })
 
+  it('checks metadata authorization for descriptions that include owner metadata', async () => {
+    const { service, driver } = harness()
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'metadata_denied' },
+    )
+
+    await expectStatus(service.describeScoped({ ...readInput, access: 'metadata-and-read' }), 403)
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'metadata' }))
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('evaluates and persists the destination assignments together with the new owner', async () => {
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const destination = { entityId: 'documents:document', recordId: 'document-2' }
+    resolveOwner.mockImplementation(async ({ attachment: candidate, targets }) => (
+      targets.every((target) => target.recordId === candidate.recordId)
+        ? { ok: true }
+        : { ok: false, status: 403, reason: 'unexpected_assignment' }
+    ))
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+        moveAssignments: true,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+    expect(row).toMatchObject({
+      ...destination,
+      storageMetadata: { assignments: [{ type: destination.entityId, id: destination.recordId }] },
+    })
+  })
+
   it('loads a shared partition once when moving multiple attachments', async () => {
     const first = attachment()
     const second = attachment({ id: 'attachment-2' })
