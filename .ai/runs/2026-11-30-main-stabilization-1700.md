@@ -1,0 +1,54 @@
+# Main stabilization — 2026-11-30 scheduled occurrence
+
+## Goal
+
+Validate the latest main snapshot with every CI shard, repair demonstrated root causes, and mark the reviewed, green stabilization PR with `automerge`.
+
+## Scope
+
+Branch: `stabilize/main-2026-11-30-1700`, based on main `f281213646357108b594ce9e29ca85bfde439584`. This scheduled occurrence runs after main merged #11293, which repaired the earlier coupling and dispatcher-test failures. The earlier manually started run owns a separate, older snapshot on #11302; its branch and claim remain its responsibility. This run owns a new slot and validates the current snapshot. Existing same-repository `stabilize/*` and `ci-full` routing already selects the full 15-shard suite.
+
+Non-goals: merging into main, rewriting history, modifying another run's branch or claim, waiving checks, adding dependencies, or changing application contracts beyond demonstrated CI repairs.
+
+Source doc: .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md
+
+## Implementation Plan
+
+### Phase 1: Establish the current snapshot
+
+1.1 Commit the plan, open a draft PR, and dispatch independent read-only CI investigation.
+
+### Phase 2: Repair and verify
+
+2.1 Repair reproducible current-snapshot CI failures with focused regression coverage.
+
+2.2 Run the configured local validation gate and all current-head PR workflows, fixing failures until green.
+
+### Phase 3: Review and finalize
+
+3.1 Dispatch one final independent review, resolve findings, publish evidence, and mark the green PR ready with `automerge`.
+
+## Risks
+
+- Main advances during validation; this run reports evidence for an exact PR head.
+- Main #11293 had one integration shard fail despite unit and timezone checks passing; investigate the failure before assuming it is environmental.
+- Dependencies are initially absent. Use the repository lockfile; runner is local if the ordered compose probes find no app container.
+- At most two child tasks: independent read-only investigation and the required final review. Coupled repairs and validation stay with the parent.
+- No CI waiver or `automerge` before all exact-head workflows complete successfully and independent review approves.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Establish the current snapshot
+
+- [ ] 1.1 Commit the plan, open a draft PR, and dispatch independent read-only CI investigation.
+
+### Phase 2: Repair and verify
+
+- [ ] 2.1 Repair reproducible current-snapshot CI failures with focused regression coverage.
+- [ ] 2.2 Run the configured local validation gate and all current-head PR workflows, fixing failures until green.
+
+### Phase 3: Review and finalize
+
+- [ ] 3.1 Dispatch one final independent review, resolve findings, publish evidence, and mark the green PR ready with `automerge`.
