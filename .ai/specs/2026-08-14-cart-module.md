@@ -204,7 +204,7 @@ Indexes: unique `token_hash`; `(tenant_id, customer_id, status)`; `(tenant_id, s
 | `sku` | text, nullable | Snapshot |
 | `name` | text | Snapshot — survives the product being renamed or deleted |
 | `option_values` | jsonb, nullable | `Record<string, string>` snapshot |
-| `quantity` | numeric(16,4) | |
+| `quantity` | numeric(16,4) | Decimal from zero through `999999999999.9999`, with at most four fractional places after trimming trailing zeros. |
 | `quantity_unit` | text, nullable | |
 | `uom_snapshot` | jsonb, nullable | Maps to `SalesLineUomSnapshot` |
 | `unit_price_net` | numeric(16,4), nullable | Snapshot |
@@ -318,6 +318,8 @@ nextTier: { minQuantity: 100, unitAmount: 8.40, formatted: '8,40 zł', saving: '
 This is the single highest-value B2B affordance on the read side, and it costs one extra row from a query already being made.
 
 ### 5.5 Quantity rules
+
+Add, update and bulk-add commands require positive decimal quantities that fit `numeric(16,4)`. The request schemas check the storage range and precision, and the commands check positivity before writing. Add-to-existing, bulk accumulation and cart merge compute decimal sums. When an exact sum cannot round-trip through Sales' numeric quantity representation, the existing numeric addition behavior applies so a near-limit increment still takes effect. The existing storage ceiling and any lower order maximum, including zero, still cap combined quantities. The persisted quantity uses the same numeric representation as totals. A final quantity that cannot fit the column, including an unrepresentable cap, returns HTTP 400 with `cart_quantity_invalid`. The attempted line writes roll back together.
 
 `minOrderQuantity`, `maxOrderQuantity` and `quantityIncrement` come from the shared quantity-rule derivation in `availability` (rev 9 — D-R4-3/W16; extracted from `ecommerce/lib/storefrontDetail.ts` so cart and PDP cannot disagree) rather than the availability policy directly. A quantity violating an increment is **rejected with the nearest valid values offered** (`nearestValid`), not silently rounded — silent rounding on a pack-size field produces orders the buyer did not place. Below `minOrderQuantity` is rejected outright; above `maxOrderQuantity` is capped with a warning, never rejected.
 
@@ -771,6 +773,8 @@ The four lifecycle `cart.proposal.*` events carry `{ proposalCartId, targetCartI
 
 ## 14) Integration Coverage
 
+**Cart quantity storage (#10339):** `TC-CART-QUANTITY-01` exercises add, update and bulk rejection with a synthetic product, checks the cart after rejection and verifies storage and the net total after a boundary update and a retried bulk addition. Validator and command tests cover the storage limit, excess fractional precision, padded decimals, ordinary fractions, exact sums, zero caps and an unrepresentable merge cap.
+
 **Gate re-cut (rev 9 — W13/D-R4-29), replacing rev 8's inconsistent Phase 1/2 split:**
 - **Phase 1 gate:** line CRUD, snapshotting, the R1 assortment-visibility suite (built into the first line command, §6a), idempotency, concurrency, and the four sweepers.
 - **Phase 2 gate:** triggers 1–4 and 7 each verified in isolation (no other action re-prices), quantity tiers and `nextTier`, quantity rules, and the totals-equivalence property test **without promotions**.
@@ -920,6 +924,7 @@ Approval routing, bulk lines, admin cart list, abandonment events, **and the who
 | `quantity_increment_violation` | 422 | Carries `nearestValid` (§5.5) |
 | `quantity_below_min` | 422 | |
 | `quantity_capped` | 200 (warning) | Above `maxOrderQuantity`, capped rather than rejected |
+| `cart_quantity_invalid` | 400 | A command input or final quantity cannot be stored at the supported precision or range (§5.5) |
 | `cart_busy` | 503 | `lines.add`/`.bulkAdd` did not acquire the cart line lock within 15 seconds; the requested line add/bulk-add phases did not run. Preflight activity/context/repricing may already have persisted. Retry the same request after `Retry-After: 1`, preserving `Idempotency-Key` |
 | `cart_locked` | 423 | Carries `checkoutSessionId` (§9) |
 | `cart_has_unavailable_lines` | 409 | `cart.lock` refused while a line is flagged (F7) |
@@ -960,6 +965,8 @@ Via the shared `ratelimit` module (`checkRateLimit`, `readEndpointRateLimitConfi
 
 `cart` is greenfield: no implementation exists anywhere in the repository, so no deprecation protocol is triggered and no bridge is owed for any rename this revision makes.
 
+**2026-11-27 quantity writes (#10339):** request quantity schemas keep their existing range, precision and validation response. Direct command callers must supply a positive decimal within that range and precision. Callers receiving `cart_quantity_invalid` should correct the supplied quantity or, when the error comes from a computed cap, correct the applicable order maximum before retrying. The existing Sales numeric representation still applies at the largest magnitudes. No data migration or app configuration change is required. See `UPGRADE_NOTES.md`.
+
 - **Module id.** `cart` stays singular (C9/D-R4-17) — a recorded exception to the root `AGENTS.md` "modules plural" rule, alongside the existing `ecommerce` and `checkout` exceptions. Frozen on first release.
 - **Contract freeze.** Every `cart.*` event id, every `/api/cart/*` route, every table name, every ACL feature id and every DI key this spec names becomes **STABLE** per `BACKWARD_COMPATIBILITY.md` the moment Phase 1 ships. The additive DI keys this release also mints on `catalog` (`catalogBuyerPricingService`, `catalogScopedProductService`) and `availability` (the quantity-rule derivation) are **ADDITIVE-ONLY** and were called out to the owner as a multi-module change (D-R4-3) before this revision landed — the owner's approval is recorded there, not re-requested here.
 - **Rev 6/7/8 renames are breaking on paper only.** `added_by` → `added_by_actor_type`/`_id`, `merged_by_customer_user_id` → `merged_by_actor_type`/`_id`, and this revision's `token` → `token_hash` and `assortmentScope`-as-body-field → route-edge resolution are all renames of a column or a contract shape that has never shipped. No migration bridges any of them; the Phase 1 migration simply creates the final shape directly.
@@ -998,6 +1005,9 @@ Via the shared `ratelimit` module (`checkRateLimit`, `readEndpointRateLimitConfi
 
 ## 18) Changelog
 
+### 2026-11-27 (cart quantity storage — #10339)
+
+- Validate direct and computed cart quantities with exact decimal arithmetic before writing. Keep the cart line storage ceiling and the existing request schema behavior.
 ### 2026-10-27 (connection release during cart line contention)
 
 - Keep PostgreSQL serialization and the existing `withAtomicFlush` phases for `cart.lines.add`/`.bulkAdd`, but release top-level contended transactions before waiting. Retry only pre-mutation lock contention, preserve caller-owned ambient transactions, and stop on an unsuccessful rollback. No schema change. The user-approved 15-second top-level lock deadline maps only the private pre-mutation timeout to `503 cart_busy` with `Retry-After: 1`; API documentation and five locales describe the retry response.
