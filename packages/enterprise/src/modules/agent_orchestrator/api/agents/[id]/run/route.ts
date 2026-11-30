@@ -69,12 +69,16 @@ export async function POST(req: Request, ctx: RouteContext) {
       resourceKind: 'agent_orchestrator.agent_run',
       resourceId: id,
       operation: 'create',
+      mutationPayload: { input: parsed.input, ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}) },
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
   }
+
+  const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
+  if (!guarded.ok) return guarded.response
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -84,13 +88,13 @@ export async function POST(req: Request, ctx: RouteContext) {
     invoker: invokerFromAuth(auth),
     entryPoint: 'run_api',
     onRunPersisted: runIdObserver.onRunPersisted,
-    ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}),
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   let result: unknown
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    result = await agentRuntime.run(id, parsed.input, runCtx)
+    result = await agentRuntime.run(id, guarded.input, runCtx)
   } catch (err) {
     return agentRunErrorResponse(err, id, runIdObserver.runId())
   }

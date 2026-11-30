@@ -25,7 +25,7 @@ import {
 } from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
-import { callSettingsUnsupportedErrorSchema } from '../../../../lib/runtime/agentRunHttp'
+import { callSettingsUnsupportedErrorSchema, parseAgentRunRequest } from '../../../../lib/runtime/agentRunHttp'
 import {
   invokerFromAuth,
   invokeDeniedBody,
@@ -80,7 +80,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       { status: 422 },
     )
   }
-  const callSettings = body.data.callSettings
 
   const container = await createRequestContainer()
 
@@ -116,6 +115,7 @@ export async function POST(req: Request, ctx: RouteContext) {
       resourceKind: 'agent_orchestrator.agent_run',
       resourceId: sourceRun.agentId,
       operation: 'create',
+      mutationPayload: { input: sourceRun.input, ...body.data },
     },
     legacyOperation: 'custom',
   })
@@ -123,19 +123,22 @@ export async function POST(req: Request, ctx: RouteContext) {
     return guardResult.response
   }
 
+  const guarded = parseAgentRunRequest(guardResult.modifiedPayload ?? { input: sourceRun.input, ...body.data })
+  if (!guarded.ok) return guarded.response
+
   const runCtx: AgentRunCtx = {
     tenantId: auth.tenantId,
     organizationId,
     userId: auth.sub,
     invoker: invokerFromAuth(auth),
     entryPoint: 'rerun',
-    ...(callSettings ? { callSettings } : {}),
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   const startedAt = new Date()
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, sourceRun.input, runCtx))
+    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, guarded.input, runCtx))
   } catch (err) {
     if (err instanceof AgentNotFoundError) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })

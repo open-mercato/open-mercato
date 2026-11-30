@@ -125,11 +125,20 @@ export async function POST(req: Request, ctx: RouteContext) {
       resourceKind: 'agent_orchestrator.process_execution',
       resourceId: id,
       operation: 'create',
+      mutationPayload: parsed.data,
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+
+  const guarded = processExecutionStartSchema.safeParse(guardResult.modifiedPayload ?? parsed.data)
+  if (!guarded.success) {
+    return NextResponse.json(
+      { error: 'Validation failed', fieldErrors: guarded.error.flatten().fieldErrors },
+      { status: 400 },
+    )
   }
 
   const commandBus = container.resolve('commandBus') as CommandBus
@@ -155,10 +164,10 @@ export async function POST(req: Request, ctx: RouteContext) {
           tenantId: auth.tenantId,
           organizationId,
           processDefinitionId: id,
-          input: parsed.data.input,
-          idempotencyKey: parsed.data.idempotencyKey ?? null,
-          sourceEntityType: parsed.data.sourceEntityType ?? null,
-          sourceEntityId: parsed.data.sourceEntityId ?? null,
+          input: guarded.data.input,
+          idempotencyKey: guarded.data.idempotencyKey ?? null,
+          sourceEntityType: guarded.data.sourceEntityType ?? null,
+          sourceEntityId: guarded.data.sourceEntityId ?? null,
           triggeredBy,
         },
         ctx: commandCtx,

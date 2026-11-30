@@ -122,6 +122,35 @@ describe('customer labels route', () => {
     expect(metadata.POST.requireFeatures).toEqual(['customers.people.manage'])
   })
 
+  it('reports the committed label ID to registered after-success callbacks after creation', async () => {
+    const afterSuccess = jest.fn()
+    registerMutationGuards([{
+      moduleId: 'customers',
+      guards: [{
+        id: 'customers.test-label-created',
+        targetEntity: 'customers.label',
+        operations: ['create'],
+        validate: async () => ({ ok: true, shouldRunAfterSuccess: true }),
+        afterSuccess,
+      }],
+    }])
+
+    const response = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'Test label', organizationId }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId,
+      resourceKind: 'customers.label',
+      resourceId: '44444444-4444-4444-8444-444444444444',
+      operation: 'create',
+    }))
+    expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(commandBusExecuteMock.mock.invocationCallOrder[0])
+  })
+
   it('creates labels via the command bus using auth.sub as the actor id', async () => {
     const response = await POST(
       new Request('http://localhost/api/customers/labels', {

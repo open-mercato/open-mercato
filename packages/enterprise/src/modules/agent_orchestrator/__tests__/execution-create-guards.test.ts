@@ -82,4 +82,125 @@ describe('registry and legacy operations for new executions', () => {
     expect(validate.mock.invocationCallOrder[0]).toBeLessThan(mutate.mock.invocationCallOrder[0])
     expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mutate.mock.invocationCallOrder[0])
   })
+
+  function prepareGuardedExecution(resourceKind: string, modifiedPayload: Record<string, unknown>) {
+    const validate = jest.fn().mockResolvedValue({ ok: true, modifiedPayload, shouldRunAfterSuccess: true })
+    const afterSuccess = jest.fn().mockResolvedValue(undefined)
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.execution-transform', targetEntity: resourceKind, operations: ['create'], validate, afterSuccess,
+    }] }])
+    const mutate = jest.fn().mockResolvedValue({ result: { executionId: 'new-execution' } })
+    const em = {
+      fork: () => em,
+      findOne: async () => ({ triggers: [{ kind: 'manual', requireFeatures: [] }] }),
+    }
+    const services: Record<string, unknown> = {
+      em,
+      agentRuntime: { run: mutate },
+      commandBus: { execute: mutate },
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: string) => services[name] })
+    return { validate, mutate, afterSuccess }
+  }
+
+  function executionRequest(body: Record<string, unknown>) {
+    return new Request('http://localhost', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it.each([
+    ['staff agent run', run, agentId, 'user'],
+    ['agent token run', runWithToken, agentId, 'agent-user'],
+    ['rerun', rerun, sourceRunId, 'user'],
+  ] as const)('%s applies validated guard input and settings in the authenticated scope', async (_name, post, id, userId) => {
+    const guardedInput = { text: 'redacted' }
+    const guardedSettings = { maxOutputTokens: 32 }
+    const { validate, mutate } = prepareGuardedExecution(runKind, {
+      input: guardedInput,
+      callSettings: guardedSettings,
+      tenantId: 'foreign-tenant',
+      organizationId: 'foreign-org',
+      userId: 'foreign-user',
+      agentId: 'foreign.agent',
+    })
+    const response = await post(executionRequest({
+      input: { text: 'original' },
+      callSettings: { maxOutputTokens: 512 },
+    }), { params: Promise.resolve({ id }) })
+
+    expect(response.status).toBe(200)
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+      mutationPayload: {
+        input: post === rerun ? {} : { text: 'original' },
+        callSettings: { maxOutputTokens: 512 },
+      },
+    }))
+    expect(mutate).toHaveBeenCalledWith(agentId, guardedInput, expect.objectContaining({
+      tenantId: 'tenant', organizationId: 'org', userId, callSettings: guardedSettings,
+    }))
+  })
+
+  it.each([
+    ['staff agent run', run, agentId],
+    ['agent token run', runWithToken, agentId],
+    ['rerun', rerun, sourceRunId],
+  ] as const)('%s rejects invalid transformed settings before execution', async (_name, post, id) => {
+    const { mutate, afterSuccess } = prepareGuardedExecution(runKind, { callSettings: { temperature: 99 } })
+    const response = await post(executionRequest({ input: {} }), { params: Promise.resolve({ id }) })
+
+    expect(response.status).toBe(422)
+    expect(mutate).not.toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('applies transformed process input and source metadata without changing identity or scope', async () => {
+    const sourceEntityId = '33333333-3333-4333-8333-333333333333'
+    const { validate, mutate } = prepareGuardedExecution(executionKind, {
+      input: { text: 'redacted' },
+      idempotencyKey: 'guarded-key',
+      sourceEntityType: 'customers.person',
+      sourceEntityId,
+      tenantId: 'foreign-tenant',
+      organizationId: 'foreign-org',
+      processDefinitionId: 'foreign-process',
+      triggeredBy: { kind: 'system' },
+    })
+    const response = await startExecution(executionRequest({ input: { text: 'original' } }), {
+      params: Promise.resolve({ id: processId }),
+    })
+
+    expect(response.status).toBe(202)
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+      mutationPayload: { input: { text: 'original' } },
+    }))
+    expect(mutate).toHaveBeenCalledWith('agent_orchestrator.processes.startExecution', expect.objectContaining({
+      input: {
+        tenantId: 'tenant',
+        organizationId: 'org',
+        processDefinitionId: processId,
+        input: { text: 'redacted' },
+        idempotencyKey: 'guarded-key',
+        sourceEntityType: 'customers.person',
+        sourceEntityId,
+        triggeredBy: { kind: 'manual', ref: 'user' },
+      },
+    }))
+  })
+
+  it.each([
+    { input: [] },
+    { sourceEntityId: 'invalid-uuid' },
+  ])('rejects invalid transformed process data before execution %#', async (modifiedPayload) => {
+    const { mutate, afterSuccess } = prepareGuardedExecution(executionKind, modifiedPayload)
+    const response = await startExecution(executionRequest({ input: {} }), {
+      params: Promise.resolve({ id: processId }),
+    })
+
+    expect(response.status).toBe(400)
+    expect(mutate).not.toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
 })

@@ -71,7 +71,7 @@ export type RouteMutationGuardPassed = {
    * failures are caught and logged so a committed write still succeeds — call
    * this only after the mutation has committed.
    */
-  runAfterSuccess: (resourceId?: string) => Promise<void>
+  runAfterSuccess: (resourceId?: string, legacyResourceId?: string) => Promise<void>
 }
 
 export type RouteMutationGuardResult = RouteMutationGuardBlocked | RouteMutationGuardPassed
@@ -167,7 +167,7 @@ export async function runRouteMutationGuards(params: {
   return {
     ok: true,
     modifiedPayload: guardResult.modifiedPayload,
-    runAfterSuccess: async (resourceId = input.resourceId ?? '') => {
+    runAfterSuccess: async (resourceId = input.resourceId ?? '', legacyResourceId) => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
           await guard.afterSuccess!({
@@ -175,7 +175,7 @@ export async function runRouteMutationGuards(params: {
             organizationId: auth.organizationId ?? null,
             userId: auth.userId,
             resourceKind: input.resourceKind,
-            resourceId,
+            resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
             operation,
             requestMethod: req.method,
             requestHeaders: req.headers,

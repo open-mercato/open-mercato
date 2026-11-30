@@ -259,7 +259,7 @@ export async function POST(req: Request) {
       },
     )
 
-    await guardResult.runAfterSuccess()
+    await guardResult.runAfterSuccess(result.labelId, organizationId)
 
     const response = NextResponse.json({
       id: result.labelId,
