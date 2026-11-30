@@ -14,7 +14,7 @@ Related design: #9678 and .ai/specs/2026-11-23-module-owned-upgrade-actions.md.
 2. Implement the optional dependency contract, dependency diagnostics, and a packed kernel-only validation target using the existing generator, module facts, and standalone tooling.
 3. Refresh the candidate ownership inventory, verify the original findings against current code, and assign the remaining work to module owners.
 4. Use owner-provided Catalog and Customers operations from Sales. Preserve current scope, locks, snapshots, and command undo behavior.
-5. Specify and implement the opt-in Upgrade Actions package, preserving legacy behavior through the repository's compatibility rules. Reuse applicable work from #10475 without requiring a merge of the old PR.
+5. Specify and implement the opt-in Upgrade Actions package, preserving legacy behavior through the repository's compatibility rules. Keep the existing API functional and deprecated for the compatibility window. #10475 continues to track the distinct operator CLI and module-owned action catalog.
 6. Review #9217 against the code that already landed and the current extraction design, then document the merge implications.
 7. Combine the worker changes, run focused tests and the configured ordered validation, and independently review the integrated diff.
 
@@ -39,7 +39,7 @@ PR: #11257
 - [x] 1.3 Refresh the ownership inventory and assign remaining work by owner — 0764117f3c
 - [x] 1.4 Move Sales document entity access behind owner contracts — 05ef9180e4
 - [x] 1.5 Document the optional Upgrade Actions package and migration path — 770be8ce09
-- [ ] 1.6 Move Upgrade Actions behind explicit activation
+- [x] 1.6 Move Upgrade Actions behind explicit activation — b09003fd73
 
 ### Phase 2: Verification and handoff
 
