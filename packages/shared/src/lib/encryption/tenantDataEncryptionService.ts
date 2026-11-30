@@ -168,6 +168,17 @@ function assertNotSealedUnderAnotherKey(value: unknown, field: string): void {
   )
 }
 
+function isUnopenedEnvelope(
+  decrypted: Record<string, unknown>,
+  original: Record<string, unknown>,
+  field: string,
+): boolean {
+  const key = findKey(decrypted, field)
+  if (!key) return false
+  const value = decrypted[key]
+  return value === original[key] && isEncryptedPayloadShape(value)
+}
+
 function normalizeEncryptedFieldRules(
   fields: readonly { field?: unknown; hashField?: unknown }[] | null | undefined,
 ): EncryptedFieldRule[] {
@@ -351,6 +362,29 @@ export class TenantDataEncryptionService {
     const dek = await this.kms.createTenantDek(tenantId)
     if (dek) this.dekCache.set(tenantId, dek)
     return dek
+  }
+
+  /**
+   * Every key a decrypt may try for `keyId`, the current key first. The others come from
+   * `KmsService.getTenantReadDeks` — with Vault and an env fallback key, the derived key that
+   * sealed values written during a Vault outage. Values are always written with the current key.
+   */
+  async getReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
+    if (!keyId) return []
+    const current = await this.getDek(keyId)
+    const others = await this.getOtherReadDeks(keyId, current)
+    return current ? [current, ...others] : others
+  }
+
+  private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
+    if (typeof this.kms.getTenantReadDeks !== 'function') return []
+    try {
+      const deks = await this.kms.getTenantReadDeks(keyId)
+      return deks.filter((dek) => dek.key !== current?.key)
+    } catch (err) {
+      debug('⚠️ dek.read_keys.error', { tenantId: keyId, message: (err as Error)?.message ?? String(err) })
+      return []
+    }
   }
 
   /**
@@ -578,10 +612,11 @@ export class TenantDataEncryptionService {
   private decryptFields(
     obj: Record<string, unknown>,
     fields: EncryptedFieldRule[],
-    dek: TenantDek
+    dekOrDeks: TenantDek | readonly TenantDek[]
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
-    const maybeDecrypt = (payload: string): string | null => {
+    const deks: readonly TenantDek[] = Array.isArray(dekOrDeks) ? dekOrDeks : [dekOrDeks as TenantDek]
+    const decryptWithDek = (payload: string, dek: TenantDek): string | null => {
       const first = decryptWithAesGcm(payload, dek.key)
       if (first === null) return null
       // Handle accidental double-encryption: if the first pass still looks like a v1 payload, try once more.
@@ -591,6 +626,13 @@ export class TenantDataEncryptionService {
         return second ?? first
       }
       return first
+    }
+    const maybeDecrypt = (payload: string): string | null => {
+      for (const dek of deks) {
+        const decrypted = decryptWithDek(payload, dek)
+        if (decrypted !== null) return decrypted
+      }
+      return null
     }
     for (const rule of fields) {
       const key = findKey(clone, rule.field)
@@ -673,6 +715,12 @@ export class TenantDataEncryptionService {
       return payload
     }
     debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
-    return this.decryptFields(payload, fields, dek)
+    const decrypted = this.decryptFields(payload, fields, [dek])
+    const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
+    if (!unopened.length || !keyId) return decrypted
+    const otherDeks = await this.getOtherReadDeks(keyId, dek)
+    if (!otherDeks.length) return decrypted
+    debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
+    return this.decryptFields(decrypted, unopened, otherDeks)
   }
 }

@@ -1,0 +1,198 @@
+import crypto from 'node:crypto'
+import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
+import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
+import { decryptCustomFieldValue } from '../customFieldValues'
+import { createDerivedKeyKmsService, createKmsService, type KmsService } from '../kms'
+import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+
+jest.mock('../../logger', () => {
+  const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+  logger.child = () => logger
+  return { createLogger: () => logger }
+})
+
+const originalEnv = { ...process.env }
+const fallbackSecret = 'fallback-read-keys-test-secret'
+const vaultKey = Buffer.alloc(32, 61).toString('base64')
+const unrelatedKey = Buffer.alloc(32, 62).toString('base64')
+const entityId = 'test:fallback_read_entity'
+
+type DuckResponse = { ok: boolean; status: number; json: () => Promise<unknown> }
+
+function installVault(keys: Record<string, string>, options: { down?: () => boolean } = {}) {
+  const fetchMock = jest.fn(async (input: unknown): Promise<DuckResponse> => {
+    if (options.down?.()) return { ok: false, status: 503, json: async () => ({ errors: ['sealed'] }) }
+    const url = String(input)
+    const tenantId = url.slice(url.indexOf('tenant_key_') + 'tenant_key_'.length)
+    const key = keys[tenantId]
+    if (!key) return { ok: false, status: 404, json: async () => ({ errors: [] }) }
+    return { ok: true, status: 200, json: async () => ({ data: { data: { key } } }) }
+  })
+  ;(globalThis as { fetch?: typeof fetch }).fetch = fetchMock as unknown as typeof fetch
+  return fetchMock
+}
+
+function configureVaultWithFallback() {
+  process.env.TENANT_DATA_ENCRYPTION = 'yes'
+  process.env.VAULT_ADDR = 'http://vault.test'
+  process.env.VAULT_TOKEN = 'token'
+  process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = fallbackSecret
+}
+
+async function derivedKeyFor(tenantId: string): Promise<string> {
+  const dek = await createDerivedKeyKmsService(fallbackSecret).getTenantDek(tenantId)
+  if (!dek) throw new Error('[internal] derived key fixture missing')
+  return dek.key
+}
+
+function makePolicyEm(tenantId: string) {
+  const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }, { field: 'note' }] }]
+  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
+    rows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1]))
+  return { execute }
+}
+
+describe('reads of values sealed with the env fallback key while Vault is configured', () => {
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    jest.restoreAllMocks()
+  })
+
+  it('lists the Vault key first and the derived key second, deriving it once per tenant without blocking', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-order'
+    installVault({ [tenantId]: vaultKey })
+    const kms = createKmsService()
+    const asyncDerive = jest.spyOn(crypto, 'pbkdf2')
+    const syncDerive = jest.spyOn(crypto, 'pbkdf2Sync')
+
+    const first = await kms.getTenantReadDeks?.(tenantId)
+    const second = await kms.getTenantReadDeks?.(tenantId)
+    const derived = await derivedKeyFor(tenantId)
+
+    expect(first?.map((dek) => dek.key)).toEqual([vaultKey, derived])
+    expect(second?.map((dek) => dek.key)).toEqual([vaultKey, derived])
+    expect(asyncDerive).toHaveBeenCalledTimes(1)
+    expect(syncDerive).not.toHaveBeenCalled()
+  })
+
+  it('offers only the derived key while Vault is down', async () => {
+    configureVaultWithFallback()
+    process.env.VAULT_REQUEST_TIMEOUT_MS = '10'
+    const tenantId = 'fallback-read-outage'
+    let down = false
+    installVault({ [tenantId]: vaultKey }, { down: () => down })
+    const kms = createKmsService()
+    down = true
+    await kms.getTenantDek(tenantId)
+
+    const deks = await kms.getTenantReadDeks?.(tenantId)
+
+    expect(deks?.map((dek) => dek.key)).toEqual([await derivedKeyFor(tenantId)])
+  })
+
+  it('opens a field sealed with the derived key after Vault recovers and re-seals it under the Vault key', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-recovered'
+    installVault({ [tenantId]: vaultKey })
+    const derived = await derivedKeyFor(tenantId)
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const stored = {
+      secret: encryptWithAesGcm('sealed during the outage', derived).value,
+      note: encryptWithAesGcm('sealed by vault', vaultKey).value,
+    }
+
+    const decrypted = await service.decryptEntityPayload(entityId, stored, tenantId)
+    expect(decrypted).toEqual({ secret: 'sealed during the outage', note: 'sealed by vault' })
+
+    const resealed = await service.encryptEntityPayload(entityId, decrypted, tenantId)
+    expect(decryptWithAesGcm(resealed.secret as string, vaultKey)).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(resealed.secret as string, derived)).toBeNull()
+  })
+
+  it('keeps a value that no read key opens as stored, and an empty derived-sealed value as empty', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-unknown'
+    installVault({ [tenantId]: vaultKey })
+    const derived = await derivedKeyFor(tenantId)
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const foreign = encryptWithAesGcm('sealed with an unknown key', unrelatedKey).value
+    const empty = encryptWithAesGcm('', derived).value
+
+    const decrypted = await service.decryptEntityPayload(entityId, { secret: foreign, note: empty }, tenantId)
+
+    expect(decrypted.secret).toBe(foreign)
+    expect(decrypted.note).toBe('')
+  })
+
+  it('does not look for other keys when every field opens with the current key', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-not-needed'
+    installVault({ [tenantId]: vaultKey })
+    const kms = createKmsService()
+    const readDeks = jest.spyOn(kms as Required<KmsService>, 'getTenantReadDeks')
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+
+    const decrypted = await service.decryptEntityPayload(entityId, { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }, tenantId)
+
+    expect(decrypted).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(readDeks).not.toHaveBeenCalled()
+  })
+
+  it('decrypts with the single key when the KMS offers no read keys', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantId = 'fallback-read-single-key'
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async (id) => ({ tenantId: id, key: vaultKey, fetchedAt: Date.now() }),
+      createTenantDek: async () => null,
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const foreign = encryptWithAesGcm('other key', unrelatedKey).value
+
+    await expect(service.getReadDeks(tenantId)).resolves.toEqual([expect.objectContaining({ key: vaultKey })])
+    expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+  })
+
+  it('opens a derived-sealed custom field value', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-custom-field'
+    installVault({ [tenantId]: vaultKey })
+    const derived = await derivedKeyFor(tenantId)
+    const service = new TenantDataEncryptionService({} as never, { kms: createKmsService() })
+
+    await expect(decryptCustomFieldValue(encryptWithAesGcm('42', derived).value, tenantId, service, undefined, { kind: 'text' })).resolves.toBe('42')
+    await expect(decryptCustomFieldValue(encryptWithAesGcm('[1,2]', derived).value, tenantId, service)).resolves.toEqual([1, 2])
+  })
+
+  it('re-seals an untouched derived-sealed custom entity field instead of refusing the update', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-custom-entity'
+    installVault({ [tenantId]: vaultKey })
+    const derived = await derivedKeyFor(tenantId)
+    const service = new TenantDataEncryptionService({} as never, { kms: createKmsService() })
+    const fields: CustomEntityDocumentField[] = [
+      { key: 'code', kind: 'text', encrypted: true },
+      { key: 'label', kind: 'text', encrypted: true },
+    ]
+    const stored = { code: encryptWithAesGcm('outage value', derived).value, label: 'edited now' }
+
+    const encrypted = await encryptCustomEntityDocument(stored, fields, tenantId, service)
+
+    expect(isEncryptedPayloadShape(encrypted.code)).toBe(true)
+    expect(decryptWithAesGcm(encrypted.code as string, vaultKey)).toBe('outage value')
+    expect(decryptWithAesGcm(encrypted.label as string, vaultKey)).toBe('edited now')
+    expect(await decryptCustomEntityDocument(encrypted, fields, tenantId, service)).toEqual({ code: 'outage value', label: 'edited now' })
+  })
+
+  it('still refuses a custom entity field that no read key opens', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-custom-entity-foreign'
+    installVault({ [tenantId]: vaultKey })
+    const service = new TenantDataEncryptionService({} as never, { kms: createKmsService() })
+    const fields: CustomEntityDocumentField[] = [{ key: 'code', kind: 'text', encrypted: true }]
+
+    await expect(encryptCustomEntityDocument({ code: encryptWithAesGcm('foreign', unrelatedKey).value }, fields, tenantId, service))
+      .rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.WRONG_KEY })
+  })
+})

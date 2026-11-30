@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/core'
 import { CrudHttpError } from '../crud/errors'
 import { createLogger } from '../logger'
-import { encryptWithAesGcm, decryptWithAesGcm } from './aes'
+import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
 import { TenantDataEncryptionService } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
 
@@ -164,6 +164,27 @@ export async function encryptCustomFieldValue(
   return encrypted
 }
 
+/**
+ * @internal Opens a value the current tenant key could not, with the tenant's other read keys
+ * (`TenantDataEncryptionService.getReadDeks`), e.g. a value sealed with the env fallback key
+ * during a Vault outage. Returns the serialized plaintext, or `null` when no key opens it.
+ */
+export async function decryptWithOtherReadKeys(
+  value: unknown,
+  tenantId: string | null | undefined,
+  service: TenantDataEncryptionService | null,
+  triedKey: string,
+): Promise<string | null> {
+  if (!service || !tenantId || typeof service.getReadDeks !== 'function' || !isEncryptedPayloadShape(value)) return null
+  const deks = await service.getReadDeks(tenantId)
+  for (const dek of deks) {
+    if (dek.key === triedKey) continue
+    const decrypted = decryptWithAesGcm(value, dek.key)
+    if (decrypted !== null) return decrypted
+  }
+  return null
+}
+
 export async function decryptCustomFieldValue(
   value: unknown,
   tenantId: string | null | undefined,
@@ -182,7 +203,7 @@ export async function decryptCustomFieldValue(
     throw error
   }
   if (!key) return value
-  const decrypted = decryptWithAesGcm(value, key)
+  const decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
   if (decrypted === null) return value
   if (shouldPreserveAsString(options?.kind ?? null)) return decrypted
   try {
