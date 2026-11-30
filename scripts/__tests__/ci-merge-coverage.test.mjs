@@ -10,10 +10,10 @@ import { parse } from 'yaml'
 const workflow = parse(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
 const coverageJob = workflow.jobs['merge-coverage']
 
-function evaluateJobCondition(job, overrides = {}, { workflowCancelled = false, shardMatrix = '["1/15","2/15"]' } = {}) {
-  const needs = Object.fromEntries(job.needs.map((dependency) => [dependency, { result: 'success' }]))
-  for (const [dependency, result] of Object.entries(overrides)) needs[dependency] = { result }
-  needs.prepare.outputs = { shard_matrix: shardMatrix, skip_integration: 'false' }
+function evaluateJobCondition(job, overrides = {}, { workflowCancelled = false, shardMatrix = '["1/15","2/15"]', prepareOutputs = {} } = {}) {
+  const needs = Object.fromEntries(job.needs.map((dependency) => [dependency, { result: 'success', outputs: {} }]))
+  for (const [dependency, result] of Object.entries(overrides)) needs[dependency] = { ...needs[dependency], result }
+  needs.prepare.outputs = { shard_matrix: shardMatrix, skip_integration: 'false', ...prepareOutputs }
   const expression = job.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]')
   return vm.runInNewContext(expression, {
     needs,
@@ -53,14 +53,24 @@ test('ordinary CI jobs stop when the workflow is cancelled even after successful
   }
 })
 
+test('package-scoped required jobs are still scheduled when prepare marks them out of scope', () => {
+  const prepareOutputs = { run_core_timezone: 'false', run_documents_multi_instance: 'false' }
+  for (const jobName of ['core-timezone', 'documents-multi-instance', 'merge-coverage']) {
+    assert.equal(evaluateJobCondition(workflow.jobs[jobName], {}, { prepareOutputs }), true, jobName)
+  }
+})
+
+const auditGatedJobNames = ['test', 'documents-multi-instance']
+
 test('ordinary CI jobs reject unsuccessful dependencies except an intentionally skipped audit', () => {
   for (const jobName of cancellableJobNames) {
     const job = workflow.jobs[jobName]
     for (const dependency of job.needs) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
+        const auditGateRuns = auditGatedJobNames.includes(jobName) && dependency === 'audit' && result !== 'skipped'
         assert.equal(
           evaluateJobCondition(job, { [dependency]: result }),
-          dependency === 'audit' && result === 'skipped',
+          (dependency === 'audit' && result === 'skipped') || auditGateRuns,
           `${jobName}: ${dependency} ${result}`,
         )
       }
@@ -69,18 +79,17 @@ test('ordinary CI jobs reject unsuccessful dependencies except an intentionally 
 })
 
 test('CI orchestration changes select the full integration suite without including docs-only changes', () => {
-  const scopeStep = workflow.jobs.prepare.steps.find((step) => step.id === 'integration-scope')
-  const patternAssignment = scopeStep.run.match(/^\s*FULL_SUITE_PATTERN='([^']+)'$/m)
-  assert.ok(patternAssignment)
-  const fullSuitePattern = new RegExp(patternAssignment[1])
+  const scopeConfig = JSON.parse(fs.readFileSync(new URL('../../.github/ci-scope.json', import.meta.url), 'utf8'))
+  const fullSuitePattern = new RegExp(scopeConfig.fullSuitePatterns.join('|'))
 
   assert.match('.github/workflows/ci.yml', fullSuitePattern)
+  assert.match('scripts/ci/test-configs-omitted.sh', fullSuitePattern)
   for (const excludedPath of ['README.md', 'apps/docs/docs/index.mdx', '.github/workflows/community-labels.yml']) {
     assert.doesNotMatch(excludedPath, fullSuitePattern)
   }
 })
 
-function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.md', createParent = true, fullSuite = false } = {}) {
+function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.md', createParent = true, fullSuite = false, stdout = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-validation-scope-'))
   try {
     const git = (...argumentsList) => {
@@ -119,6 +128,7 @@ function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.
         timeout: 10000,
       })
       assert.equal(result.status, 0, `${stepName}: ${result.stderr}`)
+      stdout.push(result.stdout)
     }
     return fs.readFileSync(callsFile, 'utf8').trim().split('\n')
   } finally {
@@ -131,11 +141,19 @@ test('CI workflow edits run full typecheck and unit gates', () => {
 })
 
 test('documentation and module PRs preserve affected-package validation', () => {
+  const rootPackage = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  assert.match(rootPackage.scripts.typecheck, /--concurrency=1/)
   for (const changedPath of ['README.md', 'packages/core/src/modules/customers/index.ts']) {
     assert.deepEqual(runValidationSteps({ changedPath }), [
-      'turbo run typecheck --filter=[origin/main]...',
-      'turbo run test --filter=[origin/main]...',
+      'typecheck --filter=[HEAD^1]...',
+      'turbo run test --filter=[HEAD^1]...',
     ])
+  }
+})
+
+test('forced full-suite PRs run full typecheck and unit gates', () => {
+  for (const changedPath of ['README.md', 'packages/core/src/modules/customers/index.ts']) {
+    assert.deepEqual(runValidationSteps({ changedPath, fullSuite: true }), ['typecheck', 'test'])
   }
 })
 
@@ -144,7 +162,14 @@ test('protected branch pushes run full typecheck and unit gates', () => {
 })
 
 test('unavailable PR comparison ancestry falls back to full validation', () => {
-  assert.deepEqual(runValidationSteps({ createParent: false }), ['typecheck', 'test'])
+  const stdout = []
+  assert.deepEqual(runValidationSteps({ createParent: false, stdout }), ['typecheck', 'test'])
+  for (const output of stdout) assert.match(output, /::warning::PR base commit HEAD\^1 is not in the checkout/)
+})
+
+test('the test job checkout keeps the PR base commit that change detection diffs against', () => {
+  const checkout = workflow.jobs.test.steps.find((step) => step.name === 'Checkout repository')
+  assert.ok(Number(checkout.with?.['fetch-depth']) >= 2 || Number(checkout.with?.['fetch-depth']) === 0)
 })
 
 test('explicit full-suite scope runs full validation for documentation PRs', () => {

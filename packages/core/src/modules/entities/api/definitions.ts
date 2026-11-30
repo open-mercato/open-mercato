@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomEntity, CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import { upsertCustomFieldDefSchema, fieldsetCodeRegex } from '@open-mercato/core/modules/entities/data/validators'
@@ -19,6 +21,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { loadEntityFieldsetConfigs, CustomFieldsetDefinition } from '../lib/fieldsets'
 import { installCustomEntitiesFromModules } from '../lib/install-from-ce'
 import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CURRENCY_OPTIONS_URL } from '@open-mercato/shared/modules/entities/kinds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -80,7 +83,7 @@ async function validateDefaultValueByKind(
       if (typeof value !== 'string')
         return 'defaultValue for dictionary fields must be a string'
       const dictionaryId = typeof cfg.dictionaryId === 'string' ? cfg.dictionaryId.trim() : ''
-      if (dictionaryId) {
+      if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
         try {
           const { DictionaryEntry } = await import('@open-mercato/core/modules/dictionaries/data/entities')
           const entry = await em.findOne(DictionaryEntry, {
@@ -100,6 +103,7 @@ async function validateDefaultValueByKind(
     case 'currency': {
       if (typeof value !== 'string')
         return 'defaultValue for currency fields must be a string'
+      if (hasEnabledModulesRegistry() && !isModuleEnabled('currencies')) return null
       try {
         const { Currency } = await import('@open-mercato/core/modules/currencies/data/entities')
         const where: Record<string, string> = { code: value as string }
@@ -450,13 +454,18 @@ export async function GET(req: Request) {
           return normalizedOptions.length ? normalizedOptions : undefined
         })(),
         optionsUrl: (() => {
-          if (d.kind === 'currency') return CURRENCY_OPTIONS_URL
+          if (d.kind === 'currency') {
+            return !hasEnabledModulesRegistry() || isModuleEnabled('currencies') ? CURRENCY_OPTIONS_URL : undefined
+          }
           const dictionaryId = typeof d.configJson?.dictionaryId === 'string' ? d.configJson.dictionaryId : undefined
-          if (dictionaryId) return `/api/dictionaries/${dictionaryId}/entries`
+          if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
+            return `/api/dictionaries/${dictionaryId}/entries`
+          }
           return typeof d.configJson?.optionsUrl === 'string' ? d.configJson.optionsUrl : undefined
         })(),
         filterable: Boolean(d.configJson?.filterable),
         formEditable: d.configJson?.formEditable !== undefined ? Boolean(d.configJson.formEditable) : true,
+        ...(d.configJson?.sectionOnly === true ? { sectionOnly: true } : {}),
         listVisible: d.configJson?.listVisible !== undefined ? Boolean(d.configJson.listVisible) : true,
         editor: typeof d.configJson?.editor === 'string'
           ? d.configJson.editor
@@ -663,27 +672,44 @@ export async function DELETE(req: Request) {
   })
   if (guard.blockedResponse) return guard.blockedResponse
 
+  const versionScope = { entityId, tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const requestedAt = Date.now()
+  const expectedVersion = readOptimisticLockExpected(req)
+  const currentVersion = expectedVersion ? await resolveEntityDefinitionsVersion(em, versionScope) : null
+  try {
+    enforceCommandOptimisticLock({
+      resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
+      resourceId: entityId,
+      current: currentVersion,
+      expected: expectedVersion,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error) && error.status === 409) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    throw error
+  }
+
+  const deletedAt = new Date(currentVersion ? Math.max(requestedAt, Date.parse(currentVersion) + 1) : requestedAt)
   if (!def) {
-    def = createScopedDefinitionTombstone(em, inherited, scope)
+    def = createScopedDefinitionTombstone(em, inherited, scope, deletedAt)
   } else {
-    markDefinitionTombstoned(def)
+    markDefinitionTombstoned(def, deletedAt)
   }
   em.persist(def)
   await em.flush()
+  const guardedVersion = currentVersion
+    ? new Date(Math.max(Date.parse(currentVersion), def.updatedAt.getTime())).toISOString()
+    : null
   await guard.runAfterSuccess()
   await invalidateDefinitionsCache(cache, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     entityIds: [entityId],
   })
-  // Changing field definitions may impact forms but not sidebar items; no nav cache touch
-  // Return the post-delete aggregate version so the edit form keeps its optimistic-lock
-  // token in sync after removing a field out-of-band (issue #3152).
-  const version = await resolveEntityDefinitionsVersion(em, {
-    entityId,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-  })
+  // A guarded caller still holds the checked draft. Return only the version
+  // produced by this delete so another writer's version cannot bless that draft.
+  const version = guardedVersion ?? await resolveEntityDefinitionsVersion(em, versionScope)
   return NextResponse.json({ ok: true, version })
 }
 
@@ -840,7 +866,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Soft delete custom field definition',
-      description: 'Marks the specified definition inactive and tombstones it for the current scope.',
+      description: 'Marks the specified definition inactive and tombstones it for the current scope. An optional optimistic-lock header checks the aggregate definition version.',
       requestBody: {
         contentType: 'application/json',
         schema: deleteDefinitionRequestSchema,
@@ -865,6 +891,16 @@ export const openApi: OpenApiRouteDoc = {
           status: 404,
           description: 'Definition not found',
           schema: z.object({ error: z.string() }),
+        },
+        {
+          status: 409,
+          description: 'The field definitions changed after the client loaded them',
+          schema: z.object({
+            error: z.string(),
+            code: z.literal('optimistic_lock_conflict'),
+            currentUpdatedAt: z.string(),
+            expectedUpdatedAt: z.string(),
+          }),
         },
       ],
     },
