@@ -35,9 +35,9 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ### Phase 1: Foundation — Discovery, Module Scaffolding & Authorization
 
-- [ ] 1.1 Add additive entity ownership discovery seam and bootstrap registration
-- [ ] 1.2 Scaffold `database_usage` Enterprise module, ACL, DI, i18n, and module enablement
-- [ ] 1.3 Implement strict installation-superadmin authorization and nav/page/API parity
+- [x] 1.1 Add additive entity ownership discovery seam and bootstrap registration — 813d2773a1
+- [x] 1.2 Scaffold `database_usage` Enterprise module, ACL, DI, i18n, and module enablement — 7b77b9854c
+- [x] 1.3 Implement strict installation-superadmin authorization and nav/page/API parity — 7b77b9854c
 
 ### Phase 2: PostgreSQL Collector, Scoped Cache & APIs
 
