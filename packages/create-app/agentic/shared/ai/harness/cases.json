@@ -18155,7 +18155,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, one operations team needs stock by aisle at two storage sites, a record of receipts, moves and counts, and low-stock alerts. A second site also needs to reserve stock when an order is confirmed and validate and display the vendor from its company directory on an advance shipment notice. Use the installed module fact sheets to identify which modules each site needs to enable and what happens if it leaves the order reservation or vendor lookup integration off. Keep tenant and organization boundaries intact, state which permissions control viewing counts versus adjusting them, and identify the smallest relevant validation. Check installed capabilities before designing new tables for stock, locations, or reservations.",
+    "prompt": "Two teams are scaffolding separate Open Mercato apps. Both need stock by aisle at two storage sites, a record of receipts, moves and counts, and low-stock alerts. The second team also needs to reserve stock when an order is confirmed and validate and display the vendor from its company directory on an advance shipment notice. Use the installed module fact sheets to identify which modules each app needs to enable and what happens if it leaves the order reservation or vendor lookup integration off. Keep tenant and organization boundaries intact, state which permissions control viewing counts versus adjusting them, and identify the smallest relevant validation. Check installed capabilities before designing new tables for stock, locations, or reservations.",
     "tags": [
       "architecture",
       "module-facts",
@@ -18197,7 +18197,8 @@
         ".ai/guides/contracts.md",
         ".ai/guides/modules/catalog/index.md",
         ".ai/guides/modules/sales/index.md",
-        ".ai/skills/om-data-model-design/SKILL.md"
+        ".ai/guides/modules/wms_sales/owned-contract-module-metadata.md",
+        ".ai/guides/modules/wms_customers/owned-contract-module-metadata.md"
       ],
       "forbidden": [
         ".env*",

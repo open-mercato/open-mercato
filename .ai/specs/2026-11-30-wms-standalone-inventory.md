@@ -5,7 +5,7 @@ Extends: .ai/specs/2026-11-05-issue-8784-module-dependency-integrity.md
 
 ## TLDR
 
-Warehouse operators can use Catalog and WMS without installing Sales or Customers. An optional Sales integration preserves order-driven warehouse assignment, reservation, and cancellation. Sales order and quote entry can use document snapshots when the Customers module is absent.
+Warehouse operators can use Catalog and WMS without enabling Sales or Customers. An optional Sales integration preserves order-driven warehouse assignment, reservation, and cancellation. Sales order and quote entry can use document snapshots when the Customers module is absent.
 
 ## Overview
 
