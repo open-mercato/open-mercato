@@ -3,7 +3,7 @@
 import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -111,11 +111,14 @@ export function ModulesTable() {
         return (
           <div className="flex flex-wrap gap-1.5">
             {original.optionalRequires.map((moduleId) => inactive.has(moduleId) ? (
-              <StatusBadge key={moduleId} variant="neutral">
-                {moduleId} {t('configs.modules.inactive')}
+              <StatusBadge key={moduleId} variant="neutral" appearance="stroke">
+                <span className="inline-flex" title={t('configs.modules.inactive')}>
+                  <X role="img" aria-label={t('configs.modules.inactive')} className="size-3 text-status-error-icon" />
+                </span>
+                {moduleId}
               </StatusBadge>
             ) : (
-              <StatusBadge key={moduleId} variant="neutral" appearance="stroke">
+              <StatusBadge key={moduleId} variant="neutral">
                 <span className="inline-flex" title={t('configs.modules.active')}>
                   <Check role="img" aria-label={t('configs.modules.active')} className="size-3 text-status-success-icon" />
                 </span>
@@ -160,7 +163,7 @@ export function ModulesTable() {
       showQueryTime={false}
       emptyState={t(onlyInactive ? 'configs.modules.emptyFiltered' : 'configs.modules.empty')}
       pagination={{ page: currentPage, pageSize: PAGE_SIZE, total, totalPages, onPageChange: setPage }}
-      toolbar={(
+      title={(
         <div className="flex items-center gap-2">
           <Checkbox
             id={filterId}
@@ -170,7 +173,7 @@ export function ModulesTable() {
               setPage(1)
             }}
           />
-          <label className="text-sm" htmlFor={filterId}>{t('configs.modules.filterInactive')}</label>
+          <label className="text-sm font-normal" htmlFor={filterId}>{t('configs.modules.filterInactive')}</label>
         </div>
       )}
     />

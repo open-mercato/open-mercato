@@ -1,5 +1,3 @@
-import { createElement } from 'react'
-import { Boxes } from 'lucide-react'
 import type { PageMetadata } from '@open-mercato/shared/modules/registry'
 
 export const metadata = {
@@ -10,7 +8,7 @@ export const metadata = {
   pageGroup: 'System',
   pageGroupKey: 'settings.sections.system',
   pageOrder: 1.5,
-  icon: createElement(Boxes, { size: 16, 'aria-hidden': true }),
+  icon: 'boxes',
   pageContext: 'settings',
   breadcrumb: [{ label: 'Modules', labelKey: 'configs.modules.title' }],
 } as const satisfies PageMetadata
