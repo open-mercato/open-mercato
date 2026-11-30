@@ -1733,11 +1733,7 @@
   "workflows.tasks.detail.validation.requiredField": "필수 필드가 누락되었습니다: {{field}}",
   "workflows.tasks.detail.workflowInstance": "워크플로우 인스턴스",
   "workflows.tasks.dueDate": "기한",
-<<<<<<< HEAD
-=======
-  "workflows.tasks.errors.completionBlocked": "선행 조건이 충족되지 않아 작업을 완료할 수 없습니다.",
   "workflows.tasks.errors.invalidFormData": "제출한 데이터에 이 작업에서 허용하지 않는 필드가 포함되어 있습니다.",
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
   "workflows.tasks.fields.assignment": "배정",
   "workflows.tasks.fields.createdAt": "생성 시각",
   "workflows.tasks.fields.dueDate": "기한",

@@ -13,13 +13,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { TaskHandlerService } from '../../../../lib/task-handler'
-<<<<<<< HEAD
-import { gateTaskAction } from '../../../../lib/task-visibility-request'
-=======
 import { readInvalidFormFields } from '../../../../lib/task-form-schema'
-import { gateTaskAction, TASK_NOT_FOUND_BODY } from '../../../../lib/task-visibility-request'
-import { userTaskIdParamSchema } from '../../../../data/validators'
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
+import { gateTaskAction } from '../../../../lib/task-visibility-request'
 import {
   workflowsTag,
   completeTaskRequestSchema as openApiCompleteTaskSchema,

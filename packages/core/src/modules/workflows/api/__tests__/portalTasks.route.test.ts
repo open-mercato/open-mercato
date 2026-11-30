@@ -16,15 +16,7 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import { NextRequest } from 'next/server'
 import { UserTask } from '../../data/entities'
-<<<<<<< HEAD
-=======
 import type { TaskHandlerService } from '../../lib/task-handler'
-import { TaskCompletionBlockedError } from '../../lib/task-handler'
-import {
-  clearTaskCompletionGuards,
-  registerTaskCompletionGuards,
-} from '../../lib/task-completion-guards'
-import { portalTaskDetailResponseSchema } from '../openapi'
 
 const mockTranslations: Record<string, string> = {}
 
@@ -36,7 +28,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => {
     resolveTranslations: async () => ({ locale: 'pl', translate: createFallbackTranslator(mockTranslations) }),
   }
 })
->>>>>>> edb2c922a4 (security(workflows): accept only declared fields on user-task completion (#9142) (#10763))
 
 const getCustomerAuthFromRequest = jest.fn<(req: Request) => Promise<unknown>>()
 const requireCustomerFeature = jest.fn<(...args: unknown[]) => Promise<void>>()
