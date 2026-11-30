@@ -11,6 +11,6 @@ export const metadata: ModuleInfo = {
   description: 'Connects Sales orders to warehouse assignments and inventory reservations.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['wms', 'sales'],
+  requires: ['wms', 'sales', 'catalog'],
   optionalRequires: ['notifications'],
 }

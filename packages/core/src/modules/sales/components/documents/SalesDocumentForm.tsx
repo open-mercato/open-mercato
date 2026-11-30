@@ -73,7 +73,7 @@ import { normalizeAddressDraft } from './normalizeAddressDraft'
 const logger = createLogger('sales')
 
 // Before this change, `CrudForm` auto-derived its injection spot id from
-// `entityIds[0]` (`E.customers.customer_entity`), which resolves to this id.
+// `entityIds[0]`, which held the Customers entity ID.
 // Declaring `injectionSpotId` below on the two quick-create dialogs replaces
 // that auto-derived id with the customers module's declared host — bridge the
 // legacy one for one minor version per BACKWARD_COMPATIBILITY.md §6.

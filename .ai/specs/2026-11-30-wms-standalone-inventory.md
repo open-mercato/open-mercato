@@ -41,7 +41,7 @@ Run the inventory and fulfillment layers in independently selectable module comb
 ## Architecture
 
 - `wms` requires `catalog`. WMS owns inventory commands, storage, warehouse assignment persistence and the interfaces for optional reservation source and ASN vendor lookups. Lookup inputs carry organization and tenant scope.
-- `wms_sales` requires `wms` and `sales`. It registers the Sales lifecycle subscribers, order inventory and warehouse assignment routes, Sales enrichers, order widgets and reservation source labels. It uses WMS inventory commands for reservation changes.
+- `wms_sales` requires `wms`, `sales`, and `catalog`. It registers the Sales lifecycle subscribers, order inventory and warehouse assignment routes, Sales enrichers, order widgets and reservation source labels. It uses WMS inventory commands for reservation changes.
 - `wms_customers` requires `wms` and `customers`. It implements the ASN vendor resolver using scoped Customers lookups. An ASN can omit its vendor or retain an opaque vendor UUID when the adapter is absent. When the adapter is present, a supplied UUID must resolve in the current organization.
 - Catalog delegates Sales tax and channel lookups to contributions supplied by Sales. Catalog owns the offer API and declares the channel entitlement descriptors alongside it. The entitlement IDs are still scoped to the Sales module at runtime.
 - `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Ecommerce declares its existing Customers dependency directly for linked buyer reads. Customer Accounts and Customer Groups stay optional in Ecommerce.

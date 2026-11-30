@@ -69,7 +69,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `auth` | Authentication & Accounts | — | ✅ (api_keys, devices, documents, push_notifications) |
 | `business_rules` | Business Rules | — | ✅ (workflows) |
 | `cart` | Cart | `catalog`, `sales`, `customer_groups`, `promotions` | |
-| `catalog` | Product Catalog | `attachments`, `currencies`, `dictionaries`, `entities` | ✅ (cart, ecommerce, eudr, sales, sync_akeneo, wms) |
+| `catalog` | Product Catalog | `attachments`, `currencies`, `dictionaries`, `entities` | ✅ (cart, ecommerce, eudr, sales, sync_akeneo, wms, wms_sales) |
 | `communication_channels` | Communication Channels | `progress` | ✅ (channel_resend, channel_ses, channel_smtp, push_notifications) |
 | `configs` | Configuration | — | |
 | `currencies` | Currencies | — | ✅ (catalog) |
@@ -107,7 +107,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `translations` | Entity Translations | — | |
 | `wms` | Warehouse Management System | `catalog` | ✅ (wms_customers, wms_sales) |
 | `wms_customers` | WMS Customers integration | `wms`, `customers` | |
-| `wms_sales` | WMS Sales integration | `wms`, `sales` | |
+| `wms_sales` | WMS Sales integration | `wms`, `sales`, `catalog` | |
 | `workflows` | Workflow Engine | `business_rules` | |
 
 ### Other first-party packages
@@ -179,7 +179,7 @@ sync_excel             → customers, data_sync
 tillio                 → integrations, phone_calls
 wms                    → catalog
 wms_customers          → wms, customers
-wms_sales              → wms, sales
+wms_sales              → wms, sales, catalog
 workflows              → business_rules
 ```
 
