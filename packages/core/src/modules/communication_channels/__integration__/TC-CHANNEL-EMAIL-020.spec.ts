@@ -12,6 +12,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'], optionalModules: ['customers'] }
+
 /**
  * TC-CHANNEL-EMAIL-020 — Email rich-content widget composes cleanly with the unified inbox.
  *
@@ -42,6 +44,9 @@ test.describe('TC-CHANNEL-EMAIL-020: rich-content widget composes with messages 
   test('serves sanitized email formatting and confines the rendered email body', async ({ request, page }) => {
     const token = await getAuthToken(request, 'admin')
     test.skip(!(await isChannelSeedingAvailable(request, token)), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+    const people = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token })
+    test.skip(people.status() === 404, 'Requires Customers to admit the fixture sender.')
+    expect(people.status()).toBe(200)
 
     const stamp = crypto.randomUUID()
     const subject = `Monthly report ${stamp}`

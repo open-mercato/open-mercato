@@ -442,7 +442,7 @@ export async function checkRecordVersion(
     }
   }
 
-  const handlerContext = toHandlerContext(ctx)
+  const handlerContext = { ...toHandlerContext(ctx), tool }
 
   const records = Array.isArray(action.records) ? action.records : null
   if (records && records.length > 0) {

@@ -10,6 +10,7 @@ import {
   listCapturedSystemEmails,
   seedSystemEmailChannel,
   seedConnectedChannel,
+  seedInboundMessage,
   deleteChannelIfExists,
   ingestInboundEmailMessage,
   purgeSeededInboundMessage,
@@ -18,9 +19,7 @@ import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/he
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 import { createEmailBudgetFixture } from './emailBudgetFixture'
 
-export const integrationMeta = {
-  dependsOnModules: ['communication_channels', 'customers', 'messages'],
-}
+export const integrationMeta = { dependsOnModules: ['communication_channels'], optionalModules: ['customers'] }
 
 const DAILY_LIMIT_CONFIG = 'externalEmailDailyRecipientLimit'
 
@@ -209,6 +208,10 @@ test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery'
   })
   for (const entrypoint of ['channel', 'customer'] as const) {
     test(`rejects an over-cap ${entrypoint} email before message and channel writes`, async ({ request }) => {
+      if (entrypoint === 'customer') {
+        const people = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token })
+        test.skip(people.status() === 404, 'Requires the Customers email entry point')
+      }
       const firstEmail = `qa-direct-budget-first-${stamp}@example.test`
       const secondEmail = `qa-direct-budget-second-${stamp}@example.test`
       const ccEmail = `qa-direct-budget-cc-${stamp}@example.test`
@@ -278,17 +281,28 @@ test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery'
       let inbound: { messageId: string; conversationId: string; channelLinkId: string } | null = null
       try {
         channelId = await seedConnectedChannel(request, token, { externalIdentifier: `qa-reply-${stamp}@test-seed.local` })
-        senderPersonId = await createPersonFixture(request, token, {
-          firstName: 'Quota', lastName: 'Sender', displayName: `Quota Sender ${stamp}`, primaryEmail: senderEmail,
-        })
-        const seeded = await ingestInboundEmailMessage(request, token, {
-          channelId, senderAddress: senderEmail, senderDisplayName: 'Quota sender', subject: `QA reply quota ${stamp}`,
-          body: 'An inbound message never consumes outbound quota.', externalMessageId: `<qa-reply-${stamp}@example.test>`,
-          externalConversationId: `inbound-seed:qa-reply-${stamp}`,
-        })
-        expect(seeded.status).toBe('created')
-        expect(seeded.messageId && seeded.conversationId && seeded.channelLinkId).toBeTruthy()
-        inbound = { messageId: seeded.messageId!, conversationId: seeded.conversationId!, channelLinkId: seeded.channelLinkId! }
+        const people = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token })
+        const subject = `QA reply quota ${stamp}`
+        const body = 'An inbound message never consumes outbound quota.'
+        const externalMessageId = `<qa-reply-${stamp}@example.test>`
+        if (people.status() === 404) {
+          inbound = await seedInboundMessage(request, token, {
+            channelId, from: senderEmail, subject, bodyText: body, messageId: externalMessageId,
+            createThreadMapping: true,
+          })
+        } else {
+          expect(people.status()).toBe(200)
+          senderPersonId = await createPersonFixture(request, token, {
+            firstName: 'Quota', lastName: 'Sender', displayName: `Quota Sender ${stamp}`, primaryEmail: senderEmail,
+          })
+          const ingested = await ingestInboundEmailMessage(request, token, {
+            channelId, senderAddress: senderEmail, senderDisplayName: 'Quota sender', subject, body, externalMessageId,
+            externalConversationId: `inbound-seed:qa-reply-${stamp}`,
+          })
+          expect(ingested.status).toBe('created')
+          expect(ingested.messageId && ingested.conversationId && ingested.channelLinkId).toBeTruthy()
+          inbound = { messageId: ingested.messageId!, conversationId: ingested.conversationId!, channelLinkId: ingested.channelLinkId! }
+        }
         createdMessageIds.push(await composeMessageWithToken(request, token, {
           visibility: 'public', externalEmail: firstEmail, recipients: [], subject: `QA reply admitted ${stamp}`,
           body: 'Consume the last recipient slot.', sendViaEmail: true,

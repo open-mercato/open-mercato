@@ -116,6 +116,15 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
     unmountB()
   })
 
+  it('does not request a server transcript for a newly minted conversation', async () => {
+    await act(async () => {
+      renderWithProviders(<AiChat agent="catalog.assistant" />, { dict })
+    })
+    expect((apiFetch as jest.Mock).mock.calls.every(([url]) =>
+      typeof url !== 'string' || !url.startsWith('/api/ai_assistant/ai/conversations/'),
+    )).toBe(true)
+  })
+
   it('mints a fresh conversationId on each mount when the prop is omitted', () => {
     const { unmount: unmountA } = renderWithProviders(
       <AiChat agent="customers.account_assistant" />,
