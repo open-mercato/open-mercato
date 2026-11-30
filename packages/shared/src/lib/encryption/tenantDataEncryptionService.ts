@@ -278,12 +278,19 @@ function getSqlExecutor(em: EntityManager): SqlConnection | null {
   return candidate as unknown as SqlConnection
 }
 
+type ReadDekList = { currentKey: string | null; deks: TenantDek[]; expiresAt: number }
+type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[]> }
+
 export class TenantDataEncryptionService {
   private static globalDekCache = new Map<string, TenantDek>()
   private static globalInflightDeks = new Map<string, Promise<TenantDek | null>>()
+  private static globalReadDekLists = new Map<string, ReadDekList>()
+  private static globalInflightReadDekLists = new Map<string, PendingReadDekList>()
   private readonly kms: KmsService
   private readonly dekCache: Map<string, TenantDek>
   private readonly inflightDeks: Map<string, Promise<TenantDek | null>>
+  private readonly readDekLists: Map<string, ReadDekList>
+  private readonly inflightReadDekLists: Map<string, PendingReadDekList>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
 
   constructor(
@@ -300,6 +307,8 @@ export class TenantDataEncryptionService {
     this.kms = opts?.kms ?? createKmsService()
     this.dekCache = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalDekCache
     this.inflightDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightDeks
+    this.readDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalReadDekLists
+    this.inflightReadDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightReadDekLists
     this.systemDefaultMaps = new Map(
       (opts?.defaultEncryptionMaps ?? [])
         .filter((map) => map.keyScope === 'system')
@@ -383,11 +392,37 @@ export class TenantDataEncryptionService {
     return current ? [current, ...others] : others
   }
 
+  /**
+   * Lists the other read keys once per tenant and current key, like `getDek`: a process-wide entry
+   * that expires with the current key, shared by concurrent callers. A service built per
+   * EntityManager gets its own KMS client, so listing per call made a live Vault read each time —
+   * a full request timeout per read while Vault hangs.
+   */
   private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
     if (typeof this.kms.getTenantReadDeks !== 'function') return []
+    const currentKey = current?.key ?? null
+    const listed = this.readDekLists.get(keyId)
+    if (listed && listed.currentKey === currentKey && Date.now() < listed.expiresAt) return listed.deks
+    const pending = this.inflightReadDekLists.get(keyId)
+    if (pending && pending.currentKey === currentKey) return pending.deks
+    const deks = this.listOtherReadDeks(keyId, current)
+    this.inflightReadDekLists.set(keyId, { currentKey, deks })
     try {
-      const deks = await this.kms.getTenantReadDeks(keyId)
-      return deks.filter((dek) => dek.key !== current?.key)
+      return await deks
+    } finally {
+      if (this.inflightReadDekLists.get(keyId)?.deks === deks) this.inflightReadDekLists.delete(keyId)
+    }
+  }
+
+  private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
+    try {
+      const deks = (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
+      this.readDekLists.set(keyId, {
+        currentKey: current?.key ?? null,
+        deks,
+        expiresAt: (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS,
+      })
+      return deks
     } catch (err) {
       logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
         tenantId: keyId,
@@ -544,6 +579,8 @@ export class TenantDataEncryptionService {
   invalidateDek(tenantId: string): void {
     this.dekCache.delete(tenantId)
     this.inflightDeks.delete(tenantId)
+    this.readDekLists.delete(tenantId)
+    this.inflightReadDekLists.delete(tenantId)
     this.kms.invalidateDek?.(tenantId)
   }
 

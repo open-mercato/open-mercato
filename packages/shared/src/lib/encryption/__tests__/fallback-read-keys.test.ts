@@ -273,6 +273,72 @@ describe('reads of values sealed with the env fallback key while Vault is config
   })
 })
 
+function installHangingVault(keys: Record<string, string>, isPaused: () => boolean) {
+  const answer = installVault(keys)
+  const fetchMock = jest.fn((input: unknown, init?: { signal?: AbortSignal }) => {
+    if (!isPaused()) return answer(input)
+    return new Promise<DuckResponse>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+    })
+  })
+  ;(globalThis as { fetch?: typeof fetch }).fetch = fetchMock as unknown as typeof fetch
+  return fetchMock
+}
+
+describe('read keys while Vault hangs, across services that each build their own KMS client', () => {
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    jest.restoreAllMocks()
+  })
+
+  it('asks Vault for the read keys once per tenant, not once per service or per value', async () => {
+    configureVaultWithFallback()
+    process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    const tenantId = 'fallback-read-hanging-vault'
+    const fetchMock = installHangingVault({ [tenantId]: vaultKey }, () => true)
+    const vaultSealed = encryptWithAesGcm('sealed by vault before the outage', vaultKey).value
+    const derived = await derivedKeyFor(tenantId)
+    const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
+
+    const first = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+    expect((await first.getDek(tenantId))?.key).toBe(derived)
+    const probesAfterKeyLookup = fetchMock.mock.calls.length
+
+    for (let request = 0; request < 3; request += 1) {
+      const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+      const values = await Promise.all(
+        Array.from({ length: 5 }, () => decryptCustomFieldValue(vaultSealed, tenantId, service, undefined, { kind: 'text' })),
+      )
+      expect(values).toEqual(Array(5).fill(vaultSealed))
+      const entity = await service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId)
+      expect(entity).toEqual({ secret: vaultSealed, note: 'sealed during the outage' })
+    }
+
+    expect(fetchMock.mock.calls.length - probesAfterKeyLookup).toBeLessThanOrEqual(1)
+  })
+
+  it('lists the read keys again once the current key is invalidated after Vault recovers', async () => {
+    configureVaultWithFallback()
+    process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    const tenantId = 'fallback-read-hanging-vault-recovery'
+    let paused = true
+    installHangingVault({ [tenantId]: vaultKey }, () => paused)
+    const derived = await derivedKeyFor(tenantId)
+    const vaultSealed = encryptWithAesGcm('sealed by vault', vaultKey).value
+    const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
+
+    const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+
+    paused = false
+    duringOutage.invalidateDek(tenantId)
+    const afterRecovery = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+
+    expect(await afterRecovery.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
+      .toEqual({ secret: 'sealed by vault', note: 'sealed during the outage' })
+  })
+})
+
 describe('custom field decrypt with an explicitly pinned key', () => {
   afterEach(() => {
     process.env = { ...originalEnv }
