@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { CART_QUANTITY_STORAGE_MAX } from '../lib/quantity'
 
 // Mirrors promotions/data/validators.ts's helper set — kept minimal to what this step's
 // entities actually need validated at the data layer. A full command-input surface
@@ -48,6 +49,8 @@ const cartQuantitySchema = z.string()
     const [, fraction = ''] = value.split('.')
     return Math.abs(Number(value)) <= MAX_CART_LINE_QUANTITY && /^0*$/.test(fraction.slice(4))
   })
+
+export const MAX_CART_LINE_QUANTITY = Number(CART_QUANTITY_STORAGE_MAX)
 
 const currencyCodeSchema = z
   .string()

@@ -45,6 +45,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 import { createLogger as createLoggerMocked } from '@open-mercato/shared/lib/logger'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import authoringAiTools from '../../ai-tools/authoring-pack'
 import aiTools from '../../ai-tools'
 import { knownFeatureIds } from './shared'
@@ -60,6 +61,7 @@ function makeAuthoringCtx(overrides: {
 } = {}) {
   const em: any = {
     count: jest.fn().mockResolvedValue(0),
+    find: jest.fn().mockResolvedValue([]),
     persist: jest.fn(function (this: any) {
       return em
     }),
@@ -282,10 +284,62 @@ describe('catalog.draft_description_from_media', () => {
       const userMedia = context.userMedia as Array<Record<string, unknown>>
       expect(userMedia).toHaveLength(1)
       expect(userMedia[0].attachmentId).toBe(okAttachmentId)
+<<<<<<< HEAD
+=======
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledTimes(1)
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith({
+        attachmentId: okAttachmentId,
+        auth: { sub: 'user-1', userId: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        access: 'metadata',
+        expectedOwner: { entityId: 'ai_assistant:chat_attachment', recordId: PRODUCT_ID },
+      })
+      expect(findWithDecryptionMock).toHaveBeenLastCalledWith(
+        ctx.em,
+        expect.any(Function),
+        {
+          tenantId: 'tenant-1',
+          organizationId: { $in: ['org-1'] },
+          id: { $in: [okAttachmentId, crossAttachmentId] },
+        },
+        { limit: 2 },
+        expect.objectContaining({ tenantId: 'tenant-1' }),
+      )
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
       expect(warnSpy).toHaveBeenCalled()
     } finally {
       warnSpy.mockClear()
     }
+  })
+
+  it('drops userUploadedAttachmentIds the attachment owner policy denies', async () => {
+    seedProductHit()
+    const deniedAttachmentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+      id: deniedAttachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'mail.pdf', mimeType: 'application/pdf',
+    }] : [])
+    const ctx = makeAuthoringCtx()
+    ctx.attachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(403))
+    const result = await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [deniedAttachmentId] }, ctx)
+    expect(result).toMatchObject({ context: { userMedia: [] } })
+    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: deniedAttachmentId,
+      access: 'metadata',
+    }))
+  })
+
+  it('evaluates userUploadedAttachmentIds for an API key as the key', async () => {
+    seedProductHit()
+    const attachmentId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+      id: attachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'a.pdf', mimeType: 'application/pdf',
+    }] : [])
+    const ctx = { ...makeAuthoringCtx(), principalApiKeyId: 'key-1' }
+    await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [attachmentId] }, ctx)
+    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', tenantId: 'tenant-1', orgId: 'org-1' },
+    }))
   })
 
   it('does NOT fetch attachment bytes — only surfaces ids + metadata', async () => {

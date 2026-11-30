@@ -37,6 +37,25 @@ function normalizeId(value: unknown): string | null {
   return normalized
 }
 
+export function findCategoryParentCycle(
+  categories: ReadonlyArray<Pick<CatalogProductCategory, 'id' | 'parentId'>>,
+  categoryIds: Iterable<string>,
+): string | null {
+  const parents = new Map<string, string | null>()
+  for (const category of categories) parents.set(String(category.id), normalizeId(category.parentId))
+  for (const startId of categoryIds) {
+    const seen = new Set<string>([startId])
+    let currentId = parents.get(startId) ?? null
+    while (currentId && parents.has(currentId)) {
+      if (currentId === startId) return startId
+      if (seen.has(currentId)) break
+      seen.add(currentId)
+      currentId = parents.get(currentId) ?? null
+    }
+  }
+  return null
+}
+
 export function computeHierarchyForCategories(categories: CatalogProductCategory[]): ComputedCategoryHierarchy {
   const nodes = new Map<string, InternalNode>()
 
@@ -165,6 +184,16 @@ export function computeHierarchyForCategories(categories: CatalogProductCategory
   return { map: computed, ordered }
 }
 
+export async function lockCategoryHierarchyForOrganization(
+  em: EntityManager,
+  organizationId: string,
+  tenantId: string,
+): Promise<void> {
+  await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+    `catalog:category-hierarchy:${tenantId.toLowerCase()}:${organizationId.toLowerCase()}`,
+  ])
+}
+
 export async function rebuildCategoryHierarchyForOrganization(
   em: EntityManager,
   organizationId: string,
@@ -173,7 +202,7 @@ export async function rebuildCategoryHierarchyForOrganization(
   const categories = await em.find(
     CatalogProductCategory,
     { organizationId, tenantId, deletedAt: null },
-    { orderBy: { name: 'ASC' } }
+    { orderBy: { name: 'ASC' }, refresh: true }
   )
   const hierarchy = computeHierarchyForCategories(categories)
   const now = new Date()

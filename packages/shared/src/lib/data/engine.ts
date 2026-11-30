@@ -1,3 +1,4 @@
+import { getTransactionLifetime, onTransactionLifetimeComplete } from '../commands/transaction-lifetime'
 import type { EntityData, EntityName, FilterQuery, RequiredEntityData } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -120,6 +121,7 @@ export interface DataEngine {
      * not checked against the `events.ts` registry.
      */
     notify?: boolean
+    transactionalEm?: EntityManager
     // Forwarded to `setRecordCustomFields` — see its doc for when a caller must pass
     // true (a recordId that is not unique across organizations for this entityId).
     pinOrganizationId?: boolean
@@ -294,20 +296,24 @@ export class DefaultDataEngine implements DataEngine {
 
   async setCustomFields(opts: Parameters<DataEngine['setCustomFields']>[0]): Promise<void> {
     const { entityId, recordId, organizationId = null, tenantId = null, values } = opts
-    const sanitizedValues = await sanitizeCustomFieldHtmlRichTextValuesServer(this.em, {
+    const em = opts.transactionalEm ?? this.em
+    if (opts.transactionalEm && (!em.isInTransaction() || !getTransactionLifetime(em))) {
+      throw new Error('[internal] Custom-field writes require an active managed transaction')
+    }
+    const sanitizedValues = await sanitizeCustomFieldHtmlRichTextValuesServer(em, {
       entityId,
       organizationId,
       tenantId,
       values,
     })
-    await this.validateCustomFieldValues(entityId, organizationId, tenantId, sanitizedValues as Record<string, unknown>)
+    await this.validateCustomFieldValues(entityId, organizationId, tenantId, sanitizedValues as Record<string, unknown>, em)
     let encryptionService: any = null
     try {
       encryptionService = this.container.resolve('tenantEncryptionService') as any
     } catch {
       encryptionService = null
     }
-    await setRecordCustomFields(this.em, {
+    await setRecordCustomFields(em, {
       entityId,
       recordId,
       organizationId,
@@ -316,27 +322,43 @@ export class DefaultDataEngine implements DataEngine {
       encryptionService,
       pinOrganizationId: opts.pinOrganizationId === true,
     })
-    if (opts.notify !== false) {
-      let bus: EventBus | null = null
-      try {
-        bus = (this.container.resolve('eventBus') as EventBus)
-      } catch {
-        bus = null
-      }
-      if (bus) {
-        const [mod, ent] = (entityId || '').split(':')
-        if (mod && ent) {
-          const eventName = `${mod}.${ent}.updated`
-          try {
-            await bus.emitEvent(eventName, { id: recordId, organizationId, tenantId }, {
-              persistent: true,
-              tenantId,
-              organizationId,
-              emitterModuleId: mod,
-            })
-          } catch {
-            // non-blocking
-          }
+    if (opts.notify === false) return
+    const signal = { entityId, recordId, organizationId, tenantId }
+    if (opts.transactionalEm) {
+      onTransactionLifetimeComplete(em, async (outcome) => {
+        if (outcome === 'committed') await this.emitCustomFieldUpdate(signal)
+      })
+      return
+    }
+    await this.emitCustomFieldUpdate(signal)
+  }
+
+  private async emitCustomFieldUpdate(input: {
+    entityId: string
+    recordId: string
+    organizationId: string | null
+    tenantId: string | null
+  }): Promise<void> {
+    const { entityId, recordId, organizationId, tenantId } = input
+    let bus: EventBus | null = null
+    try {
+      bus = (this.container.resolve('eventBus') as EventBus)
+    } catch {
+      bus = null
+    }
+    if (bus) {
+      const [mod, ent] = (entityId || '').split(':')
+      if (mod && ent) {
+        const eventName = `${mod}.${ent}.updated`
+        try {
+          await bus.emitEvent(eventName, { id: recordId, organizationId, tenantId }, {
+            persistent: true,
+            tenantId,
+            organizationId,
+            emitterModuleId: mod,
+          })
+        } catch {
+          // non-blocking
         }
       }
     }
@@ -407,10 +429,11 @@ export class DefaultDataEngine implements DataEngine {
     organizationId: string | null,
     tenantId: string | null,
     values: Record<string, unknown> | undefined | null,
+    em = this.em,
   ): Promise<void> {
     const prepared = this.normalizeValuesForValidation(values)
     if (!entityId || Object.keys(prepared).length === 0) return
-    const result = await validateCustomFieldValuesServer(this.em, {
+    const result = await validateCustomFieldValuesServer(em, {
       entityId,
       organizationId,
       tenantId,
