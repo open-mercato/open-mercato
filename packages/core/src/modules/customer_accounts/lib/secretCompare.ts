@@ -8,13 +8,4 @@
 // We always do a length check first; the resulting length leak is negligible
 // compared to the byte-by-byte leak of plain `!==`.
 
-import { timingSafeEqual } from 'node:crypto'
-
-export function secretEqual(supplied: string | null | undefined, expected: string): boolean {
-  if (typeof supplied !== 'string' || supplied.length === 0) return false
-  if (typeof expected !== 'string' || expected.length === 0) return false
-  const a = Buffer.from(supplied, 'utf8')
-  const b = Buffer.from(expected, 'utf8')
-  if (a.length !== b.length) return false
-  return timingSafeEqual(a, b)
-}
+export { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
