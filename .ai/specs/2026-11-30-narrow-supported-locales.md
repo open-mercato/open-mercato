@@ -147,7 +147,9 @@ mirroring `getRegisteredLocales()`.
 4. Unit tests: `shared/lib/i18n/__tests__/locale-restriction.test.ts`, plus the translations
    `locales` route, onboarding start route and ready email (restricted, and registered without an
    allow-list), and `BenefitCard`.
-5. Integration test `translations/__integration__/TC-TRANS-023-served-locale-set.spec.ts` (see below).
+5. Integration tests `translations/__integration__/TC-TRANS-023-served-locale-set.spec.ts` (shared
+   instance) and `TC-TRANS-024-restricted-locale-set.spec.ts` (dedicated restricted instance), plus the
+   `startIsolatedAppInstance` helper and the integration-only bootstrap hook (see below).
 6. Docs: standalone app guide, `UPGRADE_NOTES.md`.
 
 ## Migration & Backward Compatibility
@@ -175,22 +177,33 @@ Nothing is deprecated.
 
 ## Integration Coverage
 
-| Path | Kind | Unrestricted app (integration) | Restricted app |
-|------|------|--------------------------------|----------------|
-| `GET /api/translations/locales` | API | TC-TRANS-023: `servable` contains every shipped locale | `locales-scope.test.ts` |
-| Locale negotiation (`detectLocale` via the root layout, `Accept-Language`) | API/UI | TC-TRANS-023: `Accept-Language: de` renders `<html lang="de">` | `locale-restriction.test.ts` |
-| `POST /api/auth/locale` | API | TC-TRANS-023: `de` → 200, unserved `fr` → 400 | `auth/api/__tests__/locale.route.test.ts` |
-| Language selector (`ProfileDropdown` via `I18nProvider`) | UI | TC-TRANS-023: every shipped locale offered | `ProfileDropdown.test.tsx` (renders a narrowed `supportedLocales`), `locale-restriction.test.ts` → `resolveSupportedLocalesForRequest`, the set the layouts hand to the provider |
-| `POST /api/onboarding` verification email, workspace-ready email | API | — (self-service onboarding is off in the integration app) | `onboarding-start-account-privacy.test.ts`, `ready-email.test.ts` |
-| `BenefitCard` benefit label locales | UI | — | `BenefitCard.test.tsx` |
+| Path | Kind | Unrestricted app (TC-TRANS-023, shared instance) | Restricted app (TC-TRANS-024, dedicated instance) | Unit |
+|------|------|--------------------------------------------------|---------------------------------------------------|------|
+| `GET /api/translations/locales` | API | `servable` contains every shipped locale | `servable` is exactly `en`, `pl` | `locales-scope.test.ts` |
+| `POST /api/auth/locale` | API | `de` → 200, unserved `fr` → 400 | `de` → 400, `pl` → 200 | `auth/api/__tests__/locale.route.test.ts` |
+| Page negotiation (`detectLocale` in the root layout, `Accept-Language`) | UI | `Accept-Language: de` renders `<html lang="de">` | `Accept-Language: de` falls back to `<html lang="en">` | `locale-restriction.test.ts` |
+| Language selector (`ProfileDropdown` via `I18nProvider`) | UI | every shipped locale offered | only `English` and `Polski` offered | `ProfileDropdown.test.tsx`, `locale-restriction.test.ts` |
+| `POST /api/onboarding` verification email, workspace-ready email | API | — | — | `onboarding-start-account-privacy.test.ts`, `ready-email.test.ts` |
+| `BenefitCard` benefit label locales | UI | — | — | `BenefitCard.test.tsx` |
 
-`restrictLocales` is a process-level bootstrap call, and the integration suite shares one app
-instance across all specs, several of which switch to `es`/`de`/`ko`. Narrowing that instance would
-break them, and the repo has no mechanism for per-spec app bootstrap configuration. The integration
-test therefore pins the unrestricted contract every touched path must keep, and the narrowed
-behavior is covered at the unit level. An env-gated bootstrap hook in `apps/mercato` for a dedicated
-restricted run is a possible follow-up, kept out of this change because it would add a second
-source of truth (see Alternatives Considered).
+`restrictLocales` is a process-level bootstrap call, and the shared integration instance serves specs
+that switch to `es`/`de`/`ko`, so it keeps the full set. TC-TRANS-024 instead starts **dedicated
+instances** with `startIsolatedAppInstance` (`@open-mercato/core/helpers/integration/appInstance`): the
+same production build and database, only the Next.js web server (no workers or scheduler competing for
+jobs), plus `OM_INTEGRATION_RESTRICT_LOCALES=en,pl`. The app reads that variable in
+`src/lib/i18n/register-dictionary-loader.ts` — the call site the standalone guide documents, which
+both the root layout and the API/backend bootstrap import — and calls `restrictLocales` with it.
+
+The allow-list lives on `globalThis`, so once any entry point has loaded the bootstrap, every other
+entry point in that process sees it. To prove each entry point bootstraps it on its own, readiness is
+probed on a static asset (no app code runs), and the API routes and the pages each get a fresh
+instance: the API assertions run before any page has rendered.
+
+The hook is honored only when `OM_INTEGRATION_TEST=true`, so it is inert in development and
+production. It ships in the app and the create-app template (they are kept in sync), but it is a test
+seam, not a supported way to configure locales: apps call `restrictLocales` directly, and the spec's
+rejection of an `OM_LOCALES` env var (Alternatives Considered) stands. The spec skips with a reason only
+outside the ephemeral integration runtime; inside it, a missing prerequisite fails the run.
 
 ## Risks & Impact Review
 
@@ -217,3 +230,7 @@ source of truth (see Alternatives Considered).
 - Review follow-up: onboarding accepts shipped **and** served locales, so an app-registered locale
   without an allow-list keeps the previous default-locale email; added the Integration Coverage
   section and `TC-TRANS-023`.
+- Second review follow-up: `TC-TRANS-024` covers the restricted app end to end on a dedicated app
+  instances (`startIsolatedAppInstance` helper, integration-only `OM_INTEGRATION_RESTRICT_LOCALES`
+  hook in the app's dictionary-loader bootstrap, mirrored in the create-app template), with the API
+  routes and the pages each on a fresh instance.
