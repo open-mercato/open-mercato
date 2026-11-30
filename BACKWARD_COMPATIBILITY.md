@@ -593,6 +593,10 @@ STABLE: remove header-only HTTP auth. An opt-in retains the bypass. Named waiver
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
 
+## #9142 (2026-11-26)
+
+STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
+
 ## 2026-11-26 — Vector-index entity authorization (#10693)
 
 STABLE `GET /api/search/index` enforces entity view and org scope. A bridge leaks rows. [Migration](UPGRADE_NOTES.md#vector-index-entity-authorization-10693) · [Spec](.ai/specs/2026-11-26-vector-index-entity-authorization.md). Named waiver pending.

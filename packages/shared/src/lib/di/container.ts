@@ -11,6 +11,7 @@ import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optim
 import { createCommandOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { createLogger } from '../logger'
+import { runWithRequestScopeAcquisition, trackRequestScopeDisposal } from './request-scope'
 
 const logger = createLogger('shared').child({ component: 'di' })
 
@@ -201,12 +202,17 @@ function toAwilixRegistrations(registrations: Record<string, unknown>): Record<s
 }
 
 export async function createRequestContainer(): Promise<AppContainer> {
+  return runWithRequestScopeAcquisition(buildRequestContainer)
+}
+
+async function buildRequestContainer(): Promise<AppContainer> {
   const diRegistrars = getDiRegistrars()
   const orm = await getOrm()
   // Use a fresh event manager so request-level subscribers (e.g., encryption) don't pile up globally
   const baseEm = (RequestContext.getEntityManager() as any) ?? orm.em
   const em = baseEm.fork({ clear: true, freshEventManager: true, useContext: true }) as unknown as EntityManager
   const container = createContainer<DynamicCradle>({ injectionMode: InjectionMode.CLASSIC })
+  trackRequestScopeDisposal(container)
   // Core registrations
   container.register({
     em: asValue(em),
