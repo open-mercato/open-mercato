@@ -55,11 +55,17 @@ export function formatFactValue(value: unknown, format?: AgentFactView['format']
   return null
 }
 
+function readFactSource(sources: FactSources, source: AgentFactView['source']): unknown {
+  if (source !== 'payload') return sources[source]
+  const resolved = proposalPayloadSource(sources.payload)
+  return resolved.kind === 'record' ? resolved.record : sources.payload
+}
+
 /** Resolve the agent's declared facts; entries whose path resolves to nothing are dropped. */
 export function resolveDeclaredFacts(facts: AgentFactView[], sources: FactSources, locale?: string): ResolvedFact[] {
   return facts
     .map((fact): ResolvedFact | null => {
-      const value = formatFactValue(resolvePath(sources[fact.source], fact.path), fact.format, locale)
+      const value = formatFactValue(resolvePath(readFactSource(sources, fact.source), fact.path), fact.format, locale)
       return value == null ? null : { label: fact.label, value }
     })
     .filter((fact): fact is ResolvedFact => !!fact)

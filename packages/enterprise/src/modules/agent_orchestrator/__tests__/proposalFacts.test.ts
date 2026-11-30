@@ -78,6 +78,14 @@ describe('resolveDeclaredFacts', () => {
       { label: 'Amount', value: (14500).toLocaleString() },
     ])
   })
+
+  it('resolves payload facts from an encrypted payload delivered as a decrypted JSON string', () => {
+    const resolved = resolveDeclaredFacts(
+      [{ label: 'Amount', source: 'payload', path: 'actions.0.payload.amount', format: 'number' }],
+      { input: null, payload: JSON.stringify(decisionPayload), output: null },
+    )
+    expect(resolved).toEqual([{ label: 'Amount', value: (14500).toLocaleString() }])
+  })
 })
 
 describe('deriveFactsFromInput', () => {
