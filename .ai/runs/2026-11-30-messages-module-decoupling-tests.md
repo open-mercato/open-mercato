@@ -27,4 +27,4 @@ Cover `messages` running without the optional `attachments` and `notifications` 
 
 ### Phase 1: Decoupling tests
 
-- [ ] 1.1 Add messages-without-attachments and messages-without-notifications cases to module-decoupling.test.ts
+- [x] 1.1 Add messages-without-attachments and messages-without-notifications cases to module-decoupling.test.ts — ccda5c50b3
