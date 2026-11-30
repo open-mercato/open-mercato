@@ -28,7 +28,15 @@ import type {
 } from './pending-action-types'
 import { resolveEffectiveMutationPolicy } from './agent-policy'
 import { hasRequiredFeatures } from './auth'
+<<<<<<< HEAD
 import type { AiAgentMutationPolicy } from './ai-agent-definition'
+=======
+import { isToolExposed, resolveMcpExposureConfig, type McpExposureConfig } from './mcp-exposure'
+import { resolveAttachmentAccessDeniedMessage, resolveToolFeaturesDeniedMessage } from './pending-action-messages'
+import type { AiAgentMutationPolicy } from './ai-agent-definition'
+import { planPendingActionExecution, resolvePendingActionBatchMessages } from './pending-action-batch'
+import { filterAttachmentRowsByOwnerAccess, type AttachmentOwnerAccessRow } from './attachment-owner-access'
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 
 export type PendingActionRecheckCode =
   | 'invalid_status'
@@ -38,6 +46,7 @@ export type PendingActionRecheckCode =
   | 'tool_not_whitelisted'
   | 'read_only_agent'
   | 'attachment_cross_tenant'
+  | 'attachment_access_denied'
   | 'stale_version'
   | 'schema_drift'
 
@@ -248,6 +257,26 @@ export async function checkAttachmentScope(
       }
     }
   }
+  const { denied } = await filterAttachmentRowsByOwnerAccess(
+    {
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      isSuperAdmin: ctx.isSuperAdmin,
+      container: ctx.container,
+      em,
+    },
+    rows as unknown as AttachmentOwnerAccessRow[],
+    'read',
+  )
+  if (denied.length > 0) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'attachment_access_denied',
+      message: await resolveAttachmentAccessDeniedMessage(),
+    }
+  }
   return { ok: true }
 }
 
@@ -395,6 +424,7 @@ export const PENDING_ACTION_RECHECK_CODES: ReadonlyArray<PendingActionRecheckCod
   'tool_not_whitelisted',
   'read_only_agent',
   'attachment_cross_tenant',
+  'attachment_access_denied',
   'stale_version',
   'schema_drift',
 ]

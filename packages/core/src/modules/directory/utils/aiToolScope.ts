@@ -9,6 +9,7 @@ type AiToolScopeContext = {
   organizationId: string | null
   userId: string | null
   apiKeyId?: string | null
+  principalApiKeyId?: string
   container: AwilixContainer
   tool?: { requiredFeatures?: readonly string[] }
 }
@@ -32,7 +33,8 @@ export async function resolveAiToolScope(ctx: AiToolScopeContext): Promise<AiToo
     denyAll: true,
     where: { tenantId, organizationId: { $in: [] } },
   }
-  const subject = ctx.apiKeyId ? `api_key:${ctx.apiKeyId}` : ctx.userId
+  const keyId = ctx.principalApiKeyId ?? ctx.apiKeyId
+  const subject = keyId ? `api_key:${keyId}` : ctx.userId
   if (!subject) return denyScope
 
   const em = ctx.container.resolve<EntityManager>('em', { allowUnregistered: true })

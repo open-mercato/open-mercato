@@ -390,10 +390,14 @@ const VALID_UUID_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VALID_UUID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function buildContainer(features = ['catalog.products.view']) {
-  const loadAcl = jest.fn().mockResolvedValue({ features, isSuperAdmin: false })
+  const loadAcl = jest.fn().mockResolvedValue({ features, isSuperAdmin: false, organizations: null })
+  const services: Record<string, unknown> = {
+    em: { count: jest.fn() },
+    rbacService: { loadAcl },
+  }
   return {
     loadAcl,
-    resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+    resolve: (name: string) => services[name] ?? null,
   }
 }
 
@@ -447,6 +451,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       container: buildContainer() as any,
       tenantId: null,
       organizationId: 'org-1',
+      userId: 'user-1',
     })
     expect(result).toBeNull()
     expect(handler).not.toHaveBeenCalled()
@@ -643,6 +648,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       container: buildContainer() as any,
       tenantId: null,
       organizationId: 'org-1',
+      userId: 'user-1',
     })
     expect(result).toBeNull()
     expect(handler).not.toHaveBeenCalled()
