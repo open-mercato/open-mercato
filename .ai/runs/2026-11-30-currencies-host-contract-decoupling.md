@@ -42,10 +42,10 @@ Refs #10144 (Phase 0 exit gate: "currencies shown working against host contracts
 
 ### Phase 1: Replace cross-module imports
 
-- [ ] 1.1 Create guard via organizationHierarchyService
-- [ ] 1.2 Exchange-rates list scope via organizationScopeService
+- [x] 1.1 Create guard via organizationHierarchyService — 37f0758e77
+- [x] 1.2 Exchange-rates list scope via organizationScopeService — 620ae1994f
 
 ### Phase 2: Contract test and gates
 
-- [ ] 2.1 Add no-cross-module-imports contract test
-- [ ] 2.2 Run module-coupling check
+- [x] 2.1 Add no-cross-module-imports contract test — aa2798cd52
+- [x] 2.2 Run module-coupling check — aa2798cd52 (no currencies pairs before or after; only the 3 unrelated pairs fixed by #11293)
