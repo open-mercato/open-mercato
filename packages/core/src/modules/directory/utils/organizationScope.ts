@@ -560,6 +560,37 @@ export type FeatureCheckContext = {
   allowedOrganizationIds: string[] | null
 }
 
+export async function resolveFeatureScopedOrganizationIds({
+  em,
+  rbac,
+  subject,
+  tenantId,
+  organizationIds,
+  requiredFeatures,
+}: {
+  em: EntityManager
+  rbac: Pick<RbacService, 'resolveFeatureOrganizationAccess'>
+  subject: string
+  tenantId: string
+  organizationIds: readonly string[] | null
+  requiredFeatures: readonly string[]
+}): Promise<string[] | null> {
+  const featureAccess = await rbac.resolveFeatureOrganizationAccess(subject, requiredFeatures, { tenantId })
+  if (featureAccess.unrestricted) return null
+  const organizations = await em.find(Organization, {
+    tenant: tenantId,
+    deletedAt: null,
+    ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+  }, { fields: ['id', 'ancestorIds'] })
+  const candidates = organizations.map((organization) => ({
+    id: String(organization.id),
+    ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+  }))
+  const candidateIds = new Set(candidates.map(({ id }) => id))
+  const approvedIds = featureAccess.filterOrganizationIds(candidates)
+  return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+}
+
 export async function resolveFeatureCheckContext({
   container,
   auth,
@@ -597,9 +628,14 @@ export async function resolveFeatureCheckContext({
   ) {
     const em = container.resolve<EntityManager>('em')
     const rbac = container.resolve<RbacService>('rbacService')
-    const featureAccess = await rbac.resolveFeatureOrganizationAccess(
-      auth.sub,
+    const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: auth.sub,
+      tenantId: scope.tenantId,
+      organizationIds: scope.filterIds ?? null,
       requiredFeatures,
+<<<<<<< HEAD
       { tenantId: scope.tenantId },
     )
     if (!featureAccess.unrestricted) {
@@ -623,6 +659,10 @@ export async function resolveFeatureCheckContext({
       const approvedOrganizationIds = Array.from(new Set(
         featureOrganizationIds.filter((featureOrganizationId) => candidateOrganizationIds.has(featureOrganizationId)),
       ))
+=======
+    })
+    if (approvedOrganizationIds) {
+>>>>>>> 7db639099d (fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) (#11231))
       scope = {
         ...scope,
         selectedId: null,
