@@ -19,7 +19,7 @@ Add one shared, typed `tryResolve` in `@open-mercato/shared/lib/di/tryResolve` a
 
 ## Semantics
 
-Two families on main: 9 copies swallow every error (incl. construction errors); 3 (entities, workflows, webhooks) use `allowUnregistered: true` and let construction errors propagate. The shared helper uses the safer family: `allowUnregistered: true`, and swallows only an `AwilixResolutionError` for the requested name itself (custom resolvers that ignore the option). Construction errors and missing nested dependencies propagate. `search` keeps its `T | null` signature through a `?? null` bridge.
+Two families on main: 9 copies swallow every error (incl. construction errors); 3 (entities, workflows, webhooks) use `allowUnregistered: true` and let construction errors propagate. The shared helper uses the safer family: `allowUnregistered: true`, and swallows only an `AwilixResolutionError` for the requested name itself (custom resolvers that ignore the option). Construction errors and missing nested dependencies propagate. Outcome: only entities, workflows and webhooks are bridged. The 8 swallow-all core copies (availability, catalog, eudr, inbox_ops, staff, translations, warranty_claims, wms) and search (swallow-all, returns `null`) are kept unchanged: bridging them made ~30 existing tests fail because their mocks/resolvers throw generic errors to mean "absent", so their semantics genuinely differ. Migrating them needs a per-module decision (follow-up).
 
 ## Risks
 
@@ -43,13 +43,13 @@ Two families on main: 9 copies swallow every error (incl. construction errors); 
 
 ### Phase 1: Shared helper
 
-- [ ] 1.1 Add lib/di/tryResolve.ts with unit tests
+- [x] 1.1 Add lib/di/tryResolve.ts with unit tests — 43bee11254
 
 ### Phase 2: Bridges
 
-- [ ] 2.1 Re-export the shared helper from the 12 module copies
-- [ ] 2.2 Run affected module tests and typecheck
+- [x] 2.1 Re-export the shared helper from the 12 module copies — c5bcadf313
+- [x] 2.2 Run affected module tests and typecheck — c5bcadf313
 
 ### Phase 3: Docs
 
-- [ ] 3.1 Update core and shared AGENTS.md within budget
+- [x] 3.1 Update core and shared AGENTS.md within budget — 942b50b24a
