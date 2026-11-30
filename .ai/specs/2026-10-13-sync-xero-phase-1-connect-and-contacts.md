@@ -565,7 +565,7 @@ App Spec § 4.5 "Test seam", made concrete.
 
 ### Commands & Events
 
-- **Commands called:** `customers.companies.create`, `.update` and `.delete` (`.delete` only for a Company whose claim was lost to a different Company); `customers.addresses.create`, `.update` and `.delete` (`.delete` only for a row this item created and could not map). Each is undoable through the audit log like any command; an undone update or address write is re-applied by the next sync that returns the Contact, and an undone Company create is refused with `xero.company_deleted_in_om` (App Spec § 6.5).
+- **Commands called:** `customers.companies.create`, `.update` and `.delete` (`.delete` only for a Company whose claim was lost to a different Company); `customers.addresses.create`, `.update` and `.delete` (`.delete` only for a row this item created and could not map; `.update` always sends `expectedEntityId`, § Xero-owned addresses). Each is undoable through the audit log like any command; an undone update or address write is re-applied by the next sync that returns the Contact, and an undone Company create is refused with `xero.company_deleted_in_om` (App Spec § 6.5).
 - **Commands and events defined:** none. The grant core logs its own `integrations.oauth_*` entries; this package adds `xero.*` log codes only (§ Data Models).
 
 ## Data Models
@@ -750,12 +750,13 @@ Server-side messages use `resolveTranslations()`. Internal throws are prefixed `
 - `CACHE_STRATEGY=redis` for single-use state across replicas (core rule 3).
 - `OM_HUB_OAUTH_STATE_KEY` or `KMS_MASTER_KEY`: `createOAuthState` fails closed in production without one of them (`communication_channels/lib/oauth-state.ts:132-154`), and initiate then answers 500. The README lists it with `APP_URL`.
 - `OM_ENABLE_TEST_OAUTH_GRANTS`: the core's flag, reused for the seam. It is set only in the CLI test harness and the CI runner env, never in `.env.example`.
-- No new env variable for deployments. The CLI's integration-test env builders (`packages/cli/src/lib/testing/integration.ts`, both builders, next to `OM_ENABLE_TEST_OAUTH_GRANTS`) get a throwaway `OM_HUB_OAUTH_STATE_KEY` in A7 (`om-ephemeral-integration-oauth-state-key`, unless the environment sets one), since the test app runs with `NODE_ENV=production`.
+- No new env variable for deployments. The CLI's integration-test env builders (`packages/cli/src/lib/testing/integration.ts`, both builders, next to `OM_ENABLE_TEST_OAUTH_GRANTS`) get a throwaway `OM_HUB_OAUTH_STATE_KEY` in A7 (32 random bytes generated once per CLI process, unless the environment sets `OM_HUB_OAUTH_STATE_KEY` or `KMS_MASTER_KEY`), since the test app runs with `NODE_ENV=production`.
 
 ## Migration & Backward Compatibility
 
 - **Existing contract surfaces:** none changes.
-- **New surfaces, additive:**
+- **New surfaces, additive (core `customers`):** the optional command-only input `expectedEntityId` of `customers.addresses.update`, its 409 code `customers.address_owner_changed`, and the exports `addressUpdateCommandSchema`, `AddressUpdateCommandInput` and `ADDRESS_OWNER_CHANGED_ERROR_CODE` (`customers/data/validators.ts`). `addressUpdateSchema` and the HTTP route are unchanged (§ Xero-owned addresses).
+- **New surfaces, additive (`sync_xero`):**
   - the integration id `sync_xero`;
   - the API routes above, except the test-only `POST /api/sync_xero/test-fakes`;
   - the DI name `xeroHealthCheck`;
@@ -771,7 +772,7 @@ Server-side messages use `resolveTranslations()`. Internal throws are prefixed `
 - **Wiring:** follows `sync-akeneo` for the app and `gateway_tpay` for the template:
   - `apps/mercato/package.json` and `src/modules.ts`;
   - the create-app template's `package.json.template` installs the package, and its `src/modules.ts` lists `sync_xero` commented out (a `TEMPLATE_COMMENTED_MODULES` entry in `scripts/template-sync.ts`), as for `gateway_tpay`. Enabling it in the template would ship a module fact-sheet that needs a standalone-harness case, a maintainer call made through `om-refresh-standalone-harness`;
-  - `scripts/template-sync.ts`, the three `Dockerfile` `COPY` lines and `scripts/package-peer-deps-allowlist.json`.
+  - `scripts/template-sync.ts` and the three `Dockerfile` `COPY` lines; `@open-mercato/ai-assistant` and `react-is` are declared as peers, so the peer-dependency allowlist stays unchanged.
 
   `.github/workflows/package-previews.yml` is not changed; `gateway-tpay` is not in that list either.
 - **Rollback:** first Disconnect every connected organization with "Also remove the Client ID and Secret", which revokes the grant at Xero and erases the credentials, and disable the integration: after removal no route can revoke a stored refresh token or clear the stored secret, and an enabled `sync_xero` schedule still starts a run that fails with `No import adapter registered`. Then remove the package and its wiring. Rows this package wrote stay as plain custom-field values, mappings, logs and idle `SyncSchedule` rows, and Companies stay editable.
@@ -868,7 +869,7 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 | `packages/sync-xero/**` | Create | The package (§ Package layout) |
 | `apps/mercato/package.json`, `apps/mercato/src/modules.ts` | Modify | Enable the module |
 | `packages/create-app/template/package.json.template`, `packages/create-app/template/src/modules.ts` | Modify | Install the package in standalone apps; the module entry stays commented out |
-| `scripts/template-sync.ts`, `scripts/package-peer-deps-allowlist.json`, `Dockerfile` | Modify | Package bookkeeping |
+| `scripts/template-sync.ts`, `Dockerfile` | Modify | Package bookkeeping |
 | `apps/docs/docs/user-guide/xero.mdx`, `apps/docs/sidebars.ts` | Create, modify | Setup guide (like `akeneo-pim.mdx`) |
 | `apps/docs/docs/architecture/module-dependencies.mdx`, `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx` | Modify | `sync_xero` row and its dependencies; the note that a provider's own test seam is not a contract |
 | `packages/cli/src/lib/testing/integration.ts` | Modify | Throwaway `OM_HUB_OAUTH_STATE_KEY` for the test app (A7) |
