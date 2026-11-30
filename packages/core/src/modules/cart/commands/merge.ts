@@ -18,11 +18,8 @@ import { deriveQuantityRules } from '@open-mercato/core/modules/availability/lib
 import type { QuantityRulePolicy } from '@open-mercato/core/modules/availability/lib/quantityRules'
 import type { PolicyResolutionService } from '@open-mercato/core/modules/availability/lib/policyResolution'
 
-<<<<<<< HEAD
-=======
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
->>>>>>> b8d926fea8 (fix(cart): validate quantities before storage (#10339) (#10970))
 import { Cart, CartLine, CartMergeLog } from '../data/entities'
 import type { CartMergeActorType, CartMergeLineDisposition, CartMergeOutcomeEntry, CartMergeStrategy } from '../data/entities'
 import { generateCartToken, hashCartToken } from '../lib/token'
@@ -394,18 +391,10 @@ function buildMergeOutcome(
     }
 
     const previousTargetQuantity = matched.quantity
-<<<<<<< HEAD
-    const summedQuantity = Number(matched.quantity) + Number(sourceLine.quantity)
-    const maxOrderQuantity = maxQuantityBySourceLineId.get(sourceLine.id) ?? null
-    const capped = maxOrderQuantity != null && summedQuantity > maxOrderQuantity
-    const finalQuantity = capped ? maxOrderQuantity! : summedQuantity
-    matched.quantity = String(finalQuantity)
-=======
     const summedQuantity = addCartQuantities(matched.quantity, sourceLine.quantity)
     const maxQuantity = Math.min(maxQuantityBySourceLineId.get(sourceLine.id) ?? MAX_CART_LINE_QUANTITY, MAX_CART_LINE_QUANTITY)
     const capped = compareDecimals(summedQuantity, maxQuantity) > 0
     matched.quantity = toWritableCartQuantity(capped ? maxQuantity : summedQuantity)
->>>>>>> b8d926fea8 (fix(cart): validate quantities before storage (#10339) (#10970))
     updatedLineIds.push(matched.id)
     outcome.push({
       sourceLineId: sourceLine.id,

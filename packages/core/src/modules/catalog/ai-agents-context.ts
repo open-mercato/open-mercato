@@ -35,6 +35,11 @@ import type {
   CatalogToolContext,
 } from './ai-tools/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
+=======
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
+>>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
 
 const logger = createLogger('catalog')
 
@@ -63,6 +68,7 @@ function findTool(name: string): CatalogAiToolDefinition | null {
   )
 }
 
+<<<<<<< HEAD
 function buildToolContext(
   container: AwilixContainer,
   tenantId: string,
@@ -77,6 +83,35 @@ function buildToolContext(
     isSuperAdmin: true,
     apiKeySecret: undefined,
     sessionId: undefined,
+=======
+async function buildToolContext(
+  container: AwilixContainer,
+  tenantId: string,
+  organizationId: string | null,
+  userId: string,
+): Promise<CatalogToolContext | null> {
+  try {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
+    const allowedOrganizationIds = acl.organizations?.includes('__all__') ? null : acl.organizations ?? null
+    if (!isOrganizationAccessAllowed({ isSuperAdmin: acl.isSuperAdmin, allowedOrganizationIds, targetOrganizationId: organizationId })) {
+      return null
+    }
+    return {
+      tenantId,
+      organizationId,
+      userId,
+      container,
+      userFeatures: acl.features,
+      isSuperAdmin: acl.isSuperAdmin,
+      apiKeySecret: undefined,
+      sessionId: undefined,
+    }
+  } catch (error) {
+    logger.warn('resolvePageContext caller ACL unavailable; skipping', { reason: 'acl_unavailable', err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'catalog', code: 'catalog.ai_context.acl_unavailable' })
+    return null
+>>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
   }
 }
 
@@ -116,8 +151,17 @@ async function invokeTool(
     logger.warn('resolvePageContext tool not registered', { reasonPrefix, toolName })
     return null
   }
+  if (!authorizeFeatures(tool.requiredFeatures ?? [], {
+    grantedFeatures: toolContext.userFeatures,
+    unrestricted: toolContext.isSuperAdmin,
+  })) return null
   try {
+<<<<<<< HEAD
     const result = await tool.handler(args as never, toolContext)
+=======
+    const scopedContext: CatalogToolContext & { tool: CatalogAiToolDefinition } = { ...toolContext, tool }
+    const result = await tool.handler(args as never, scopedContext)
+>>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
     return result ?? null
   } catch (error) {
     logger.warn('resolvePageContext tool failed; skipping', { reasonPrefix, toolName, reason: 'hydration_error', err: error })
@@ -136,7 +180,13 @@ export async function hydrateCatalogAssistantContext(
   if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
+<<<<<<< HEAD
   const toolContext = buildToolContext(input.container, tenantId, input.organizationId)
+=======
+  if (!input.userId) return null
+  const toolContext = await buildToolContext(input.container, tenantId, input.organizationId, input.userId)
+  if (!toolContext) return null
+>>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null
@@ -195,7 +245,13 @@ export async function hydrateMerchandisingAssistantContext(
   if (!tenantId) return null
   const entityType = input.entityType.trim().toLowerCase()
   if (!entityType) return null
+<<<<<<< HEAD
   const toolContext = buildToolContext(input.container, tenantId, input.organizationId)
+=======
+  if (!input.userId) return null
+  const toolContext = await buildToolContext(input.container, tenantId, input.organizationId, input.userId)
+  if (!toolContext) return null
+>>>>>>> fa0e710288 (fix(customers): enforce caller ACL in AI page-context hydration and company people reads (#11261))
 
   if (SINGLE_PRODUCT_ENTITY_TYPES.has(entityType)) {
     if (!isUuid(input.recordId)) return null

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
-import { CART_QUANTITY_STORAGE_MAX, fitsCartQuantityStorage } from '../lib/quantity'
+import { CART_QUANTITY_STORAGE_MAX } from '../lib/quantity'
 
 // Mirrors promotions/data/validators.ts's helper set — kept minimal to what this step's
 // entities actually need validated at the data layer. A full command-input surface
@@ -40,16 +40,9 @@ const clearableUuidSchema = z.preprocess(emptyStringToNull, uuid().nullable().op
 // Decimal amounts travel as strings end-to-end (§Data Models: price columns are
 // unconstrained numeric, quantity numeric(16,4)) so a caller never loses precision to
 // IEEE-754 float rounding — same convention as promotions/data/validators.ts's decimalStringSchema.
-<<<<<<< HEAD
 const decimalStringSchema = z.string().regex(/^-?\d+(\.\d+)?$/, 'Must be a decimal string').refine(isDecimalInput, 'Must be a decimal string')
-=======
-export const MAX_CART_LINE_QUANTITY = Number(CART_QUANTITY_STORAGE_MAX)
 
-const cartQuantitySchema = z.string()
-  .regex(/^-?\d+(\.\d+)?$/, 'Must be a decimal string')
-  .refine(isDecimalInput, 'Must be a decimal string')
-  .refine(fitsCartQuantityStorage)
->>>>>>> b8d926fea8 (fix(cart): validate quantities before storage (#10339) (#10970))
+export const MAX_CART_LINE_QUANTITY = Number(CART_QUANTITY_STORAGE_MAX)
 
 const currencyCodeSchema = z
   .string()

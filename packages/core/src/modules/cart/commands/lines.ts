@@ -49,11 +49,8 @@ import type { PolicyResolutionService } from '@open-mercato/core/modules/availab
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/types'
 
-<<<<<<< HEAD
-=======
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
->>>>>>> b8d926fea8 (fix(cart): validate quantities before storage (#10339) (#10970))
 import { Cart, CartLine } from '../data/entities'
 import type { CartChannel, CartLineActorType, CartLineOrigin } from '../data/entities'
 import {
@@ -1287,13 +1284,8 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
 
     await withAtomicFlush(em, [
       async () => {
-<<<<<<< HEAD
-        line.quantity = String(finalQuantity)
-        if (assortmentScope !== undefined && line.flagState === 'product_unavailable') line.flagState = null
-=======
         line.quantity = storedQuantity
-        if (restoringVisibility) line.flagState = null
->>>>>>> b8d926fea8 (fix(cart): validate quantities before storage (#10339) (#10970))
+        if (assortmentScope !== undefined && line.flagState === 'product_unavailable') line.flagState = null
       },
       ...buildCartPromotionsAndTotalsPhases({
         currencyDecimalPlaces,
