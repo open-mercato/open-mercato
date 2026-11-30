@@ -35,6 +35,7 @@ export async function runStandalonePresetInitialization(
       .start()
 
     const installEnv = createStandaloneInstallEnv(tempRoot)
+    if (kernelOnly) installEnv.YARN_GLOBAL_FOLDER = path.join(tempRoot, '.yarn-global')
     const failures: Error[] = []
 
     const presets = kernelOnly ? ['empty'] : VALID_PRESET_IDS

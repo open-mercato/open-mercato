@@ -18,6 +18,24 @@ async function freePort(): Promise<number> {
   return port
 }
 
+async function verifyPackedRegistry(rootDir: string, registryUrl: string): Promise<void> {
+  const coreManifest = path.join(rootDir, 'packages', 'core', 'package.json')
+  const { version }: { version: string } = JSON.parse(fs.readFileSync(coreManifest, 'utf8'))
+  const metadata = await fetch(
+    `${registryUrl}/${encodeURIComponent('@open-mercato/core')}/${version}`,
+    { signal: AbortSignal.timeout(10_000) },
+  )
+  if (!metadata.ok) throw new Error(`Packed Core metadata returned HTTP ${metadata.status}.`)
+  const release: { dist?: { tarball?: string } } = await metadata.json()
+  const tarball = release.dist?.tarball
+  if (!tarball || new URL(tarball).origin !== registryUrl) {
+    throw new Error('Packed Core metadata must advertise the isolated registry.')
+  }
+  const response = await fetch(tarball, { method: 'HEAD', signal: AbortSignal.timeout(10_000) })
+  if (!response.ok) throw new Error(`Packed Core tarball returned HTTP ${response.status}.`)
+  console.log('Packed Core metadata and tarball are reachable on the isolated registry.')
+}
+
 export async function withPackedKernelRegistry(rootDir: string, callback: (registryUrl: string) => Promise<void>): Promise<void> {
   const port = await freePort()
   const registryUrl = `http://127.0.0.1:${port}`
@@ -35,6 +53,7 @@ export async function withPackedKernelRegistry(rootDir: string, callback: (regis
   }
   try {
     await ensureVerdaccioPublished(rootDir, env)
+    await verifyPackedRegistry(rootDir, registryUrl)
     await callback(registryUrl)
   } finally {
     const cleanup = spawnSync('docker', ['compose', '--profile', 'registry', 'down', '--volumes'], {
