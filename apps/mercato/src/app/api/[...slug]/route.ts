@@ -1,9 +1,10 @@
+import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-import { resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import { bootstrap } from '@/bootstrap-api'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -580,6 +581,7 @@ async function routeAdmittedRequest(
   }
   const authResolution = await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
+  shareDispatcherAuthResolution(req, authResolution)
   await emitLifecycleEvent(applicationLifecycleEvents.requestAuthResolved, {
     ...receivedPayload,
     authenticated: !!auth,
@@ -760,7 +762,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
-  return handleRequest('POST', req, params)
+  const response = await handleRequest('POST', req, params)
+  if (req.nextUrl.pathname === `/api${crudFormSectionsResolvePath}`) {
+    for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) response.headers.set(name, value)
+  }
+  return response
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
