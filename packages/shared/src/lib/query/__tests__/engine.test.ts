@@ -3,6 +3,8 @@ import { SortDir } from '../types'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
+import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
+import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -1885,6 +1887,48 @@ describe('module-scoped column-existence cache (#5605)', () => {
 })
 
 describe('BasicQueryEngine encrypted-search response diagnostics', () => {
+  test.each([
+    ['$eq', '=', 'synthetic-name'],
+    ['$ne', '!=', 'synthetic-name'],
+    ['$in', 'in', ['synthetic-name']],
+    ['$nin', 'not in', ['synthetic-name']],
+  ] as const)('warns about encrypted %s without changing the SQL predicate', async (operator, sqlOperator, value) => {
+    resetCiphertextLikeWarnCache()
+    const records: LoggerExtensionRecord[] = []
+    const dispose = registerLoggerExtension({ emit: (record) => records.push(record) })
+    const fakeDb = createFakeKysely({
+      customer_entities: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': ['tenant_id', 'display_name', 'display_name_hash']
+        .map((column_name) => ({ table_name: 'customer_entities', column_name })),
+    })
+    const service = { getEncryptedFieldNames: async () => ['displayName'] }
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      () => fakeDb as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>>,
+      () => service as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[2]>>,
+    )
+    try {
+      const result = await engine.query('customers:customer_entity', {
+        tenantId: 'synthetic-tenant', fields: ['id'],
+        filters: { display_name: { [operator]: value }, display_name_hash: 'synthetic-hash' },
+      })
+
+      expect(fakeDb._calls.find((call) => call._ops.table === 'customer_entities')?._ops.wheres)
+        .toContainEqual(['customer_entities.display_name', sqlOperator, value])
+      expect(fakeDb._calls.some((call) => call._ops.table === 'search_tokens')).toBe(false)
+      expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+      const warnings = records.filter(({ fields }) => fields.reason === 'equality-on-ciphertext')
+      expect(warnings.map(({ fields }) => fields)).toEqual([{
+        component: 'query', entity: 'customers:customer_entity', field: 'display_name',
+        reason: 'equality-on-ciphertext', hint: expect.stringContaining('deterministic hash column'),
+      }])
+    } finally {
+      dispose()
+    }
+  })
+
   test.each(['development', 'production'])('reports joined encrypted-field diagnostics only outside production (%s)', async (environment) => {
     const originalEnvironment = process.env.NODE_ENV
     process.env.NODE_ENV = environment
