@@ -156,6 +156,7 @@ const ingestInboundSchema = z.object({
   /** Honored by the email stub only; chat frames carry no subject. */
   subject: z.string().max(500).optional(),
   body: z.string().max(50_000).optional(),
+  html: z.string().max(50_000).optional(),
   externalMessageId: z.string().min(1).max(255),
   externalConversationId: z.string().min(1).max(255),
 })
@@ -370,12 +371,15 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'seed-system-channel') {
     const em = (container.resolve('em') as EntityManager).fork()
-    const credentialsService = container.resolve('integrationCredentialsService') as {
+    const credentialsService = container.resolve<{
       save: (
         integrationId: string,
         credentials: Record<string, unknown>,
         scope: { organizationId: string; tenantId: string; userId?: string | null },
       ) => Promise<void>
+    } | undefined>('integrationCredentialsService', { allowUnregistered: true })
+    if (!credentialsService) {
+      return NextResponse.json({ error: 'integration_credentials_unavailable' }, { status: 503 })
     }
     await credentialsService.save(
       `channel_${TEST_SEED_PROVIDER_KEY}`,
@@ -666,6 +670,7 @@ export async function POST(req: Request): Promise<Response> {
           senderDisplayName: body.senderDisplayName,
           ...(body.subject !== undefined ? { subject: body.subject } : {}),
           body: body.body ?? '',
+          ...(body.html !== undefined ? { html: body.html } : {}),
         },
         eventType: 'message',
         metadata: {},
