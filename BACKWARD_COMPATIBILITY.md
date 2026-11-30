@@ -404,17 +404,17 @@ authored route constant directly to the interceptor runner.
 
 ## CRUD Foreign-Key Violations Answer 409 (2026-09-07)
 
-Deleting a user who had customised their sidebar failed on the `user_sidebar_preferences` / `sidebar_variants` foreign keys and surfaced as a generic `500`. The fix clears those rows in `auth.users.delete`, gives both FKs `ON DELETE CASCADE`, and teaches `makeCrudRoute` to recognise a Postgres foreign-key violation (SQLSTATE 23503). **All changes are additive** and pass the contract-surface checks above:
+Deleting users with customised sidebars hit `500` (Postgres SQLSTATE `23503`).
 
 |Surface|Change|Classification|
 |---|---|---|
-|Import path / exports (`@open-mercato/shared/lib/db/pg-errors`)|New exports `isForeignKeyViolation(err)` and `getForeignKeyViolationConstraint(err)`|✓ ADDITIVE (new exports, nothing removed or renamed)|
-|HTTP response shapes (`makeCrudRoute` handlers)|A handler that throws a Postgres foreign-key violation now answers `409 { error, code: 'FOREIGN_KEY_VIOLATION', requestId }` with an `x-request-id` header, where it previously answered the generic `500 { error, message, requestId }`. The constraint name is logged and reported to telemetry but never returned to the client. Every other error class keeps its byte-identical historical answer|⚠️ Behaviour change for one error class only. No retained response loses a field, but a client that treated the old `500` as retryable now receives a non-retryable `409`. Regression-tested in `crud-factory.test.ts`|
-|Database schema (`user_sidebar_preferences_user_id_foreign`, `sidebar_variants_user_id_foreign`)|Both constraints are dropped and recreated with `on update cascade on delete cascade` (`Migration20260907120000_auth`). No table or column is added, renamed, removed or retyped, and `down()` restores each constraint to its original definition|✓ ADDITIVE-ONLY compatible (delete behaviour widened, nothing narrowed)|
-|Command behaviour (`auth.users.delete`, `auth.users.create` undo)|The dependent-row cascade also clears `user_sidebar_preferences` and `sidebar_variants`. Those rows are not captured by `UserUndoSnapshot`, so undoing a user delete restores the user, roles, ACLs and custom fields but not the sidebar customisation. `user_consents` is deliberately left untouched|✓ Behaviour-preserving for every delete that succeeded before; deletes that previously failed with `500` now succeed|
+|Exports (`@open-mercato/shared/lib/db/pg-errors`)|Added `isForeignKeyViolation(err)` and `getForeignKeyViolationConstraint(err)`|Additive|
+|HTTP response (`makeCrudRoute`)|SQLSTATE `23503` returns `409 { error, code: 'FOREIGN_KEY_VIOLATION', requestId }` and `x-request-id`, previously `500 { error, message, requestId }`. The constraint name goes to logs and telemetry only.|Other responses are byte-identical. See `crud-factory.test.ts`.|
+|Database schema|`Migration20260907120000_auth` recreates `user_sidebar_preferences_user_id_foreign` and `sidebar_variants_user_id_foreign` with `on update cascade on delete cascade`. `down()` restores both FKs.|Additive-only compatible. Tables and columns unchanged.|
+|Commands (`auth.users.delete`, `auth.users.create` undo)|Deletes clear `user_sidebar_preferences` and `sidebar_variants` and preserve `user_consents`. `UserUndoSnapshot` restores user, roles, ACLs and custom fields. Sidebar rows are outside the snapshot.|Existing successful deletes behave as before. Previously failing deletes succeed.|
 |Event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
 
-**Migration**: no action required. A client that branched on `5xx` for foreign-key failures should treat `409` with `code: 'FOREIGN_KEY_VIOLATION'` as the same condition; it was never retryable.
+**Migration**: Treat `409 FOREIGN_KEY_VIOLATION` as the same non-retryable condition as the prior 5xx.
 
 ---
 
@@ -781,4 +781,4 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 ## 2026-11-30 — CRUD request-scope resolution (#9220)
 
-STABLE API (§7): an authenticated `makeCrudRoute` request whose directory/RBAC scope resolver rejects no longer succeeds against its unverified session/home-organization fallback. Existing error mappings apply before CRUD hooks or data access, including tenant-only routes. Retaining the catch through a bridge or toggle keeps the unverified read/write reachable; Emergency Security Exception steps 1–3 are requested. Named human maintainer acceptance is pending and cannot be supplied by automation. Restore the selected scope/dependency and retry; refusal codes are additive. [Client/operator migration](UPGRADE_NOTES.md#crud-request-scope-lookup-failures-no-longer-use-the-home-organization-9220) · [Spec](.ai/specs/2026-11-30-crud-scope-resolution-fail-closed.md#migration--backward-compatibility).
+STABLE `makeCrudRoute` API. Keeping the catch permits unverified home-scope reads and writes. Restore valid scope and retry. Steps 1–3 waiver pending named approval. [Migration][up].
