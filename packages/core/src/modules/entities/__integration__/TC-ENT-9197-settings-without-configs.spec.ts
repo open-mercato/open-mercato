@@ -5,7 +5,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import english from '../i18n/en.json' with { type: 'json' }
 import polish from '../i18n/pl.json' with { type: 'json' }
 
-export const integrationMeta = { dependsOnModules: ['auth', 'entities'] }
+export const integrationMeta = { optionalModules: ['configs'], dependsOnModules: ['auth', 'entities'] }
 
 type EntitySettings = { newEntitiesRestrictedByDefault?: unknown; updatedAt?: unknown }
 
