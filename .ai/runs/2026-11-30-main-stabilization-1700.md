@@ -63,3 +63,8 @@ PR: #11320
 - Main-snapshot CI `46476979366` reproduced the optional `accessRestricted` type mismatch in prepare and raw notification cleanup console output in lint. Both repaired in `71e057d9b6`; 29 focused tests and strict logger check passed. The restarted local gate has passed build/generate/build/i18n/typecheck and is running unit tests.
 - Earlier #11293 shard 7 (`141970459575`) failed schedule reopen: screenshot shows 08:00 after a 15:00 save, consistent with the deliberate deferred timeline refresh. The existing browser test now waits for the timeline row to show 15:00 before reopening, preserving its scrolling and saved-selection assertions. Full exact-head CI verifies this change.
 - Investigation child `b61390b3` failed before model startup because this runner does not support restricted Read/Bash grants. Parent performed the investigation; final review remains reserved and will omit unsupported grants.
+
+## External completion blocker
+
+- Maintainer `patzick` closed #11320 at 2026-11-30T17:46:36Z, before repair commits were pushed. Do not reopen or duplicate the human-closed PR. Preserve the branch, finish the mandatory independent review, and hand the evidence to the active stabilization owner. Remote PR checks remain on the pre-repair head and cannot validate the repaired branch through this closed PR.
+- Local ordered gate passed steps 1–6 after the type repair; `yarn test` failed existing currency command preparation expectations and `CrudForm.localeNumber.test.tsx`. Local `build:app` has not run. These are blockers, not waivers. The active #11302 run independently addressed related tests but still has failing exact-head CI.
