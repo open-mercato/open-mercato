@@ -67,6 +67,8 @@ Engine: om-auto-continue-pr-loop
 | 3 | 3.6-pool40 | Compare identical HTTP workload at pool40 with genuine pre-PR base checkout | inline | done | both2000 operations pass zero errors/leaks; genuine bf633 baseline; measured overhead documented pool40-analysis.md |
 | 4 | 4.0 | Remove PoC code and retain production regression coverage | inline | done | 3b4195bffa + parent live verification |
 | 4 | 4.0-operator-guide | Document opt-in roles, migration, restart and exact policy rollback | inline | done | this commit |
+| 4 | 4.qa.1 | Fix the reported migration, scheduler, background and onboarding regressions | inline | done | d2c872f8b0 |
+| 4 | 4.qa.2 | Retest the repaired operations on restrictive PostgreSQL and publish current browser evidence | inline | todo | — |
 | 4 | 4.1 | Run full repository and integration validation gates | inline | todo | — |
 | 4 | 4.2 | Complete independent code and security review with fixes | inline | in_progress | review244 F1/F3/F4 remediated; F2 fixed59c25 and independently approved03a, parent15 composed tests pass; final integrated gate remains |
 | 4 | 4.3 | Publish full implementation results and finalize PR | inline | todo | — |
@@ -262,6 +264,8 @@ Depends on: 4.2 accepted code with full runtime evidence.
 Exit gate: All tasks done, final head pushed, complete summary and working-app screenshots on PR, ready state, claim released and started processes cleaned. Production deployment/user DB migrations remain excluded; do not mark done with implementation or verification outstanding.
 
 ## Verification and checkpoints
+
+QA follow-up for the four RLS regressions reported on PR #9424: verify the root migration command on a database with existing migrations, dispatch a legacy built-in schedule ID, run an order workflow and verify access-log and query-index persistence, await auth-link lifecycle events, and onboard a fresh company with five tenant-scoped sales number series. Run the applicable focused and native integration tests and publish screenshots from the restricted application. The report separately identified #10991 in the warranty portal with RLS disabled.
 
 Checkpoint after Steps 1.5, 2.5 and 3.5: targeted validation, real database/integration evidence, HANDOFF rewrite and append-only NOTIFY, PR evidence comment. Working-app screenshots at Step 3.4. Final gate: all configured validation.commands, full Playwright integration suite, template integration when synced app surfaces change, independent review. Earlier Phase 0 evidence remains historical and must not be presented as production verification.
 
