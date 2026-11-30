@@ -805,26 +805,41 @@ organization posts until an admin turns it on (see Migration & Deployment).
 
 ### Commands (Command Pattern, `commands/`)
 
-- `postSalesInvoiceToLedger` — the only mutating command. Input:
+- `postSalesInvoiceToLedger` — the only mutating command, registered as
+  `sales_invoices_gl_posting.postSalesInvoiceToLedger` and not undoable (a
+  correction is a credit memo or, later, a reversal). Input:
   `{ salesInvoiceId: string, lineAccounts: { salesInvoiceLineId: string, accountId: string }[], contractorId?: string }`.
+  The tenant comes from the authenticated context and the organization from
+  the selected organization (else the caller's own); without one the command
+  answers 422 `ORGANIZATION_REQUIRED`.
   Input shape is validated against a zod schema (`data/validators.ts`)
-  before any business-rule check below runs. It first reads the active
+  before any business-rule check below runs. Everything below runs in one
+  transaction opened by `withAdvisoryXactLock` with the per-invoice key
+  `sales_invoices_gl_posting:post:<tenantId>:<organizationId>:<salesInvoiceId>`:
+  a second post of the same invoice waits and then fails the pre-check with
+  409 instead of building a second entry, and a lock that cannot be acquired
+  in time answers 503. The unique index stays the guarantee. It first reads the active
   organization's settings snapshot (Module Config) and rejects with 422
   `POSTING_DISABLED` unless `postingEnabled` is `true`, before any other
-  business-rule check and before any write. Rejects if a
+  business-rule check and before any write; with either required account
+  unset it answers 422 `ACCOUNTS_NOT_CONFIGURED`. Rejects with 409
+  `ALREADY_POSTED` if a
   `SalesInvoiceGlPosting` already exists for
   `salesInvoiceId` (idempotency — see Invariants). Loads the
   `SalesInvoice` and its lines directly via `entityManager`
   (`sales.SalesInvoice`/`SalesInvoiceLine`, scoped by
-  `tenantId`/`organizationId`, excluding soft-deleted rows —
-  `deletedAt: null` on both). Validates, in order, rejecting with a
-  readable error on the first failure: `issueDate` is not null (see
+  `tenantId`/`organizationId`). The invoice is read `for share` and must have
+  `deletedAt: null` (else 404 `INVOICE_NOT_FOUND`); invoice lines have no
+  `deleted_at` column, so they are read by invoice and scope only, ordered by
+  `lineNumber`. Validates, in order, rejecting with a
+  readable error on the first failure: `issueDate` is not null (422
+  `ISSUE_DATE_MISSING`; see
   Design decisions, "`operationDate` requires a non-null `issueDate`");
   `grandTotalGrossAmount === Σ(line.totalNetAmount) + Σ(line.taxAmount)`,
   compared using the shared decimal toolkit at the invoice's stored precision
-  (see Design decisions, "Header-level discounts are out of scope");
+  (422 `INVOICE_TOTALS_MISMATCH`; see Design decisions, "Header-level discounts are out of scope");
   every `SalesInvoiceLine.kind` is `'product'`, `'service'`, or
-  `'shipping'` (see Design decisions, "Line-kind scope");
+  `'shipping'` (422 `UNSUPPORTED_LINE_KIND`; see Design decisions, "Line-kind scope");
   `lineAccounts` contains exactly one assignment per invoice line. Reject
   duplicate line IDs, missing assignments and IDs outside the invoice with
   422 `INVALID_LINE_ACCOUNTS` before any writes. Resolves
@@ -835,8 +850,9 @@ organization posts until an admin turns it on (see Migration & Deployment).
   the active organization, mirroring Accounts Payable's own
   configuration-error handling), and resolves `currencyId` by querying
   `currencies.Currency` for `{ code: invoice.currencyCode, organizationId,
-  tenantId }` (rejects if no match — see Design decisions, "Currency
-  resolution"). It then applies the FX step: a base-currency invoice posts
+  tenantId }` (422 `CURRENCY_UNRESOLVED` if no match — see Design decisions, "Currency
+  resolution"; 422 `BASE_CURRENCY_UNRESOLVED` when the organization has no base
+  currency). It then applies the FX step: a base-currency invoice posts
   its own amounts. Until Sales ships the invoice rate, reject a foreign
   currency with 422 `EXCHANGE_RATE_MISSING`. Once available, read the
   stored rate, require it to be positive, convert each
@@ -846,14 +862,20 @@ organization posts until an admin turns it on (see Migration & Deployment).
   revenue credits for positive line totals on their assigned accounts, an
   aggregated VAT credit only when the sum of line taxes is positive, and a
   receivable debit for `grandTotalGrossAmount`. Reject nonpositive
-  receivable totals, negative revenue or aggregate VAT, or a final journal
+  receivable totals, negative revenue or aggregate VAT, an amount with a
+  non-zero digit beyond the ledger's four decimal places (never rounded
+  silently), or a final journal
   with fewer than two nonzero lines with 422 `UNPOSTABLE_INVOICE_AMOUNTS`,
   before calling ledger. Omit zero-value lines, including amounts rounded
   to zero in base currency, and calculate any FX rounding remainder from
   the lines actually booked. Persist one account assignment per invoice
   line even when its revenue credit is omitted. Send the
   resolved `currencyId`, `operationDate: invoice.issueDate`,
-  `documentType: 'external_own'`, `referenceType: 'sales:sales_invoice'`,
+  `documentType: 'external_own'`, `documentNumber: invoice.invoiceNumber`,
+  `documentDate: invoice.issueDate`, the translated
+  `description` "Sales invoice {number}" (the ledger requires a description;
+  type, number and description of the document belong to the entry, art. 23
+  ust. 2 pkt 2–3 UoR), `type: 'NORMAL'`, `referenceType: 'sales:sales_invoice'`,
   `referenceId: invoice.id`. For a foreign-currency invoice those three
   groups carry `amountCurrency` plus the converted `debit`/`credit`, and the
   rounding line is appended when a remainder exists. Every account id
@@ -868,7 +890,10 @@ organization posts until an admin turns it on (see Migration & Deployment).
   assumption (see Design decisions). An explicit `contractorId` must resolve
   to a live, active contractor in the authenticated tenant and organization
   before snapshotting (422 `CONTRACTOR_OUT_OF_SCOPE`). Omission leaves the
-  link null and the snapshot absent.
+  link null and the snapshot absent. Main has no contractor registry, so the
+  first implementation posts without a contractor and answers an explicit
+  `contractorId` with 422 `CONTRACTOR_OUT_OF_SCOPE`; the registry lookup and the
+  receivable-line snapshot arrive with the `contractors` module.
 
   Persists `SalesInvoiceGlPosting` and every `SalesInvoiceLineRevenueAccount`
   row in the same transaction as the `postJournalEntry` call, by this
@@ -887,7 +912,10 @@ organization posts until an admin turns it on (see Migration & Deployment).
   concurrent requests can both pass the pre-check, and the second one's
   insert violates the index, which rolls back its whole transaction
   *including its journal entry* and is mapped to `409 ALREADY_POSTED`,
-  never a 500. Requires
+  never a 500. A ledger rejection (for example 422 for a locked or missing
+  fiscal period, which carries no code) is passed through unchanged after the
+  rollback. The composed ledger call writes its own audit log through the same
+  transaction, so a rollback removes it too. Requires
   `sales_invoices_gl_posting.invoices.post`.
 
 ### Events (`events.ts`)
@@ -1091,16 +1119,22 @@ readers. No cache operation publishes uncommitted values.
   requireFeatures: ['sales_invoices_gl_posting.invoices.post'] }` (no
   top-level `export const requireAuth`), and is `openApi`-documented
   per File Manifest and Implementation Plan step 5. **Response 200**:
-  `{ salesInvoiceId, journalEntryId, postedAt }`. **Response 409**
+  `{ salesInvoiceId, journalEntryId, postedAt }`. **Response 404**
+  `INVOICE_NOT_FOUND`: no live invoice with that id in the selected
+  organization. **Response 503**: another request holds the invoice's posting
+  lock. **Response 409**
   `ALREADY_POSTED`: a `SalesInvoiceGlPosting` already exists for this
   invoice (idempotency, Invariant 1) — whether found by the pre-check or
   raised by the unique index under a concurrent duplicate (Commands). **Response 422**: the balance-identity
-  check fails, any line's `kind` is `'discount'`/`'adjustment'`,
-  `issueDate` is null, `lineAccounts` does not assign each invoice line exactly
+  check fails (`INVOICE_TOTALS_MISMATCH`), any line's `kind` is `'discount'`/`'adjustment'`
+  (`UNSUPPORTED_LINE_KIND`),
+  `issueDate` is null (`ISSUE_DATE_MISSING`), `lineAccounts` does not assign each invoice line exactly
   once (`INVALID_LINE_ACCOUNTS`), the invoice amounts cannot produce a
   supported journal (`UNPOSTABLE_INVOICE_AMOUNTS`), `receivableAccountId`/
-  `vatOutputAccountId`/`currencyId` cannot be resolved for the active
-  organization, no live base currency exists (`BASE_CURRENCY_UNRESOLVED`),
+  `vatOutputAccountId` are not configured (`ACCOUNTS_NOT_CONFIGURED`), the
+  invoice currency is not configured (`CURRENCY_UNRESOLVED`), no live base
+  currency exists (`BASE_CURRENCY_UNRESOLVED`), the ledger refuses the entry
+  (for example a locked fiscal period; passed through without a code),
   a foreign-currency invoice lacks a shipped, positive stored rate (`EXCHANGE_RATE_MISSING`),
   an explicit contractor ID cannot be verified in scope (`CONTRACTOR_OUT_OF_SCOPE`),
   a rounding difference exists without `roundingAccountId`
@@ -1114,7 +1148,8 @@ readers. No cache operation publishes uncommitted values.
   by API clients only (Backend Pages); the Phase 2 widget will call it via
   `useGuardedMutation(...).runMutation(...)`, never raw `fetch`.
 - `GET /api/sales_invoices_gl_posting/postings/:salesInvoiceId` — thin
-  read route returning the `SalesInvoiceGlPosting` row (or 404) for a
+  read route returning `{ salesInvoiceId, journalEntryId, contractorId, postedAt }`
+  from the `SalesInvoiceGlPosting` row (or 404 `POSTING_NOT_FOUND`) for a
   given invoice, so a caller can show "posted on {postedAt}" and link the journal entry
   by `journalEntryId` without a second command. The route file exports
   `metadata` with `GET: { requireAuth: true, requireFeatures:
@@ -1236,6 +1271,9 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `commands/postSalesInvoiceToLedger.ts` | Create | The only mutating command |
 | `commands/interceptors.ts` | Create | Command interceptor on `sales.invoices.*` refusing changes to a posted invoice (`beforeExecute`, `beforeUndo`) |
 | `lib/moduleConfig.ts` | Create | Reads one settings snapshot and atomically saves the four organization-scoped values (three account IDs and `postingEnabled`) |
+| `lib/accounts.ts` | Create | Shared check that account ids are live `LedgerAccount`s of the organization (422 `ACCOUNT_OUT_OF_SCOPE`), used by settings and posting |
+| `lib/routeContext.ts` | Create | Shared route context (tenant, selected organization, 401/403/422) and error mapping (CrudHttpError, 400, interceptor rejection, 503, 500) |
+| `lib/postingAmounts.ts` | Create | Pure functions: balance identity, ledger scale check and journal lines built from the exact decimal strings |
 | `acl.ts` | Create | Invoice posting and settings management features |
 | `setup.ts` | Create | `defaultRoleFeatures`, no seed data |
 | `index.ts` | Create | `requires: ['ledger', 'sales', 'currencies']` |
@@ -1243,7 +1281,8 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `api/postings/[salesInvoiceId]/post/route.ts` | Create | Custom write route (served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`), dispatches `postSalesInvoiceToLedger` via `commandBus`, mapped to `update` |
 | `api/settings/route.ts` | Create | `GET`/`PUT` module settings (served at `/api/sales_invoices_gl_posting/settings`), organization-qualified keys via `lib/moduleConfig.ts`, mutation guard on `PUT`, `openApi`-documented |
 | `backend/sales_invoices_gl_posting/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId`/`postingEnabled` config UI, served at `/backend/sales_invoices_gl_posting/settings` |
-| `i18n/{en,pl,de,es,ko}.json` | Create | Settings page labels and the settings route's error messages |
+| `i18n/{en,pl,de,es,ko}.json` | Create | Settings page labels, settings and posting error messages, the journal entry description and the audit label |
+| `__integration__/TC-SIGP-003-posting.spec.ts`, `__integration__/TC-SIGP-004-posted-invoice-guard.spec.ts` | Create | Posting route and posted-invoice guard integration coverage |
 
 ## Testing Strategy
 
@@ -1495,17 +1534,40 @@ arises only where Open Mercato both issues and posts invoices.
   corrections arrive (line edits or credit notes) is decided by the `sync_xero`
   mapping, not by this module.
 
-Open question (working decision, Commerce Weavers, 2026-11-30): which writes
-count as a change to a posted invoice?
+**What the interceptor refuses** (checked against `sales` on main,
+2026-11-30). `sales.invoices.update` takes a partial body: its schema accepts
+`lines`, but the command applies only the header (`invoiceNumber`, status,
+`issueDate`, `dueDate`, `currencyCode`, the eight header amounts through their
+`<field>Exact` values, `metadata`) and ignores `lines`; changing only the due
+date sends `{ id, dueDate }`. `replaceLines` exists only with PR 9641. The
+undo of an update restores the whole header from its `before` snapshot. The
+interceptor therefore refuses real changes, not the presence of a field. On an
+invoice that has a `SalesInvoiceGlPosting` row it answers 409 `INVOICE_POSTED`
+(with the changed `fields`) for:
 
-- Working decision: refuse, on an invoice that has a `SalesInvoiceGlPosting`
-  row, `sales.invoices.update` with `replaceLines: true`, an update that
-  changes any amount, the currency, the issue date or the customer, and
-  `sales.invoices.delete`; refuse the undo of `sales.invoices.create` and of an
-  update made before the posting. Header fields that the journal entry does
-  not use stay editable.
-- Status code and error code: working decision 409 with a module error code;
-  fixed in the PR that adds the interceptor.
+- `replaceLines: true`, always: it gives every line a new id, and the posting
+  rows point at the old ones;
+- a value that differs from the stored one in `invoiceNumber`, `currencyCode`,
+  `issueDate`, `orderId`, or one of the amounts the entry is built from
+  (`subtotalNetAmount`, `subtotalGrossAmount`, `discountTotalAmount`,
+  `taxTotalAmount`, `grandTotalNetAmount`, `grandTotalGrossAmount`, compared as
+  exact decimals);
+- `sales.invoices.delete`;
+- the undo of `sales.invoices.create`, and the undo of an update whose
+  restored values differ in the fields above.
+
+It lets through `dueDate`, status, `metadata`, custom fields, `lines` without
+`replaceLines` (no effect on main), and `paidTotalAmount`/`outstandingAmount`,
+which are settlement amounts the entry does not use and payment maintenance
+changes (#7202).
+
+> ⚠ NEEDS HUMAN CONFIRMATION (Mateusz, domain): which fields of a posted sales
+> invoice may change without a correcting document. UoR art. 22 ust. 1 forbids
+> alterations of accounting documents and art. 22 ust. 2 requires a correcting
+> document sent to the counterparty for errors in an external own document, but
+> the Act does not say whether the due date, status or metadata of the system
+> record are part of the document. Working decision: as listed above.
+
 - Unknown: whether any write path changes invoices outside the command bus
   (for example a direct ORM write from an integration). Such a path would not
   pass the interceptor.
@@ -1565,6 +1627,22 @@ count as a change to a posted invoice?
   unresolved question, named here rather than designed around. A
   real, unresolved audit-integrity gap this document does not fix,
   named rather than silently assumed away.
+- **The posted-invoice interceptor can race a posting.** The interceptor
+  checks for a posting record in `beforeExecute`, outside the `sales`
+  transaction. A `sales.invoices.update` that passes the check just before a
+  posting commits, and writes just after it, changes an invoice that is
+  already posted. The posting reads the invoice `for share`, which covers only
+  the opposite order (an update that already holds its `for update` lock
+  finishes first and the posting sees its result). Severity: medium (the
+  ledger and the invoice disagree); likelihood: low (two actions on the same
+  invoice within milliseconds). Residual risk: the posted amounts stay intact
+  in the journal entry and in the append-only posting rows, so the disagreement
+  is detectable by comparing the invoice with its entry.
+  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture): accept and document,
+  > as decided for the first implementation, or close the window. Options: a
+  > check inside the `sales` transaction (needs a `sales` hook, which the sales
+  > maintainers declined to require), a re-read of the invoice after posting,
+  > or a lock that the interceptor cannot hold past `beforeExecute`.
 - **An invoice imported from an external ledger can be booked twice:
   once at its source and once here.** The write path in
   [PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) makes
@@ -2210,3 +2288,11 @@ Not yet re-reviewed after these edits.
 - Edge Cases: new subsection "Changes to a posted invoice". This module refuses changes to a posted invoice through a command interceptor on `sales.invoices.*`; a correction is a separate credit memo. The 409 for line replacement on invoices with payment allocations stays in `sales` until #7202. With posting disabled (Xero) the ledger blocks nothing. The set of refused writes and the status code are an open question with a working decision.
 - Design decisions: precision rule. The command reads the exact decimal strings (`<field>Exact` in the `sales` API, the entity's `numeric` values), never the double copies; `Money` (#9978) is not required.
 - Implementation Plan and File Manifest gain `commands/interceptors.ts`. Risks and Out of scope (credit memos) updated to match.
+
+### 2026-11-30 — Posting command and posted-invoice guard implemented (AR-3)
+
+- Commands: the command is registered as `sales_invoices_gl_posting.postSalesInvoiceToLedger` and is not undoable. It runs under a per-invoice advisory lock (503 when unavailable) next to the unique index. Invoice lines have no `deleted_at` column, so only the invoice is filtered on `deletedAt`. The ledger input now names `documentNumber` (invoice number), `documentDate` (issue date) and the required `description` ("Sales invoice {number}"). Amounts beyond four decimal places answer 422 `UNPOSTABLE_INVOICE_AMOUNTS` instead of being rounded. A ledger rejection is passed through unchanged. An explicit `contractorId` answers 422 `CONTRACTOR_OUT_OF_SCOPE` until a contractor registry exists; posting without one works.
+- API Contracts: error codes `ACCOUNTS_NOT_CONFIGURED`, `ISSUE_DATE_MISSING`, `INVOICE_TOTALS_MISMATCH`, `UNSUPPORTED_LINE_KIND`, `CURRENCY_UNRESOLVED`, 404 `INVOICE_NOT_FOUND`, 503, and `POSTING_NOT_FOUND` on the read route.
+- Edge Cases ("Changes to a posted invoice"): the interceptor refuses real changes checked against `sales` on main (line replacement always; number, currency, issue date, order and posting amounts when they differ; delete; undo of create and of updates restoring other values) and lets settlement amounts, due date, status, metadata and custom fields through. The field list stays ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
+- Risks: the interceptor/posting race, accepted for the first implementation and marked ⚠ NEEDS HUMAN CONFIRMATION for architecture.
+- File Manifest: `lib/accounts.ts`, `lib/routeContext.ts`, `lib/postingAmounts.ts` and the two integration tests.
