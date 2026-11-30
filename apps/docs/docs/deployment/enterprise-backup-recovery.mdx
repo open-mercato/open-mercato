@@ -229,7 +229,9 @@ Backup lock acquisition, stale-owner replacement and removal use a private `lock
 
 ## Isolated recovery
 
-Provision an empty target from `template0`, with the matching PostgreSQL major, encoding/collation and required extensions. Keep it isolated from production queues, object stores, SMTP, callbacks and workers at the network/credential layer. No automatic promotion or production overwrite is provided.
+Provision an empty target from `template0`, with the matching PostgreSQL major version, encoding and collation. Make the required extension packages available on the target server. Leave extensions such as `vector` uncreated in the target database. Restore creates the extensions from the backup. Pre-creating them can cause preflight to refuse the target with `BACKUP_TARGET_NOT_EMPTY`.
+
+Keep it isolated from production queues, object stores, SMTP, callbacks and workers at the network/credential layer. No automatic promotion or production overwrite is provided.
 
 ```sh
 mercato-backup preflight --target-service scratch --artifact /srv/recovery/output/BACKUP_ID --trusted-manifest-sha256 TRUSTED_DIGEST --identity-file /srv/recovery/private/escrow.identity --workspace /srv/recovery/private --json
