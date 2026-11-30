@@ -449,7 +449,10 @@ describe('catalog.products.update redo — offers', () => {
     expect(harness.em.flush).not.toHaveBeenCalled()
   })
 
-  it('rejects a command interceptor that edits the stored offer input in place', async () => {
+  it.each([
+    { action: 'rewrites an offer in place', removeOffers: false },
+    { action: 'removes the offer list', removeOffers: true },
+  ])('rejects a command interceptor that $action', async ({ removeOffers }) => {
     const { CommandBus } = jest.requireActual<typeof import('@open-mercato/shared/lib/commands/command-bus')>(
       '@open-mercato/shared/lib/commands/command-bus',
     )
@@ -469,6 +472,7 @@ describe('catalog.products.update redo — offers', () => {
         id: 'catalog.test.offer-rewrite',
         targetCommand: handler.id,
         beforeExecute: async (currentInput) => {
+          if (removeOffers) return { ok: true, modifiedInput: { offers: undefined } }
           const offers = (currentInput as typeof replayInput).offers
           if (!offers?.length) throw new Error('Expected an offer to rewrite')
           offers[0].isActive = false

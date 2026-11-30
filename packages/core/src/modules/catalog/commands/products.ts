@@ -907,8 +907,8 @@ async function restoreOffersFromSnapshot(
 function resolveOfferReplay(
   logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
-  offers: OfferInput[],
-): OfferReplaySnapshots {
+  offers: OfferInput[] | undefined,
+): OfferReplaySnapshots | null {
   const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
   if (sourceInput) {
     const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
@@ -916,6 +916,8 @@ function resolveOfferReplay(
       throw new Error("[internal] offer input was modified during product update redo");
     }
   }
+  if (offers === undefined) return null;
+
   const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
   const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
   const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
@@ -1933,7 +1935,7 @@ const updateProductCommand = {
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);
     ensureSameScope(record, organizationId, tenantId);
-    const offerReplay = redoLogEntry && parsed.offers !== undefined
+    const offerReplay = redoLogEntry
       ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
       : null;
     // Re-validate range constraints against the merged record state: a partial
