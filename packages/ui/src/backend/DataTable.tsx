@@ -559,10 +559,57 @@ const EMPTY_VIEW_SETTINGS: PerspectiveSettings = Object.freeze({}) as Perspectiv
 // first column + actions column can be wider than the whole viewport, which
 // leaves the scrollable middle columns no visible window at all — narrow
 // screens fall back to plain horizontal scroll so every column stays reachable.
+// Shadows stay hidden until content is actually scrolled under the pinned column.
 const STICKY_RIGHT_SHADOW_CLASS =
-  'md:before:absolute md:before:inset-y-0 md:before:-left-2 md:before:w-2 md:before:bg-gradient-to-l md:before:from-foreground/8 md:before:to-transparent md:before:pointer-events-none'
+  'md:before:absolute md:before:inset-y-0 md:before:-left-2 md:before:w-2 md:before:bg-gradient-to-l md:before:from-foreground/8 md:before:to-transparent md:before:pointer-events-none md:before:transition-opacity md:before:duration-150'
 const STICKY_LEFT_SHADOW_CLASS =
-  'md:after:absolute md:after:inset-y-0 md:after:-right-2 md:after:w-2 md:after:bg-gradient-to-r md:after:from-foreground/8 md:after:to-transparent md:after:pointer-events-none'
+  'md:after:absolute md:after:inset-y-0 md:after:-right-2 md:after:w-2 md:after:bg-gradient-to-r md:after:from-foreground/8 md:after:to-transparent md:after:pointer-events-none md:after:transition-opacity md:after:duration-150'
+const STICKY_RIGHT_SHADOW_HIDDEN_CLASS = 'md:before:opacity-0'
+const STICKY_RIGHT_SHADOW_VISIBLE_CLASS = 'md:before:opacity-100'
+const STICKY_LEFT_SHADOW_HIDDEN_CLASS = 'md:after:opacity-0'
+const STICKY_LEFT_SHADOW_VISIBLE_CLASS = 'md:after:opacity-100'
+const OVERFLOW_EDGE_TOLERANCE_PX = 1
+
+type HorizontalOverflowEdges = { hiddenStart: boolean; hiddenEnd: boolean }
+
+const NO_HIDDEN_EDGES: HorizontalOverflowEdges = { hiddenStart: false, hiddenEnd: false }
+
+function useHorizontalOverflowEdges(
+  scrollEl: HTMLElement | null,
+  enabled: boolean,
+  remeasureKey: unknown,
+): HorizontalOverflowEdges {
+  const [edges, setEdges] = React.useState<HorizontalOverflowEdges>(NO_HIDDEN_EDGES)
+  React.useEffect(() => {
+    if (!enabled || !scrollEl) {
+      setEdges(NO_HIDDEN_EDGES)
+      return
+    }
+    const measure = () => {
+      const maxScroll = scrollEl.scrollWidth - scrollEl.clientWidth
+      const isRightToLeft = getComputedStyle(scrollEl).direction === 'rtl'
+      const scrollLeft = isRightToLeft ? maxScroll + scrollEl.scrollLeft : scrollEl.scrollLeft
+      const hiddenStart = scrollLeft > OVERFLOW_EDGE_TOLERANCE_PX
+      const hiddenEnd = maxScroll - scrollLeft > OVERFLOW_EDGE_TOLERANCE_PX
+      setEdges((previous) =>
+        previous.hiddenStart === hiddenStart && previous.hiddenEnd === hiddenEnd
+          ? previous
+          : { hiddenStart, hiddenEnd },
+      )
+    }
+    measure()
+    scrollEl.addEventListener('scroll', measure, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(scrollEl)
+    const tableEl = scrollEl.querySelector('table')
+    if (tableEl) observer?.observe(tableEl)
+    return () => {
+      scrollEl.removeEventListener('scroll', measure)
+      observer?.disconnect()
+    }
+  }, [scrollEl, enabled, remeasureKey])
+  return edges
+}
 // Pinned cells need an opaque background so scrolled columns don't show through,
 // which also hides the translucent tints painted behind them (the `bg-muted/40`
 // header strip on `<thead>`, the `bg-muted/30` row hover on `<tr>`). A flat
@@ -1223,8 +1270,13 @@ function ColumnResizeHandle({
   )
 }
 
-function SortableHeaderCell({ id, children, className, width, widthKey }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+function SortableHeaderCell({ id, children, className, width, widthKey, ariaSort }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string; ariaSort?: React.AriaAttributes['aria-sort'] }) {
+  // Only the pointer listeners go on the cell. dnd-kit's `attributes` would make
+  // it a focusable `role="button"`, which replaces the column header role (data
+  // cells lose their header) and adds a Tab stop that does nothing, since only
+  // a pointer sensor is registered. Column order stays keyboard-reachable
+  // through the column chooser.
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   const isSticky = typeof className === 'string' && className.includes('sticky')
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -1235,7 +1287,7 @@ function SortableHeaderCell({ id, children, className, width, widthKey }: { id: 
     ...fixedWidthStyle(width),
   }
   return (
-    <TableHead ref={setNodeRef} style={style} className={className} data-column-width-key={widthKey} {...attributes} {...listeners}>
+    <TableHead ref={setNodeRef} style={style} className={className} aria-sort={ariaSort} data-column-width-key={widthKey} {...listeners}>
       {children}
     </TableHead>
   )
@@ -3669,8 +3721,10 @@ function DataTableImpl<T extends RowData>({
   const headerContentClassName = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'
   const toolbarWrapperClassName = embedded ? 'mt-2' : 'mt-3 pt-3 border-t'
   // `isolate` keeps the z-index of pinned cells local to the table so they
-  // scroll beneath the sticky app top bar instead of over it.
-  const tableScrollWrapperClassName = embedded ? 'isolate' : 'isolate overflow-auto'
+  // scroll beneath the sticky app top bar instead of over it. The table keeps a
+  // 640 px minimum width below md, so an embedded table needs its own
+  // horizontal scroller too; without one the page scrolls sideways.
+  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto' : 'isolate overflow-auto'
   // Non-embedded tables sit on the `bg-card` container above; embedded ones
   // render on whatever surface hosts them, so they keep the page background.
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
@@ -3737,6 +3791,17 @@ function DataTableImpl<T extends RowData>({
       header.style.removeProperty('top')
     }
   }, [tableScrollEl, isInitializingColumns])
+  const overflowEdges = useHorizontalOverflowEdges(
+    tableScrollEl,
+    stickyFirstColumn || stickyActionsColumn,
+    isInitializingColumns,
+  )
+  const stickyLeftShadowClass = `${STICKY_LEFT_SHADOW_CLASS} ${
+    overflowEdges.hiddenStart ? STICKY_LEFT_SHADOW_VISIBLE_CLASS : STICKY_LEFT_SHADOW_HIDDEN_CLASS
+  }`
+  const stickyRightShadowClass = `${STICKY_RIGHT_SHADOW_CLASS} ${
+    overflowEdges.hiddenEnd ? STICKY_RIGHT_SHADOW_VISIBLE_CLASS : STICKY_RIGHT_SHADOW_HIDDEN_CLASS
+  }`
   const allRows = table.getRowModel().rows
   const hasRowActionsColumn = Boolean(rowActions || injectedRowActions.length > 0)
   const measuredHeaderWidthsRef = React.useRef<Map<string, number>>(new Map())
@@ -3930,9 +3995,11 @@ function DataTableImpl<T extends RowData>({
                   const columnMeta = (header.column.columnDef as any)?.meta
                   const priority = resolvePriority(header.column)
                   const isFirstDataColumn = headerIndex === 0
-                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass} ${STICKY_LEFT_SHADOW_CLASS}` : ''
+                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
+                  const headerSortState = isColumnSortable ? header.column.getIsSorted() : false
+                  const headerAriaSort = headerSortState === 'asc' ? 'ascending' : headerSortState === 'desc' ? 'descending' : undefined
                   // Columns that can't be sorted (e.g. a manual "select" checkbox column) may render
                   // interactive controls (Checkbox, etc.) in their header. Wrapping those in a <Button>
                   // would nest a native <button> inside another, which is invalid HTML and triggers a
@@ -3968,7 +4035,7 @@ function DataTableImpl<T extends RowData>({
                     />
                   ) : null
                   return enableHeaderDnd ? (
-                    <SortableHeaderCell key={header.id} id={header.id} width={headerWidth} widthKey={columnId || undefined} className={cn('group', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}>
+                    <SortableHeaderCell key={header.id} id={header.id} width={headerWidth} widthKey={columnId || undefined} ariaSort={headerAriaSort} className={cn('group', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}>
                       {headerCellContent}
                       {resizeHandle}
                     </SortableHeaderCell>
@@ -3978,6 +4045,7 @@ function DataTableImpl<T extends RowData>({
                       className={cn('group relative', responsiveClass(priority, columnMeta?.hidden) + stickyClass)}
                       data-column-width-key={columnId || undefined}
                       style={fixedWidthStyle(headerWidth)}
+                      aria-sort={headerAriaSort}
                     >
                       {headerCellContent}
                       {resizeHandle}
@@ -3990,7 +4058,7 @@ function DataTableImpl<T extends RowData>({
                     style={fixedWidthStyle(resolveHeaderWidth(ROW_ACTIONS_WIDTH_KEY))}
                     className={cn(
                       actionsColumnAlign === 'center' ? 'w-0 text-center' : 'w-0 text-right',
-                      stickyActionsColumn && `md:sticky md:right-0 md:z-20 ${stickyHeaderSurfaceClass} ${STICKY_RIGHT_SHADOW_CLASS}`,
+                      stickyActionsColumn && `md:sticky md:right-0 md:z-20 ${stickyHeaderSurfaceClass} ${stickyRightShadowClass}`,
                     )}
                   >
                     {t('ui.dataTable.actionsColumn', 'Actions')}
@@ -4156,7 +4224,7 @@ function DataTableImpl<T extends RowData>({
                       return (
                         <TableCell
                           key={cell.id}
-                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass} ${STICKY_LEFT_SHADOW_CLASS}` : '')}
+                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass} ${stickyLeftShadowClass}` : '')}
                           style={typeof sizedWidth === 'number' ? { width: sizedWidth, minWidth: sizedWidth, maxWidth: sizedWidth } : undefined}
                         >
                           {expandAffordance ? (
@@ -4172,7 +4240,7 @@ function DataTableImpl<T extends RowData>({
                       <TableCell
                         className={cn(
                           actionsColumnAlign === 'center' ? 'text-center whitespace-nowrap' : 'text-right whitespace-nowrap',
-                          stickyActionsColumn && `md:sticky md:right-0 md:z-10 ${stickyBodySurfaceClass} ${STICKY_RIGHT_SHADOW_CLASS}`,
+                          stickyActionsColumn && `md:sticky md:right-0 md:z-10 ${stickyBodySurfaceClass} ${stickyRightShadowClass}`,
                         )}
                         data-actions-cell
                       >
