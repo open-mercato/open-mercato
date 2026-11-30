@@ -77,7 +77,7 @@ test.describe('TC-CAT-047: catalog services access control and organization scop
     const { tenantId } = getTokenContext(adminToken);
     const stamp = `${Date.now()}${randomUUID().replace(/-/g, '').slice(0, 6)}`;
     const searchToken = `qasvcscope${stamp}`;
-    const password = 'Valid1!Pass';
+    const password = 'QaValid1!Pass';
 
     let orgAId: string | null = null;
     let orgBId: string | null = null;
