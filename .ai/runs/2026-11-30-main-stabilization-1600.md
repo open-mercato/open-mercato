@@ -62,7 +62,7 @@ PR: #11302
 - 2026-11-30: draft PR #11302 opened with an atomic bot claim, `ci-full`, and full-suite stabilization routing. Independent investigation child `d2ed556b` is read-only.
 - Local install completed with warnings; package bootstrap build passed all 48 tasks. Set `TMPDIR=/tmp` for local commands because the cockpit temporary path exceeds the Unix socket limit used by tsx.
 - Coupling repair: zero new blocking pairs, zero stale baseline pairs, zero preset-breaking pairs without baseline changes. Focused tests: shared secret comparison 11, storefront/legacy import 29, maintenance gates/runtime 18, all passed.
-- Existing CI routing tests exposed a second regression: maintenance was absent from the enterprise area. Added its mapping and an explicit selection regression test.
+- Existing CI routing tests exposed maintenance missing from the enterprise area. The initial repair added the mapping; integrating upstream #11293 later supplied that same mapping, so the final diff retains only the explicit selection regression test.
 
 - CI scope/routing regression checks passed: 227 tests, zero failures or skips. The full configured build/generate/build/i18n/type/unit/app gate is running with enterprise flags matching CI.
 
@@ -73,3 +73,6 @@ PR: #11302
 - Fresh coupling scan found AI page-context specs missing ai_assistant metadata and a notification cleanup fixture using an unrelated example-module link. Declare the genuine AI dependency and use a notification-owned synthetic link for the cleanup test. Coupling now reports zero new/stale/preset-breaking pairs, with no baseline changes. Focused follow-up: 38 tests passed; lesson catalog check passed after correcting the upstream catalog count.
 
 - Second ordered local gate passed steps 1–6, then surfaced stale unit tests: the numeric field and global error both render the same text; enabled module registry now overrides ORM metadata in message checks; NBP exchange-rate updates deliberately capture snapshots under execute's row lock, with no prepare hook. Fixed assertions and fixtures to use the current contracts, preserving malformed-ID rejection, schema-specific ID restrictions, scoped locked reads, disabled-peer behavior and numeric save blocking. Focused rerun: 97 tests passed (15 UI, 82 core). Full gate will rerun.
+
+- Third local gate exposed standalone CI-script drift and a missing local system prerequisite. The standalone setup-ci template audit script lacked the canonical script's report-severity handling; synchronized the vendored copy, preserving audit failure thresholds and allowlists. Setup/audit checks passed (31 tests). Installed Info-ZIP unzip into an isolated temporary directory outside the repository; session-bundle checks passed (25 tests). No production dependency or gate change. Rerunning the complete ordered gate with that local binary on PATH.
+- Maintainer patzick approved head d38b75acf4 and marked the PR ready at 18:21:34, triggering full run 46483419888 and cancelling the earlier same-head run. Preserve that human-ready state while final verification remains pending. The independent final review task is still reserved.
