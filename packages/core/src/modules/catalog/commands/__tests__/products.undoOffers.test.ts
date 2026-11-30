@@ -423,4 +423,40 @@ describe('catalog.products.update redo — offers', () => {
     expect(harness.byId('edited')).toEqual(editedBefore)
     expect(harness.removed).toHaveLength(0)
   })
+
+  it('rejects a replay-time rewrite of offers before writing the saved delta', async () => {
+    const harness = createHarness([editedBefore, deletedByUpdate])
+    const rewrittenOffers = input.offers.map((entry) => ({ ...entry, isActive: false }))
+    await expect(redoUpdate(harness, {
+      commandPayload: { __redoInput: input },
+      snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
+      snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
+    }, { ...input, offers: rewrittenOffers })).rejects.toThrow('offer input was modified during product update redo')
+    expect(harness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('keeps an independent offer out of the next undo delta (present during replay: %s)', async (presentDuringReplay) => {
+    const later = offer('later', 'independent-channel')
+    const before = productSnapshot([editedBefore, deletedByUpdate])
+    const after = productSnapshot([editedAfter, addedByUpdate])
+    const harness = createHarness(presentDuringReplay ? [editedBefore, deletedByUpdate, later] : [editedBefore, deletedByUpdate])
+    const handler = loadUpdateCommand()
+    const ctx = harness.ctx as unknown as CommandRuntimeContext
+    const result = await handler.redo?.({ input, ctx, logEntry: { snapshotBefore: before, snapshotAfter: after } })
+    if (!result) throw new Error('Expected a redo result')
+    const currentOffers = [editedAfter, addedByUpdate, later]
+    const redoLog = await handler.buildLog?.({
+      input,
+      ctx,
+      result,
+      snapshots: { before, after: productSnapshot(currentOffers, 'New title') },
+    })
+    expect(redoLog).toBeDefined()
+
+    const undoHarness = createHarness(currentOffers)
+    await handler.undo({ logEntry: redoLog, ctx: undoHarness.ctx })
+    expect(undoHarness.removed.map((entry) => entry.id)).toEqual(['added'])
+    expect(undoHarness.created.map((entry) => entry.id)).toEqual(['deleted'])
+    expect(undoHarness.byId('edited')?.title).toBe('Before edit')
+  })
 })

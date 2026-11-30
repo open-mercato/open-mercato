@@ -782,11 +782,14 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
   );
 }
 
+type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
+
 async function restoreOffersFromSnapshot(
   em: EntityManager,
   product: CatalogProduct,
   snapshot: OfferSnapshot[] | null | undefined,
   baseline: OfferSnapshot[] | null | undefined,
+  captureReplay?: (snapshots: OfferReplaySnapshots) => void,
 ): Promise<void> {
   const scope = {
     tenantId: product.tenantId,
@@ -801,6 +804,7 @@ async function restoreOffersFromSnapshot(
       orderBy: { id: "asc" },
     },
   );
+  const beforeReplay = captureReplay && existing.map(serializeOffer);
   const list = Array.isArray(snapshot) ? snapshot : [];
   const hasBaseline = Array.isArray(baseline);
   const baselineById = new Map(
@@ -888,12 +892,23 @@ async function restoreOffersFromSnapshot(
     em.persist(target);
     remaining.push(target);
   }
+  if (captureReplay && beforeReplay) {
+    captureReplay({ before: beforeReplay, after: remaining.map(serializeOffer) });
+  }
 }
 
 function resolveOfferReplay(
   logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
-): { before: OfferSnapshot[]; after: OfferSnapshot[] } {
+  offers: OfferInput[],
+): OfferReplaySnapshots {
+  const sourceInput = parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
+  if (sourceInput) {
+    const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
+    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
+      throw new Error("[internal] offer input was modified during product update redo");
+    }
+  }
   const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
   const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
   const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
@@ -1861,6 +1876,10 @@ const createProductCommand: CommandHandler<
   },
 };
 
+type ProductUpdateResult = z.infer<typeof productUpdateOutputSchema>;
+
+const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapshots>();
+
 const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
@@ -1914,7 +1933,7 @@ const updateProductCommand = {
     ensureOrganizationScope(ctx, organizationId);
     ensureSameScope(record, organizationId, tenantId);
     const offerReplay = redoLogEntry && parsed.offers !== undefined
-      ? resolveOfferReplay(redoLogEntry, record)
+      ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
       : null;
     // Re-validate range constraints against the merged record state: a partial
     // update may carry only one half of a (min, max) or (from, until) pair
@@ -2201,14 +2220,24 @@ const updateProductCommand = {
       record.seoDescription = parsed.seoDescription ?? null;
     if (parsed.canonicalUrl !== undefined)
       record.canonicalUrl = parsed.canonicalUrl ?? null;
+    let replayedOffers: OfferReplaySnapshots | undefined;
     try {
       await withAtomicFlush(
         em,
         [
           () => em.flush(),
-          () => offerReplay
-            ? restoreOffersFromSnapshot(em, record, offerReplay.after, offerReplay.before)
-            : syncOffers(em, record, parsed.offers),
+          () => {
+            if (!offerReplay) return syncOffers(em, record, parsed.offers);
+            return restoreOffersFromSnapshot(
+              em,
+              record,
+              offerReplay.after,
+              offerReplay.before,
+              (snapshots) => {
+                replayedOffers = snapshots;
+              },
+            );
+          },
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
         ],
@@ -2232,18 +2261,27 @@ const updateProductCommand = {
       action: "updated",
       product: record,
     });
-    return { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    const result = { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    if (redoLogEntry) {
+      replayedProductOffers.set(result, replayedOffers ?? { before: [], after: [] });
+    }
+    return result;
   },
-  redo: async ({ input, ctx, logEntry }): Promise<{ productId: string; updatedAt: string }> =>
+  redo: async ({ input, ctx, logEntry }): Promise<ProductUpdateResult> =>
     updateProductCommand.execute(input, ctx, logEntry),
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadProductSnapshot(em, result.productId);
   },
-  buildLog: async ({ snapshots }) => {
-    const before = snapshots.before as ProductSnapshot | undefined;
-    const after = snapshots.after as ProductSnapshot | undefined;
+  buildLog: async ({ snapshots, result }) => {
+    let before = snapshots.before as ProductSnapshot | undefined;
+    let after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
+    const replayedOffers = replayedProductOffers.get(result);
+    if (replayedOffers) {
+      before = { ...before, offers: replayedOffers.before };
+      after = { ...after, offers: replayedOffers.after };
+    }
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.
@@ -2398,7 +2436,7 @@ const updateProductCommand = {
       product: record,
     });
   },
-} satisfies CommandHandler<ProductUpdateInput, { productId: string; updatedAt: string }>;
+} satisfies CommandHandler<ProductUpdateInput, ProductUpdateResult>;
 
 const deleteProductCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
