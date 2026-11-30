@@ -240,6 +240,19 @@ for equality at the stored invoice precision. For example, `'1.2'` and
 `'1.2000'` compare equal. Do all arithmetic on decimal inputs and serialize
 at the ledger boundary with `decimalToString`.
 
+**Precision rule.** The command reads the exact amounts and never the
+floating-point copies. Since #7324 the `SalesInvoice`/`SalesInvoiceLine`
+amount columns are `numeric`, mapped by `ExactDecimalType` to decimal
+strings on the entity; the `sales` HTTP API exposes the same values as
+`<field>Exact` next to a JavaScript `number` copy, which is a double and can
+lose precision. The command reads the entity's string values (the
+`<field>Exact` values), passes them straight to the decimal toolkit and never
+converts them with `Number()` or `parseFloat`. The sales maintainers confirmed
+`<field>Exact` as the stored form on 2026-11-30
+([PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693)).
+The `Money` value object ([#9978](https://github.com/open-mercato/open-mercato/pull/9978),
+not merged) is not required here.
+
 The check rejects
 with a readable error on any mismatch. This replaces, and is
 strictly stronger than, an earlier `discountTotalAmount === 0` guard:
@@ -705,7 +718,10 @@ Compare amounts numerically with the shared decimal toolkit.
 [Ledger OQ-3](https://github.com/open-mercato/open-mercato/pull/5663)
 records the Phase 1 Money exception. The [Money follow-up](https://github.com/open-mercato/open-mercato/issues/10431)
 adds `Money` alongside the stable fields. This module introduces no competing
-amount type and requires no rewrite of posted entries.
+amount type and requires no rewrite of posted entries. It does not wait for
+the `Money` value object ([#9978](https://github.com/open-mercato/open-mercato/pull/9978),
+not merged); it reads the exact decimal strings (Design decisions, "Precision
+rule").
 
 ### Entities (`data/entities.ts`)
 
@@ -1196,9 +1212,13 @@ configuration is in place.
    mapped to `update` in the mutation guard registry) — both with
    `openApi`, per `packages/core/AGENTS.md`, plus the settings routes
    from step 3.
-6. *(Phase 2, not part of the first implementation PR.)* Posting widget,
+6. Command interceptor in `commands/interceptors.ts` on `sales.invoices.*`
+   that refuses changes to a posted invoice (Edge Cases & Failure Scenarios,
+   "Changes to a posted invoice"), shipped no later than the first release
+   that can post an invoice.
+7. *(Phase 2, not part of the first implementation PR.)* Posting widget,
    once `sales` provides an invoice surface to host it (Backend Pages).
-7. Integration test: post a real `SalesInvoice` fixture, assert the
+8. Integration test: post a real `SalesInvoice` fixture, assert the
    `JournalEntry`, `SalesInvoiceGlPosting`, and
    `SalesInvoiceLineRevenueAccount` rows all exist and balance.
 
@@ -1214,6 +1234,7 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `data/entities.ts` | Create | `SalesInvoiceGlPosting`, `SalesInvoiceLineRevenueAccount` |
 | `data/validators.ts` | Create | Zod schema for `postSalesInvoiceToLedger` |
 | `commands/postSalesInvoiceToLedger.ts` | Create | The only mutating command |
+| `commands/interceptors.ts` | Create | Command interceptor on `sales.invoices.*` refusing changes to a posted invoice (`beforeExecute`, `beforeUndo`) |
 | `lib/moduleConfig.ts` | Create | Reads one settings snapshot and atomically saves the four organization-scoped values (three account IDs and `postingEnabled`) |
 | `acl.ts` | Create | Invoice posting and settings management features |
 | `setup.ts` | Create | `defaultRoleFeatures`, no seed data |
@@ -1401,7 +1422,9 @@ below were checked against that PR at head `ab7f5320c8`.
   or reverses the entry. This is the gap named in Risks & Impact Review ("`sales`
   can edit a `SalesInvoice`'s lines/amounts…"), now reachable through a
   documented API. The import spec states that nothing computes from invoice
-  lines today. Once this module ships, the posting does.
+  lines today. Once this module ships, the posting does. This module closes the
+  gap by refusing those writes on a posted invoice ("Changes to a posted
+  invoice" below).
 - **Foreign-currency imports.** They are rejected with 422
   `EXCHANGE_RATE_MISSING` until Sales stores the invoice rate (Design
   decisions, "Foreign-currency invoice delivery"). In Phase 1 the cases above
@@ -1409,38 +1432,83 @@ below were checked against that PR at head `ab7f5320c8`.
 
 **Phase 1 rule: invoices that mirror an external ledger are not posted.**
 
-- **Before `sales` records provenance**, the gate is the organization setting
-  `postingEnabled` (Module Config), `false` by default and independent of the
-  account settings. While it is off, the command rejects with 422
-  `POSTING_DISABLED` before any write. An admin turns it on only in an
-  organization whose invoices Open Mercato issues; an organization whose
-  invoices are imported leaves it off. The module is enabled per application
-  in `modules.ts`, not per organization, so this setting is the
-  per-organization switch.
-- **Once `sales` records provenance**, the command also rejects an imported
-  invoice with 422 before any write, so an organization that both imports
-  invoices and issues its own can turn `postingEnabled` on.
-- **Until then, an organization that both imports invoices and issues its
-  own** keeps `postingEnabled` off.
+Resolved by the sales maintainers on 2026-11-30 in
+[PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693),
+in answer to the general-ledger note
+[7139757213](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7139757213):
+an invoice that mirrors an external ledger does not reach the Open Mercato
+ledger, and no `sales` field is required to mark it.
 
-> ⚠ NEEDS HUMAN CONFIRMATION (OM Core): should an invoice that mirrors an
-> external ledger ever reach the Open Mercato ledger, and which `sales` field
-> should mark it?
->
-> Working decision (Commerce Weavers, 2026-11-24): no, it should not.
->
-> - Phase 1 posts only invoices issued in Open Mercato and uses the
->   `postingEnabled` gate above.
-> - The predicate is the provenance or amounts-mode column that the import
->   spec defers.
-> - A `SyncExternalIdMapping` row is not used as the predicate. The entity has
->   no field that records which system issued a record. The Xero App Spec
->   treats a `sync_xero` row on `sales.invoice` as the signal of a
->   Xero-sourced invoice, but that is one integration's convention. The import
->   spec also writes the row only after the invoice commits.
-> - Not chosen: posting imported invoices as a second copy of the source
->   ledger. That counts revenue and VAT twice whenever both ledgers feed the
->   same reports.
+- **One system of record per instance.** One Open Mercato instance keeps its
+  books in one system. A tenant on Xero keeps its books in Xero and does not
+  enable sales invoice posting; a tenant whose invoices Open Mercato issues
+  keeps its books in Open Mercato. Several systems of record in one instance
+  are out of scope.
+- **The organization setting enforces it.** `postingEnabled` (Module Config) is
+  `false` by default and independent of the account settings. While it is off,
+  the command rejects with 422 `POSTING_DISABLED` before any write. An admin
+  turns it on only where Open Mercato issues the invoices. The module is
+  enabled per application in `modules.ts`, not per organization, so this
+  setting is the per-organization switch.
+- **A provenance column is an optional follow-up, not a condition.** `sales`
+  already stores `SalesAmountsMode` (`computed` / `external`) on orders
+  (`totals_mode`) and order lines (`amounts_mode`). An `amounts_mode` column on
+  `SalesInvoice` would follow the same pattern and belongs to `sales`. If it is
+  added, the command can also reject an `external` invoice with 422 before any
+  write, without relying on configuration; until then the setting alone is the
+  gate.
+- **Not used as the predicate:** a `SyncExternalIdMapping` row. The entity has
+  no field that records which system issued a record. The Xero App Spec treats
+  a `sync_xero` row on `sales.invoice` as the signal of a Xero-sourced invoice,
+  but that is one integration's convention, and the import spec writes the row
+  only after the invoice commits.
+- **Not chosen:** posting imported invoices as a second copy of the source
+  ledger. That counts revenue and VAT twice whenever both ledgers feed the same
+  reports.
+
+### Changes to a posted invoice
+
+The same comment settles who stops a change to a posted invoice. The case
+arises only where Open Mercato both issues and posts invoices.
+
+- **This module blocks the change, and `sales` adds no code for it.** A
+  correction of a posted invoice is a separate credit memo
+  (`sales.SalesCreditMemo`), not an edit. Posting credit memos stays out of
+  scope in Phase 1 (Out of scope).
+- **Mechanism: a command interceptor** in this module's
+  `commands/interceptors.ts`. `sales` writes invoices through the commands
+  `sales.invoices.create`, `sales.invoices.update` and `sales.invoices.delete`,
+  and `PUT /api/sales/invoices` dispatches them. The command bus runs every
+  matching interceptor's `beforeExecute` before a command and `beforeUndo`
+  before an undo; either hook can refuse. The interceptor declares no
+  `features`, because an interceptor with `features` runs only for callers
+  holding them.
+- **Payment allocations stay with `sales`.** The 409 that PR 9641 returns for
+  `replaceLines: true` while a payment allocation references the invoice
+  (`invoice_lines_held_by_payment`), and for the undo of such a replacement, is
+  a `sales` rule that holds until
+  [#7202](https://github.com/open-mercato/open-mercato/issues/7202) sets how
+  allocations maintain paid and outstanding amounts. This module neither
+  depends on it nor replaces it.
+- **With posting disabled there is nothing to block.** On an instance whose
+  books are in Xero, `postingEnabled` stays off and nothing is posted. How Xero
+  corrections arrive (line edits or credit notes) is decided by the `sync_xero`
+  mapping, not by this module.
+
+Open question (working decision, Commerce Weavers, 2026-11-30): which writes
+count as a change to a posted invoice?
+
+- Working decision: refuse, on an invoice that has a `SalesInvoiceGlPosting`
+  row, `sales.invoices.update` with `replaceLines: true`, an update that
+  changes any amount, the currency, the issue date or the customer, and
+  `sales.invoices.delete`; refuse the undo of `sales.invoices.create` and of an
+  update made before the posting. Header fields that the journal entry does
+  not use stay editable.
+- Status code and error code: working decision 409 with a module error code;
+  fixed in the PR that adds the interceptor.
+- Unknown: whether any write path changes invoices outside the command bus
+  (for example a direct ORM write from an integration). Such a path would not
+  pass the interceptor.
 
 ## Risks & Impact Review
 
@@ -1481,8 +1549,13 @@ below were checked against that PR at head `ab7f5320c8`.
   same is true of a soft-delete.** This
   module never writes to `sales`, and `sales`'s own `sales.invoice.updated`
   event (confirmed in that module's generated docs) implies an edit
-  path exists after creation. Nothing here locks the invoice, checks
-  for a later edit, or re-validates the posting once made — the
+  path exists after creation. Mitigation (2026-11-30): this module
+  refuses changes to a posted invoice through a command interceptor on
+  `sales.invoices.*` (Edge Cases & Failure Scenarios, "Changes to a
+  posted invoice"), and a correction is a separate credit memo. Until
+  that interceptor ships, and for any write that bypasses the command
+  bus, nothing here checks for a later edit or re-validates the posting
+  once made — the
   `JournalEntry` reflects the invoice's state at posting time only,
   with no re-sync mechanism if `sales` amounts change afterward.
   Reads exclude `deletedAt` rows going forward (see Commands), but an
@@ -1496,14 +1569,16 @@ below were checked against that PR at head `ab7f5320c8`.
   once at its source and once here.** The write path in
   [PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) makes
   imported invoices a supported `sales` use, and nothing on the invoice
-  marks them. The Phase 1 mitigation is the organization setting
-  `postingEnabled`, off by default and turned on only where Open Mercato
-  issues the invoices (Edge Cases & Failure Scenarios, "Invoices imported
-  from an external ledger"). Once `sales` records provenance, the command
-  also rejects an imported invoice with 422. Negative lines, and header totals that differ from the lines,
+  marks them. The mitigation, confirmed by the sales maintainers on
+  2026-11-30, is one system of record per instance, enforced by the
+  organization setting `postingEnabled`, off by default and turned on
+  only where Open Mercato issues the invoices (Edge Cases & Failure
+  Scenarios, "Invoices imported from an external ledger"). If `sales`
+  adds the optional `amounts_mode` column, the command also rejects an
+  `external` invoice with 422. Negative lines, and header totals that differ from the lines,
   are refused before any write. Lines replaced after posting, or an
-  invoice removed by create undo, leave the entry standing, as in the
-  previous item.
+  invoice removed by create undo, are refused by this module's command
+  interceptor, as in the previous item.
 - **Output VAT loses its per-rate breakdown at the GL-posting level**
   (see Design decisions, "Aggregating every line's tax") — any
   process needing a JPK_V7-style rate breakdown (23%/8%/5%/0%/zw.)
@@ -1568,7 +1643,10 @@ below were checked against that PR at head `ab7f5320c8`.
   need for automatic resolution exists anywhere in this codebase yet.
 - Credit memos (`sales.SalesCreditMemo`) — a future, separate posting
   path (the natural mirror of a vendor credit note, itself undesigned
-  in Accounts Payable); Phase 1 covers invoices only.
+  in Accounts Payable); Phase 1 covers invoices only. A credit memo is
+  also how a posted invoice is corrected (Edge Cases & Failure
+  Scenarios, "Changes to a posted invoice"), so until this path exists
+  a correction reaches `sales` but not the ledger.
 - Cost of goods sold / inventory reduction on a sale — a WMS/inventory
   concern, not a revenue-recognition one; this document posts only the
   revenue/receivable/VAT side of a sale.
@@ -2124,3 +2202,11 @@ Not yet re-reviewed after these edits.
 - Settings API: `PUT` runs the route mutation guards (`runRouteMutationGuards`) instead of the deprecated `validateCrudMutationGuard`/`runCrudMutationGuardAfterSuccess`.
 - File Manifest: the settings page lives at `backend/sales_invoices_gl_posting/settings/page.tsx` (served at `/backend/sales_invoices_gl_posting/settings`; `backend/settings/page.tsx` would map to the shared `/backend/settings` route), `lib/moduleConfig.ts` saves four values, and the module gains `i18n/`.
 - Ledger alignment: the ledger implementation (#9860) merged on 2026-11-27 and #5663 is approved, not merged; Multi-Currency (#6190) merged on 2026-11-27. The merged ledger stores `documentType` as free text of at most 100 characters, so `external_own` is a convention this module must send, not an enum the ledger validates. A posting into a locked fiscal period answers 422 without an error code, so the command cannot rely on a ledger code for that case.
+
+### 2026-11-30 — Sales maintainers' answer on imported and posted invoices (PR 9641)
+
+- Source: [PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693) (2026-11-30), answering [7139757213](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7139757213).
+- Edge Cases: the OM Core question on invoices that mirror an external ledger is resolved and its ⚠ NEEDS HUMAN CONFIRMATION marker removed. One system of record per instance; several systems in one instance are out of scope; the organization setting `postingEnabled` enforces it. An `amounts_mode` column on `SalesInvoice` (the `SalesAmountsMode` pattern of orders) is an optional `sales` follow-up, not a condition.
+- Edge Cases: new subsection "Changes to a posted invoice". This module refuses changes to a posted invoice through a command interceptor on `sales.invoices.*`; a correction is a separate credit memo. The 409 for line replacement on invoices with payment allocations stays in `sales` until #7202. With posting disabled (Xero) the ledger blocks nothing. The set of refused writes and the status code are an open question with a working decision.
+- Design decisions: precision rule. The command reads the exact decimal strings (`<field>Exact` in the `sales` API, the entity's `numeric` values), never the double copies; `Money` (#9978) is not required.
+- Implementation Plan and File Manifest gain `commands/interceptors.ts`. Risks and Out of scope (credit memos) updated to match.
