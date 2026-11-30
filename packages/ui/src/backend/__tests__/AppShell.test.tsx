@@ -84,10 +84,6 @@ jest.mock('../../frontend/LanguageSwitcher', () => ({
   LanguageSwitcher: () => <div data-testid="language-switcher" />,
 }))
 
-jest.mock('../upgrades/UpgradeActionBanner', () => ({
-  UpgradeActionBanner: () => <div data-testid="upgrade-action-banner" />,
-}))
-
 jest.mock('../devtools', () => ({
   UmesDevToolsPanel: () => null,
 }))
@@ -553,31 +549,16 @@ describe('AppShell', () => {
     })
   })
 
-  it('renders the upgrade action banner only for users who can manage upgrade actions', () => {
-    const { rerender } = renderWithProviders(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions={false}
-      >
-        <div>Child content</div>
-      </AppShell>,
+  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
+    renderWithProviders(
+      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
       { dict },
     )
 
-    expect(screen.queryByTestId('upgrade-action-banner')).not.toBeInTheDocument()
-
-    rerender(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions
-      >
-        <div>Child content</div>
-      </AppShell>,
-    )
-
-    expect(screen.getByTestId('upgrade-action-banner')).toBeInTheDocument()
+    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
+      spotId: 'backend:layout:top',
+      context: expect.objectContaining({ canManageUpgradeActions: false }),
+    }))
   })
 
   it('resets breadcrumb to server-provided values when pathname changes', async () => {

@@ -62,17 +62,13 @@ import {
   type SalesAdjustmentKind,
   type SalesSettings,
 } from "../data/entities";
-import {
-  CatalogProduct,
-  CatalogProductUnitConversion,
-} from "../../catalog/data/entities";
+import type {
+  CatalogReferenceReader,
+  CatalogUnitConversion,
+} from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { Dictionary, DictionaryEntry } from "../../dictionaries/data/entities";
 import { CustomFieldValue } from "@open-mercato/core/modules/entities/data/entities";
-import {
-  CustomerAddress,
-  CustomerEntity,
-  CustomerPersonProfile,
-} from "../../customers/data/entities";
+import type { CustomerReferenceReader } from "@open-mercato/core/modules/customers/services/customerReferenceReader";
 import {
   enforceAdjustmentSign,
   validateReturnAdjustmentWithinRemaining,
@@ -826,6 +822,7 @@ async function setDocumentCustomFieldsIfSupplied(
 }
 
 async function resolveCustomerSnapshot(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   organizationId: string,
   tenantId: string,
@@ -833,95 +830,32 @@ async function resolveCustomerSnapshot(
   customerContactId?: string | null,
 ): Promise<Record<string, unknown> | null> {
   if (!customerEntityId) return null;
-  const customer = await em.findOne(
-    CustomerEntity,
-    { id: customerEntityId, organizationId, tenantId },
-    { populate: ["personProfile", "companyProfile"] },
+  const reader = container.resolve<CustomerReferenceReader>(
+    "customerReferenceReader",
+    { allowUnregistered: true },
   );
-  if (!customer) return null;
-
-  const contact = customerContactId
-    ? await em.findOne(CustomerPersonProfile, {
-        id: customerContactId,
-        organizationId,
-        tenantId,
-      })
-    : null;
-
-  return {
-    customer: {
-      id: customer.id,
-      kind: customer.kind,
-      displayName: customer.displayName,
-      primaryEmail: customer.primaryEmail ?? null,
-      primaryPhone: customer.primaryPhone ?? null,
-      personProfile: customer.personProfile
-        ? {
-            id: customer.personProfile.id,
-            firstName: customer.personProfile.firstName ?? null,
-            lastName: customer.personProfile.lastName ?? null,
-            preferredName: customer.personProfile.preferredName ?? null,
-          }
-        : null,
-      companyProfile: customer.companyProfile
-        ? {
-            id: customer.companyProfile.id,
-            legalName: customer.companyProfile.legalName ?? null,
-            brandName: customer.companyProfile.brandName ?? null,
-            domain: customer.companyProfile.domain ?? null,
-            websiteUrl: customer.companyProfile.websiteUrl ?? null,
-          }
-        : null,
-    },
-    contact: contact
-      ? {
-          id: contact.id,
-          firstName: contact.firstName ?? null,
-          lastName: contact.lastName ?? null,
-          preferredName: contact.preferredName ?? null,
-          jobTitle: contact.jobTitle ?? null,
-          department: contact.department ?? null,
-        }
-      : null,
-  };
+  return reader?.resolveCustomerSnapshot(
+    em, { organizationId, tenantId }, customerEntityId, customerContactId,
+  ) ?? null;
 }
 
 async function resolveAddressSnapshot(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   organizationId: string,
   tenantId: string,
   addressId?: string | null,
 ): Promise<Record<string, unknown> | null> {
   if (!addressId) return null;
-  const address = await findOneWithDecryption(
-    em,
-    CustomerAddress,
-    { id: addressId, organizationId, tenantId },
-    undefined,
-    { tenantId, organizationId },
+  const reader = container.resolve<CustomerReferenceReader>(
+    "customerReferenceReader",
+    { allowUnregistered: true },
   );
-  if (!address) return null;
-
-  return {
-    id: address.id,
-    name: address.name ?? null,
-    purpose: address.purpose ?? null,
-    companyName: address.companyName ?? null,
-    addressLine1: address.addressLine1,
-    addressLine2: address.addressLine2 ?? null,
-    buildingNumber: address.buildingNumber ?? null,
-    flatNumber: address.flatNumber ?? null,
-    city: address.city ?? null,
-    region: address.region ?? null,
-    postalCode: address.postalCode ?? null,
-    country: address.country ?? null,
-    latitude: address.latitude ?? null,
-    longitude: address.longitude ?? null,
-    isPrimary: address.isPrimary,
-  };
+  return reader?.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId) ?? null;
 }
 
 async function resolveDocumentReferences(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   parsed: {
     organizationId: string;
@@ -956,6 +890,7 @@ async function resolveDocumentReferences(
     parsed.customerSnapshot
       ? Promise.resolve(cloneJson(parsed.customerSnapshot))
       : resolveCustomerSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -965,6 +900,7 @@ async function resolveDocumentReferences(
     parsed.billingAddressSnapshot
       ? Promise.resolve(cloneJson(parsed.billingAddressSnapshot))
       : resolveAddressSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -973,6 +909,7 @@ async function resolveDocumentReferences(
     parsed.shippingAddressSnapshot
       ? Promise.resolve(cloneJson(parsed.shippingAddressSnapshot))
       : resolveAddressSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -1168,7 +1105,9 @@ async function applyDocumentUpdate({
   input,
   em,
   ignoreMissingTags,
+  container,
 }: {
+  container: CommandRuntimeContext["container"];
   kind: "order" | "quote";
   entity: SalesOrder | SalesQuote;
   input: DocumentUpdateInput;
@@ -1248,6 +1187,7 @@ async function applyDocumentUpdate({
       entity.customerEntityId = nextCustomerEntityId;
     }
     entity.customerSnapshot = await resolveCustomerSnapshot(
+      container,
       em,
       organizationId,
       tenantId,
@@ -1266,6 +1206,7 @@ async function applyDocumentUpdate({
     entity.customerContactId = input.customerContactId ?? null;
     if (entity.customerEntityId) {
       entity.customerSnapshot = await resolveCustomerSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -1471,6 +1412,7 @@ async function applyDocumentUpdate({
     entity.shippingAddressId = input.shippingAddressId ?? null;
     if (input.shippingAddressSnapshot === undefined) {
       entity.shippingAddressSnapshot = await resolveAddressSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -1482,6 +1424,7 @@ async function applyDocumentUpdate({
     entity.billingAddressId = input.billingAddressId ?? null;
     if (input.billingAddressSnapshot === undefined) {
       entity.billingAddressSnapshot = await resolveAddressSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -2431,10 +2374,11 @@ type ProductUomState = {
   unitPriceEnabled: boolean;
   unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
   unitPriceBaseQuantity: string | null;
-  conversionsByUnitKey: Map<string, CatalogProductUnitConversion>;
+  conversionsByUnitKey: Map<string, CatalogUnitConversion>;
 };
 
 type UomResolver = {
+  container: CommandRuntimeContext["container"];
   dictionaryPromise: Promise<Dictionary | null> | null;
   unitExistsCache: Map<string, boolean>;
   productCache: Map<string, ProductUomState | null>;
@@ -2461,8 +2405,9 @@ type NormalizeLineUomInput = {
   };
 };
 
-function createUomResolver(): UomResolver {
+function createUomResolver(container: CommandRuntimeContext["container"]): UomResolver {
   return {
+    container,
     dictionaryPromise: null,
     unitExistsCache: new Map<string, boolean>(),
     productCache: new Map<string, ProductUomState | null>(),
@@ -2728,25 +2673,17 @@ async function resolveProductUomState(
   if (resolver.productCache.has(productId)) {
     return resolver.productCache.get(productId) ?? null;
   }
-  const product = await findOneWithDecryption(em, CatalogProduct, {
-    id: productId,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  });
+  const reader = resolver.container.resolve<CatalogReferenceReader>(
+    "catalogReferenceReader",
+    { allowUnregistered: true },
+  );
+  const product = await reader?.loadProductUnits(em, { organizationId, tenantId }, productId);
   if (!product) {
     resolver.productCache.set(productId, null);
     return null;
   }
-  const conversions = await findWithDecryption(em, CatalogProductUnitConversion, {
-    product: product.id,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-    isActive: true,
-  });
-  const conversionsByUnitKey = new Map<string, CatalogProductUnitConversion>();
-  for (const conversion of conversions) {
+  const conversionsByUnitKey = new Map<string, CatalogUnitConversion>();
+  for (const conversion of product.conversions) {
     const key = unitLookupKey(conversion.unitCode);
     if (!key) continue;
     conversionsByUnitKey.set(key, conversion);
@@ -5334,7 +5271,7 @@ const createQuoteCommand = {
       shippingMethod,
       deliveryWindow,
       paymentMethod,
-    } = await resolveDocumentReferences(em, parsed);
+    } = await resolveDocumentReferences(ctx.container, em, parsed);
     const quoteStatus = await resolveDictionaryEntryValue(
       em,
       parsed.statusEntryId ?? null,
@@ -5470,7 +5407,7 @@ const createQuoteCommand = {
         LINE_EXACT_AMOUNT_FIELDS,
       ),
     );
-    const uomResolver = createUomResolver();
+    const uomResolver = createUomResolver(ctx.container);
     const lineAmountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
       code: quote.currencyCode,
       tenantId: parsed.tenantId,
@@ -6153,6 +6090,7 @@ const updateQuoteCommand = {
             input: parsed,
             em,
             ignoreMissingTags,
+            container: ctx.container,
           });
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
@@ -6471,6 +6409,7 @@ const updateOrderCommand = {
             input: parsed,
             em,
             ignoreMissingTags,
+            container: ctx.container,
           });
         },
         // Scalar mutations above are persisted by withAtomicFlush's per-phase
@@ -6736,7 +6675,7 @@ const createOrderCommand = {
       shippingMethod,
       deliveryWindow,
       paymentMethod,
-    } = await resolveDocumentReferences(em, parsed);
+    } = await resolveDocumentReferences(ctx.container, em, parsed);
 
     const orderId = randomUUID()
     const order = em.create(SalesOrder, {
@@ -6894,7 +6833,7 @@ const createOrderCommand = {
         LINE_EXACT_AMOUNT_FIELDS,
       ),
     );
-    const uomResolver = createUomResolver();
+    const uomResolver = createUomResolver(ctx.container);
     const lineAmountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
       code: order.currencyCode,
       tenantId: parsed.tenantId,
@@ -8630,7 +8569,7 @@ const orderLineUpsertCommand: CommandHandler<
           resolveUpsertLineCurrencyCode(parsed, existingSnapshot, order.currencyCode),
         ),
       );
-      const uomResolver = createUomResolver();
+      const uomResolver = createUomResolver(ctx.container);
       const updatedSnapshot = await buildUpsertedOrderLineSnapshot(
         {
           em,
@@ -9011,7 +8950,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       const dependencies: OrderLineUpsertDependencies = {
         em,
         order,
-        uomResolver: createUomResolver(),
+        uomResolver: createUomResolver(ctx.container),
         resolveTaxCalculationService: createTaxCalculationServiceResolver(
           ctx.container,
         ),
@@ -9267,7 +9206,7 @@ const quoteLineUpsertCommand: CommandHandler<
           ),
         };
       };
-      const uomResolver = createUomResolver();
+      const uomResolver = createUomResolver(ctx.container);
       let normalizedUom = await normalizeLineUom({
         em,
         resolver: uomResolver,

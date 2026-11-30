@@ -29,6 +29,8 @@
  * hydration fault MUST NEVER break the chat request.
  */
 import type { AwilixContainer } from 'awilix'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import catalogAiTools from './ai-tools'
 import type {
   CatalogAiToolDefinition,
@@ -37,7 +39,6 @@ import type {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 const logger = createLogger('catalog')
 
@@ -133,11 +134,17 @@ async function invokeTool(
     logger.warn('resolvePageContext tool not registered', { reasonPrefix, toolName })
     return null
   }
+  if (!authorizeFeatures(tool.requiredFeatures ?? [], {
+    grantedFeatures: toolContext.userFeatures,
+    unrestricted: toolContext.isSuperAdmin,
+  })) return null
   try {
-    const result = await tool.handler(args as never, toolContext)
+    const scopedContext: CatalogToolContext & { tool: CatalogAiToolDefinition } = { ...toolContext, tool }
+    const result = await tool.handler(args as never, scopedContext)
     return result ?? null
   } catch (error) {
     logger.warn('resolvePageContext tool failed; skipping', { reasonPrefix, toolName, reason: 'hydration_error', err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'catalog', code: 'catalog.ai_page_context_failed' })
     return null
   }
 }

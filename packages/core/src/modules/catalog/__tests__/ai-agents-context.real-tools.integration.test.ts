@@ -29,6 +29,11 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: jest.fn(async () => ({})),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./ai-tools/shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: jest.fn() }),
 }))
@@ -73,8 +78,8 @@ describe('catalog page-context hydration through the real tool pack', () => {
     expect(loadAcl).toHaveBeenCalledWith('user-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
     const [, , where, , scope] = mockFindOneWithDecryption.mock.calls[0]
-    expect(where).toMatchObject({ id: PRODUCT_ID, tenantId: 'tenant-1', organizationId: 'org-1' })
-    expect(scope).toEqual({ tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(where).toMatchObject({ id: PRODUCT_ID, tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
+    expect(scope).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1', organizationIds: ['org-1'], denyAll: false })
     expect(result).toContain('Scoped Product')
   })
 
