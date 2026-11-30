@@ -19,6 +19,7 @@ import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
 import type { PersonOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
+import { CreatedByFact } from './CreatedByFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -31,6 +32,7 @@ type PersonDetailHeaderProps = {
   isDirty: boolean
   isSaving: boolean
   actions?: React.ReactNode
+  createdByUserId?: string | null
   /** Callback to focus a specific field in the Zone 1 CrudForm by field name. */
   onFocusField?: (fieldName: string) => void
   /**
@@ -76,6 +78,7 @@ export function PersonDetailHeader({
   isDirty,
   isSaving,
   actions,
+  createdByUserId,
   onFocusField,
   onOpenCompaniesTab,
   onDataReload,
@@ -88,6 +91,25 @@ export function PersonDetailHeader({
   const displayName = person.displayName || t('customers.people.detail.untitled', 'Untitled')
 
   const jobTitle = profile?.jobTitle ?? null
+  const tagDialogData = React.useMemo(() => ({
+    status: person.status,
+    lifecycleStage: person.lifecycleStage,
+    source: person.source,
+    temperature: person.temperature,
+    renewalQuarter: person.renewalQuarter,
+    jobTitle,
+    customFields: data.customFields,
+    tags: data.tags,
+  }), [
+    person.status,
+    person.lifecycleStage,
+    person.source,
+    person.temperature,
+    person.renewalQuarter,
+    jobTitle,
+    data.customFields,
+    data.tags,
+  ])
   const linkedCompanies = React.useMemo(() => {
     const items = Array.isArray(data.companies) && data.companies.length > 0
       ? data.companies
@@ -153,6 +175,7 @@ export function PersonDetailHeader({
                   <a href={`mailto:${person.primaryEmail}`} className="hover:underline">{person.primaryEmail}</a>
                 </HeaderFact>
               ) : null}
+              <CreatedByFact createdByUserId={createdByUserId} />
             </dl>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -233,16 +256,7 @@ export function PersonDetailHeader({
         onClose={() => setManageTagsOpen(false)}
         personId={person.id}
         personOrganizationId={person.organizationId ?? null}
-        personData={{
-          status: person.status,
-          lifecycleStage: person.lifecycleStage,
-          source: person.source,
-          temperature: person.temperature,
-          renewalQuarter: person.renewalQuarter,
-          jobTitle: data.profile?.jobTitle ?? null,
-          customFields: data.customFields,
-          tags: data.tags,
-        }}
+        personData={tagDialogData}
         onSaved={() => {
           void invalidateCustomerDictionary(queryClient, 'statuses')
           void invalidateCustomerDictionary(queryClient, 'lifecycle-stages')

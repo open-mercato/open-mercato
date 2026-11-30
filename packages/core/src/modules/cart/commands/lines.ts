@@ -49,6 +49,8 @@ import type { PolicyResolutionService } from '@open-mercato/core/modules/availab
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/types'
 
+import { MAX_CART_LINE_QUANTITY } from '../data/validators'
+import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
 import { Cart, CartLine } from '../data/entities'
 import type { CartChannel, CartLineActorType, CartLineOrigin } from '../data/entities'
 import {
@@ -217,8 +219,9 @@ export function checkQuantityRule(rules: QuantityRules, requestedQuantity: numbe
     return { status: 'rejected', reason: 'quantity_below_minimum', nearestValid: bumpToMinimum(minOrderQuantity) }
   }
 
-  if (maxOrderQuantity != null && requestedQuantity > maxOrderQuantity) {
-    return { status: 'accepted_clamped', quantity: maxOrderQuantity, requestedQuantity }
+  const maxQuantity = Math.min(maxOrderQuantity ?? MAX_CART_LINE_QUANTITY, MAX_CART_LINE_QUANTITY)
+  if (requestedQuantity > maxQuantity) {
+    return { status: 'accepted_clamped', quantity: maxQuantity, requestedQuantity }
   }
 
   return { status: 'accepted', quantity: requestedQuantity }
@@ -362,8 +365,8 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
  * (`line.priceRowId`), not a re-derivation of the whole tier ladder. A single row-by-id
  * lookup (cheap, no row-set fetch, no `catalogBuyerPricingService` call) is enough to
  * answer "did we leave that row's own window" — this is the check `.update` uses to decide
- * whether a re-price is even necessary, so a same-tier quantity change never calls the
- * pricing service at all.
+ * whether a quantity change crosses the stored tier, so an already visible line can
+ * keep its snapshot on a same-tier update.
  */
 async function isWithinStoredPriceTier(
   em: EntityManager,
@@ -639,12 +642,6 @@ export function toCartLineSnapshot(line: CartLine): CartLineSnapshot {
   }
 }
 
-function toQuantityNumber(value: number | string): number {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric)) throw badRequest('[internal] quantity must be a finite number')
-  return numeric
-}
-
 /**
  * Deep-equality on `configuration`, canonicalizing key order first. Avoids re-deriving
  * Postgres's `md5(jsonb::text)` stored-generated-column algorithm in JS (jsonb normalizes
@@ -916,8 +913,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     assertStorefrontHasRouteContext(cart, input)
     const assortmentScope = resolveEnforcedScope(cart, rawScope)
 
-    const requestedQuantity = toQuantityNumber(input.quantity)
-    if (!(requestedQuantity > 0)) throw badRequest('[internal] quantity must be greater than zero')
+    const requestedQuantity = assertCartQuantity(input.quantity)
 
     const variantId = input.variantId ?? null
 
@@ -931,7 +927,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     }
 
     const rules = await resolveQuantityRulesForProduct(em, ctx.container, scope, cart.storeId ?? null, product, variantId)
-    const check = checkQuantityRule(rules, requestedQuantity)
+    const check = checkQuantityRule(rules, Number(requestedQuantity))
     if (check.status === 'rejected') return { status: 'rejected', reason: check.reason, nearestValid: check.nearestValid }
     const warnings: CartLineWarning[] = check.status === 'accepted_clamped' ? ['quantity_capped'] : []
     const acceptedQuantity = check.quantity
@@ -941,6 +937,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
       await emitVisibilityRejectedEvent(cart, 1, 'lines.add')
       return { status: 'rejected', reason: 'product_unavailable' }
     }
+
+    const acceptedQuantityExact = check.status === 'accepted_clamped' ? check.quantity : requestedQuantity
+    const storedQuantity = toWritableCartQuantity(acceptedQuantityExact)
 
     const actor = resolveLineActor(input, { addedByActorType: input.addedByActorType, addedByActorId: input.addedByActorId })
     const now = new Date()
@@ -972,21 +971,22 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
         if (existing) {
           const before = toCartLineSnapshot(existing)
-          const summedQuantity = Number(existing.quantity) + acceptedQuantity
-          const sumCheck = checkQuantityRule(rules, summedQuantity)
+          const summedQuantity = addCartQuantities(existing.quantity, acceptedQuantityExact)
+          const sumCheck = checkQuantityRule(rules, Number(summedQuantity))
           if (sumCheck.status === 'rejected') {
             outcome = { status: 'rejected', reason: sumCheck.reason, nearestValid: sumCheck.nearestValid }
             return
           }
           if (sumCheck.status === 'accepted_clamped') warnings.push('quantity_capped')
 
+          const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
           const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
           if (!resolved.priceRow) {
             outcome = { status: 'rejected', reason: 'product_not_priceable' }
             return
           }
 
-          existing.quantity = String(sumCheck.quantity)
+          existing.quantity = storedSum
           if (assortmentScope !== undefined && existing.flagState === 'product_unavailable') existing.flagState = null
           applyPriceSnapshot(existing, resolved, now)
           existing.lineTotals = await computeLineTotals(ctx.container, cart, {
@@ -1028,7 +1028,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
           sku: fields.sku,
           name: fields.name,
           optionValues: fields.optionValues,
-          quantity: String(acceptedQuantity),
+          quantity: storedQuantity,
           origin: 'customer' as const,
           promotionId: null,
           discountTotalNet: null,
@@ -1207,14 +1207,13 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
     // return `409 promotion_line_immutable`)".
     if (line.origin === 'promotion') throw conflict('[internal] promotion_line_immutable')
 
-    const requestedQuantity = toQuantityNumber(input.quantity)
-    if (!(requestedQuantity > 0)) throw badRequest('[internal] quantity must be greater than zero')
+    const requestedQuantity = assertCartQuantity(input.quantity)
 
     const product = await findOneWithDecryption(em, CatalogProduct, { id: line.productId, tenantId, organizationId, deletedAt: null }, {}, scope)
     if (!product) return { status: 'rejected', reason: 'product_unavailable' }
 
     const rules = await resolveQuantityRulesForProduct(em, ctx.container, scope, cart.storeId ?? null, product, line.variantId ?? null)
-    const check = checkQuantityRule(rules, requestedQuantity)
+    const check = checkQuantityRule(rules, Number(requestedQuantity))
     if (check.status === 'rejected') return { status: 'rejected', reason: check.reason, nearestValid: check.nearestValid }
     const warnings: CartLineWarning[] = check.status === 'accepted_clamped' ? ['quantity_capped'] : []
     const finalQuantity = check.quantity
@@ -1225,15 +1224,13 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
       return { status: 'rejected', reason: 'product_unavailable' }
     }
 
+    const storedQuantity = toWritableCartQuantity(check.status === 'accepted_clamped' ? check.quantity : requestedQuantity)
+
     const now = new Date()
+    const restoringVisibility = assortmentScope !== undefined && line.flagState === 'product_unavailable'
     const sameTier = await isWithinStoredPriceTier(em, scope, line, finalQuantity)
-    // §5.2 trigger 1 + §5.1's `priceChanges` disclosure (Step 5.1): populated only when the
-    // tier-crossing re-price below actually moved the unit price, never for a same-tier
-    // quantity change. `Cart.lastPriceChangeAt` (§5.3: "the cart records last_price_change_at")
-    // is set on `cart` — already loaded on this same `em` by `loadMutableCart` — so the single
-    // `em.flush()` below persists both the line's new snapshot and the cart's own timestamp.
     const priceChanges: CartPriceChange[] = []
-    if (!sameTier) {
+    if (!sameTier || restoringVisibility) {
       const pricingContext = buildCartPricingRowFilterContext(cart)
       const variantIds = line.variantId ? [line.variantId] : []
       const rows = filterRowsForVariant(await fetchPriceRowsBatch(em, scope, pricingContext, [line.productId], variantIds), line.variantId ?? null)
@@ -1265,7 +1262,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           newUnitPriceNet,
           oldUnitPriceGross,
           newUnitPriceGross,
-          reason: 'tier_change',
+          reason: sameTier ? 'stale_snapshot' : 'tier_change',
         })
         cart.lastPriceChangeAt = now
       }
@@ -1284,8 +1281,8 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
 
     await withAtomicFlush(em, [
       async () => {
-        line.quantity = String(finalQuantity)
-        if (assortmentScope !== undefined && line.flagState === 'product_unavailable') line.flagState = null
+        line.quantity = storedQuantity
+        if (restoringVisibility) line.flagState = null
       },
       ...buildCartPromotionsAndTotalsPhases({
         currencyDecimalPlaces,
@@ -1484,6 +1481,11 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
 
     if (input.lines.length === 0) return { results: [], addedCount: 0, rejectedCount: 0 }
 
+    const requestedQuantities = input.lines.map(({ quantity }) => {
+      const numeric = Number(quantity)
+      return Number.isFinite(numeric) && numeric > 0 ? assertCartQuantity(quantity) : null
+    })
+
     // ---- batched reads (§6a.1c: "never one-at-a-time") — nothing mutated yet ----
     const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry) => ({ productId: entry.productId, variantId: entry.variantId ?? null }))
     const visibility = await evaluateCartVisibility({ lines: visibilityRefs, scope: assortmentScope, tenantScope: scope, em, container: ctx.container })
@@ -1498,17 +1500,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
       : []
     const variantsById = new Map((variants as CatalogProductVariant[]).map((variant) => [variant.id, variant]))
 
-    const existingLines = await findWithDecryption(
-      em,
-      CartLine,
-      { cartId: cart.id, productId: { $in: productIds }, promotionId: null, deletedAt: null, tenantId, organizationId },
-      {},
-      scope,
-    )
     const lineByKey = new Map<string, CartLine>()
-    for (const existingLine of existingLines as CartLine[]) {
-      lineByKey.set(buildMergeKey(existingLine.productId, existingLine.variantId ?? null, existingLine.configuration ?? null), existingLine)
-    }
 
     const pricingContext = buildCartPricingRowFilterContext(cart)
     const priceRows = await fetchPriceRowsBatch(em, scope, pricingContext, productIds, variantIds)
@@ -1526,7 +1518,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         )
       : input.lines.map(() => null)
 
-    let nextLineNumber = await computeStartingLineNumber(em, scope, cart.id)
+    let nextLineNumber = 1
 
     const outcomes: CartLinesBulkAddEntryOutcome[] = new Array(input.lines.length)
     const changedLines: CartLine[] = []
@@ -1542,14 +1534,8 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // rather than a fresh DB query.
     const phases = input.lines.map((entry, index) => async () => {
       const variantId = entry.variantId ?? null
-      let requestedQuantity: number
-      try {
-        requestedQuantity = toQuantityNumber(entry.quantity)
-      } catch {
-        outcomes[index] = { index, status: 'rejected', reason: 'product_unavailable' }
-        return
-      }
-      if (!(requestedQuantity > 0)) {
+      const requestedQuantity = requestedQuantities[index]
+      if (requestedQuantity == null) {
         outcomes[index] = { index, status: 'rejected', reason: 'product_unavailable' }
         return
       }
@@ -1566,7 +1552,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
       }
 
       const rules = deriveQuantityRules(policies[index] ?? null, product)
-      const check = checkQuantityRule(rules, requestedQuantity)
+      const check = checkQuantityRule(rules, Number(requestedQuantity))
       if (check.status === 'rejected') {
         outcomes[index] = { index, status: 'rejected', reason: check.reason, nearestValid: check.nearestValid }
         return
@@ -1581,6 +1567,8 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         return
       }
 
+      const acceptedQuantityExact = check.status === 'accepted_clamped' ? check.quantity : requestedQuantity
+      const storedQuantity = toWritableCartQuantity(acceptedQuantityExact)
       const now = new Date()
       const key = buildMergeKey(entry.productId, variantId, entry.configuration ?? null)
       const existingLine = lineByKey.get(key) ?? null
@@ -1588,20 +1576,21 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
 
       if (existingLine) {
         const before = toCartLineSnapshot(existingLine)
-        const summedQuantity = Number(existingLine.quantity) + acceptedQuantity
-        const sumCheck = checkQuantityRule(rules, summedQuantity)
+        const summedQuantity = addCartQuantities(existingLine.quantity, acceptedQuantityExact)
+        const sumCheck = checkQuantityRule(rules, Number(summedQuantity))
         if (sumCheck.status === 'rejected') {
           outcomes[index] = { index, status: 'rejected', reason: sumCheck.reason, nearestValid: sumCheck.nearestValid }
           return
         }
         if (sumCheck.status === 'accepted_clamped') warnings.push('quantity_capped')
 
+        const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
         const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
         if (!resolved.priceRow) {
           outcomes[index] = { index, status: 'rejected', reason: 'product_not_priceable' }
           return
         }
-        existingLine.quantity = String(sumCheck.quantity)
+        existingLine.quantity = storedSum
         if (assortmentScope !== undefined && existingLine.flagState === 'product_unavailable') existingLine.flagState = null
         applyPriceSnapshot(existingLine, resolved, now)
         existingLine.lineTotals = await computeLineTotals(ctx.container, cart, {
@@ -1641,7 +1630,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         sku: fields.sku,
         name: fields.name,
         optionValues: fields.optionValues,
-        quantity: String(acceptedQuantity),
+        quantity: storedQuantity,
         origin: 'customer' as const,
         promotionId: null,
         discountTotalNet: null,
@@ -1688,6 +1677,19 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // `bulkAdd`/`add` calls on this cart must serialize, not just this call's own entries
     // against each other.
     await withCartLineMutationLock(em, cart.id, [
+      async () => {
+        const existingLines = await findWithDecryption(
+          em,
+          CartLine,
+          { cartId: cart.id, productId: { $in: productIds }, promotionId: null, deletedAt: null, tenantId, organizationId },
+          {},
+          scope,
+        )
+        for (const existingLine of existingLines as CartLine[]) {
+          lineByKey.set(buildMergeKey(existingLine.productId, existingLine.variantId ?? null, existingLine.configuration ?? null), existingLine)
+        }
+        nextLineNumber = await computeStartingLineNumber(em, scope, cart.id)
+      },
       ...phases,
       ...buildCartPromotionsAndTotalsPhases({
         currencyDecimalPlaces,

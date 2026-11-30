@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET, POST } from '../entities'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockEm = {
@@ -161,6 +162,26 @@ describe('POST /api/entities/entities — optimistic locking', () => {
       isActive: true,
       updatedAt: currentUpdatedAt,
     })
+  })
+
+  it.each([
+    [{ label: 'Guarded' }, true],
+    [{ accessRestricted: false }, false],
+  ] as const)('preserves omitted and explicit restrictions in transformed input %#', async (modifiedPayload, expected) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted: true }
+    mockEm.findOne.mockResolvedValue(entity)
+    const validate = jest.fn().mockResolvedValue({ ok: true, modifiedPayload })
+    registerMutationGuards([{
+      moduleId: 'example',
+      guards: [{ id: 'example.entity', targetEntity: 'entities.entity', operations: ['update'], validate }],
+    }])
+    try {
+      expect((await POST(buildRequest())).status).toBe(200)
+      expect(validate.mock.calls[0]?.[0].mutationPayload).not.toHaveProperty('accessRestricted')
+      expect(entity.accessRestricted).toBe(expected)
+    } finally {
+      registerMutationGuards([])
+    }
   })
 
   it('returns 409 with the conflict code when a stale lock header is sent (OSS floor)', async () => {
