@@ -124,6 +124,26 @@ export function resolveQueueAbandonHook(
   return declaring[0]?.onJobAbandoned
 }
 
+async function stopFailedWorkerGroup(): Promise<void> {
+  const { setTimeout } = await import('node:timers/promises')
+  const timer = new AbortController()
+  const close = (async () => {
+    try {
+      await closeManagedQueueWorkers()
+    } finally {
+      await closeQueueProviders()
+    }
+  })()
+  try {
+    await Promise.race([
+      close.catch(() => undefined),
+      setTimeout(12_000, undefined, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
+}
+
 function shouldEmbedLocalSchedulerInSharedWorker(env: NodeJS.ProcessEnv = process.env): boolean {
   return parseBooleanToken(env.OM_DEV_EMBED_SCHEDULER_IN_SHARED_WORKER) === true
 }
@@ -1918,7 +1938,10 @@ export async function run(argv = process.argv) {
 
             console.log(`[worker] Starting workers for all queues: ${discoveredQueues.join(', ')}`)
 
-            // Start all queue workers in background mode
+            // An external consumer can exit independently of the shared worker process.
+            // Forward that exit so the supervisor can restart the entire cohort.
+            const unexpectedStop = Promise.withResolvers<never>()
+            void unexpectedStop.promise.catch(() => undefined)
             const workerPromises = discoveredQueues.map(async (queue) => {
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
@@ -1938,15 +1961,16 @@ export async function run(argv = process.argv) {
                 maxStalledCount,
                 onJobAbandoned,
                 background: true,
+                onUnexpectedStop: unexpectedStop.reject,
                 handler: createPerJobWorkerHandler(queueWorkers, createRequestContainer),
               })
             })
 
-            const startup = await Promise.allSettled(workerPromises)
-            const failed = startup.find((result) => result.status === 'rejected')
-            if (failed) {
-              await Promise.allSettled([closeManagedQueueWorkers(), closeQueueProviders()])
-              throw failed.reason
+            try {
+              await Promise.race([Promise.all(workerPromises), unexpectedStop.promise])
+            } catch (error) {
+              await stopFailedWorkerGroup()
+              throw error
             }
 
             if (runSchedulerInWorker) {
@@ -1990,8 +2014,11 @@ export async function run(argv = process.argv) {
 
             console.log('[worker] All workers started. Press Ctrl+C to stop')
 
-            // Keep the process alive
-            await new Promise(() => {})
+            try {
+              await unexpectedStop.promise
+            } finally {
+              await stopFailedWorkerGroup()
+            }
           } else {
             // Find workers for this specific queue
             const queueWorkers = allWorkers.filter((w) => w.queue === queueName)

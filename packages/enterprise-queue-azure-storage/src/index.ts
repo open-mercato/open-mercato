@@ -134,14 +134,17 @@ export const queueDriver = defineQueueDriver<Settings>({
                 if (!updated.popReceipt) throw new QueueDriverError('unavailable')
                 receipt = updated.popReceipt
               },
-              () => options.deliver(fromWire(delivery.messageText), delivery.dequeueCount),
+              async (isLeaseValid) => {
+                const disposition = await options.deliver(fromWire(delivery.messageText), delivery.dequeueCount)
+                if (!isLeaseValid() || (disposition === 'retry' && delivery.dequeueCount < settings.maxAttempts)) return false
+                if (disposition !== 'ack') {
+                  const recovery = disposition === 'quarantine' ? settings.quarantine : settings.deadLetter
+                  await send(client(settings, recovery), delivery.messageText, settings, 0, signal)
+                }
+                return true
+              },
             )
-            if (!lease.valid || (lease.result === 'retry' && delivery.dequeueCount < settings.maxAttempts)) return
-            if (lease.result !== 'ack') {
-              const recovery = lease.result === 'quarantine' ? settings.quarantine : settings.deadLetter
-              await send(client(settings, recovery), delivery.messageText, settings, 0, signal)
-            }
-            await queue.deleteMessage(delivery.messageId, receipt, transportOptions(signal))
+            if (lease.valid && lease.result) await queue.deleteMessage(delivery.messageId, receipt, transportOptions(signal))
           },
         })
         consumers.add(consumer)

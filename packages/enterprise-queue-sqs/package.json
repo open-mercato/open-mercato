@@ -16,7 +16,8 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test:containers": "tsx scripts/container-smoke.ts"
+    "test:containers": "tsx scripts/container-smoke.ts",
+    "test:live": "tsx scripts/live-smoke.ts"
   },
   "dependencies": {
     "@aws-sdk/client-sqs": "3.1170.0",

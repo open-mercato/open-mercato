@@ -8,7 +8,7 @@ import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { createFulltextIndexingQueue, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createEmbeddingProviderProbe } from './lib/provider-probe'
-import type { Queue } from '@open-mercato/queue'
+import type { AsyncQueueOptions, Queue } from '@open-mercato/queue'
 
 const EMBEDDING_SERVICE_KEY = '__omSearchEmbeddingService__'
 const VECTOR_DRIVERS_KEY = '__omSearchVectorDrivers__'
@@ -39,7 +39,7 @@ function isSingletonCacheEnabled(): boolean {
 
 function buildQueueOptions(): {
   queueStrategy: 'local' | 'async'
-  queueConnection: { connection: { url: string } } | undefined
+  queueConnection: Pick<AsyncQueueOptions, 'connection'> | undefined
 } {
   const queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
   const queueConnection = queueStrategy === 'async'

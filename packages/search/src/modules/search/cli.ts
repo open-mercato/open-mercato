@@ -1,8 +1,7 @@
-import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -791,14 +790,14 @@ async function workerCommand(rest: string[]): Promise<void> {
     return
   }
 
-  const redisUrl = getRedisUrlOrThrow('QUEUE')
+  const connection = getQueueRedisConnectionOptions()
 
   // Dynamically import runWorker to avoid loading BullMQ unless needed
   const { runWorker } = await import('@open-mercato/queue/worker')
 
   console.log(`\nStarting ${queueName} worker...`)
   console.log(`  Concurrency: ${concurrency}`)
-  console.log(`  Redis: ${redisUrl.replace(/\/\/[^:]+:[^@]+@/, '//<credentials>@')}`)
+  console.log('  Redis connection configured')
   console.log('')
 
   if (queueName === VECTOR_INDEXING_QUEUE_NAME) {
@@ -810,7 +809,7 @@ async function workerCommand(rest: string[]): Promise<void> {
       handler: async (job: QueuedJob<VectorIndexJobPayload>, ctx: JobContext) => {
         await handleVectorIndexJob(job, ctx, { resolve: container.resolve })
       },
-      connection: { url: redisUrl },
+      connection,
       concurrency,
     })
   } else if (queueName === FULLTEXT_INDEXING_QUEUE_NAME) {
@@ -822,7 +821,7 @@ async function workerCommand(rest: string[]): Promise<void> {
       handler: async (job: QueuedJob<FulltextIndexJobPayload>, ctx: JobContext) => {
         await handleFulltextIndexJob(job, ctx, { resolve: container.resolve })
       },
-      connection: { url: redisUrl },
+      connection,
       concurrency,
     })
   }

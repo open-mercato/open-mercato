@@ -35,6 +35,7 @@ export type WorkerRunnerOptions<T = unknown> = {
   background?: boolean
   /** Queue strategy to use. Defaults to QUEUE_STRATEGY env var or 'local' */
   strategy?: QueueStrategyType
+  onUnexpectedStop?: (error: QueueDriverError) => void
 }
 
 const managedQueues = new Set<Pick<Queue<unknown>, 'close'>>()
@@ -58,25 +59,13 @@ function registerShutdownHandlers(): void {
     logger.info('Received signal, shutting down gracefully', { signal })
 
     let hasError = false
-    for (const queue of managedQueues) {
-      try {
-        await queue.close()
-      } catch (error) {
-        hasError = true
-        logger.error('Error during shutdown', { err: error })
-      }
+    try {
+      await closeManagedQueueWorkers()
+    } catch (error) {
+      hasError = true
+      logger.error('Error during shutdown', { err: error })
     }
 
-    managedQueues.clear()
-    for (const hook of managedShutdownHooks) {
-      try {
-        await hook()
-      } catch (error) {
-        hasError = true
-        logger.error('Error during shutdown hook', { err: error })
-      }
-    }
-    managedShutdownHooks.clear()
     unregisterShutdownHandlers(sigtermHandler, sigintHandler)
     shutdownInProgress = false
 
@@ -123,9 +112,17 @@ export function registerWorkerShutdownHook(hook: () => Promise<void> | void): ()
 export async function closeManagedQueueWorkers(): Promise<void> {
   const workers = [...managedQueues]
   managedQueues.clear()
-  const results = await Promise.allSettled(workers.map((worker) => worker.close()))
-  const failure = results.find((result) => result.status === 'rejected')
-  if (failure) throw failure.reason
+  const hooks = [...managedShutdownHooks]
+  managedShutdownHooks.clear()
+  const failures: unknown[] = []
+  for (const close of [...workers.map((worker) => () => worker.close()), ...hooks]) {
+    try {
+      await close()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, '[internal] Queue worker shutdown failed')
 }
 
 /**
@@ -168,6 +165,7 @@ export async function runWorker<T = unknown>(
     gracefulShutdown = true,
     background = false,
     strategy: strategyOption,
+    onUnexpectedStop,
   } = options
 
   // Worker processes don't run Next's instrumentation hook, so initialize
@@ -184,20 +182,36 @@ export async function runWorker<T = unknown>(
     const guarded = withWorkerGate({ kind: 'worker', queueName }, handler)
     const consumer = await startExternalQueueWorker(queueName, guarded, { concurrency })
     if (!consumer) throw new QueueDriverError('not_ready', { queueName })
+    let closing = false
+    const close = async () => {
+      closing = true
+      await consumer.close({ signal: AbortSignal.timeout(10_000) })
+    }
     if (gracefulShutdown) {
-      managedQueues.add({ close: () => consumer.close({ signal: AbortSignal.timeout(10_000) }) })
+      managedQueues.add({ close })
       managedShutdownHooks.add(closeQueueProviders)
       registerShutdownHandlers()
     }
     logger.info('Worker running', { concurrency, queueName, strategy: 'npm' })
+    const stopped = consumer.stopped.then(() => {
+      if (!closing) throw new QueueDriverError('unavailable', { queueName })
+    })
     if (background) {
-      void consumer.stopped.catch((error: unknown) => {
+      void stopped.catch(() => {
+        if (closing) return
+        const error = new QueueDriverError('unavailable', { queueName })
         logger.error('Queue provider consumer stopped', { queueName, err: error })
         getTelemetryRuntime()?.reportError(error, { module: 'queue', code: 'queue.provider_consumer_stopped' })
+        onUnexpectedStop?.(error)
       })
       return
     }
-    await consumer.stopped
+    try {
+      await stopped
+    } catch (error) {
+      await Promise.allSettled([close(), closeQueueProviders()])
+      throw error
+    }
     return
   }
 

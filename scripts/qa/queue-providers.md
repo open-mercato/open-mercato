@@ -20,7 +20,7 @@ The launcher runs providers sequentially. A cold run includes the production app
 
 Each profile writes selection, queued, and completed screenshots under its artifact directory. The directory also contains an `environment.json` with the Git revision, checkout state, runtime, and container image profiles. Use a clean checkout at the candidate commit for release evidence. A screenshot proves the browser behavior accompanying the recorded test assertions.
 
-Run a focused check with `--provider local` or `--provider bullmq`. Use `--unit-only` to run queue regressions without building or booting the web app. Use `--browser-only` to repeat the screenshot scenarios after the package build and generation steps. The BullMQ regression suite runs the existing publication timeout and coalescing tests against the real Redis server. The Redis control command executes inside the disposable Redis container.
+Run a focused check with `--provider local` or `--provider bullmq`. Use `--unit-only` to run queue regressions without building or booting the web app. Use `--browser-only` to repeat the screenshot scenarios after the package build and generation steps. The BullMQ regression suite runs the existing publication timeout and coalescing tests against the real Redis server. The Redis control command executes inside the disposable Redis container. Use `--ipv6` on hosts where a development port forwarder occupies IPv4 loopback.
 
 ## Packed standalone verification
 
@@ -31,3 +31,21 @@ yarn tsx scripts/qa/queue-providers.ts --packed-only
 This mode uses the isolated Verdaccio package registry and installs the packed dependencies in a fresh standalone app on Testcontainers Postgres. Separate Node processes publish and consume one job per profile. The Local profile leaves `QUEUE_STRATEGY` empty to verify the default path. The smoke checks the published package metadata and absence of the Queue Enterprise adapter packages in the standalone install.
 
 Run Enterprise broker acceptance separately according to each package runbook. Hosted AWS, Azure, and Google acceptance needs explicitly authorized sandbox resources. Record the engine and deployment modes actually exercised when publishing evidence.
+
+## Verify stock data across upgrade and rollback
+
+From the repository root with Node 24, Docker, and the candidate packages built, run the retained-data check against a pre-extraction commit.
+
+```sh
+yarn tsx scripts/qa/queue-stock-compatibility.mts --baseline 5bc43e26d9
+```
+
+The check loads the baseline queue source in separate producer and worker processes and uses the built candidate package for the other side. It verifies both directions for the same disposable Local files and Testcontainers Redis server, including the pending probe and delivered payload.
+
+## Verify the external provider contract
+
+```sh
+node packages/queue/fixtures/check-packed-partner.mjs
+```
+
+The independently packed fixture delivers jobs between producer and worker processes with Enterprise both disabled and enabled. It also verifies the reserved recovery queue on the stock baseline.

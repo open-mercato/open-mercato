@@ -310,7 +310,7 @@ export function startLazyWorkerSupervisor(
       if (expected) return
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? 'unknown'}`
       logger.warn(`[lazy-supervisor] Shared worker exited (${reason}).`)
-      if (!options.restartOnUnexpectedExit) return
+      if (!options.restartOnUnexpectedExit || eagerQueues.size > 0) return
       void (async () => {
         const readyQueues: string[] = []
         for (const group of groups) {

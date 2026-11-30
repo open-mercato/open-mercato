@@ -29,14 +29,14 @@ PR: #11289
 
 ### Phase 2: Provider host
 
-- [ ] 2.1 Add the public driver contract and validation
-- [ ] 2.2 Wire stock settings and the generated app registry
+- [x] 2.1 Add the public driver contract and validation
+- [x] 2.2 Wire stock settings and the generated app registry
 - [ ] 2.3 Route qualified producers, workers, and operator commands
-- [ ] 2.4 Pack and verify an independent OSS provider
+- [x] 2.4 Pack and verify an independent OSS provider
 
 ### Phase 3: Enterprise brokers
 
-- [ ] 3.1 Implement and verify RabbitMQ with a real broker
+- [x] 3.1 Implement and verify RabbitMQ with a real broker
 - [ ] 3.2 Implement SQS Standard and record local and hosted qualification
 - [ ] 3.3 Implement Azure Queue Storage and record local and hosted qualification
 - [ ] 3.4 Implement Pub/Sub and record local and hosted qualification
@@ -44,5 +44,12 @@ PR: #11289
 ### Phase 4: QA and handoff
 
 - [ ] 4.1 Verify OSS routes with Testcontainers and publish screenshots and rerun scripts
-- [ ] 4.2 Document supported profiles and archive the capability delta
+- [x] 4.2 Document supported profiles and archive the capability delta
 - [ ] 4.3 Run the validation gate and review the implementation
+
+## Verification record
+
+- Local and BullMQ retained-file and retained-Redis tests passed in both directions against `5bc43e26d9`. The OSS stock regression runner passed 81 Local and 31 BullMQ tests with a disposable Redis Testcontainer.
+- The independent packed OSS fixture passed between separate producer and worker processes with Enterprise disabled and enabled.
+- RabbitMQ 4.3.8 passed 17 tests. LocalStack 4.8.1 and Azurite 3.35.0 passed the shared delivery, lease, quarantine and redrive smoke. Pub/Sub passed two emulator scenarios.
+- Hosted SQS, Azure Queue Storage and Pub/Sub qualification still requires approved disposable resources and protected runner identities. The local evidence does not promote any managed profile.

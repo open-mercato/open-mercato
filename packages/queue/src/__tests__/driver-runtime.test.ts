@@ -269,3 +269,96 @@ it('requires matching evidence from each producer and a ready worker before cuto
   expect(() => check([producerReport, { ...workerReport, fingerprint: changed.fingerprint }]))
     .toThrow(expect.objectContaining({ code: 'not_ready' }))
 })
+
+function alternateStockFixture(settingsThunk: () => ReturnType<NonNullable<Extract<QueueProviderRegistration, { strategy: 'async' }>['settings']>>) {
+  const getJobCounts = jest.fn(async () => ({ waiting: 2, active: 0, completed: 7, failed: 0 }))
+  const enqueue = jest.fn(async () => 'registered-job-id')
+  const removeQueuedJobsByScope = jest.fn(async () => ({ removed: 1 }))
+  const close = jest.fn(async () => undefined)
+  const clear = jest.fn(async () => ({ removed: 2 }))
+  const process = jest.fn(async () => ({ processed: 1, failed: 0 }))
+  const createQueue = jest.fn(() => ({ getJobCounts, enqueue, removeQueuedJobsByScope, close, clear, process }))
+  const descriptor = {
+    edition: 'oss', contractVersion: 1, strategy: 'async', packageVersion: '0.11.0',
+    createQueue, probe: jest.fn(), resourceIdentity: jest.fn(),
+  }
+  const load = jest.fn(async () => descriptor)
+  const settings = jest.fn(settingsThunk)
+  const registration = {
+    packageMetadata: {
+      name: '@open-mercato/queue-provider-bullmq', version: '0.11.0',
+      openMercato: { queueDriver: { contractVersion: 1, edition: 'oss' } },
+    },
+    strategy: 'async', settings, load,
+  } satisfies QueueProviderRegistration
+  return { descriptor, registration, settings, load, createQueue, getJobCounts, enqueue, removeQueuedJobsByScope, close }
+}
+
+it('uses registered options for an explicitly selected alternate stock queue before loading its descriptor', async () => {
+  process.env.QUEUE_STRATEGY = 'local'
+  delete process.env.QUEUE_REDIS_URL
+  delete process.env.REDIS_URL
+  const stock = alternateStockFixture(() => ({ connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 5 }))
+  await host.initializeQueueProviders([stock.registration])
+  expect(stock.settings).not.toHaveBeenCalled()
+  expect(stock.load).not.toHaveBeenCalled()
+  const { createQueue, getQueueRedisConnectionOptions } = await import('../factory')
+  const handle = createQueue<number>('alternate-explicit', 'async', { concurrency: 3 })
+  expect(handle).toMatchObject({ name: 'alternate-explicit', strategy: 'async' })
+  expect(stock.settings).toHaveBeenCalledTimes(1)
+  expect(getQueueRedisConnectionOptions()).toEqual({ url: 'redis://registered:6379/2' })
+  await handle.close()
+  expect(stock.load).not.toHaveBeenCalled()
+  const [jobId, counts] = await Promise.all([handle.enqueue(7), handle.getJobCounts()])
+  expect(jobId).toBe('registered-job-id')
+  expect(counts).toEqual({ waiting: 2, active: 0, completed: 7, failed: 0 })
+  expect(stock.load).toHaveBeenCalledTimes(1)
+  expect(stock.createQueue).toHaveBeenCalledTimes(1)
+  expect(stock.createQueue).toHaveBeenCalledWith('alternate-explicit', {
+    connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 3,
+  })
+  await expect(handle.removeQueuedJobsByScope?.({ tenantId: 'tenant-test' })).resolves.toEqual({ removed: 1 })
+  expect(stock.removeQueuedJobsByScope).toHaveBeenCalledWith({ tenantId: 'tenant-test' })
+  const overridden = createQueue('alternate-overridden', 'async', { connection: { host: 'override', port: 6380 } })
+  expect(stock.createQueue).toHaveBeenLastCalledWith('alternate-overridden', {
+    connection: { host: 'override', port: 6380 }, attempts: 8, concurrency: 5,
+  })
+  await handle.close()
+  await overridden.close()
+  expect(stock.close).toHaveBeenCalledTimes(2)
+})
+
+it('rejects malformed registered options synchronously and never loads that descriptor', async () => {
+  const stock = alternateStockFixture(() => ({ connection: { host: 12 } }) as unknown as { connection: { host: string } })
+  await host.initializeQueueProviders([stock.registration])
+  const { createQueue } = await import('../factory')
+  expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
+  expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
+  expect(stock.settings).toHaveBeenCalledTimes(1)
+  expect(stock.load).not.toHaveBeenCalled()
+})
+
+it('preserves immediate Redis validation for an alternate queue using environment defaults', async () => {
+  delete process.env.QUEUE_REDIS_URL
+  delete process.env.REDIS_URL
+  const stock = alternateStockFixture(() => ({}))
+  await host.initializeQueueProviders([stock.registration])
+  const { createQueue } = await import('../factory')
+  expect(() => createQueue('alternate-without-redis', 'async')).toThrow(/redis/i)
+  expect(stock.load).not.toHaveBeenCalled()
+})
+
+it('closes an alternate queue while its descriptor is loading without starting a pending operation', async () => {
+  const stock = alternateStockFixture(() => ({ connection: { host: 'redis' } }))
+  const loaded = Promise.withResolvers<typeof stock.descriptor>()
+  stock.load.mockReturnValueOnce(loaded.promise)
+  await host.initializeQueueProviders([stock.registration])
+  const { createQueue } = await import('../factory')
+  const handle = createQueue('alternate-close', 'async')
+  const operation = expect(handle.enqueue({ tenantId: 'tenant-test' })).rejects.toMatchObject({ code: 'unavailable' })
+  const closed = handle.close()
+  loaded.resolve(stock.descriptor)
+  await Promise.all([closed, operation])
+  expect(stock.enqueue).not.toHaveBeenCalled()
+  expect(stock.close).toHaveBeenCalledTimes(1)
+})

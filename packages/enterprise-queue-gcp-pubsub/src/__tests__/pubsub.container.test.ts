@@ -73,6 +73,7 @@ describeContainer('Pub/Sub emulator preflight', () => {
       routes: new Map([['fixture-queue', route]]), signal: AbortSignal.timeout(15_000), timeoutMs: 15_000,
     })
     const payload = JSON.stringify({ id: 'retained-id', queueName: 'fixture-queue' })
+    const secondPayload = JSON.stringify({ id: 'second-retained-id', queueName: 'fixture-queue' })
     const seen = new Set<string>()
     const deadLetter = client?.topic(settings.deadLetterTopic)
     if (!deadLetter) throw new Error('[internal] Emulator fixture is not available')
@@ -102,13 +103,15 @@ describeContainer('Pub/Sub emulator preflight', () => {
       await deadLetter.publishMessage({ data: Buffer.from(payload), attributes: {
         ...originalSource, CloudPubSubDeadLetterSourceSubscription: 'foreign-subscription',
       } })
+      await deadLetter.publishMessage({ data: Buffer.from(secondPayload), attributes: originalSource })
       accept = true
       const redriven = await waitFor(() => runtime.redrive?.(route, {
-        limit: 8, signal: AbortSignal.timeout(15_000), isRecoverable: (encoded) => encoded === payload,
+        limit: 4, signal: AbortSignal.timeout(15_000),
+        isRecoverable: (encoded) => encoded === payload || encoded === secondPayload,
       }) ?? Promise.resolve(0), (moved) => moved > 0)
-      expect(redriven).toBe(1)
-      await waitFor(async () => seen.has(payload), Boolean)
-      expect([...seen]).toEqual([payload])
+      expect(redriven).toBe(2)
+      await waitFor(async () => seen.size, (count) => count >= 2)
+      expect(seen).toEqual(new Set([payload, secondPayload]))
       const retained = new Set<string>()
       const inspection = client?.subscription(settings.deadLetterSubscription)
       if (!inspection) throw new Error('[internal] Emulator fixture is not available')

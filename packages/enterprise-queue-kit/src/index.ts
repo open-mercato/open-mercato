@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { QueueDriverError, type QueueDriverConsumer, type QueueDriverConsumerOptions } from '@open-mercato/queue/driver'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 export function requireEnterpriseQueue(): void {
@@ -40,22 +41,36 @@ export function startPollingConsumer<Message>(options: QueueDriverConsumerOption
   const polling = new AbortController()
   const work = new AbortController()
   async function poll(): Promise<void> {
-    let delay = 200
+    let consecutiveReceiveFailures = 0
     while (!polling.signal.aborted) {
+      let message: Message | undefined
       try {
-        const message = await adapter.receive(polling.signal)
-        if (message === undefined) {
-          if (adapter.idleDelayMs) {
-            await sleep(adapter.idleDelayMs, undefined, { signal: polling.signal })
-          }
-        } else if (!polling.signal.aborted) {
-          await adapter.process(message, work.signal)
-        }
-        delay = 200
+        message = await adapter.receive(polling.signal)
+        consecutiveReceiveFailures = 0
       } catch {
         if (polling.signal.aborted) return
-        await sleep(delay, undefined, { signal: polling.signal }).catch(() => undefined)
-        delay = Math.min(delay * 2, 5_000)
+        consecutiveReceiveFailures += 1
+        if (consecutiveReceiveFailures >= 8) {
+          polling.abort()
+          throw new QueueDriverError('unavailable')
+        }
+        const backoff = Math.min(200 * 2 ** (consecutiveReceiveFailures - 1), 5_000)
+        await sleep(backoff * (0.8 + Math.random() * 0.4), undefined, { signal: polling.signal }).catch(() => undefined)
+        continue
+      }
+      if (message === undefined) {
+        if (adapter.idleDelayMs) {
+          await sleep(adapter.idleDelayMs, undefined, { signal: polling.signal }).catch(() => undefined)
+        }
+      } else if (!polling.signal.aborted) {
+        try {
+          await adapter.process(message, work.signal)
+        } catch {
+          getTelemetryRuntime()?.reportError(new QueueDriverError('unavailable'), {
+            module: 'queue',
+            code: 'queue.provider_settlement_failed',
+          })
+        }
       }
     }
   }
@@ -77,7 +92,7 @@ export async function withRenewingLease<Result>(
   signal: AbortSignal,
   renewalMs: number,
   renew: (signal: AbortSignal) => Promise<void>,
-  deliver: () => Promise<Result>,
+  deliver: (isLeaseValid: () => boolean) => Promise<Result>,
 ): Promise<{ result: Result; valid: boolean }> {
   const complete = new AbortController()
   const renewal = AbortSignal.any([signal, complete.signal])
@@ -98,7 +113,7 @@ export async function withRenewingLease<Result>(
     }
   })()
   try {
-    const result = await deliver()
+    const result = await deliver(() => valid && !signal.aborted)
     complete.abort()
     await timer
     return { result, valid: valid && !signal.aborted }

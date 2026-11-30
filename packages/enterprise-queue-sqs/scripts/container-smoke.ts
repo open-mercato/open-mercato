@@ -24,14 +24,14 @@ const abortSignal = AbortSignal.timeout(90_000)
 try {
   async function create(name: string, attributes: Record<string, string> = {}): Promise<string> {
     const { QueueUrl } = await client.send(new CreateQueueCommand({
-      QueueName: name, Attributes: { ...attributes, MessageRetentionPeriod: '86400' },
+      QueueName: name, Attributes: { MessageRetentionPeriod: '86400', ...attributes },
     }), { abortSignal })
     if (!QueueUrl) throw new Error('Queue creation returned no URL')
     const parts = new URL(QueueUrl).pathname.split('/').filter(Boolean)
     const [account, queue] = parts.slice(-2)
     return `${endpoint}/${account}/${queue}`
   }
-  const deadLetter = await create('om-qa-dead')
+  const deadLetter = await create('om-qa-dead', { MessageRetentionPeriod: '172800' })
   const quarantine = await create('om-qa-quarantine')
   const deadLetterArn = (await client.send(new GetQueueAttributesCommand({
     QueueUrl: deadLetter, AttributeNames: ['QueueArn'],

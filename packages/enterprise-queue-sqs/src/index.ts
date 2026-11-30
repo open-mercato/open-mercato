@@ -8,6 +8,8 @@ import metadata from '../package.json' with { type: 'json' }
 
 const metrics = ['waiting', 'active', 'delayed'] as const
 const maxPayloadBytes = 256 * 1024
+const maxDelaySeconds = 900
+const minDeadLetterRetentionSeconds = 86_400
 const routeSchema = z.object({
   region: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/),
   source: z.url(),
@@ -49,11 +51,11 @@ function prepareRoute(input: { settings: unknown }) {
     exclusiveIdentities: [quarantine.resource],
     capabilities: {
       maxPayloadBytes,
-      maxDelayMs: 900_000,
+      maxDelayMs: maxDelaySeconds * 1000,
       leaseRenewal: true,
       abandonment: false,
       deadLetter: 'guaranteed' as const,
-      deadLetterRetentionMs: 24 * 60 * 60_000,
+      deadLetterRetentionMs: minDeadLetterRetentionSeconds * 1000,
       statusMetrics: metrics,
     },
   }
@@ -137,8 +139,8 @@ export const queueDriver = defineQueueDriver<Settings>({
         if (unique.has(undefined) || unique.size !== 3
           || [source, deadLetter, quarantine].some((attributes) => attributes.FifoQueue === 'true')
           || policy.deadLetterTargetArn !== deadLetter.QueueArn
-          || !deadLetter.MessageRetentionPeriod || !source.MessageRetentionPeriod
-          || Number(deadLetter.MessageRetentionPeriod) < Math.max(86_400, Number(source.MessageRetentionPeriod))) {
+          || !(Number(source.MessageRetentionPeriod) > maxDelaySeconds)
+          || !(Number(deadLetter.MessageRetentionPeriod) >= Number(source.MessageRetentionPeriod) + minDeadLetterRetentionSeconds)) {
           throw new QueueDriverError('invalid_route')
         }
       }))
@@ -163,11 +165,14 @@ export const queueDriver = defineQueueDriver<Settings>({
             const attempt = Number(message.Attributes?.ApproximateReceiveCount ?? 1)
             const lease = await withRenewingLease(signal, Math.floor(settings.visibilitySeconds * 1000 / 3),
               async (signal) => { await broker.renew(receipt, signal) },
-              () => options.deliver(body, attempt),
+              async (isLeaseValid) => {
+                const disposition = await options.deliver(body, attempt)
+                if (disposition === 'retry' || !isLeaseValid()) return false
+                if (disposition === 'quarantine') await broker.send(settings.quarantine, body || 'null', 0, signal)
+                return true
+              },
             )
-            if (!lease.valid || lease.result === 'retry') return
-            if (lease.result === 'quarantine') await broker.send(settings.quarantine, body || 'null', 0, signal)
-            await broker.remove(settings.source, receipt, signal)
+            if (lease.valid && lease.result) await broker.remove(settings.source, receipt, signal)
           },
         })
         consumers.add(consumer)

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import spawn from 'cross-spawn'
+import type { StartedTestContainer } from 'testcontainers'
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -23,6 +24,7 @@ const options = parseArgs({
     'unit-only': { type: 'boolean', default: false },
     'browser-only': { type: 'boolean', default: false },
     'packed-only': { type: 'boolean', default: false },
+    ipv6: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -50,6 +52,7 @@ async function runBrowser(provider: Provider, redisUrl: string, outputDir: strin
     verbose: false,
     captureScreenshots: true,
     reuseExisting: false,
+    loopbackHost: options.values.ipv6 ? '[::1]' : '127.0.0.1',
     environmentOverrides: {
       QUEUE_STRATEGY: provider === 'bullmq' ? 'async' : '',
       QUEUE_ROUTES: '',
@@ -107,7 +110,7 @@ async function runBrowser(provider: Provider, redisUrl: string, outputDir: strin
   console.log(`[queue-qa] ${provider} web producer and CLI worker passed. Screenshots: ${outputDir}`)
 }
 
-async function runPacked(provider: Provider, redisUrl: string): Promise<void> {
+async function runPacked(providers: readonly Provider[], redisUrl: string): Promise<void> {
   const { withPackedStandaloneRegistry } = await import('../lib/packed-kernel-boot')
   const { runStandalonePresetInitialization } = await import('../lib/standalone-preset-initialization')
   await withPackedStandaloneRegistry(root, (registryUrl) => runStandalonePresetInitialization(root, {
@@ -116,72 +119,60 @@ async function runPacked(provider: Provider, redisUrl: string): Promise<void> {
     async afterInitialization(appDir, runtimeEnv) {
       const appScript = path.join(appDir, 'queue-packed-roundtrip.mjs')
       await copyFile(path.join(root, 'scripts/qa/queue-packed-roundtrip.mjs'), appScript)
-      const queueEnv = {
-        ...runtimeEnv,
-        QUEUE_STRATEGY: provider === 'bullmq' ? 'async' : '',
-        QUEUE_ROUTES: '',
-        QUEUE_REDIS_URL: redisUrl,
-        REDIS_URL: redisUrl,
-        QUEUE_BASE_DIR: path.join(appDir, '.mercato', 'qa-queue'),
+      for (const provider of providers) {
+        const isBullMQ = provider === 'bullmq'
+        const queueEnv = {
+          ...runtimeEnv,
+          QUEUE_STRATEGY: isBullMQ ? 'async' : '',
+          QUEUE_ROUTES: '',
+          QUEUE_REDIS_URL: isBullMQ ? redisUrl : '',
+          REDIS_URL: isBullMQ ? redisUrl : '',
+          QUEUE_BASE_DIR: path.join(appDir, '.mercato', 'qa-queue'),
+        }
+        const name = `queue-qa-${randomUUID()}`
+        const payload = randomUUID()
+        for (const operation of ['produce', 'consume']) {
+          await waitForSuccess(spawn(process.execPath, [appScript, operation, name, payload], {
+            cwd: appDir, env: queueEnv, stdio: 'inherit',
+          }), `${provider} packed ${operation}`)
+        }
+        console.log(`[queue-qa] ${provider} packed installation and cross-process delivery passed`)
       }
-      const name = `queue-qa-${randomUUID()}`
-      const payload = randomUUID()
-      for (const operation of ['produce', 'consume']) {
-        await waitForSuccess(spawn(process.execPath, [appScript, operation, name, payload], {
-          cwd: appDir, env: queueEnv, stdio: 'inherit',
-        }), `${provider} packed ${operation}`)
-      }
-      console.log(`[queue-qa] ${provider} packed installation and cross-process delivery passed`)
     },
   }))
 }
 
-async function runProvider(provider: Provider, artifactsRoot: string): Promise<void> {
-  const { GenericContainer, Wait } = requireFromCli('testcontainers') as typeof import('testcontainers')
-  const redis = provider === 'bullmq'
-    ? await new GenericContainer(redisImage)
-      .withExposedPorts(6379)
-      .withHealthCheck({ test: ['CMD', 'redis-cli', 'ping'], interval: 1_000, timeout: 2_000, retries: 30 })
-      .withWaitStrategy(Wait.forHealthCheck())
-      .start()
-    : undefined
-  const redisUrl = redis ? new URL(`redis://localhost:${redis.getMappedPort(6379)}`) : undefined
-  if (redisUrl && redis) redisUrl.hostname = redis.getHost()
-
-  try {
-    if (options.values['packed-only']) {
-      await runPacked(provider, redisUrl?.href ?? '')
-      return
+async function runProvider(
+  provider: Provider,
+  artifactsRoot: string,
+  redisUrl: string,
+  redis?: StartedTestContainer,
+): Promise<void> {
+  if (!options.values['browser-only']) {
+    const filenames = provider === 'local'
+      ? ['factory.test.ts', 'local.strategy.test.ts', 'pending-probe.test.ts', 'runner.test.ts']
+      : ['async.coalescing.redis.test.ts', 'publication.test.ts']
+    const env = {
+      ...process.env,
+      QUEUE_TEST_REDIS_URL: redisUrl,
+      OM_QUEUE_TEST_REDIS_URL: redisUrl,
+      OM_QUEUE_TEST_REDIS_CONTAINER_ID: redis?.getId() ?? '',
     }
+    await waitForSuccess(spawn('yarn', [
+      'workspace', '@open-mercato/queue', 'test', '--runInBand', ...filenames,
+    ], { cwd: root, env, stdio: 'inherit' }), `${provider} queue regressions`)
+  }
 
-    if (!options.values['browser-only']) {
-      const filenames = provider === 'local'
-        ? ['factory.test.ts', 'local.strategy.test.ts', 'pending-probe.test.ts', 'runner.test.ts']
-        : ['async.coalescing.redis.test.ts', 'publication.test.ts']
-      const env = {
-        ...process.env,
-        QUEUE_TEST_REDIS_URL: redisUrl?.href ?? '',
-        OM_QUEUE_TEST_REDIS_URL: redisUrl?.href ?? '',
-        OM_QUEUE_TEST_REDIS_CONTAINER_ID: redis?.getId() ?? '',
-      }
-      await waitForSuccess(spawn('yarn', [
-        'workspace', '@open-mercato/queue', 'test', '--runInBand', ...filenames,
-      ], { cwd: root, env, stdio: 'inherit' }), `${provider} queue regressions`)
-    }
-
-    if (!options.values['unit-only']) {
-      const outputDir = path.join(artifactsRoot, provider)
-      await mkdir(outputDir, { recursive: true })
-      await runBrowser(provider, redisUrl?.href ?? '', outputDir)
-    }
-  } finally {
-    await redis?.stop()
+  if (!options.values['unit-only']) {
+    const outputDir = path.join(artifactsRoot, provider)
+    await mkdir(outputDir, { recursive: true })
+    await runBrowser(provider, redisUrl, outputDir)
   }
 }
 
 async function main(): Promise<void> {
   if (options.values.help) {
-    console.log('yarn tsx scripts/qa/queue-providers.ts [--provider local|bullmq|all] [--artifacts DIR] [--unit-only|--browser-only|--packed-only]')
+    console.log('yarn tsx scripts/qa/queue-providers.ts [--provider local|bullmq|all] [--artifacts DIR] [--unit-only|--browser-only|--packed-only] [--ipv6]')
     return
   }
 
@@ -200,18 +191,40 @@ async function main(): Promise<void> {
     process.env.TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = docker.socketOverride
   }
 
-  const failures: Error[] = []
-  for (const provider of providers) {
-    console.log(`[queue-qa] Running ${provider}`)
-    try {
-      await runProvider(provider, artifacts)
-    } catch (failure) {
-      failures.push(failure instanceof Error ? failure : new Error(String(failure)))
-    }
-  }
+  const { GenericContainer, Wait } = requireFromCli('testcontainers') as typeof import('testcontainers')
+  const redis = providers.includes('bullmq')
+    ? await new GenericContainer(redisImage)
+      .withExposedPorts(6379)
+      .withHealthCheck({ test: ['CMD', 'redis-cli', 'ping'], interval: 1_000, timeout: 2_000, retries: 30 })
+      .withWaitStrategy(Wait.forHealthCheck())
+      .start()
+    : undefined
 
-  if (failures.length > 0) {
-    throw new AggregateError(failures, '[internal] Queue provider QA failed')
+  try {
+    const redisAddress = redis ? new URL(`redis://localhost:${redis.getMappedPort(6379)}`) : undefined
+    if (redisAddress && redis) redisAddress.hostname = redis.getHost()
+    const redisUrl = redisAddress?.href ?? ''
+    if (options.values['packed-only']) {
+      await runPacked(providers, redisUrl)
+      return
+    }
+
+    const failures: Error[] = []
+    for (const provider of providers) {
+      console.log(`[queue-qa] Running ${provider}`)
+      try {
+        const isBullMQ = provider === 'bullmq'
+        await runProvider(provider, artifacts, isBullMQ ? redisUrl : '', isBullMQ ? redis : undefined)
+      } catch (failure) {
+        failures.push(failure instanceof Error ? failure : new Error(String(failure)))
+      }
+    }
+
+    if (failures.length > 0) {
+      throw new AggregateError(failures, '[internal] Queue provider QA failed')
+    }
+  } finally {
+    await redis?.stop()
   }
 }
 

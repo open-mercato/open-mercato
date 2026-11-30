@@ -1,12 +1,15 @@
-import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueStrategyType } from './types'
+import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueJobScope, QueueOptions, QueueStrategyType } from './types'
 import { createLocalQueue } from './strategies/local'
 import { createAsyncQueue } from './strategies/async'
 import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
+import { QueueDriverError } from './driver'
 import {
   createExternalQueueProducer,
   getRegisteredStockQueueProvider,
+  getRegisteredStockQueueProviderOptions,
   isExternalQueueSelected,
+  loadRegisteredStockQueueProvider,
   resolveQueueSelection,
 } from './driver-runtime'
 
@@ -15,6 +18,57 @@ function mergeQueueOptions<Options extends object>(settings?: Options, explicit?
   if (!explicit) return settings
   const overrides = Object.fromEntries(Object.entries(explicit).filter(([, value]) => value !== undefined))
   return { ...settings, ...overrides }
+}
+
+function createLazyStockQueue<T, Strategy extends QueueStrategyType>(
+  name: string,
+  strategy: Strategy,
+  options?: QueueOptions<Strategy, T>,
+): Queue<T> {
+  let resolved: Queue<T> | undefined
+  let pending: Promise<Queue<T>> | undefined
+  let closing: Promise<void> | undefined
+  let closeGeneration = 0
+  const open = () => {
+    pending ??= loadRegisteredStockQueueProvider(strategy).then((registration) => {
+      if (!registration) throw new QueueDriverError('not_registered', { queueName: name })
+      resolved = registration.driver.createQueue<T>(name, options)
+      return resolved
+    })
+    return pending
+  }
+  const use = <Result>(operation: (queue: Queue<T>) => Promise<Result>): Promise<Result> => {
+    if (resolved && !closing) return operation(resolved)
+    const generation = closeGeneration
+    const ready = closing ? closing.then(open) : open()
+    return ready.then((queue) => {
+      if (generation !== closeGeneration) throw new QueueDriverError('unavailable', { queueName: name })
+      return operation(queue)
+    })
+  }
+  return {
+    name,
+    strategy,
+    enqueue: (data, enqueueOptions) => use((queue) => queue.enqueue(data, enqueueOptions)),
+    process: (handler, processOptions) => use((queue) => queue.process(handler, processOptions)),
+    clear: () => use((queue) => queue.clear()),
+    get removeQueuedJobsByScope() {
+      if (resolved && !resolved.removeQueuedJobsByScope) return undefined
+      return (scope: QueueJobScope) => use(async (queue) => {
+        if (!queue.removeQueuedJobsByScope) throw new QueueDriverError('unsupported_operation', { queueName: name })
+        return queue.removeQueuedJobsByScope(scope)
+      })
+    },
+    close: () => {
+      if (!pending) return Promise.resolve()
+      if (!closing) {
+        if (!resolved) closeGeneration += 1
+        closing = pending.then((queue) => queue.close(), () => undefined).finally(() => { closing = undefined })
+      }
+      return closing
+    },
+    getJobCounts: () => use((queue) => queue.getJobCounts()),
+  }
 }
 
 /**
@@ -63,14 +117,23 @@ export function createQueue<T = unknown>(
   options?: LocalQueueOptions<T> | AsyncQueueOptions<T>
 ): Queue<T> {
   if (strategy === 'async') {
-    const registered = getRegisteredStockQueueProvider('async')
-    const merged = mergeQueueOptions(registered?.settings as AsyncQueueOptions<T> | undefined, options as AsyncQueueOptions<T>)
-    return (registered?.driver.createQueue ?? createAsyncQueue)<T>(name, merged)
+    const registration = getRegisteredStockQueueProviderOptions('async')
+    const merged = mergeQueueOptions(registration?.settings as AsyncQueueOptions<T> | undefined, options as AsyncQueueOptions<T>)
+    const loaded = getRegisteredStockQueueProvider('async')
+    if (loaded) return loaded.driver.createQueue<T>(name, merged)
+    if (!registration) return createAsyncQueue<T>(name, merged)
+    const connection = merged?.connection?.url || merged?.connection?.host
+      ? merged.connection
+      : { url: getRedisUrlOrThrow('QUEUE') }
+    resolveBullMQConnection(connection)
+    return createLazyStockQueue<T, 'async'>(name, 'async', { ...merged, connection })
   }
 
-  const registered = getRegisteredStockQueueProvider('local')
-  const merged = mergeQueueOptions(registered?.settings as LocalQueueOptions<T> | undefined, options as LocalQueueOptions<T>)
-  return (registered?.driver.createQueue ?? createLocalQueue)<T>(name, merged)
+  const registration = getRegisteredStockQueueProviderOptions('local')
+  const merged = mergeQueueOptions(registration?.settings as LocalQueueOptions<T> | undefined, options as LocalQueueOptions<T>)
+  const loaded = getRegisteredStockQueueProvider('local')
+  if (loaded) return loaded.driver.createQueue<T>(name, merged)
+  return registration ? createLazyStockQueue<T, 'local'>(name, 'local', merged) : createLocalQueue<T>(name, merged)
 }
 
 /**
@@ -81,7 +144,7 @@ export function resolveQueueStrategy(): QueueStrategyType {
 }
 
 export function getQueueRedisConnectionOptions() {
-  return getRegisteredStockQueueProvider('async')?.settings?.connection ?? { url: getRedisUrlOrThrow('QUEUE') }
+  return getRegisteredStockQueueProviderOptions('async')?.settings?.connection ?? { url: getRedisUrlOrThrow('QUEUE') }
 }
 
 export function resolveQueueRedisConnection() {
