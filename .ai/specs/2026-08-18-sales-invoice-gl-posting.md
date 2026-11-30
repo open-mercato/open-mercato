@@ -1643,6 +1643,25 @@ changes (#7202).
   > check inside the `sales` transaction (needs a `sales` hook, which the sales
   > maintainers declined to require), a re-read of the invoice after posting,
   > or a lock that the interceptor cannot hold past `beforeExecute`.
+- **The operation date is the UTC calendar day of the invoice's issue
+  instant.** `sales_invoices.issue_date` is a `timestamptz`; the ledger's
+  `operation_date` and `document_date` are `date` columns, and the ledger
+  takes the UTC day of the instant it receives (its own posted-event payload
+  does the same, and so does this module's). A date-only `issueDate` sent
+  through the sales API (`'2034-01-20'`) is stored as UTC midnight and posts on
+  that day. An instant that is not UTC midnight posts on its UTC day: an
+  invoice whose issue instant is local midnight in Warsaw
+  (`2034-01-15 00:00+01`, i.e. `2034-01-14T23:00Z`) posts on 2034-01-14, and
+  so does one created without `issueDate` (sales then uses the current
+  instant) in the first hour or two of the local day. Verified on PostgreSQL 16
+  on 2026-11-30. The day decides the fiscal period, so near a month end it can
+  pick the previous, possibly locked, period. This module does not change the
+  date semantics of either module.
+  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture; Mateusz for the
+  > accounting date): should the posting derive the calendar day in the
+  > organization's time zone instead of UTC, and where should that time zone
+  > come from? Working decision: keep the ledger's UTC-day behaviour and
+  > document it.
 - **An invoice imported from an external ledger can be booked twice:
   once at its source and once here.** The write path in
   [PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) makes
@@ -2296,3 +2315,4 @@ Not yet re-reviewed after these edits.
 - Edge Cases ("Changes to a posted invoice"): the interceptor refuses real changes checked against `sales` on main (line replacement always; number, currency, issue date, order and posting amounts when they differ; delete; undo of create and of updates restoring other values) and lets settlement amounts, due date, status, metadata and custom fields through. The field list stays ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
 - Risks: the interceptor/posting race, accepted for the first implementation and marked ⚠ NEEDS HUMAN CONFIRMATION for architecture.
 - File Manifest: `lib/accounts.ts`, `lib/routeContext.ts`, `lib/postingAmounts.ts` and the two integration tests.
+- Risks: the operation date is the UTC day of the issue instant (found on a real database); time-zone handling marked ⚠ NEEDS HUMAN CONFIRMATION.
