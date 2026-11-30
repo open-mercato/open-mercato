@@ -584,12 +584,53 @@ test('synchronize preserves triaged when a trusted triage comment matches the li
   }
 })
 
+function acceptanceEvent(actor: TriageIssueEvent['actor']): TriageIssueEvent {
+  return { event: 'labeled', label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, actor }
+}
+
+test('delayed labeled events use the actor who applied the current acceptance', async () => {
+  const human = { login: 'Kapsik89', type: 'User' }
+  const bot = { login: 'github-actions[bot]', type: 'Bot' }
+
+  for (const [sender, current, expectedRemoval] of [
+    [bot, human, NEEDS_TRIAGE_LABEL],
+    [human, bot, HUMAN_TRIAGE_ACCEPTED_LABEL],
+  ] as const) {
+    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL], {
+      events: [
+        acceptanceEvent(sender),
+        { ...acceptanceEvent(sender), event: 'unlabeled' },
+        acceptanceEvent(current),
+      ],
+    })
+    const { core } = fakeCore()
+    await run({
+      github,
+      core,
+      coreTeam: CORE_TEAM,
+      context: {
+        repo: REPO,
+        payload: {
+          action: 'labeled',
+          label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL },
+          pull_request: makePr(),
+          sender,
+        },
+      },
+    })
+    assert.deepEqual(
+      calls.filter((call) => call.method === 'removeLabel').map((call) => call.params.name),
+      [expectedRemoval],
+    )
+  }
+})
+
 test('labeled human-triage-accepted by a core-team human removes needs-triage only if human-triage-accepted is still present', () => {
   const decision = decide({
     action: 'labeled',
     pullRequest: makePr(),
     labelName: HUMAN_TRIAGE_ACCEPTED_LABEL,
-    sender: { login: 'Kapsik89', type: 'User' },
+    acceptanceVerification: { verified: true, actor: 'Kapsik89' },
     labels: [NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL],
     coreTeam: CORE_TEAM,
     repo: REPO,
@@ -604,7 +645,7 @@ test('labeled human-triage-accepted by a core-team human removes needs-triage on
     action: 'labeled',
     pullRequest: makePr(),
     labelName: HUMAN_TRIAGE_ACCEPTED_LABEL,
-    sender: { login: 'Kapsik89', type: 'User' },
+    acceptanceVerification: { verified: true, actor: 'Kapsik89' },
     labels: [NEEDS_TRIAGE_LABEL],
     coreTeam: CORE_TEAM,
     repo: REPO,
@@ -622,7 +663,7 @@ test('labeled human-triage-accepted by a non-core user or bot removes human-tria
       action: 'labeled',
       pullRequest: makePr(),
       labelName: HUMAN_TRIAGE_ACCEPTED_LABEL,
-      sender,
+      acceptanceVerification: verifyEffectiveAcceptance([acceptanceEvent(sender)], CORE_TEAM),
       labels: [NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL],
       coreTeam: CORE_TEAM,
       repo: REPO,
@@ -660,7 +701,9 @@ test('run executes addLabels, unauthorized-acceptance rejection, and valid accep
 
   // 2. Unauthorized human-triage-accepted -> removes label and comments
   {
-    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL])
+    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL], {
+      events: [acceptanceEvent({ login: 'open-mercato-maintenance[bot]', type: 'Bot' })],
+    })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -675,14 +718,14 @@ test('run executes addLabels, unauthorized-acceptance rejection, and valid accep
     assert.equal(decision.kind, 'reject-accepted')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel', 'createComment'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment'],
     )
-    assert.equal(calls[2].params.body, formatUnauthorizedAcceptanceComment('open-mercato-maintenance[bot]'))
+    assert.equal(calls[3].params.body, formatUnauthorizedAcceptanceComment('open-mercato-maintenance[bot]'))
   }
 
   // 3. Unauthorized human-triage-accepted already removed concurrently (404) -> skips comment
   {
-    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { removeStatus: 404 })
+    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { removeStatus: 404, events: [acceptanceEvent({ login: 'some-bot[bot]', type: 'Bot' })] })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -697,13 +740,15 @@ test('run executes addLabels, unauthorized-acceptance rejection, and valid accep
     assert.equal(decision.kind, 'noop')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel'],
     )
   }
 
   // 4. Valid human-triage-accepted by a non-bot core-team login -> removes needs-triage without commenting (ready and draft)
   for (const draft of [false, true]) {
-    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL])
+    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL], {
+      events: [acceptanceEvent({ login: 'Kapsik89', type: 'User' })],
+    })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -718,9 +763,9 @@ test('run executes addLabels, unauthorized-acceptance rejection, and valid accep
     assert.equal(decision.kind, 'remove-label', `draft=${draft}`)
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel'],
     )
-    assert.deepEqual(calls[1].params, {
+    assert.deepEqual(calls[2].params, {
       owner: REPO.owner,
       repo: REPO.repo,
       issue_number: 42,
@@ -735,7 +780,7 @@ test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_
     { login: 'open-mercato-assistant[bot]', type: 'Bot' },
     { login: 'external-triager', type: 'User' },
   ]) {
-    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL])
+    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { events: [acceptanceEvent(sender)] })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -750,9 +795,9 @@ test('draft PRs: unauthorized human-triage-accepted is removed on drafts, ready_
     assert.equal(decision.kind, 'reject-accepted', sender.login)
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'removeLabel', 'createComment'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment'],
     )
-    assert.equal(calls[1].params.name, HUMAN_TRIAGE_ACCEPTED_LABEL)
+    assert.equal(calls[2].params.name, HUMAN_TRIAGE_ACCEPTED_LABEL)
   }
 
   // 2. Same PR leaves draft (ready_for_review) without human-triage-accepted -> adds needs-triage
@@ -858,7 +903,10 @@ test('trusted bots skip needs-triage case-insensitively, still lose stale triage
     action: 'labeled',
     pullRequest: makePr(),
     labelName: HUMAN_TRIAGE_ACCEPTED_LABEL,
-    sender: { login: 'open-mercato-maintenance[bot]', type: 'Bot' },
+    acceptanceVerification: verifyEffectiveAcceptance(
+      [acceptanceEvent({ login: 'open-mercato-maintenance[bot]', type: 'Bot' })],
+      CORE_TEAM,
+    ),
     labels: [NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL],
     coreTeam: CORE_TEAM,
     trustedBots: TRUSTED_BOTS,

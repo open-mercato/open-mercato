@@ -68,7 +68,6 @@ export type DecideInput = {
   action?: string
   pullRequest?: TriagePullRequest
   labelName?: string
-  sender?: TriageUser | null
   labels: readonly string[]
   coreTeam: ReadonlySet<string>
   trustedBots?: ReadonlySet<string>
@@ -220,7 +219,6 @@ export function decide({
   action,
   pullRequest,
   labelName,
-  sender,
   labels,
   coreTeam,
   trustedBots,
@@ -294,27 +292,24 @@ export function decide({
     if (labelName !== HUMAN_TRIAGE_ACCEPTED_LABEL) {
       return { kind: 'noop', reason: `label ${labelName ?? '(unknown)'} is not ${HUMAN_TRIAGE_ACCEPTED_LABEL}` }
     }
-    if (isValidHumanAcceptor(sender, coreTeam)) {
-      if (!labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)) {
-        return { kind: 'noop', reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} is no longer present` }
-      }
+    if (!labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)) {
+      return { kind: 'noop', reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} is no longer present` }
+    }
+    if (acceptanceVerification?.verified) {
       if (!labels.includes(NEEDS_TRIAGE_LABEL)) {
         return { kind: 'noop', reason: `${NEEDS_TRIAGE_LABEL} is not present` }
       }
       return {
         kind: 'remove-label',
         label: NEEDS_TRIAGE_LABEL,
-        reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} applied by core-team member @${sender?.login}`,
+        reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} applied by core-team member @${acceptanceVerification.actor}`,
       }
-    }
-    if (!labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)) {
-      return { kind: 'noop', reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} is already gone` }
     }
     return {
       kind: 'reject-accepted',
       label: HUMAN_TRIAGE_ACCEPTED_LABEL,
-      actor: sender?.login ?? 'unknown',
-      reason: `labeler @${sender?.login ?? 'unknown'} is not a human listed in .github/core-team.json`,
+      actor: acceptanceVerification?.actor ?? 'unknown',
+      reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} lacks verified human acceptance provenance`,
     }
   }
 
@@ -395,7 +390,7 @@ export async function run({
   trustedTriageAuthors,
   maxPages,
 }: TriageRunOptions): Promise<TriageDecision> {
-  const { action, label, pull_request: pullRequest, sender } = context.payload
+  const { action, label, pull_request: pullRequest } = context.payload
   const repo = context.repo
 
   if (!pullRequest) {
@@ -460,7 +455,7 @@ export async function run({
 
   let acceptanceVerification: AcceptanceVerification | undefined
   if (
-    (action === 'opened' || action === 'reopened' || action === 'ready_for_review') &&
+    (action === 'opened' || action === 'reopened' || action === 'ready_for_review' || action === 'labeled') &&
     labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)
   ) {
     const { items: events, truncated } = await listAllPages(
@@ -476,7 +471,6 @@ export async function run({
     action,
     pullRequest,
     labelName: label?.name,
-    sender,
     labels,
     coreTeam,
     trustedBots,
