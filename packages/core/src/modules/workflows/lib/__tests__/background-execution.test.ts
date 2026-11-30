@@ -29,9 +29,10 @@ it('creates and disposes the workflow container in a fresh scope after the calle
   let finish!: () => void
   const completed = new Promise<void>((resolve) => { finish = resolve })
   const em = {}
+  const dispose = jest.fn().mockResolvedValue(undefined)
   const container = {
     resolve: jest.fn(() => em),
-    dispose: jest.fn().mockResolvedValue(undefined),
+    dispose,
   }
   jest.mocked(createRequestContainer).mockImplementation(async () => {
     expect(getRequestScopeContainer()).toBeNull()
@@ -55,7 +56,7 @@ it('creates and disposes the workflow container in a fresh scope after the calle
   expect(runWithFreshDatabaseExecutionContext).toHaveBeenCalledWith(context, expect.any(Function))
   expect(createRequestContainer).toHaveBeenCalledTimes(1)
   expect(executeWorkflow).toHaveBeenCalledWith(em, container, 'instance-1', undefined)
-  expect(container.dispose).toHaveBeenCalledTimes(1)
+  expect(dispose).toHaveBeenCalledTimes(1)
 })
 
 it('does not schedule execution when the workflow tenant differs from the caller', async () => {
