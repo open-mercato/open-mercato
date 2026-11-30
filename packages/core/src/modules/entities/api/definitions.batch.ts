@@ -107,7 +107,7 @@ export async function POST(req: Request) {
 
   const parsed = batchSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
-  const { entityId, definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = parsed.data
+  const { entityId } = parsed.data
 
   const container = await createRequestContainer()
   const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
@@ -118,7 +118,7 @@ export async function POST(req: Request) {
     cache = resolve('cache') as CacheStrategy
   } catch {}
 
-  if (entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
+  if (parsed.data.entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
     return NextResponse.json(
       { error: 'System entities cannot be registered as custom entities', code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, entityId },
       { status: 400 },
@@ -132,9 +132,14 @@ export async function POST(req: Request) {
     resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
     resourceId: entityId,
     operation: 'custom',
-    mutationPayload: { entityId, definitionCount: definitions.length },
+    mutationPayload: { entityId, definitionCount: parsed.data.definitions.length },
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  const guarded = guard.modifiedPayload
+    ? batchSchema.safeParse({ ...parsed.data, ...guard.modifiedPayload, entityId })
+    : parsed
+  if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
+  const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = guarded.data
 
   let afterMetadataSuccess: (() => Promise<void>) | undefined
   let metadataVersion: string | undefined
