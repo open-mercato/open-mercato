@@ -29,6 +29,15 @@ jest.mock('@open-mercato/core/modules/attachments/lib/access-rows', () => ({
   buildAttachmentAccessAuth: (principal: Record<string, unknown>) => buildAttachmentAccessAuthMock(principal),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: async () => ({
+    tenantId: 'tenant-1', organizationId: 'org-1', organizationIds: ['org-1'],
+    where: { tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } }, denyAll: false,
+  }),
+}))
+
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import attachmentsAiTools from '../ai-tools/attachments-pack'
 import { resolveAttachmentParts } from '../lib/attachment-parts'
 import { checkAttachmentScope } from '../lib/pending-action-recheck'
@@ -61,7 +70,27 @@ const em = {
   flush: jest.fn(),
   transactional: jest.fn(async (work: (manager: unknown) => unknown) => work(em)),
 }
-const container = { resolve: (name: string) => (name === 'em' ? em : undefined) }
+const describeScoped = async (input: {
+  attachmentId: string
+  access: 'metadata' | 'metadata-and-read'
+  auth: unknown
+}) => {
+  const actions = input.access === 'metadata-and-read' ? ['metadata', 'read'] : ['metadata']
+  for (const action of actions) {
+    const { denied } = await evaluateAttachmentRowAccessMock({
+      auth: input.auth, action, rows: [{ id: input.attachmentId }],
+    })
+    if (denied.length) throw new CrudHttpError(403)
+  }
+}
+const reassignScopedAttachments = jest.fn()
+const container = {
+  resolve: (name: string) => {
+    if (name === 'em') return em
+    if (name === 'attachmentService') return { describeScoped, reassignScopedAttachments }
+    return undefined
+  },
+}
 
 function tool(name: string) {
   const found = attachmentsAiTools.find((entry) => entry.name === name)
@@ -71,6 +100,10 @@ function tool(name: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  findWithDecryptionMock.mockReset()
+  findOneWithDecryptionMock.mockReset()
+  evaluateAttachmentRowAccessMock.mockReset()
+  reassignScopedAttachments.mockReset().mockResolvedValue(true)
   denyIds()
 })
 
@@ -131,15 +164,15 @@ describe('attachments.* tools', () => {
 
   it('refuses a transfer when a visible row may not be reassigned, checking the destination owner', async () => {
     findWithDecryptionMock.mockResolvedValueOnce([plainRow])
-    denyIdsFor('reassign', 'plain')
+    reassignScopedAttachments.mockRejectedValueOnce(new CrudHttpError(403))
     await expect(tool('attachments.transfer_record_attachments').handler({
       fromEntityType: 'customers:customer_person_profile', fromRecordId: 'person-1',
       toEntityType: 'customers:customer_person_profile', toRecordId: 'person-2',
     }, ctx as never)).rejects.toThrow('You cannot move one or more of these attachments.')
-    expect(evaluateAttachmentRowAccessMock).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'reassign',
-      destination: { entityId: 'customers:customer_person_profile', recordId: 'person-2', moveAssignments: true },
-    }))
+    expect(reassignScopedAttachments).toHaveBeenCalledWith(expect.objectContaining({
+      destination: { entityId: 'customers:customer_person_profile', recordId: 'person-2' },
+      moveAssignments: true,
+    }), em)
   })
 
   it('treats rows the caller may not see as absent instead of revealing them through a refusal', async () => {
@@ -151,6 +184,7 @@ describe('attachments.* tools', () => {
     }, ctx as never)
     expect(result).toMatchObject({ transferred: 0 })
     expect(protectedRow.recordId).toBe('doc-1')
+    expect(reassignScopedAttachments).not.toHaveBeenCalled()
   })
 })
 

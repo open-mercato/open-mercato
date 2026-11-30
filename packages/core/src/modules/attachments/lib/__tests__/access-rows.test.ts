@@ -83,6 +83,19 @@ it('protects rows referenced through an assignment, not only through the primary
   expect(result.denied.map((row) => row.id)).toEqual(['assigned'])
 })
 
+it('uses the organization partition when another partition has the same code', async () => {
+  registerAttachmentAccessResolvers([])
+  const { em } = setup([])
+  const organizationPartition = {
+    ...partition, tenantId: 'tenant', organizationId: 'org',
+    accessResolverRequirements: [{ resolverId: 'missing', targetEntity: 'customers:customer_person_profile' }],
+  }
+  ;(em.find as jest.Mock).mockResolvedValueOnce([organizationPartition, partition])
+  const result = await evaluateAttachmentRowAccess({ em, auth, rows: [plainRow], action: 'metadata' })
+  expect(result.allowed).toEqual([])
+  expect(result.denied).toEqual([plainRow])
+})
+
 it('denies a protected row whose partition cannot be loaded but keeps an unprotected one', async () => {
   const { container, em } = setup(['documents.view'])
   ;(em.find as jest.Mock).mockResolvedValueOnce([])

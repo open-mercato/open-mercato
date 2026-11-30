@@ -15,6 +15,7 @@ import {
 import { createAttachmentAccessContext, evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
 import type { AttachmentAccessAction, AttachmentAccessPartition, AttachmentAccessRecord } from './access-types'
 import { mergeAttachmentMetadata, readAttachmentMetadata } from './metadata'
+import { indexAttachmentPartitions } from './partitionScope'
 
 /**
  * Find options for rows a caller evaluates and then moves. Run the load, the evaluation
@@ -118,17 +119,16 @@ export function requiresAttachmentOwnerAccess(
   return registry.resolvers.some((resolver) => matchesAttachmentAccessResolver(resolver, partition.code, targets, action))
 }
 
-function moveAssignmentsTo(row: AttachmentAccessRecord, recordId: string): unknown {
+export function moveAttachmentOwnerAssignments(
+  row: AttachmentAccessRecord,
+  destination: Pick<AttachmentAccessDestination, 'entityId' | 'recordId'>,
+) {
   const assignments = readAttachmentMetadata(row.storageMetadata).assignments?.map((assignment) => (
-    assignment.type === row.entityId && assignment.id === row.recordId ? { ...assignment, id: recordId } : assignment
+    assignment.type === row.entityId && assignment.id === row.recordId
+      ? { ...assignment, type: destination.entityId, id: destination.recordId }
+      : assignment
   )) ?? []
   return mergeAttachmentMetadata(row.storageMetadata, { assignments })
-}
-
-async function loadPartitions(em: EntityManager, codes: readonly string[]): Promise<Map<string, AttachmentPartition>> {
-  if (codes.length === 0) return new Map()
-  const partitions = await findWithDecryption(em, AttachmentPartition, { code: { $in: [...codes] } })
-  return new Map(partitions.map((partition) => [partition.code, partition]))
 }
 
 async function isAllowed<Row extends AttachmentAccessRecord>(
@@ -141,7 +141,7 @@ async function isAllowed<Row extends AttachmentAccessRecord>(
   const candidates: AttachmentAccessRecord[] = [row]
   if (input.destination) {
     const { entityId, recordId, moveAssignments } = input.destination
-    const storageMetadata = moveAssignments ? moveAssignmentsTo(row, recordId) : row.storageMetadata
+    const storageMetadata = moveAssignments ? moveAttachmentOwnerAssignments(row, { entityId, recordId }) : row.storageMetadata
     candidates.push({ ...row, entityId, recordId, storageMetadata })
   }
   for (const candidate of candidates) {
@@ -170,7 +170,13 @@ export async function evaluateAttachmentRowAccess<Row extends AttachmentAccessRe
   if (input.rows.length === 0) return { allowed: [], denied: [] }
   const em = input.em ?? input.container?.resolve<EntityManager>('em')
   if (!em) throw new Error('[internal] evaluateAttachmentRowAccess requires an EntityManager or a container')
-  const partitions = await loadPartitions(em, [...new Set(input.rows.map((row) => row.partitionCode))])
+  const codes = [...new Set(input.rows.map((row) => row.partitionCode))]
+  const tenantIds = [...new Set(input.rows.flatMap((row) => row.tenantId ? [row.tenantId] : []))]
+  const partitions = await findWithDecryption(em, AttachmentPartition, {
+    code: { $in: codes },
+    $or: [{ tenantId: null, organizationId: null }, { tenantId: { $in: tenantIds } }],
+  })
+  const resolvePartition = indexAttachmentPartitions(partitions)
   let context: AttachmentAccessContext | null = input.context ?? null
   const resolveContext = () => {
     if (!context && input.container) context = createAttachmentAccessContext(input.container)
@@ -179,7 +185,7 @@ export async function evaluateAttachmentRowAccess<Row extends AttachmentAccessRe
   const allowed: Row[] = []
   const denied: Row[] = []
   for (const row of input.rows) {
-    if (await isAllowed(row, partitions.get(row.partitionCode), input, resolveContext)) allowed.push(row)
+    if (await isAllowed(row, resolvePartition(row.partitionCode, row), input, resolveContext)) allowed.push(row)
     else denied.push(row)
   }
   return { allowed, denied }

@@ -26,22 +26,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
-const mockDeniedAttachmentIds: string[] = []
-const mockEvaluatedAuth: unknown[] = []
-jest.mock('@open-mercato/core/modules/attachments/lib/access-rows', () => {
-  const actual = jest.requireActual('@open-mercato/core/modules/attachments/lib/access-rows')
-  return {
-    ...actual,
-    evaluateAttachmentRowAccess: async (input: { rows: Array<{ id: string }>; auth: unknown }) => {
-      mockEvaluatedAuth.push(input.auth)
-      if (!mockDeniedAttachmentIds.length) return actual.evaluateAttachmentRowAccess(input)
-      return {
-        allowed: input.rows.filter((row) => !mockDeniedAttachmentIds.includes(row.id)),
-        denied: input.rows.filter((row) => mockDeniedAttachmentIds.includes(row.id)),
-      }
-    },
-  }
-})
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: (...args: unknown[]) => loadCustomFieldValuesMock(...args),
@@ -62,6 +50,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 import { createLogger as createLoggerMocked } from '@open-mercato/shared/lib/logger'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import authoringAiTools from '../../ai-tools/authoring-pack'
 import aiTools from '../../ai-tools'
 import { knownFeatureIds } from './shared'
@@ -74,6 +63,8 @@ function findTool(name: string) {
 
 function makeAuthoringCtx(overrides: {
   pricingService?: { resolvePrice: jest.Mock } | null
+  organizationId?: string | null
+  allowedOrganizationIds?: string[]
 } = {}) {
   const em: any = {
     count: jest.fn().mockResolvedValue(0),
@@ -83,9 +74,11 @@ function makeAuthoringCtx(overrides: {
     }),
     flush: jest.fn().mockResolvedValue(undefined),
   }
+  const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'attachmentService') return attachmentService
       if (name === 'catalogPricingService') {
         if (overrides.pricingService === null) {
           throw new Error('resolver_unavailable')
@@ -101,7 +94,8 @@ function makeAuthoringCtx(overrides: {
   }
   return {
     tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    organizationId: overrides.organizationId === undefined ? 'org-1' : overrides.organizationId,
+    allowedOrganizationIds: overrides.allowedOrganizationIds,
     userId: 'user-1',
     container: container as any,
     userFeatures: [
@@ -112,6 +106,7 @@ function makeAuthoringCtx(overrides: {
     ],
     isSuperAdmin: false,
     em,
+    attachmentService,
   }
 }
 
@@ -254,30 +249,31 @@ describe('catalog.extract_attributes_from_description', () => {
 describe('catalog.draft_description_from_media', () => {
   const tool = findTool('catalog.draft_description_from_media')
 
-  it('drops cross-tenant userUploadedAttachmentIds from the context', async () => {
+  it('loads user media only within the allowed organizations when no organization is selected', async () => {
     seedProductHit()
     const okAttachmentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
     const crossAttachmentId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-    // First call: assignments/tags/variants/prices/mediaAttachments/unitConversions
-    // during buildProductBundle all resolve to empty arrays from the default
-    // mock. The next findWithDecryption call is loadUserMedia — return only the
-    // tenant-scoped row; cross-tenant id is dropped at the tenant filter.
     findWithDecryptionMock.mockImplementation((...args: unknown[]) => {
       const where = (args[2] ?? {}) as Record<string, unknown>
-      if (
-        where &&
-        typeof where === 'object' &&
-        'id' in where &&
-        where.id &&
-        typeof where.id === 'object' &&
-        Array.isArray((where.id as any).$in)
-      ) {
-        // loadUserMedia path.
+      if (where.id) {
         return Promise.resolve([
           {
             id: okAttachmentId,
             tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            entityId: 'ai_assistant:chat_attachment',
+            recordId: PRODUCT_ID,
             fileName: 'hero.jpg',
+            mimeType: 'image/jpeg',
+            fileSize: 1024,
+          },
+          {
+            id: crossAttachmentId,
+            tenantId: 'tenant-1',
+            organizationId: 'org-2',
+            entityId: 'ai_assistant:chat_attachment',
+            recordId: PRODUCT_ID,
+            fileName: 'secondary.jpg',
             mimeType: 'image/jpeg',
             fileSize: 1024,
           },
@@ -288,7 +284,7 @@ describe('catalog.draft_description_from_media', () => {
     const warnSpy = createLoggerMocked('catalog').warn as jest.Mock
     warnSpy.mockClear()
     try {
-      const ctx = makeAuthoringCtx()
+      const ctx = makeAuthoringCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
       const result = (await tool.handler(
         {
           productId: PRODUCT_ID,
@@ -300,6 +296,24 @@ describe('catalog.draft_description_from_media', () => {
       const userMedia = context.userMedia as Array<Record<string, unknown>>
       expect(userMedia).toHaveLength(1)
       expect(userMedia[0].attachmentId).toBe(okAttachmentId)
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledTimes(1)
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith({
+        attachmentId: okAttachmentId,
+        auth: { sub: 'user-1', userId: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        access: 'metadata',
+        expectedOwner: { entityId: 'ai_assistant:chat_attachment', recordId: PRODUCT_ID },
+      })
+      expect(findWithDecryptionMock).toHaveBeenLastCalledWith(
+        ctx.em,
+        expect.any(Function),
+        {
+          tenantId: 'tenant-1',
+          organizationId: { $in: ['org-1'] },
+          id: { $in: [okAttachmentId, crossAttachmentId] },
+        },
+        { limit: 2 },
+        expect.objectContaining({ tenantId: 'tenant-1' }),
+      )
       expect(warnSpy).toHaveBeenCalled()
     } finally {
       warnSpy.mockClear()
@@ -309,45 +323,32 @@ describe('catalog.draft_description_from_media', () => {
   it('drops userUploadedAttachmentIds the attachment owner policy denies', async () => {
     seedProductHit()
     const deniedAttachmentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-    findWithDecryptionMock.mockImplementation((...args: unknown[]) => {
-      const where = (args[2] ?? {}) as Record<string, unknown>
-      if (where && typeof where === 'object' && 'id' in where && Array.isArray((where.id as any)?.$in)) {
-        return Promise.resolve([
-          { id: deniedAttachmentId, tenantId: 'tenant-1', fileName: 'mail.pdf', mimeType: 'application/pdf', fileSize: 10 },
-        ])
-      }
-      return Promise.resolve([])
-    })
-    mockDeniedAttachmentIds.push(deniedAttachmentId)
-    try {
-      const result = (await tool.handler(
-        { productId: PRODUCT_ID, userUploadedAttachmentIds: [deniedAttachmentId] },
-        makeAuthoringCtx() as any,
-      )) as Record<string, unknown>
-      const userMedia = (result.context as Record<string, unknown>).userMedia as Array<Record<string, unknown>>
-      expect(userMedia).toHaveLength(0)
-    } finally {
-      mockDeniedAttachmentIds.length = 0
-    }
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+      id: deniedAttachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'mail.pdf', mimeType: 'application/pdf',
+    }] : [])
+    const ctx = makeAuthoringCtx()
+    ctx.attachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(403))
+    const result = await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [deniedAttachmentId] }, ctx)
+    expect(result).toMatchObject({ context: { userMedia: [] } })
+    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: deniedAttachmentId,
+      access: 'metadata',
+    }))
   })
 
   it('evaluates userUploadedAttachmentIds for an API key as the key', async () => {
     seedProductHit()
     const attachmentId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
-    findWithDecryptionMock.mockImplementation((...args: unknown[]) => {
-      const where = (args[2] ?? {}) as Record<string, unknown>
-      if (where && typeof where === 'object' && 'id' in where && Array.isArray((where.id as any)?.$in)) {
-        return Promise.resolve([{ id: attachmentId, tenantId: 'tenant-1', fileName: 'a.pdf', mimeType: 'application/pdf', fileSize: 10 }])
-      }
-      return Promise.resolve([])
-    })
-    mockEvaluatedAuth.length = 0
-    await tool.handler(
-      { productId: PRODUCT_ID, userUploadedAttachmentIds: [attachmentId] },
-      { ...makeAuthoringCtx(), principalApiKeyId: 'key-1' } as any,
-    )
-    expect(mockEvaluatedAuth).toEqual([expect.objectContaining({ sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1' })])
-    expect(mockEvaluatedAuth[0]).not.toHaveProperty('userId')
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+      id: attachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'a.pdf', mimeType: 'application/pdf',
+    }] : [])
+    const ctx = { ...makeAuthoringCtx(), principalApiKeyId: 'key-1' }
+    await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [attachmentId] }, ctx)
+    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', tenantId: 'tenant-1', orgId: 'org-1' },
+    }))
   })
 
   it('does NOT fetch attachment bytes — only surfaces ids + metadata', async () => {
