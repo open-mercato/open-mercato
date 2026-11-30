@@ -89,8 +89,8 @@ on:
       - 'release/v*'
       - feat/wms
   pull_request:
-    # Draft PRs get no CI: `audit-scope` detects the draft, `test` fails on purpose and every
-    # other job skips. `ready_for_review` starts the full run the moment the PR is marked ready.
+    # Ordinary drafts get no CI. Same-repository stabilize/* drafts run the full suite;
+    # ready_for_review starts validation for every other PR when it is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
@@ -440,10 +440,11 @@ jobs:
   # Determines whether dependency audit needs to run. Package manifests and
   # lockfiles are the only inputs that can change the dependency graph.
   #
-  # Also the draft detector: on a draft PR every other job skips, except
+  # Also the draft detector: on an ordinary draft PR every other job skips, except
   # `test`, which fails on purpose (see its note). The draft state is read live,
   # so re-running an old draft run after the PR was marked ready runs the suite
-  # instead of re-publishing draft results.
+  # instead of re-publishing draft results. Same-repository stabilization drafts
+  # run the full suite so fixes can be validated before requesting review.
   audit-scope:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
@@ -459,12 +460,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+          STABILIZATION_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stabilize/') }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}
         run: |
           DRAFT=false
           if [ "${EVENT_DRAFT}" = "true" ]; then
             DRAFT=$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq '.draft' 2>/dev/null || echo false)
+          fi
+          if [ "${STABILIZATION_PR}" = "true" ]; then
+            DRAFT=false
           fi
           if [ "${DRAFT}" = "true" ]; then
             echo "Draft pull request: CI skipped. Mark it ready for review to run the checks." >> "$GITHUB_STEP_SUMMARY"
@@ -991,7 +996,8 @@ jobs:
           elif ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml; then
             yarn typecheck
           else
-            yarn turbo run typecheck --filter='[HEAD^1]...'
+            # Keep the root typecheck script's concurrency cap on the 4-vCPU runner.
+            yarn typecheck --filter='[HEAD^1]...'
           fi
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
