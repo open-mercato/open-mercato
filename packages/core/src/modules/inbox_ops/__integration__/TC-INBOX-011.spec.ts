@@ -10,19 +10,25 @@ import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integrat
  *
  * GET /api/inbox_ops/proposals pages with limit/offset, so the sort must be
  * total: proposals tied on createdAt come back ordered by id descending.
- * Fixtures are seeded directly with one shared created_at far in the future,
- * so they fill the first pages and no extraction provider is needed.
+ * Fixtures are seeded directly, so no extraction provider is needed. Older
+ * proposals are inserted first, as in a tenant with history, and the tied
+ * proposals get one shared created_at far in the future so they fill the
+ * first pages.
  */
 
-const PROPOSAL_COUNT = 6
+const TIED_PROPOSAL_COUNT = 6
+const OLDER_PROPOSAL_COUNT = 20
 const PAGE_SIZE = 2
 const TIED_CREATED_AT = '2099-01-01T00:00:00.000Z'
+const OLDER_CREATED_AT_MS = Date.UTC(2098, 0, 1)
 
 type Scope = { tenantId: string; organizationId: string }
 
 type ProposalListBody = { items?: Array<{ id?: string }>; total?: number }
 
-async function seedTiedProposals(scope: Scope, emailId: string, proposalIds: string[]): Promise<void> {
+type ProposalRow = { id: string; createdAt: string }
+
+async function seedProposals(scope: Scope, emailId: string, rows: ProposalRow[]): Promise<void> {
   await withClient(async (client) => {
     await client.query(
       `insert into inbox_emails
@@ -30,12 +36,12 @@ async function seedTiedProposals(scope: Scope, emailId: string, proposalIds: str
        values ($1, 'sender@example.test', 'inbox@example.test', 'TC-INBOX-011 fixture', now(), 'processed', true, $2, $3, now(), now())`,
       [emailId, scope.organizationId, scope.tenantId],
     )
-    for (const [index, proposalId] of proposalIds.entries()) {
+    for (const [index, row] of rows.entries()) {
       await client.query(
         `insert into inbox_proposals
            (id, inbox_email_id, summary, participants, confidence, status, possibly_incomplete, is_active, organization_id, tenant_id, created_at, updated_at)
          values ($1, $2, $3, '[]'::jsonb, 0.95, 'pending', false, true, $4, $5, $6, now())`,
-        [proposalId, emailId, `TC-INBOX-011 proposal ${index}`, scope.organizationId, scope.tenantId, TIED_CREATED_AT],
+        [row.id, emailId, `TC-INBOX-011 proposal ${index}`, scope.organizationId, scope.tenantId, row.createdAt],
       )
     }
   })
@@ -48,7 +54,7 @@ async function deleteFixtures(emailId: string, proposalIds: string[]): Promise<v
   })
 }
 
-async function walkProposalPages(request: APIRequestContext, token: string, ownIds: Set<string>): Promise<string[]> {
+async function walkProposalPages(request: APIRequestContext, token: string, tiedIds: Set<string>): Promise<string[]> {
   const ids: string[] = []
   let pageCount = 1
   for (let page = 1; page <= pageCount; page += 1) {
@@ -60,12 +66,12 @@ async function walkProposalPages(request: APIRequestContext, token: string, ownI
     )
     expect(response.status()).toBe(200)
     const body = (await readJsonSafe<ProposalListBody>(response)) ?? {}
-    expect(body.total ?? 0).toBeGreaterThanOrEqual(PROPOSAL_COUNT)
+    expect(body.total ?? 0).toBeGreaterThanOrEqual(TIED_PROPOSAL_COUNT + OLDER_PROPOSAL_COUNT)
     pageCount = Math.ceil((body.total ?? 0) / PAGE_SIZE)
     for (const item of body.items ?? []) {
-      if (item.id && ownIds.has(item.id)) ids.push(item.id)
+      if (item.id && tiedIds.has(item.id)) ids.push(item.id)
     }
-    if (ids.length >= PROPOSAL_COUNT) break
+    if (ids.length >= TIED_PROPOSAL_COUNT) break
   }
   return ids
 }
@@ -75,18 +81,22 @@ test.describe('TC-INBOX-011: proposals pagination stays stable when createdAt ti
     const token = await getAuthToken(request)
     const scope = getTokenScope(token)
     const emailId = randomUUID()
-    const proposalIds = Array.from({ length: PROPOSAL_COUNT }, () => randomUUID()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+    const olderIds = Array.from({ length: OLDER_PROPOSAL_COUNT }, () => randomUUID())
+    const tiedIds = Array.from({ length: TIED_PROPOSAL_COUNT }, () => randomUUID()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+    const rows: ProposalRow[] = [
+      ...olderIds.map((id, index) => ({ id, createdAt: new Date(OLDER_CREATED_AT_MS - index * 60_000).toISOString() })),
+      ...tiedIds.map((id) => ({ id, createdAt: TIED_CREATED_AT })),
+    ]
 
     try {
-      await seedTiedProposals(scope, emailId, proposalIds)
+      await seedProposals(scope, emailId, rows)
 
-      const walked = await walkProposalPages(request, token, new Set(proposalIds))
+      const walked = await walkProposalPages(request, token, new Set(tiedIds))
 
-      expect(walked).toHaveLength(PROPOSAL_COUNT)
-      expect(new Set(walked).size).toBe(PROPOSAL_COUNT)
-      expect(walked).toEqual([...proposalIds].reverse())
+      expect(new Set(walked).size).toBe(TIED_PROPOSAL_COUNT)
+      expect(walked).toEqual([...tiedIds].reverse())
     } finally {
-      await deleteFixtures(emailId, proposalIds)
+      await deleteFixtures(emailId, rows.map((row) => row.id))
     }
   })
 })
