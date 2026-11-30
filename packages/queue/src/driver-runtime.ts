@@ -1,0 +1,657 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { StockQueueDriver } from '@open-mercato/queue-provider-kit/stock'
+import {
+  QUEUE_DRIVER_CONTRACT_VERSION,
+  QueueDriverError,
+  type QueueDriverCapabilities,
+  type QueueDriverConsumer,
+  type QueueDriverDefinition,
+  type QueueDriverDisposition,
+  type QueueDriverEnvelope,
+  type QueueDriverErrorCode,
+  type QueueDriverPackageMetadata,
+  type QueueDriverRuntime,
+  type QueuePreparedRoute,
+  type QueueProviderManifest,
+  type QueueProviderRegistration,
+  type QueueRouteRequirements,
+} from './driver'
+import { validateEnqueueOptions } from './publication'
+import { attachTraceMetadata, runJobInTrace } from './tracing'
+import type { EnqueueOptions, JobHandler, QueueOptions, QueueStrategyType } from './types'
+
+const defaultTimeoutMs = 10_000
+const timerLimitMs = 2_147_483_647
+const packageNameSchema = z.string().max(214).regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)
+const packageVersionSchema = z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)
+const queueNameSchema = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)
+const routeMapSchema = z.strictObject({
+  baseline: z.enum(['local', 'async']),
+  queues: z.record(queueNameSchema, z.unknown()).refine((queues) => Object.keys(queues).length > 0),
+})
+const packageMetadataSchema = z.object({
+  name: packageNameSchema,
+  version: packageVersionSchema,
+  openMercato: z.object({
+    queueDriver: z.object({ contractVersion: z.literal(QUEUE_DRIVER_CONTRACT_VERSION), edition: z.enum(['oss', 'enterprise']) }),
+  }),
+})
+const resourceIdentitySchema = z.string().min(1).max(4096)
+const capabilitiesSchema = z.object({
+  maxPayloadBytes: z.number().int().positive(),
+  maxDelayMs: z.number().int().nonnegative(),
+  leaseRenewal: z.boolean(),
+  abandonment: z.boolean(),
+  deadLetter: z.enum(['none', 'best-effort', 'guaranteed']),
+  deadLetterRetentionMs: z.number().int().positive().optional(),
+  statusMetrics: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/)),
+})
+const preparedRouteSchema = z.object({
+  settings: z.unknown(),
+  sourceIdentity: resourceIdentitySchema,
+  deadLetterIdentity: resourceIdentitySchema.optional(),
+  exclusiveIdentities: z.array(resourceIdentitySchema).optional(),
+  capabilities: capabilitiesSchema,
+})
+const requirementsSchema = z.strictObject({
+  delayMs: z.number().int().nonnegative().optional(),
+  leaseRenewal: z.boolean().optional(),
+  abandonment: z.boolean().optional(),
+  deadLetter: z.enum(['required', 'guaranteed']).optional(),
+  minimumDeadLetterRetentionMs: z.number().int().positive().optional(),
+})
+const envelopeSchema = z.object({
+  version: z.literal(QUEUE_DRIVER_CONTRACT_VERSION),
+  queueName: queueNameSchema,
+  id: z.string().min(1).regex(/^(?!\d+$)[a-zA-Z0-9_-]+$/),
+  createdAt: z.iso.datetime({ offset: true }),
+  payload: z.unknown(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+})
+
+const builtInQueueNames = ['events', 'scheduler-execution', 'scheduler-test', 'example-todos-bulk-dispatch'] as const
+const stockPackageNames = {
+  local: '@open-mercato/queue-provider-local',
+  async: '@open-mercato/queue-provider-bullmq',
+} as const
+const stockFallbacks = {
+  local: () => import('@open-mercato/queue-provider-local'),
+  async: () => import('@open-mercato/queue-provider-bullmq'),
+}
+const shippedQualifications: Readonly<Record<string, QueueRouteRequirements>> = Object.freeze({
+  'example-todos-bulk-complete': { deadLetter: 'required' },
+})
+
+export type QueueProviderEnv = Record<string, string | undefined>
+export type QueueProviderSelection =
+  | { mode: 'stock'; baseline: QueueStrategyType }
+  | { mode: 'npm'; baseline: QueueStrategyType; packageName: string; queues: Readonly<Record<string, unknown>> }
+
+export type QueueExternalRoute = {
+  queueName: string
+  packageName: string
+  capabilities: Readonly<QueueDriverCapabilities>
+}
+
+type RegisteredProvider = { registration: QueueProviderRegistration; metadata: QueueDriverPackageMetadata }
+type ResolvedStockDriver<Strategy extends QueueStrategyType> = {
+  driver: StockQueueDriver<Strategy>
+  settings?: QueueOptions<Strategy>
+}
+type ProviderRuntime = {
+  metadata: QueueDriverPackageMetadata
+  driver: QueueDriverRuntime
+  routes: ReadonlyMap<string, QueuePreparedRoute>
+}
+
+type InitializationOptions = {
+  env?: QueueProviderEnv
+  qualifications?: QueueProviderManifest['queueRouteQualifications']
+  timeoutMs?: number
+}
+
+type QueueProviderHostState = {
+  loadManifest?: () => Promise<QueueProviderManifest>
+  initialization?: {
+    key: string
+    mode: QueueProviderSelection['mode']
+    promise: Promise<ProviderRuntime | null>
+    timeoutMs: number
+  }
+  selectionMemo?: { strategy: string; routes: string | undefined; selection: QueueProviderSelection }
+  closing?: Promise<void>
+  stockRegistrations: Map<QueueStrategyType, RegisteredProvider>
+  stockPromises: Map<QueueStrategyType, Promise<ResolvedStockDriver<QueueStrategyType>>>
+  resolvedStock: Map<QueueStrategyType, ResolvedStockDriver<QueueStrategyType>>
+}
+
+const hostKey = Symbol.for('@open-mercato/queue/driver-runtime/v1')
+const processScope = globalThis as typeof globalThis & { [hostKey]?: QueueProviderHostState }
+const host: QueueProviderHostState = processScope[hostKey] ??= {
+  stockRegistrations: new Map(), stockPromises: new Map(), resolvedStock: new Map(),
+}
+
+function readJson(source: string): unknown {
+  try {
+    return JSON.parse(source)
+  } catch {
+    return undefined
+  }
+}
+
+export function resolveQueueSelection(env: QueueProviderEnv = process.env): QueueProviderSelection {
+  const rawStrategy = env.QUEUE_STRATEGY
+  const routes = env.QUEUE_ROUTES
+  if (!rawStrategy?.startsWith('npm:')) {
+    if (routes?.trim()) throw new QueueDriverError('invalid_configuration')
+    return { mode: 'stock', baseline: rawStrategy === 'async' ? 'async' : 'local' }
+  }
+  if (host.selectionMemo?.strategy === rawStrategy && host.selectionMemo.routes === routes) return host.selectionMemo.selection
+  const name = packageNameSchema.safeParse(rawStrategy.slice('npm:'.length))
+  const parsed = routeMapSchema.safeParse(routes === undefined ? undefined : readJson(routes))
+  if (!name.success || !parsed.success) throw new QueueDriverError('invalid_configuration')
+  const selection: QueueProviderSelection = Object.freeze({
+    mode: 'npm',
+    packageName: name.data,
+    baseline: parsed.data.baseline,
+    queues: Object.freeze(parsed.data.queues),
+  })
+  host.selectionMemo = { strategy: rawStrategy, routes, selection }
+  return selection
+}
+
+export function isExternalQueueSelected(name: string, env: QueueProviderEnv = process.env): boolean {
+  const selection = resolveQueueSelection(env)
+  if (host.initialization?.mode === 'npm' && contextKey(env, selection) !== host.initialization.key) {
+    throw new QueueDriverError('invalid_configuration')
+  }
+  return selection.mode === 'npm' && Object.hasOwn(selection.queues, name)
+}
+
+export function setQueueProviderManifestLoader(loader: () => Promise<QueueProviderManifest>): void {
+  if (!host.initialization) host.loadManifest ??= loader
+}
+
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function qualifiedRoute(name: string, custom: QueueProviderManifest['queueRouteQualifications']): QueueRouteRequirements {
+  if ((builtInQueueNames as readonly string[]).includes(name) || name.startsWith('scheduler-')) {
+    throw new QueueDriverError('invalid_route', { queueName: name })
+  }
+  const input = Object.hasOwn(shippedQualifications, name) ? shippedQualifications[name] : custom && Object.hasOwn(custom, name) ? custom[name] : undefined
+  const parsed = requirementsSchema.safeParse(input)
+  if (!parsed.success) throw new QueueDriverError('invalid_route', { queueName: name })
+  return parsed.data
+}
+
+function registeredProviders(registrations: readonly QueueProviderRegistration[]): Map<string, RegisteredProvider> {
+  if (!Array.isArray(registrations as unknown)) throw new QueueDriverError('invalid_registration')
+  const packages = new Map<string, RegisteredProvider>()
+  const stock = new Map<QueueStrategyType, RegisteredProvider>()
+  for (const registration of registrations) {
+    if (!registration || typeof registration.load !== 'function') throw new QueueDriverError('invalid_registration')
+    const parsed = packageMetadataSchema.safeParse(registration.packageMetadata)
+    if (!parsed.success) throw new QueueDriverError('invalid_registration')
+    const metadata = parsed.data
+    const packageName = metadata.name
+    const strategy = registration.strategy
+    if (packages.has(packageName)) throw new QueueDriverError('invalid_registration', { packageName })
+    const registered = { registration, metadata }
+    if (strategy !== undefined) {
+      if ((strategy !== 'local' && strategy !== 'async') || stock.has(strategy)
+        || metadata.name !== stockPackageNames[strategy] || metadata.openMercato.queueDriver.edition !== 'oss'
+        || (registration.settings !== undefined && typeof registration.settings !== 'function')) {
+        throw new QueueDriverError('invalid_registration', { packageName })
+      }
+      stock.set(strategy, registered)
+    } else if (registration.settings !== undefined || packageName === stockPackageNames.local || packageName === stockPackageNames.async) {
+      throw new QueueDriverError('invalid_registration', { packageName })
+    }
+    packages.set(packageName, registered)
+  }
+  host.stockRegistrations = stock
+  return packages
+}
+
+export function getRegisteredStockQueueProvider<Strategy extends QueueStrategyType>(
+  strategy: Strategy,
+): ResolvedStockDriver<Strategy> | null {
+  return (host.resolvedStock.get(strategy) as ResolvedStockDriver<Strategy> | undefined) ?? null
+}
+
+export async function loadRegisteredStockQueueProvider<Strategy extends QueueStrategyType>(
+  strategy: Strategy,
+): Promise<ResolvedStockDriver<Strategy> | null> {
+  const entry = host.stockRegistrations.get(strategy)
+  if (!entry) return null
+  let pending = host.stockPromises.get(strategy)
+  if (!pending) {
+    pending = resolveStockDriver(strategy, entry)
+    host.stockPromises.set(strategy, pending)
+  }
+  return pending as Promise<ResolvedStockDriver<Strategy>>
+}
+
+async function resolveStockDriver<Strategy extends QueueStrategyType>(
+  strategy: Strategy,
+  { registration, metadata }: RegisteredProvider,
+): Promise<ResolvedStockDriver<Strategy>> {
+  const context = { packageName: metadata.name }
+  const driver = await withDeadline(() => registration.load(), host.initialization?.timeoutMs ?? defaultTimeoutMs, 'load_failed', context)
+  const value = objectRecord(driver)
+  if (!value || value.strategy !== strategy || value.contractVersion !== QUEUE_DRIVER_CONTRACT_VERSION
+    || value.edition !== 'oss' || value.packageVersion !== metadata.version || typeof value.createQueue !== 'function'
+    || typeof value.probe !== 'function' || typeof value.resourceIdentity !== 'function') {
+    throw new QueueDriverError('incompatible_driver', context)
+  }
+  let settings: QueueOptions<Strategy> | undefined
+  try {
+    const configured = registration.settings?.()
+    if (configured !== undefined && !objectRecord(configured)) throw new QueueDriverError('invalid_configuration', context)
+    settings = configured === undefined ? undefined : Object.freeze(configured) as QueueOptions<Strategy>
+  } catch {
+    throw new QueueDriverError('invalid_configuration', context)
+  }
+  const resolved = { driver: driver as StockQueueDriver<Strategy>, settings }
+  host.resolvedStock.set(strategy, resolved as ResolvedStockDriver<QueueStrategyType>)
+  return resolved
+}
+
+function contextKey(env: QueueProviderEnv, selection: QueueProviderSelection): string {
+  return JSON.stringify(selection.mode === 'stock'
+    ? selection
+    : [env.QUEUE_STRATEGY, env.QUEUE_ROUTES, parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)])
+}
+
+export function initializeQueueProviders(
+  registrations?: readonly QueueProviderRegistration[],
+  options: InitializationOptions = {},
+): Promise<void> {
+  const env = options.env ?? process.env
+  const selection = resolveQueueSelection(env)
+  const key = contextKey(env, selection)
+  if (host.closing || (host.initialization && host.initialization.key !== key)) throw new QueueDriverError('invalid_configuration')
+  if (!host.initialization) {
+    const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > timerLimitMs) throw new QueueDriverError('invalid_configuration')
+    const enterpriseEnabled = parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
+    const promise = Promise.resolve().then(() => bootstrap(selection, registrations, options.qualifications, timeoutMs, enterpriseEnabled))
+    host.initialization = { key, mode: selection.mode, promise, timeoutMs }
+  }
+  return host.initialization.promise.then(() => undefined)
+}
+
+export function ensureQueueProvidersInitialized(): Promise<void> {
+  return initializeQueueProviders()
+}
+
+async function bootstrap(
+  selection: QueueProviderSelection,
+  registrations: readonly QueueProviderRegistration[] | undefined,
+  qualifications: QueueProviderManifest['queueRouteQualifications'],
+  timeoutMs: number,
+  enterpriseEnabled: boolean,
+): Promise<ProviderRuntime | null> {
+  const manifest = registrations === undefined && host.loadManifest
+    ? await withDeadline(host.loadManifest, timeoutMs, 'load_failed')
+    : { queueProviders: registrations ?? [] }
+  const providers = registeredProviders(manifest.queueProviders)
+  if (selection.mode === 'stock') {
+    await loadRegisteredStockQueueProvider(selection.baseline)
+    return null
+  }
+  const context = { packageName: selection.packageName }
+  const selected = providers.get(selection.packageName)
+  if (!selected || selected.registration.strategy !== undefined) throw new QueueDriverError('not_registered', context)
+  if (selected.metadata.openMercato.queueDriver.edition === 'enterprise' && !enterpriseEnabled) {
+    throw new QueueDriverError('enterprise_required', context)
+  }
+  const requirements = new Map(Object.keys(selection.queues).map((name) => [name, qualifiedRoute(name, qualifications ?? manifest.queueRouteQualifications)]))
+  const loaded = await withDeadline(selected.registration.load, timeoutMs, 'load_failed', context)
+  const definition = objectRecord(loaded)
+  if (!definition || definition.contractVersion !== QUEUE_DRIVER_CONTRACT_VERSION
+    || definition.packageVersion !== selected.metadata.version || definition.edition !== selected.metadata.openMercato.queueDriver.edition
+    || typeof definition.prepareRoute !== 'function' || typeof definition.createDriver !== 'function') {
+    throw new QueueDriverError('incompatible_driver', context)
+  }
+  const factory = loaded as QueueDriverDefinition
+  const routes = prepareRoutes(selection, factory, requirements)
+  await loadRegisteredStockQueueProvider(selection.baseline)
+  const runtime = await withDeadline(async (signal) => {
+    const created = await factory.createDriver({ routes: new Map(routes), signal, timeoutMs })
+    if (signal.aborted) await closeLateResource(created, timeoutMs, context)
+    return created
+  }, timeoutMs, 'unavailable', context)
+  const driver = objectRecord(runtime)
+  if (!driver || typeof driver.publish !== 'function' || typeof driver.startConsumer !== 'function' || typeof driver.close !== 'function'
+    || (driver.status !== undefined && typeof driver.status !== 'function')
+    || (driver.redrive !== undefined && typeof driver.redrive !== 'function')) {
+    throw new QueueDriverError('incompatible_driver', context)
+  }
+  return { metadata: selected.metadata, driver: runtime, routes }
+}
+
+function prepareRoutes(
+  selection: Extract<QueueProviderSelection, { mode: 'npm' }>,
+  factory: QueueDriverDefinition,
+  requirements: ReadonlyMap<string, QueueRouteRequirements>,
+): Map<string, QueuePreparedRoute> {
+  const routes = new Map<string, QueuePreparedRoute>()
+  const identities = new Set<string>()
+  for (const [queueName, settings] of Object.entries(selection.queues)) {
+    const context = { packageName: selection.packageName, queueName }
+    let route: QueuePreparedRoute
+    try {
+      route = preparedRouteSchema.parse(factory.prepareRoute({ queueName, settings }))
+    } catch {
+      throw new QueueDriverError('invalid_route', context)
+    }
+    const requirement = requirements.get(queueName)
+    if (!requirement || !supportsRoute(route.capabilities, requirement)) throw new QueueDriverError('incompatible_route', context)
+    if ((route.capabilities.deadLetter !== 'none') !== Boolean(route.deadLetterIdentity)) throw new QueueDriverError('invalid_route', context)
+    const resources = [route.sourceIdentity, ...(route.deadLetterIdentity ? [route.deadLetterIdentity] : []), ...route.exclusiveIdentities ?? []]
+    for (const identity of resources) {
+      if (identities.has(identity)) throw new QueueDriverError('invalid_route', context)
+      identities.add(identity)
+    }
+    routes.set(queueName, Object.freeze({
+      ...route,
+      capabilities: Object.freeze({ ...route.capabilities, statusMetrics: Object.freeze([...new Set(route.capabilities.statusMetrics)].sort()) }),
+    }))
+  }
+  return routes
+}
+
+function supportsRoute(capabilities: QueueDriverCapabilities, requirements: QueueRouteRequirements): boolean {
+  return (requirements.delayMs ?? 0) <= capabilities.maxDelayMs
+    && (!requirements.leaseRenewal || capabilities.leaseRenewal)
+    && (!requirements.abandonment || capabilities.abandonment)
+    && (!requirements.deadLetter || capabilities.deadLetter !== 'none')
+    && (requirements.deadLetter !== 'guaranteed' || capabilities.deadLetter === 'guaranteed')
+    && (requirements.minimumDeadLetterRetentionMs ?? 0) <= (capabilities.deadLetterRetentionMs ?? 0)
+}
+
+async function withDeadline<Value>(
+  operation: (signal: AbortSignal) => Value | Promise<Value>,
+  timeoutMs: number,
+  errorCode: QueueDriverErrorCode,
+  context?: { packageName?: string; queueName?: string },
+): Promise<Value> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => operation(controller.signal)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          reject(new QueueDriverError(errorCode === 'publish_uncertain' ? 'publish_uncertain' : 'timeout', context))
+        }, timeoutMs)
+      }),
+    ])
+  } catch {
+    throw new QueueDriverError(controller.signal.aborted && errorCode !== 'publish_uncertain' ? 'timeout' : errorCode, context)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function closeLateResource(
+  resource: { close(options: { signal: AbortSignal }): Promise<void> },
+  timeoutMs: number,
+  context: { packageName?: string; queueName?: string },
+): Promise<void> {
+  try {
+    await withDeadline((signal) => resource.close({ signal }), timeoutMs, 'unavailable', context)
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'queue', code: 'queue.external_late_resource_close_failed', attributes: context,
+    })
+  }
+}
+
+async function routeFor(name: string): Promise<{ route: QueuePreparedRoute; runtime: ProviderRuntime } | null> {
+  if (!isExternalQueueSelected(name)) return null
+  await ensureQueueProvidersInitialized()
+  const runtime = await host.initialization?.promise
+  const route = runtime?.routes.get(name)
+  if (!runtime || !route) throw new QueueDriverError('not_ready', { queueName: name })
+  return { route, runtime }
+}
+
+export async function resolveExternalQueue(name: string): Promise<QueueExternalRoute | null> {
+  const result = await routeFor(name)
+  if (!result) return null
+  return {
+    queueName: name,
+    packageName: result.runtime.metadata.name,
+    capabilities: result.route.capabilities,
+  }
+}
+
+function decodeQueueEnvelope(encoded: string, name: string, maxBytes: number): QueueDriverEnvelope | null {
+  if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > maxBytes) return null
+  const input = readJson(encoded)
+  const parsed = envelopeSchema.safeParse(input)
+  if (!parsed.success || parsed.data.queueName !== name || !input || !Object.hasOwn(input, 'payload')) return null
+  return parsed.data
+}
+
+export function createExternalQueueProducer<Payload = unknown>(name: string): {
+  name: string
+  enqueue(payload: Payload, options?: EnqueueOptions): Promise<string>
+} {
+  return {
+    name,
+    async enqueue(payload, options) {
+      validateEnqueueOptions(options)
+      const selected = await routeFor(name)
+      if (!selected) throw new QueueDriverError('not_ready', { queueName: name })
+      const { route, runtime } = selected
+      const context = { queueName: name, packageName: runtime.metadata.name }
+      const delayMs = options?.delayMs ?? 0
+      if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > route.capabilities.maxDelayMs) {
+        throw new QueueDriverError('unsupported_delay', context)
+      }
+      const id = options?.jobId ?? randomUUID()
+      const envelope: QueueDriverEnvelope<Payload> = {
+        version: QUEUE_DRIVER_CONTRACT_VERSION,
+        queueName: name,
+        id,
+        createdAt: new Date().toISOString(),
+        payload,
+        metadata: attachTraceMetadata(undefined),
+      }
+      let encoded: string
+      try {
+        if (payload === undefined) throw new QueueDriverError('invalid_envelope', context)
+        encoded = JSON.stringify(envelope)
+      } catch {
+        throw new QueueDriverError('invalid_envelope', context)
+      }
+      if (Buffer.byteLength(encoded) > route.capabilities.maxPayloadBytes) throw new QueueDriverError('payload_too_large', context)
+      if (!decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)) throw new QueueDriverError('invalid_envelope', context)
+      const timeoutMs = Math.min(options?.timeoutMs ?? defaultTimeoutMs, host.initialization?.timeoutMs ?? defaultTimeoutMs)
+      await withDeadline((signal) => runtime.driver.publish(route, encoded, { delayMs, signal }), timeoutMs, 'publish_uncertain', context)
+      return id
+    },
+  }
+}
+
+export async function startExternalQueueWorker<Payload = unknown>(
+  name: string,
+  handler: JobHandler<Payload>,
+  options: { concurrency: number },
+): Promise<QueueDriverConsumer | null> {
+  const selected = await routeFor(name)
+  if (!selected) return null
+  const { route, runtime } = selected
+  const context = { queueName: name, packageName: runtime.metadata.name }
+  const timeout = host.initialization?.timeoutMs ?? defaultTimeoutMs
+  const { concurrency } = options
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 20) {
+    throw new QueueDriverError('invalid_configuration', context)
+  }
+  let accepting = true
+  let inflight = 0
+  const deliver = async (encoded: string, attempt: number): Promise<QueueDriverDisposition> => {
+    const envelope = decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)
+    if (!envelope || !Number.isSafeInteger(attempt) || attempt < 1) return 'quarantine'
+    if (!accepting || inflight >= concurrency) return 'retry'
+    inflight += 1
+    const { id, payload, createdAt, metadata } = envelope
+    try {
+      await runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
+        jobId: id,
+        attemptNumber: attempt,
+        queueName: name,
+      }))
+      return 'ack'
+    } catch {
+      getTelemetryRuntime()?.reportError(new QueueDriverError('unavailable', context), {
+        module: 'queue', code: 'queue.external_job_failed', attributes: context,
+      })
+      return 'retry'
+    } finally {
+      inflight -= 1
+    }
+  }
+  const consumer = await withDeadline(async (signal) => {
+    signal.addEventListener('abort', () => { accepting = false }, { once: true })
+    const started = await runtime.driver.startConsumer(route, { concurrency, signal, deliver })
+    if (signal.aborted) await closeLateResource(started, timeout, context)
+    return started
+  }, timeout, 'unavailable', context)
+  if (!consumer || typeof consumer.close !== 'function' || typeof consumer.stopped?.then !== 'function') {
+    throw new QueueDriverError('incompatible_driver', context)
+  }
+  const stopped = Promise.resolve(consumer.stopped)
+    .catch(() => { throw new QueueDriverError('unavailable', context) })
+    .finally(() => { accepting = false })
+  void stopped.catch(() => undefined)
+  let closed: Promise<void> | undefined
+  return {
+    stopped,
+    close: ({ signal }) => {
+      accepting = false
+      closed ??= withDeadline((deadline) => consumer.close({ signal: AbortSignal.any([signal, deadline]) }), timeout, 'unavailable', context)
+      return closed
+    },
+  }
+}
+
+export async function getExternalQueueStatus(name: string): Promise<{ queueName: string; packageName: string; metrics: Record<string, number | null> } | null> {
+  const selected = await routeFor(name)
+  if (!selected) return null
+  const { route, runtime } = selected
+  const context = { queueName: name, packageName: runtime.metadata.name }
+  const timeout = host.initialization?.timeoutMs ?? defaultTimeoutMs
+  const raw = runtime.driver.status
+    ? await withDeadline((signal) => runtime.driver.status?.(route, { signal }), timeout, 'unavailable', context)
+    : undefined
+  const metrics = Object.fromEntries(route.capabilities.statusMetrics.map((key) => {
+    const value = raw?.[key]
+    return [key, typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null]
+  }))
+  return { ...context, metrics }
+}
+
+export async function redriveExternalQueue(name: string, limit: number): Promise<number> {
+  const selected = await routeFor(name)
+  if (!selected || !selected.runtime.driver.redrive) throw new QueueDriverError('unsupported_operation', { queueName: name })
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new QueueDriverError('invalid_configuration', { queueName: name })
+  const { runtime, route } = selected
+  const moved = await withDeadline((signal) => runtime.driver.redrive?.(route, {
+    limit, signal, isRecoverable: (encoded) => decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes) !== null,
+  }), host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', { queueName: name, packageName: runtime.metadata.name })
+  if (typeof moved !== 'number' || !Number.isSafeInteger(moved) || moved < 0 || moved > limit) {
+    throw new QueueDriverError('incompatible_driver', { queueName: name, packageName: runtime.metadata.name })
+  }
+  return moved
+}
+
+function digest(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+export async function describeQueueRouting(queueNames: readonly string[] = []): Promise<{
+  selection: { mode: 'stock' | 'npm'; baseline: QueueStrategyType; packageName?: string }
+  fingerprint: string
+  routes: ReadonlyArray<{ queueName: string; transport: string; resourceFingerprint: string }>
+}> {
+  await ensureQueueProvidersInitialized()
+  const selection = resolveQueueSelection()
+  const runtime = await host.initialization?.promise
+  const strategy = selection.baseline
+  const registered = await loadRegisteredStockQueueProvider(strategy)
+  const stockDriver = registered?.driver ?? (await stockFallbacks[strategy]()).queueDriver
+  const allNames = new Set([...builtInQueueNames, ...queueNames, ...runtime?.routes.keys() ?? []])
+  const routes = await Promise.all([...allNames].sort().map(async (queueName) => {
+    const route = runtime?.routes.get(queueName)
+    if (runtime && route) {
+      return {
+        queueName,
+        transport: runtime.metadata.name,
+        resourceFingerprint: digest([route.sourceIdentity, route.deadLetterIdentity, route.exclusiveIdentities, route.capabilities]),
+      }
+    }
+    const resource = await withDeadline(() => stockDriver.resourceIdentity(queueName, registered?.settings),
+      host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', { queueName, packageName: stockPackageNames[strategy] })
+    return { queueName, transport: stockPackageNames[strategy], resourceFingerprint: digest(resource) }
+  }))
+  const publicSelection = selection.mode === 'npm'
+    ? { mode: selection.mode, baseline: strategy, packageName: selection.packageName }
+    : selection
+  return {
+    selection: publicSelection,
+    routes,
+    fingerprint: digest([publicSelection, stockDriver.packageVersion, runtime?.metadata, routes]),
+  }
+}
+
+export function closeQueueProviders(): Promise<void> {
+  host.closing ??= (async () => {
+    const runtime = await host.initialization?.promise
+    if (!runtime) return
+    await withDeadline((signal) => runtime.driver.close({ signal }), host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', {
+      packageName: runtime.metadata.name,
+    })
+  })()
+  return host.closing
+}
+
+const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/)
+const cutoverProcessSchema = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/),
+  role: z.enum(['producer', 'worker']),
+})
+const cutoverEvidenceSchema = z.strictObject({
+  fingerprint: fingerprintSchema,
+  expectedProcesses: z.array(cutoverProcessSchema).min(2),
+  reports: z.array(cutoverProcessSchema.extend({ fingerprint: fingerprintSchema, ready: z.boolean().optional() })),
+})
+
+export type QueueCutoverEvidence = z.infer<typeof cutoverEvidenceSchema>
+
+export function assertQueueCutoverReady(input: QueueCutoverEvidence): void {
+  const { data, success } = cutoverEvidenceSchema.safeParse(input)
+  if (!success) throw new QueueDriverError('invalid_configuration')
+  const keys = new Set(data.expectedProcesses.map(({ id, role }) => `${role}:${id}`))
+  const roles = new Set(data.expectedProcesses.map(({ role }) => role))
+  if (keys.size !== data.expectedProcesses.length || roles.size !== 2) {
+    throw new QueueDriverError('invalid_configuration')
+  }
+  if (data.reports.length !== keys.size) throw new QueueDriverError('not_ready')
+  for (const report of data.reports) {
+    if (!keys.delete(`${report.role}:${report.id}`) || report.fingerprint !== data.fingerprint
+      || (report.role === 'worker' && report.ready !== true)) {
+      throw new QueueDriverError('not_ready')
+    }
+  }
+}

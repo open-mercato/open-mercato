@@ -5,6 +5,7 @@ import { registerWorkerGate, unregisterWorkerGate } from '@open-mercato/shared/l
 
 jest.mock('../../factory', () => ({
   createQueue: jest.fn(),
+  resolveQueueStrategy: () => process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local',
 }))
 
 function buildFakeQueue(name: string): Queue<unknown> {

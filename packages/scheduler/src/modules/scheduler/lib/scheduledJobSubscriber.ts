@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type {
   EntityMetadata,
   EventSubscriber,
@@ -47,7 +48,7 @@ export class ScheduledJobSubscriber implements EventSubscriber<ScheduledJob> {
   private readonly savepointParentByEm = new WeakMap<object, object>()
 
   constructor() {
-    this.queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    this.queueStrategy = resolveQueueStrategySetting()
   }
 
   /**

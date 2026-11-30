@@ -1,10 +1,10 @@
+import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
 import { parseCronExpression } from '../lib/cronParser'
 import { resolveScheduleIntervalMs } from '../lib/intervalParser'
 import { isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('scheduler').child({ component: 'bullmq' })
@@ -78,7 +78,7 @@ export class BullMQSchedulerService {
       try {
         const { Queue } = await import('bullmq')
         this.queue = new Queue('scheduler-execution', {
-          connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
+          connection: resolveQueueRedisConnection(),
         })
       } catch {
         throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')

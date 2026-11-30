@@ -18,11 +18,13 @@ Existing queued jobs must remain readable on upgrade and rollback. Workers and p
 
 ## Progress
 
+PR: #11289
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Stock packages
 
-- [ ] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
+- [x] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
 - [ ] 1.2 Package Local and BullMQ and validate default and standalone consumers
 
 ### Phase 2: Provider host

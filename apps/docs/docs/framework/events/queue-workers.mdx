@@ -9,12 +9,14 @@ The `@open-mercato/queue` package provides a multi-strategy job queue system for
 
 ## Overview
 
-The queue system supports two strategies:
+The stock strategies ship as npm packages and come installed with Open Mercato and new standalone apps.
 
-| Strategy | Backend | Use Case | Persistence |
-|----------|---------|----------|-------------|
-| `local` | File system (JSON) | Development, single-instance deployments | `.queue/<name>/queue.json` |
-| `async` | Redis (BullMQ) | Production, multi-instance deployments | Redis sorted sets |
+| Strategy | Provider package | Storage | Deployment |
+|----------|------------------|---------|------------|
+| `local` | `@open-mercato/queue-provider-local` | `.mercato/queue/<name>/queue.json` by default | Development and single-instance deployments |
+| `async` | `@open-mercato/queue-provider-bullmq` | Existing BullMQ keys in Redis | Shared queue storage for multiple processes |
+
+Existing `@open-mercato/queue` factory calls and strategy subpath imports continue to work. No data migration is needed for the stock package upgrade. Retain the same `QUEUE_BASE_DIR` or Redis endpoint, database, and queue names through upgrade and rollback.
 
 ## Quick Start
 
@@ -47,13 +49,13 @@ The local strategy stores jobs in JSON files, making it ideal for development an
 import { createQueue } from '@open-mercato/queue'
 
 const queue = createQueue<MyJobData>('my-queue', 'local', {
-  baseDir: '.queue' // Optional, defaults to '.queue'
+  baseDir: '.mercato/queue' // Optional, defaults to '.mercato/queue'
 })
 ```
 
 **File structure:**
 ```
-.queue/
+.mercato/queue/
   my-queue/
     queue.json   # Array of queued jobs
     state.json   # Processing state (last processed ID)
@@ -463,15 +465,39 @@ resolve `eventBus` fails the job loudly rather than completing it with nothing d
 
 ### Strategy Selection
 
-Set the queue strategy via environment variable:
+Set `QUEUE_STRATEGY=local` for file-backed queues or `QUEUE_STRATEGY=async` for BullMQ. An unset strategy selects Local. BullMQ reads `QUEUE_REDIS_URL` first and falls back to `REDIS_URL`. The app can set stock provider options in `src/providers/queue.ts`. Explicit queue factory options take precedence over app settings.
 
-```bash
-# Use local file-based queue (default)
-EVENTS_STRATEGY=local
+### Register an npm driver
 
-# Use Redis-backed queue
-EVENTS_STRATEGY=redis
+An installed driver exports `queueDriver` and static package metadata. Add a literal lazy package import to the app's registry and run `yarn generate` before rebuilding the app.
+
+```typescript
+import { defineQueueProviderRegistration } from '@open-mercato/queue/driver'
+import metadata from '@partner/mercato-queue-example/package.json' with { type: 'json' }
+
+export const queueProviders = [
+  defineQueueProviderRegistration({
+    packageMetadata: metadata,
+    load: () => import('@partner/mercato-queue-example').then(({ queueDriver }) => queueDriver),
+  }),
+]
 ```
+
+```dotenv
+QUEUE_STRATEGY=npm:@partner/mercato-queue-example
+QUEUE_ROUTES='{"baseline":"async","queues":{"example-todos-bulk-complete":{"source":"todo-work","deadLetter":"todo-dead"}}}'
+```
+
+Any unlisted queue uses the baseline. This includes persistent events, scheduler queues, and the example bulk operation's recovery dispatcher. Custom workloads qualify by exporting `queueRouteQualifications` from the app registry. Validate the job's payload size, delay, lease and dead-letter requirements against the provider before enabling the route. Explicit npm selections fail closed if the package, registry, capabilities or broker are unavailable.
+
+The v1 provider contract is exported from `@open-mercato/queue/driver`. Providers implement route validation, bounded startup, publication, consumer settlement, and shutdown. `@open-mercato/queue/testing` contains the conformance helper for provider packages. Application code that opts a workload into routing uses `createRoutedQueueProducer`. Existing `createQueue` and `createModuleQueue` callers continue to use the stock implementations.
+
+### Cut over or roll back
+
+1. Pause producers for the routed workload, including recovery dispatchers. Drain or reconcile ready, leased, delayed, and dead-letter jobs on the old transport.
+2. Deploy the same registry, settings, and environment to producers and workers. Run `yarn mercato queue routing` with each process's deployment configuration and compare the fingerprint. Verify workers started and resolve to the intended resources before resuming producers.
+3. Use `yarn mercato queue status <queue>` to inspect available metrics. Use `yarn mercato queue redrive <queue> [limit]` during a maintenance window if the provider supports it. Publish must confirm before the driver acknowledges the source delivery. Duplicates remain possible, so keep handlers idempotent.
+4. Repeat the same drain and fingerprint checks before rolling back. Stock file or Redis queue data stays in its original transport. The database reinstall command refuses to proceed while npm routes are active.
 
 ### Multi-Instance Safety Guard
 

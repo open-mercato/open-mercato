@@ -1,4 +1,6 @@
-import { createQueue } from '../factory'
+import { createQueue, resolveQueueStrategy } from '../factory'
+import { QueueDriverError } from '../driver'
+import { closeQueueProviders, isExternalQueueSelected, startExternalQueueWorker } from '../driver-runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getTelemetryRuntime,
@@ -35,7 +37,7 @@ export type WorkerRunnerOptions<T = unknown> = {
   strategy?: QueueStrategyType
 }
 
-const managedQueues = new Set<Queue<unknown>>()
+const managedQueues = new Set<Pick<Queue<unknown>, 'close'>>()
 const managedShutdownHooks = new Set<() => Promise<void> | void>()
 let shutdownHandlersRegistered = false
 let shutdownInProgress = false
@@ -118,6 +120,14 @@ export function registerWorkerShutdownHook(hook: () => Promise<void> | void): ()
   return () => managedShutdownHooks.delete(hook)
 }
 
+export async function closeManagedQueueWorkers(): Promise<void> {
+  const workers = [...managedQueues]
+  managedQueues.clear()
+  const results = await Promise.allSettled(workers.map((worker) => worker.close()))
+  const failure = results.find((result) => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
 /**
  * Runs a queue worker that processes jobs continuously.
  *
@@ -169,9 +179,29 @@ export async function runWorker<T = unknown>(
     await initTelemetry()
   }
 
-  // Determine queue strategy from option, env var, or default to 'local'
-  const strategy: QueueStrategyType = strategyOption
-    ?? (process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local')
+  if (strategyOption === undefined && isExternalQueueSelected(queueName)) {
+    notifyWorkerRunnerStarted({ kind: 'worker', queueName })
+    const guarded = withWorkerGate({ kind: 'worker', queueName }, handler)
+    const consumer = await startExternalQueueWorker(queueName, guarded, { concurrency })
+    if (!consumer) throw new QueueDriverError('not_ready', { queueName })
+    if (gracefulShutdown) {
+      managedQueues.add({ close: () => consumer.close({ signal: AbortSignal.timeout(10_000) }) })
+      managedShutdownHooks.add(closeQueueProviders)
+      registerShutdownHandlers()
+    }
+    logger.info('Worker running', { concurrency, queueName, strategy: 'npm' })
+    if (background) {
+      void consumer.stopped.catch((error: unknown) => {
+        logger.error('Queue provider consumer stopped', { queueName, err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'queue', code: 'queue.provider_consumer_stopped' })
+      })
+      return
+    }
+    await consumer.stopped
+    return
+  }
+
+  const strategy = strategyOption ?? resolveQueueStrategy()
 
   logger.info('Starting worker for queue', { queueName, strategy })
 

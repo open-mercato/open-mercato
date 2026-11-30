@@ -5,7 +5,7 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 | Family | App registration | Shipped source |
 |---|---|---|
 | Cache | `src/providers/cache.ts` exports `cacheProviders`. Select an npm provider with `CACHE_PROVIDER`. | [Cache registry](../../src/providers/cache.ts) |
-| Queue | The planned `src/providers/queue.ts` exports `queueProviders`. The design uses `QUEUE_STRATEGY`. | [Queue registration preview](../../src/providers/queue.example.ts) |
+| Queue | `src/providers/queue.ts` exports `queueProviders`. Select a stock strategy or an installed queue driver with `QUEUE_STRATEGY`. | [Queue settings example](../../src/providers/queue.example.ts) |
 | KMS | The planned `src/providers/kms.ts` exports `kmsDrivers`. The design uses `OM_KMS_DRIVER`. | [KMS registration preview](../../src/providers/kms.example.ts) |
 
 The `.example.ts` files show the convention while the queue and KMS host contracts are in development. Check the installed host before activating a preview.

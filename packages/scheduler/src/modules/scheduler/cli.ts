@@ -1,3 +1,4 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
@@ -7,7 +8,6 @@ import { auditSchedulerModuleQueueRows } from './lib/safeQueueTargets'
 import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
 
 const writeLine = (text = '') => {
@@ -99,7 +99,7 @@ const statusCommand: ModuleCli = {
       nextRunAt: { $lte: new Date() },
     })
 
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine('\n📊 Scheduler Status\n')
     writeLine(`Strategy: ${queueStrategy === 'async' ? 'BullMQ (async)' : 'Local (polling)'}`)
@@ -146,7 +146,7 @@ const runCommand: ModuleCli = {
     writeLine('')
 
     // Mirrors scheduler.jobs.trigger: under the local strategy nothing consumes scheduler-execution.
-    if ((process.env.QUEUE_STRATEGY || 'local') !== 'async') {
+    if ((resolveQueueStrategySetting()) !== 'async') {
       throw new Error(
         'Manual trigger requires QUEUE_STRATEGY=async (with the local strategy due schedules run via `mercato scheduler start`)',
       )
@@ -164,7 +164,7 @@ const runCommand: ModuleCli = {
     let executionQueue: Queue<ExecuteSchedulePayload> | null = null
     try {
       executionQueue = createQueue<ExecuteSchedulePayload>('scheduler-execution', 'async', {
-        connection: { url: getRedisUrlOrThrow('QUEUE') },
+        connection: getQueueRedisConnectionOptions(),
       })
       const queueJobId = await executionQueue.enqueue(payload)
 
@@ -185,7 +185,7 @@ const startCommand: ModuleCli = {
   command: 'start',
   async run() {
     const { resolve } = await createRequestContainer()
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine(`🚀 Starting scheduler (strategy: ${queueStrategy})...\n`)
 

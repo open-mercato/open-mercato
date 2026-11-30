@@ -1,7 +1,21 @@
 import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueStrategyType } from './types'
 import { createLocalQueue } from './strategies/local'
 import { createAsyncQueue } from './strategies/async'
+import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
+import {
+  createExternalQueueProducer,
+  getRegisteredStockQueueProvider,
+  isExternalQueueSelected,
+  resolveQueueSelection,
+} from './driver-runtime'
+
+function mergeQueueOptions<Options extends object>(settings?: Options, explicit?: Options): Options | undefined {
+  if (!settings) return explicit
+  if (!explicit) return settings
+  const overrides = Object.fromEntries(Object.entries(explicit).filter(([, value]) => value !== undefined))
+  return { ...settings, ...overrides }
+}
 
 /**
  * Creates a queue instance with the specified strategy.
@@ -49,17 +63,34 @@ export function createQueue<T = unknown>(
   options?: LocalQueueOptions<T> | AsyncQueueOptions<T>
 ): Queue<T> {
   if (strategy === 'async') {
-    return createAsyncQueue<T>(name, options as AsyncQueueOptions<T>)
+    const registered = getRegisteredStockQueueProvider('async')
+    const merged = mergeQueueOptions(registered?.settings as AsyncQueueOptions<T> | undefined, options as AsyncQueueOptions<T>)
+    return (registered?.driver.createQueue ?? createAsyncQueue)<T>(name, merged)
   }
 
-  return createLocalQueue<T>(name, options as LocalQueueOptions<T>)
+  const registered = getRegisteredStockQueueProvider('local')
+  const merged = mergeQueueOptions(registered?.settings as LocalQueueOptions<T> | undefined, options as LocalQueueOptions<T>)
+  return (registered?.driver.createQueue ?? createLocalQueue)<T>(name, merged)
 }
 
 /**
  * Resolve the queue strategy from `QUEUE_STRATEGY`. Defaults to `'local'`.
  */
 export function resolveQueueStrategy(): QueueStrategyType {
-  return process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+  return resolveQueueSelection().baseline
+}
+
+export function getQueueRedisConnectionOptions() {
+  return getRegisteredStockQueueProvider('async')?.settings?.connection ?? { url: getRedisUrlOrThrow('QUEUE') }
+}
+
+export function resolveQueueRedisConnection() {
+  return resolveBullMQConnection(getQueueRedisConnectionOptions())
+}
+
+export function resolveQueueStrategySetting(env: NodeJS.ProcessEnv = process.env): string {
+  const value = env.QUEUE_STRATEGY || 'local'
+  return value.startsWith('npm:') ? resolveQueueSelection(env).baseline : value
 }
 
 /**
@@ -89,8 +120,7 @@ export function createModuleQueue<T = unknown>(
 ): Queue<T> {
   const strategy = resolveQueueStrategy()
   if (strategy === 'async') {
-    return createAsyncQueue<T>(name, {
-      connection: { url: getRedisUrlOrThrow('QUEUE') },
+    return createQueue<T>(name, 'async', {
       concurrency: options?.concurrency,
       attempts: options?.attempts,
       lockDuration: options?.lockDuration,
@@ -101,5 +131,14 @@ export function createModuleQueue<T = unknown>(
   }
   // The local strategy runs the handler in-process, so there is no queue that could outlive it and
   // abandon a job — `onJobAbandoned` has nothing to report and is deliberately not forwarded.
-  return createLocalQueue<T>(name, { concurrency: options?.concurrency, coalesceBy: options?.coalesceBy })
+  return createQueue<T>(name, 'local', { concurrency: options?.concurrency, coalesceBy: options?.coalesceBy })
+}
+
+export function createRoutedQueueProducer<T = unknown>(
+  name: string,
+  options?: Parameters<typeof createModuleQueue<T>>[1],
+): Pick<Queue<T>, 'name' | 'enqueue'> {
+  return isExternalQueueSelected(name)
+    ? createExternalQueueProducer<T>(name)
+    : createModuleQueue<T>(name, options)
 }

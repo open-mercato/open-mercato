@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -783,7 +784,7 @@ async function workerCommand(rest: string[]): Promise<void> {
   }
 
   // Check if Redis is configured for async queue
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
   if (queueStrategy !== 'async') {
     console.error('\nError: Queue workers require QUEUE_STRATEGY=async')
     console.error('Set QUEUE_STRATEGY=async and configure REDIS_URL in your environment.\n')

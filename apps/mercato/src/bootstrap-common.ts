@@ -30,6 +30,7 @@ import { registerMessageObjectTypes } from '@open-mercato/core/modules/messages/
 import { registerNotificationTypes } from '@open-mercato/core/modules/notifications/lib/notification-type-registry'
 import { runBootstrapRegistrations } from '@/.mercato/generated/bootstrap-registrations.generated'
 import { registerGeneratedCodeWorkflows } from '@/.mercato/generated/workflow-registrations.generated'
+import { setQueueProviderManifestLoader } from '@open-mercato/queue/driver-runtime'
 import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/providers'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
@@ -39,6 +40,7 @@ registerMessageObjectTypes(messageObjectTypes, { replace: true })
 registerNotificationTypes(notificationTypes, { replace: true })
 registerGeneratedCodeWorkflows()
 setCacheProviderManifestLoader(() => import('@/.mercato/generated/cache-providers.generated'))
+setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

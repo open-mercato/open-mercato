@@ -33,6 +33,8 @@ async function tryBootstrap(mode: Exclude<CliBootstrapMode, 'none'>): Promise<bo
     const { createResolver } = await import('./lib/resolver.js')
     const resolver = createResolver()
     const appDir = resolver.getAppDir()
+    const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
+    await bootstrapQueueProviders(appDir)
 
     if (mode === 'dev-supervisor') {
       const {

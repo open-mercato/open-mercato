@@ -1,0 +1,33 @@
+# Queue provider QA
+
+Use a dedicated checkout with Node 24, Yarn, Docker, and the Playwright Chromium browser. The QA launcher uses the repository's ephemeral app runner. The runner creates a fresh Testcontainers Postgres database and resets the checkout's ephemeral queue and cache paths.
+
+```bash
+yarn install --immutable
+yarn playwright install chromium
+yarn build:packages
+yarn generate
+yarn build:packages
+yarn tsx scripts/qa/queue-providers.ts --artifacts .ai/qa/test-results/queue-providers
+```
+
+The launcher runs providers sequentially. A cold run includes the production application build. It validates each browser submission with the web producer and a separately started CLI worker. Before the worker starts, the selected queue must contain the job and neither selected todo may be marked done. After the worker runs, the queue must drain without a failure, the durable operation must complete, and both selected todos must be done.
+
+| Provider | Package | QA infrastructure |
+| --- | --- | --- |
+| Local | `@open-mercato/queue-provider-local` | Default strategy, ephemeral checkout queue directory, and Testcontainers Postgres |
+| BullMQ | `@open-mercato/queue-provider-bullmq` | Testcontainers Postgres and `redis:7.4.2-alpine` |
+
+Each profile writes selection, queued, and completed screenshots under its artifact directory. The directory also contains an `environment.json` with the Git revision, checkout state, runtime, and container image profiles. Use a clean checkout at the candidate commit for release evidence. A screenshot proves the browser behavior accompanying the recorded test assertions.
+
+Run a focused check with `--provider local` or `--provider bullmq`. Use `--unit-only` to run queue regressions without building or booting the web app. Use `--browser-only` to repeat the screenshot scenarios after the package build and generation steps. The BullMQ regression suite runs the existing publication timeout and coalescing tests against the real Redis server. The Redis control command executes inside the disposable Redis container.
+
+## Packed standalone verification
+
+```bash
+yarn tsx scripts/qa/queue-providers.ts --packed-only
+```
+
+This mode uses the isolated Verdaccio package registry and installs the packed dependencies in a fresh standalone app on Testcontainers Postgres. Separate Node processes publish and consume one job per profile. The Local profile leaves `QUEUE_STRATEGY` empty to verify the default path. The smoke checks the published package metadata and absence of the Queue Enterprise adapter packages in the standalone install.
+
+Run Enterprise broker acceptance separately according to each package runbook. Hosted AWS, Azure, and Google acceptance needs explicitly authorized sandbox resources. Record the engine and deployment modes actually exercised when publishing evidence.

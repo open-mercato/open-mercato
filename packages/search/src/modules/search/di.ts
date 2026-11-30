@@ -1,8 +1,8 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import { Pool } from 'pg'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
 import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
@@ -41,9 +41,9 @@ function buildQueueOptions(): {
   queueStrategy: 'local' | 'async'
   queueConnection: { connection: { url: string } } | undefined
 } {
-  const queueStrategy = (process.env.QUEUE_STRATEGY || 'local') as 'local' | 'async'
+  const queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
   const queueConnection = queueStrategy === 'async'
-    ? { connection: { url: getRedisUrlOrThrow('QUEUE') } }
+    ? { connection: getQueueRedisConnectionOptions() }
     : undefined
   return { queueStrategy, queueConnection }
 }
