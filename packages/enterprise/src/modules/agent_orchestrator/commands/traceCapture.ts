@@ -111,6 +111,17 @@ function assertTenantMatchesActor(ctx: CommandRuntimeContext, tenantId: string):
   }
 }
 
+async function assertTraceCaptureWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  assertTenantMatchesActor(ctx, tenantId)
+  const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
+    tenantId,
+    organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
+  })
+  if (!allowed) {
+    throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
+  }
+}
+
 /**
  * Saves the tenant's trace capture policy. Undoable: the log carries the
  * tenant row's previous value, so widening capture to `full` is both audited
@@ -131,7 +142,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   },
   async execute(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
-    assertTenantMatchesActor(ctx, input.tenantId)
+    await assertTraceCaptureWriteAccess(ctx, input.tenantId)
     const service = resolveModuleConfig(ctx.container)
     const current = await readTenantRecord(service, input.tenantId)
     enforceCommandOptimisticLock({
@@ -175,14 +186,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
     if (!payload?.tenantId) {
       throw new CrudHttpError(400, { error: '[internal] trace capture policy undo payload is missing' })
     }
-    assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
-      tenantId: payload.tenantId,
-      organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-    })
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
-    }
+    await assertTraceCaptureWriteAccess(ctx, payload.tenantId)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)

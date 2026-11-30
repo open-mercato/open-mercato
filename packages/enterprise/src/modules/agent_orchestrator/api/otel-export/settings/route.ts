@@ -103,7 +103,7 @@ export async function PUT(req: Request) {
 
   const container = await createRequestContainer()
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
-  if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_WRITE_FEATURES))) {
+  if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_WRITE_FEATURES, { tenantWide: true }))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -123,7 +123,7 @@ export async function PUT(req: Request) {
   }
 
   if (parsed.data.content === 'full') {
-    if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_CONTENT_WRITE_FEATURES))) {
+    if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_CONTENT_WRITE_FEATURES, { tenantWide: true }))) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const contentError = resolveOtelExportContentError(parsed.data, resolveOtelExportDeployment())

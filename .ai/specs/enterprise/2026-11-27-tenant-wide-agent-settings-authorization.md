@@ -41,3 +41,5 @@ is pending; automated review does not satisfy this requirement.
   scoped even though another role grants unrestricted organization visibility.
 - Feature-specific RBAC denies a super-admin role scoped to one organization.
 - Integration coverage exercises both tenant settings APIs for the scoped principals.
+- Direct command execution requires the same tenant-wide feature grants as the settings routes.
+- The synthetic OTel test-span endpoint continues to accept its existing organization-scoped grant.
