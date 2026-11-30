@@ -248,6 +248,56 @@ describe('prepareMutation', () => {
     expect(a).toHaveLength(64)
   })
 
+<<<<<<< HEAD
+=======
+  it('computeMutationIdempotencyKey separates identical proposals made by different users', () => {
+    const shared = {
+      tenantId: 't-alpha',
+      organizationId: 'org-alpha',
+      agentId: 'catalog.merch',
+      conversationId: 'conv-shared',
+      toolName: 'catalog.products.update',
+      normalizedInput: { productId: 'p-1', patch: { name: 'new' } },
+    }
+    const legacy = computeMutationIdempotencyKey(shared)
+    const userOne = computeMutationIdempotencyKey({ ...shared, userId: 'u-1' })
+    const userTwo = computeMutationIdempotencyKey({ ...shared, userId: 'u-2' })
+    expect(userOne).not.toBe(userTwo)
+    expect(userOne).not.toBe(legacy)
+    expect(legacy).toBe('c73137f41fa5cebcde57f785ed225f1ee5410f51d169b825f509295eb41bd3af')
+  })
+
+  it('hands the key principal to the preview loader and drops a verified user that comes without a key', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord: async (_input: unknown, ctx: Record<string, unknown>) => {
+        seen.push({ ...ctx })
+        return { recordId: 'p-1', entityType: 'catalog.product', recordVersion: 'v-1', before: { name: 'old' } }
+      },
+    })
+    const input = {
+      agent: makeAgent({ id: 'catalog.merch' }),
+      tool,
+      toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
+    }
+
+    await prepareMutation(
+      { ...input, conversationId: 'conv-key' },
+      { ...baseCtx, principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1', container: makeContainer(mockEm()) },
+    )
+    await prepareMutation(
+      { ...input, conversationId: 'conv-user' },
+      { ...baseCtx, apiKeyUserId: 'session-user-1', container: makeContainer(mockEm()) },
+    )
+
+    expect(seen[0]).toMatchObject({ principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1' })
+    expect(seen[1]).not.toHaveProperty('principalApiKeyId')
+    expect(seen[1]).not.toHaveProperty('apiKeyUserId')
+  })
+
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   it('single-record happy path: emits mutation-preview-card with pendingActionId and a computed fieldDiff', async () => {
     const em = mockEm()
     const container = makeContainer(em)

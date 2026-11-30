@@ -15,6 +15,12 @@ import {
   type AiAgentLoopBudgetPreset,
 } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
+<<<<<<< HEAD
+=======
+import type { AiAgentRunChannel } from '../../../lib/agent-call-contract'
+import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
+import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import { AiModerationBlockedError, AiModerationUnavailableError } from '../../../lib/moderation'
 import { readBaseurlAllowlist, isBaseurlAllowlisted } from '../../../lib/baseurl-allowlist'
 import {
@@ -679,6 +685,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
         userId: auth.sub,
+        ...(await resolveToolPrincipalIds(container, auth)),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },

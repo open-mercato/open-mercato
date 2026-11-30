@@ -113,6 +113,11 @@
   "messages.email.viewCta": "Zobacz wiadomość",
   "messages.errors.actionFailed": "Nie udało się wykonać akcji.",
   "messages.errors.archiveSenderMessageUnsupported": "Nie możesz archiwizować wysłanych przez siebie wiadomości.",
+<<<<<<< HEAD
+=======
+  "messages.errors.attachmentAccessDenied": "Nie możesz dołączyć co najmniej jednego z tych plików.",
+  "messages.errors.attachmentsUnavailable": "Załączniki są niedostępne.",
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   "messages.errors.conversationActionFailed": "Nie udało się zaktualizować konwersacji.",
   "messages.errors.conversationHasNoChannelThread": "Ta konwersacja nie ma wątku kanału, do którego można dostarczyć wiadomość",
   "messages.errors.deleteFailed": "Nie udało się usunąć wiadomości.",
