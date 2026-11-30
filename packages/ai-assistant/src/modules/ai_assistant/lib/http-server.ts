@@ -52,11 +52,7 @@ import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret, findSessionApiKeyWithSecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
-<<<<<<< HEAD
-=======
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
