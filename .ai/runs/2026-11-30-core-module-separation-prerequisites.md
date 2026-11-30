@@ -1,0 +1,46 @@
+# Core business module separation prerequisites
+
+## Goal
+
+Advance the four prerequisites in #10144 in one PR: dependency integrity (#8784), a current ownership inventory with work by owner (#6733), Sales document dependency removal (#2113), and optional Upgrade Actions packaging (#2071). Record the merge order and the open Business Rules decision in #9217.
+
+Source doc: .ai/specs/2026-11-05-issue-8784-module-dependency-integrity.md
+
+Related design: #9678 and .ai/specs/2026-11-23-module-owned-upgrade-actions.md.
+
+## Implementation plan
+
+1. Verify the existing PRs and plan from current main. Work in isolated branches and consolidate into this PR.
+2. Implement the optional dependency contract, dependency diagnostics, and a packed kernel-only validation target using the existing generator, module facts, and standalone tooling.
+3. Refresh the candidate ownership inventory, verify the original findings against current code, and assign the remaining work to module owners.
+4. Use owner-provided Catalog and Customers operations from Sales. Preserve current scope, locks, snapshots, and command undo behavior.
+5. Specify and implement the opt-in Upgrade Actions package, preserving legacy behavior through the repository's compatibility rules. Reuse applicable work from #10475 without requiring a merge of the old PR.
+6. Review #9217 against the code that already landed and the current extraction design, then document the merge implications.
+7. Combine the worker changes, run focused tests and the configured ordered validation, and independently review the integrated diff.
+
+## Risks
+
+- The existing published package exports, API and ACL identifiers, and database history need compatibility coverage.
+- A kernel boot where business modules are disabled does not prove a packed app starts with those packages physically absent.
+- The ownership audit's candidates are structural leads that need review before any remediation.
+- The Sales boundary must use the active transaction for foreign reads and preserve row lock and undo semantics.
+- #9678 keeps Business Rules required. Treat #9217 item 8 as a maintainer decision and preserve the existing requirement in this run.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Prerequisites
+
+- [ ] 1.1 Implement optional dependency verification and module diagnostics
+- [ ] 1.2 Add the packed kernel-only validation target
+- [ ] 1.3 Refresh the ownership inventory and assign remaining work by owner
+- [ ] 1.4 Move Sales document entity access behind owner contracts
+- [ ] 1.5 Document the optional Upgrade Actions package and migration path
+- [ ] 1.6 Move Upgrade Actions behind explicit activation
+
+### Phase 2: Verification and handoff
+
+- [ ] 2.1 Verify the Workflows merge sequence
+- [ ] 2.2 Combine changes and run targeted and repository validation
+- [ ] 2.3 Complete independent review and publish the verification evidence
