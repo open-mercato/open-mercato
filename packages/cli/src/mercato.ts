@@ -12,6 +12,7 @@ import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/sh
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import {
+  cancelInitialization,
   completeInitialization,
   decideExistingDatabase,
   formatIncompleteInitializationMessage,
@@ -1315,7 +1316,12 @@ export async function run(argv = process.argv) {
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
         console.log('⚙️  Restoring module defaults...')
-        await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        try {
+          await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        } catch (error) {
+          await withInitializationClient(dbUrl, (client) => cancelInitialization(client, initializationId))
+          throw error
+        }
         console.log('✅ Module defaults restored\n')
       }
 

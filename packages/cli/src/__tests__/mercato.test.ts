@@ -1303,10 +1303,12 @@ describe('init command failure output', () => {
       rowCount: 1,
       rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
     }),
+    restoreDefaults = jest.fn().mockResolvedValue(undefined),
     seedEncryption = jest.fn().mockResolvedValue(undefined),
   }: {
     authSetup: jest.Mock
     databaseQuery?: jest.Mock
+    restoreDefaults?: jest.Mock
     seedEncryption?: jest.Mock
   }) {
     jest.doMock('child_process', () => ({
@@ -1342,7 +1344,7 @@ describe('init command failure output', () => {
         modules: [
           {
             id: 'configs',
-            cli: [{ command: 'restore-defaults', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'restore-defaults', run: restoreDefaults }],
           },
           {
             id: 'auth',
@@ -1376,7 +1378,9 @@ describe('init command failure output', () => {
     )
   }
 
-  it.each([false, true])('requires initialization to finish before a later startup can skip it (completed: %s)', async (completed) => {
+  it.each(['completed', 'encryption failure', 'defaults failure'])('handles later initialization after %s', async (outcome) => {
+    const completed = outcome === 'completed'
+    const defaultsFailure = outcome === 'defaults failure'
     const consoleError = jest.spyOn(console, 'error').mockImplementation()
     const consoleLog = jest.spyOn(console, 'log').mockImplementation()
     const previousLocale = process.env.LC_ALL
@@ -1384,39 +1388,51 @@ describe('init command failure output', () => {
     let usersCount = 0
     let marker: { id: string; completed: boolean } | undefined
     const authSetup = jest.fn(async () => { usersCount = 1 })
-    const seedEncryption = completed
+    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
+    if (defaultsFailure) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
+    const seedEncryption = outcome !== 'encryption failure'
       ? jest.fn().mockResolvedValue(undefined)
       : jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
     const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
       if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
-      if (sql.includes('to_regclass')) return { rows: [{ regclass: 'present' }] }
+      if (sql.includes('to_regclass')) {
+        expect(sql).toMatch(/to_regclass\('(public.users|public.app_initializations)'\)/)
+        return { rows: [{ regclass: 'present' }] }
+      }
       if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
       if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
-      if (sql.startsWith('INSERT INTO app_initializations')) {
+      if (sql.startsWith('INSERT INTO public.app_initializations')) {
         marker = { id: params![0], completed: false }
         return { rowCount: 1, rows: [] }
       }
-      if (sql.startsWith('UPDATE app_initializations')) {
+      if (sql.startsWith('DELETE FROM public.app_initializations')) {
+        if (!marker || marker.id !== params?.[0] || marker.completed) return { rowCount: 0, rows: [] }
+        marker = undefined
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('UPDATE public.app_initializations')) {
         if (!marker || marker.id !== params?.[0]) return { rowCount: 0, rows: [] }
         marker.completed = true
         return { rowCount: 1, rows: [] }
       }
       return { rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }] }
     })
-    mockInitDependencies({ authSetup, databaseQuery, seedEncryption })
+    mockInitDependencies({ authSetup, databaseQuery, restoreDefaults, seedEncryption })
     try {
       const mercato = await import('../mercato')
       const expectedExitCode = completed ? 0 : 1
       expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(expectedExitCode)
-      expect(marker?.completed).toBe(completed)
-      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(expectedExitCode)
+      expect(marker?.completed).toBe(defaultsFailure ? undefined : completed)
+      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(defaultsFailure ? 0 : expectedExitCode)
+      expect(marker?.completed).toBe(defaultsFailure || completed)
+      expect(restoreDefaults).toHaveBeenCalledTimes(defaultsFailure ? 2 : 1)
       expect(authSetup).toHaveBeenCalledTimes(1)
       expect(seedEncryption).toHaveBeenCalledTimes(1)
       const logs = consoleLog.mock.calls.flat().join('\n')
       const errors = consoleError.mock.calls.flat().join('\n')
       if (completed) {
         expect(logs).toContain('Database already initialized')
-      } else {
+      } else if (!defaultsFailure) {
         expect(logs).not.toContain('Database already initialized')
         expect(errors).toContain('Initialization has started but has not completed')
         expect(errors).toContain('--reinstall')
