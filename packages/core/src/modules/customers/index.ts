@@ -7,7 +7,8 @@ export const metadata: ModuleInfo = {
   description: 'Core CRM capabilities for people, companies, deals, and activities.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['progress'],
+  requires: ['progress', 'dictionaries', 'feature_toggles'],
+  optionalRequires: ['communication_channels', 'example', 'perspectives', 'resources', 'staff', 'translations'],
   ejectable: true,
 }
 

@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
@@ -22,6 +23,8 @@ import {
   useSendDraftOperation,
   useUpdateDraftOperation,
 } from './useMessageComposeOperations'
+
+const ATTACHMENT_LIST_PAGE_SIZE = 100
 
 function toErrorMessage(payload: unknown): string | null {
   if (!payload) return null
@@ -65,7 +68,7 @@ function createTemporaryAttachmentRecordId(): string {
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-  return `messages-composer:${randomPart}`
+  return `${MESSAGE_COMPOSER_UPLOAD_PREFIX}${randomPart}`
 }
 
 export type UseMessageComposeParams = MessageComposerProps
@@ -237,23 +240,46 @@ export function useMessageCompose({
   const attachmentRecordId = variant === 'compose' && messageId ? messageId : temporaryAttachmentRecordId
 
   const loadAttachmentIds = React.useCallback(async (): Promise<string[]> => {
-    const params = new URLSearchParams()
-    params.set('entityId', attachmentEntityId)
-    params.set('recordId', attachmentRecordId)
+    const collectedIds = new Set<string>()
+    let expectedTotal: number | null = null
+    let page = 1
+    let hasMorePages = true
 
-    const call = await apiCall<AttachmentListResponse>(`/api/attachments?${params.toString()}`)
-    if (!call.ok) {
-      throw new Error(
-        toErrorMessage(call.result)
-        ?? t('messages.errors.loadAttachmentOptionsFailed', 'Failed to load attachments.'),
-      )
+    while (hasMorePages) {
+      const params = new URLSearchParams()
+      params.set('entityId', attachmentEntityId)
+      params.set('recordId', attachmentRecordId)
+      params.set('page', String(page))
+      params.set('pageSize', String(ATTACHMENT_LIST_PAGE_SIZE))
+
+      const call = await apiCall<AttachmentListResponse>(`/api/attachments?${params.toString()}`)
+      if (call.status === 404 && page === 1) {
+        setAttachmentIds([])
+        return []
+      }
+      if (!call.ok) {
+        throw new Error(
+          toErrorMessage(call.result)
+          ?? t('messages.errors.loadAttachmentOptionsFailed', 'Failed to load attachments.'),
+        )
+      }
+
+      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      for (const item of items) {
+        if (typeof item?.id === 'string' && item.id.length > 0) collectedIds.add(item.id)
+      }
+
+      if (page === 1 && typeof call.result?.total === 'number') expectedTotal = call.result.total
+      const totalPages = typeof call.result?.totalPages === 'number' ? call.result.totalPages : page
+      hasMorePages = items.length === ATTACHMENT_LIST_PAGE_SIZE && page < totalPages
+      page += 1
     }
 
-    const items = Array.isArray(call.result?.items) ? call.result.items : []
-    const nextIds = items
-      .map((item) => (typeof item?.id === 'string' ? item.id : ''))
-      .filter((id) => id.length > 0)
+    if (expectedTotal !== null && collectedIds.size < expectedTotal) {
+      throw new Error(t('messages.errors.loadAttachmentOptionsFailed', 'Failed to load attachments.'))
+    }
 
+    const nextIds = Array.from(collectedIds)
     setAttachmentIds(nextIds)
     return nextIds
   }, [attachmentEntityId, attachmentRecordId, t])
@@ -509,6 +535,7 @@ export function useMessageCompose({
 
   const composeSendOperation = useComposeSendOperation({
     senderChannelId: effectiveSenderChannelId,
+    attachmentRecordId,
     t,
     messageType,
     createableMessageTypes,
@@ -668,7 +695,7 @@ export function useMessageCompose({
           : {}
 
         const call = await withScopedApiRequestHeaders(lockHeaders, () =>
-          apiCall<{ id?: string }>(endpoint, {
+          apiCall<{ id?: string; deliveryEnqueueStatus?: 'unconfirmed' }>(endpoint, {
             method,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -694,10 +721,18 @@ export function useMessageCompose({
           }
           shouldReturnFalse = true
         } else {
-          flash(operation.successMessage, 'success')
+          const deliveryEnqueueStatus = call.result?.deliveryEnqueueStatus
+          if (deliveryEnqueueStatus === 'unconfirmed') {
+            flash(t('messages.flash.deliveryUnconfirmed', 'Message saved. Delivery could not be confirmed.'), 'warning')
+          } else {
+            flash(operation.successMessage, 'success')
+          }
           keepSubmitLock = true
 
-          onSuccess?.({ id: call.result?.id })
+          onSuccess?.({
+            id: call.result?.id,
+            ...(deliveryEnqueueStatus ? { deliveryEnqueueStatus } : {}),
+          })
 
           if (!inline) {
             onOpenChange?.(false)

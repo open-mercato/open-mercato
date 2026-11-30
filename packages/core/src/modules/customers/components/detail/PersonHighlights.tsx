@@ -17,6 +17,7 @@ import {
   type InlineFieldProps,
   type NextInteractionPayload,
 } from './InlineEditors'
+import { CreatedByFact } from './CreatedByFact'
 
 type PersonHighlightsPerson = {
   id: string
@@ -56,6 +57,7 @@ export type PersonHighlightsProps = {
   isDeleting: boolean
   onCompanySave: (companyId: string | null) => Promise<void>
   utilityActions?: React.ReactNode
+  createdByUserId?: string | null
 }
 
 type CompanyInfo = { id: string; name: string }
@@ -73,6 +75,7 @@ export function PersonHighlights({
   isDeleting,
   onCompanySave,
   utilityActions,
+  createdByUserId,
 }: PersonHighlightsProps) {
   const router = useRouter()
   const t = useT()
@@ -322,7 +325,10 @@ export function PersonHighlights({
           className={
             editingCompany
               ? 'opacity-100'
-              : 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100'
+              // The enclosing panel only activates once a company is assigned, and then it
+              // navigates to that company instead of opening this editor — so without the
+              // coarse-pointer reveal the Company field cannot be set or changed on touch.
+              : 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
           }
         >
           {editingCompany ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
@@ -420,6 +426,7 @@ export function PersonHighlights({
           onSave={onNextInteractionSave}
           activateOnClick
         />
+        <CreatedByFact createdByUserId={createdByUserId} variant="highlight" />
       </div>
     </div>
   )

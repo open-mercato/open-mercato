@@ -13,6 +13,13 @@ import {
   getCatalogPriceAmountValidationMessage,
   validateCatalogPriceAmountInput,
 } from '../lib/priceValidation'
+import { ISO_COUNTRIES } from '@open-mercato/shared/lib/location/countries'
+import {
+  omnibusLookbackDaysSchema,
+  omnibusMinimizationAxisSchema,
+  omnibusNoChannelModeSchema,
+} from '../lib/omnibusTypes'
+import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
 
 const uuid = () => z.string().uuid()
 
@@ -71,7 +78,7 @@ const optionChoiceSchema = z.object({
 const optionDefinitionSchema = z.object({
   code: slugSchema,
   label: z.string().trim().min(1).max(255),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   inputType: z.enum(['select', 'text', 'textarea', 'number']),
   isRequired: z.boolean().optional(),
   isMultiple: z.boolean().optional(),
@@ -80,8 +87,8 @@ const optionDefinitionSchema = z.object({
 
 const optionSchema = z.object({
   version: z.number().int().min(1).optional(),
-  name: z.string().trim().max(255).optional(),
-  description: z.string().trim().max(4000).optional(),
+  name: z.string().trim().max(255).nullable().optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
   options: z.array(optionDefinitionSchema).max(64),
 })
 
@@ -90,7 +97,7 @@ const tagLabelSchema = z.string().trim().min(1).max(100)
 const offerBaseSchema = z.object({
   channelId: uuid(),
   title: z.string().trim().min(1).max(255),
-  description: z.string().trim().max(4000).optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
   defaultMediaId: uuid().optional().nullable(),
   defaultMediaUrl: z.string().trim().max(500).optional().nullable(),
   metadata: metadataSchema,
@@ -186,8 +193,8 @@ function productUomCrossFieldRefinement(
 // Base schema without refinements (used for .partial() in update schema)
 const productBaseSchema = scoped.extend({
   title: z.string().trim().min(1).max(255),
-  subtitle: z.string().trim().max(255).optional(),
-  description: z.string().trim().max(4000).optional(),
+  subtitle: z.string().trim().max(255).nullable().optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
   sku: skuSchema.nullable().optional(),
   handle: handleSchema.optional(),
   taxRateId: uuid().nullable().optional(),
@@ -439,7 +446,7 @@ export const variantUpdateSchema = z
 export const optionSchemaTemplateCreateSchema = scoped.extend({
   name: z.string().trim().min(1).max(255),
   code: slugSchema.optional(),
-  description: z.string().trim().max(4000).optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
   schema: optionSchema,
   metadata: metadataSchema,
   isActive: z.boolean().optional(),
@@ -467,8 +474,17 @@ export const priceKindUpdateSchema = z
     id: uuid(),
   })
   .merge(priceKindCreateSchema.partial())
+  .extend({
+    displayMode: priceDisplayModeSchema.optional(),
+  })
 
 // Base schema without refinements (used for .partial() in the update schema).
+// `null` (or an empty string) clears a date; z.coerce.date() would turn it into the epoch.
+const nullableDateSchema = z.preprocess(
+  (value) => (value === null || value === '' ? null : value),
+  z.union([z.null(), z.coerce.date()]),
+)
+
 const priceBaseSchema = scoped.extend({
   variantId: uuid().optional(),
   productId: uuid().optional(),
@@ -487,8 +503,8 @@ const priceBaseSchema = scoped.extend({
   customerId: uuid().optional(),
   customerGroupId: uuid().optional(),
   metadata: metadataSchema,
-  startsAt: z.coerce.date().optional(),
-  endsAt: z.coerce.date().optional(),
+  startsAt: nullableDateSchema.optional(),
+  endsAt: nullableDateSchema.optional(),
 })
 
 // Both checks only fire when both sides of the comparison are present in this
@@ -513,7 +529,7 @@ const priceQuantityRangeRefinement = (
 }
 
 const priceValidityWindowRefinement = (
-  input: { startsAt?: Date; endsAt?: Date },
+  input: { startsAt?: Date | null; endsAt?: Date | null },
   ctx: z.RefinementCtx,
 ) => {
   if (input.startsAt && input.endsAt && input.endsAt < input.startsAt) {
@@ -532,6 +548,7 @@ export const priceCreateSchema = priceBaseSchema
 export const priceUpdateSchema = z
   .object({
     id: uuid(),
+    announce: z.boolean().optional(),
   })
   .merge(priceBaseSchema.partial())
   .superRefine(priceQuantityRangeRefinement)
@@ -540,7 +557,7 @@ export const priceUpdateSchema = z
 export const categoryCreateSchema = scoped.extend({
   name: z.string().trim().min(1).max(255),
   slug: slugSchema.optional().nullable(),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   parentId: uuid().optional().nullable(),
   isActive: z.boolean().optional(),
 })
@@ -579,6 +596,113 @@ export const productUnitConversionDeleteSchema = scoped.extend({
   id: uuid(),
 })
 
+export const PRICE_HISTORY_MAX_PAGE_SIZE = 100
+
+export const PRICE_HISTORY_DEFAULT_PAGE_SIZE = 50
+
+export const priceHistoryQuerySchema = z
+  .object({
+    productId: uuid().optional(),
+    variantId: uuid().optional(),
+    priceKindId: uuid().optional(),
+    channelId: uuid().optional(),
+    currencyCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/, 'currency code must be a three-letter ISO code')
+      .optional(),
+    from: z.string().datetime({ offset: true }).optional(),
+    to: z.string().datetime({ offset: true }).optional(),
+    pageSize: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(PRICE_HISTORY_MAX_PAGE_SIZE)
+      .default(PRICE_HISTORY_DEFAULT_PAGE_SIZE),
+    cursor: z.string().trim().max(512).optional(),
+    includeTotal: z.enum(['true', 'false']).optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.productId || value.variantId), {
+    message: 'one of productId or variantId is required',
+    path: ['productId'],
+  })
+  .refine(
+    (value) => !value.from || !value.to || new Date(value.from).getTime() <= new Date(value.to).getTime(),
+    { message: 'from must not be later than to', path: ['from'] },
+  )
+
+export const omnibusPreviewQuerySchema = z
+  .object({
+    priceKindId: uuid(),
+    currencyCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/, 'currency code must be a three-letter ISO code'),
+    productId: uuid().optional(),
+    variantId: uuid().optional(),
+    offerId: uuid().optional(),
+    channelId: uuid().optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.productId || value.variantId || value.offerId), {
+    message: 'one of productId, variantId or offerId is required',
+    path: ['productId'],
+  })
+
+const ISO_COUNTRY_CODES = new Set(ISO_COUNTRIES.map((country) => country.code))
+
+const omnibusConfigCountryCodeSchema = z
+  .string()
+  .regex(/^[A-Z]{2}$/, 'omnibus_country_code_alpha2_required')
+  .refine((value) => value !== 'EU', 'omnibus_country_code_eu_not_allowed')
+  .refine((value) => value === 'EU' || ISO_COUNTRY_CODES.has(value), 'omnibus_country_code_unknown')
+
+const unsupportedOmnibusField = (code: string) => z.undefined({ error: code }).optional()
+
+const omnibusChannelConfigPatchSchema = z
+  .object({
+    presentedPriceKindId: uuid(),
+    countryCode: omnibusConfigCountryCodeSchema.optional(),
+    lookbackDays: omnibusLookbackDaysSchema.optional(),
+    minimizationAxis: omnibusMinimizationAxisSchema.optional(),
+    progressiveReductionRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    progressiveMaxGapDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    perishableGoodsRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    newArrivalRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    newArrivalsLookbackDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+  })
+  .strict()
+
+export const omnibusConfigPatchSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    enabledCountryCodes: z.array(omnibusConfigCountryCodeSchema).optional(),
+    noChannelMode: omnibusNoChannelModeSchema.optional(),
+    lookbackDays: omnibusLookbackDaysSchema.optional(),
+    minimizationAxis: omnibusMinimizationAxisSchema.optional(),
+    defaultPresentedPriceKindId: uuid().nullable().optional(),
+    channels: z.record(uuid(), omnibusChannelConfigPatchSchema).optional(),
+    backfillCoverage: unsupportedOmnibusField('omnibus_backfill_coverage_read_only'),
+  })
+  .strict()
+
+export const omnibusBackfillOptionsSchema = z
+  .object({
+    tenantId: uuid(),
+    organizationId: uuid().optional(),
+    channelId: uuid().optional(),
+    unscoped: z.boolean().default(false),
+    batchSize: z.number().int().min(1).max(1000).default(500),
+    dryRun: z.boolean().default(false),
+  })
+  .refine((value) => !(value.channelId && value.unscoped), {
+    message: 'omnibus_backfill_channel_and_unscoped_exclusive',
+    path: ['unscoped'],
+  })
+
 export type ProductCreateInput = z.infer<typeof productCreateSchema>
 export type ProductUpdateInput = z.infer<typeof productUpdateSchema>
 export type ProductBulkCreateRow = z.infer<typeof productBulkCreateRowSchema>
@@ -601,3 +725,41 @@ export type OfferUpdateInput = z.infer<typeof offerUpdateSchema>
 export type ProductUnitConversionCreateInput = z.infer<typeof productUnitConversionCreateSchema>
 export type ProductUnitConversionUpdateInput = z.infer<typeof productUnitConversionUpdateSchema>
 export type ProductUnitConversionDeleteInput = z.infer<typeof productUnitConversionDeleteSchema>
+export type PriceHistoryQuery = z.infer<typeof priceHistoryQuerySchema>
+export type OmnibusPreviewQuery = z.infer<typeof omnibusPreviewQuerySchema>
+export type OmnibusConfigPatch = z.infer<typeof omnibusConfigPatchSchema>
+export type OmnibusBackfillOptionsInput = z.input<typeof omnibusBackfillOptionsSchema>
+export type OmnibusBackfillOptions = z.infer<typeof omnibusBackfillOptionsSchema>
+
+// AI category suggestions (spec 2026-10-28-catalog-ai-product-categorization.md).
+// `applyMode` / `autoApplyThreshold` take effect in Phase 3, `autoSuggestOnCreate`
+// in Phase 4 — the full schema ships in Phase 1 so later phases change no stored shape.
+export const aiCategorizationSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  applyMode: z.enum(['suggest', 'auto_apply']).default('suggest'),
+  autoApplyThreshold: z.number().min(0.5).max(0.99).default(0.85),
+  autoSuggestOnCreate: z.boolean().default(false),
+})
+export type AiCategorizationSettings = z.infer<typeof aiCategorizationSettingsSchema>
+
+export const aiCategorizationBulkSchema = z.object({
+  productIds: z.array(uuid()).min(1).max(CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS),
+  scope: z.enum(['selected', 'filtered']).default('selected'),
+})
+export type AiCategorizationBulkInput = z.infer<typeof aiCategorizationBulkSchema>
+
+export const categorySuggestionAcceptSchema = z.object({
+  categoryId: uuid().optional(),
+  makeMain: z.boolean().default(false),
+})
+export type CategorySuggestionAcceptInput = z.infer<typeof categorySuggestionAcceptSchema>
+
+export const categorySuggestionListQuerySchema = z.object({
+  status: z.enum(['pending', 'accepted', 'rejected', 'auto_applied', 'superseded']).optional(),
+  productId: uuid().optional(),
+  ids: z.string().optional(),
+  minConfidence: z.coerce.number().min(0).max(1).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+})
+export type CategorySuggestionListQuery = z.infer<typeof categorySuggestionListQuerySchema>

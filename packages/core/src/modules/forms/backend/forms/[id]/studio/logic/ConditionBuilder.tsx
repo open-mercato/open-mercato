@@ -16,7 +16,9 @@ import {
   type ConditionRow,
   compilePredicate,
   emptyModel,
+  isNumericComparison,
   newRow,
+  parseComparisonNumber,
   parsePredicate,
 } from './condition-model'
 import { resolveTypeLabel } from '../type-label'
@@ -63,9 +65,12 @@ function operatorOptions(source: ConditionSourceOption | undefined): ConditionOp
 
 export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuilderProps) {
   const t = useT()
+  const errorIdPrefix = React.useId()
   const [model, setModel] = React.useState<ConditionBuilderModel>(() => parsePredicate(predicate))
+  const publishedPredicate = React.useRef<unknown>(undefined)
 
   React.useEffect(() => {
+    if (Object.is(predicate, publishedPredicate.current)) return
     setModel(parsePredicate(predicate))
   }, [predicate])
 
@@ -73,6 +78,8 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
     (nextModel: ConditionBuilderModel) => {
       setModel(nextModel)
       const compiled = compilePredicate(nextModel)
+      if (compiled === undefined) return
+      publishedPredicate.current = compiled
       onChange(compiled)
     },
     [onChange],
@@ -103,8 +110,10 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
     )
   }
 
+  const compiled = compilePredicate(model)
+
   return (
-    <div className="space-y-3" data-testid="condition-builder">
+    <div className="min-w-0 space-y-3" data-testid="condition-builder">
       <div className="flex items-center justify-between">
         <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           {t('forms.studio.logic.visibility.heading')}
@@ -113,7 +122,11 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
           variant="outline"
           size="sm"
           type="button"
-          onClick={() => commit({ ...model, rows: [...model.rows, newRow(sources[0]?.value ?? '')] })}
+          onClick={() => {
+            const source = sources[0]
+            const row = { ...newRow(source?.value ?? ''), operator: operatorOptions(source)[0] ?? 'eq' }
+            commit({ ...model, rows: [...model.rows, row] })
+          }}
         >
           {t('forms.studio.logic.visibility.addRule')}
         </Button>
@@ -124,8 +137,14 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
       <div className="space-y-2">
         {model.rows.map((row, index) => {
           const sourceOption = sourceByValue.get(row.source)
-          const operators = operatorOptions(sourceOption)
-          const operator = operators.includes(row.operator) ? row.operator : operators[0] ?? 'eq'
+          const supportedOperators = operatorOptions(sourceOption)
+          const operators = supportedOperators.includes(row.operator)
+            ? supportedOperators
+            : [row.operator, ...supportedOperators]
+          const operator = row.operator
+          const numericComparison = isNumericComparison(operator)
+          const invalidNumber = numericComparison && parseComparisonNumber(row.value) === undefined
+          const errorId = `${errorIdPrefix}-${row.id}`
           const valueDisabled =
             operator === 'is_empty' || operator === 'is_not_empty' || operator === 'is_true' || operator === 'is_false'
           const updateRow = (partial: Partial<ConditionRow>) => {
@@ -136,7 +155,7 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
             commit({ ...model, rows: model.rows.filter((entry) => entry.id !== row.id) })
           }
           return (
-            <div key={row.id} className="flex items-center gap-2" data-testid="condition-row">
+            <div key={row.id} className="flex min-w-0 flex-wrap items-center gap-2" data-testid="condition-row">
               {index > 0 ? (
                 <Tag variant="neutral" className="shrink-0 uppercase">
                   {model.combine === 'and'
@@ -144,8 +163,17 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
                     : t('forms.studio.logic.visibility.combine.or')}
                 </Tag>
               ) : null}
-              <Select value={row.source} onValueChange={(value) => updateRow({ source: value })}>
-                <SelectTrigger className="h-8 flex-1">
+              <Select
+                value={row.source}
+                onValueChange={(value) => {
+                  const nextOperators = operatorOptions(sourceByValue.get(value))
+                  updateRow({
+                    source: value,
+                    ...(nextOperators.includes(row.operator) ? {} : { operator: nextOperators[0] ?? 'eq', value: '' }),
+                  })
+                }}
+              >
+                <SelectTrigger size="sm" className="min-w-0 max-w-full flex-1 basis-40">
                   <SelectValue placeholder={t('forms.studio.logic.visibility.sourcePlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -160,7 +188,7 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
                 value={operator}
                 onValueChange={(value) => updateRow({ operator: value as ConditionOperator })}
               >
-                <SelectTrigger className="h-8 w-32">
+                <SelectTrigger size="sm" className="min-w-0 max-w-full flex-1 basis-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -171,21 +199,32 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
                   ))}
                 </SelectContent>
               </Select>
-              <Input
-                className="h-8 w-32"
-                value={valueDisabled ? '' : String(row.value ?? '')}
-                disabled={valueDisabled}
-                onChange={(event) => updateRow({ value: event.target.value })}
-              />
+              {!valueDisabled ? (
+                <Input
+                  size="sm"
+                  className="min-w-0 max-w-full flex-1 basis-32"
+                  value={String(row.value ?? '')}
+                  inputMode={numericComparison ? 'decimal' : undefined}
+                  aria-invalid={invalidNumber || undefined}
+                  aria-describedby={invalidNumber ? errorId : undefined}
+                  onChange={(event) => updateRow({ value: event.target.value })}
+                />
+              ) : null}
               <IconButton
                 aria-label={t('forms.studio.logic.visibility.remove')}
                 variant="ghost"
                 size="sm"
+                className="shrink-0"
                 type="button"
                 onClick={removeRow}
               >
                 <Trash2 className="size-4" />
               </IconButton>
+              {invalidNumber ? (
+                <p id={errorId} role="alert" className="basis-full text-xs text-status-error-text">
+                  {t('forms.studio.logic.visibility.invalidNumber')}
+                </p>
+              ) : null}
             </div>
           )
         })}
@@ -209,7 +248,7 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
             {t('forms.studio.logic.visibility.compiledJson')}
           </summary>
           <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/30 p-2 text-xs">
-            {JSON.stringify(compilePredicate(model), null, 2)}
+            {JSON.stringify(compiled === undefined ? predicate : compiled, null, 2)}
           </pre>
         </details>
       ) : null}

@@ -229,6 +229,45 @@ describe('Business Rules Validators', () => {
     })
 
     describe('effective date range validation (issue #1596)', () => {
+      test.each([
+        ['unparseable text', 'not-a-date'],
+        ['invalid Date', new Date(Number.NaN)],
+        ['non-date input', ['2026-01-29']],
+      ])('should reject %s on create and update', (_label, invalidDate) => {
+        const create = createBusinessRuleSchema.safeParse({ ...validRule, effectiveFrom: invalidDate })
+        const update = updateBusinessRuleSchema.safeParse({
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          effectiveTo: invalidDate,
+        })
+
+        expect(create).toMatchObject({
+          success: false,
+          error: { issues: [expect.objectContaining({ path: ['effectiveFrom'] })] },
+        })
+        expect(update).toMatchObject({
+          success: false,
+          error: { issues: [expect.objectContaining({ path: ['effectiveTo'] })] },
+        })
+      })
+
+      test('should preserve date values and explicit clears', () => {
+        const effectiveTo = new Date('2026-12-31T18:30:00.000Z')
+        const create = createBusinessRuleSchema.parse({
+          ...validRule,
+          effectiveFrom: '2026-01-29',
+          effectiveTo,
+        })
+        const update = updateBusinessRuleSchema.parse({
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          effectiveFrom: '',
+          effectiveTo: null,
+        })
+
+        expect(create.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
+        expect(create.effectiveTo).toEqual(effectiveTo)
+        expect(update).toMatchObject({ effectiveFrom: null, effectiveTo: null })
+      })
+
       test('should reject effectiveTo earlier than effectiveFrom', () => {
         const invalid = {
           ...validRule,
@@ -406,6 +445,28 @@ describe('Business Rules Validators', () => {
       }
 
       expect(() => updateBusinessRuleSchema.parse(noId)).toThrow()
+    })
+
+    test('should not apply create defaults to omitted fields (issue #6940)', () => {
+      const id = '123e4567-e89b-12d3-a456-426614174000'
+      const localized = createLocalizedUpdateBusinessRuleSchema((key: string) => key)
+
+      for (const schema of [updateBusinessRuleSchema, localized]) {
+        const disableOnly = schema.parse({ id, enabled: false })
+        expect(disableOnly).toEqual({ id, enabled: false })
+
+        const priorityOnly = schema.parse({ id, priority: 300 })
+        expect(priorityOnly).toEqual({ id, priority: 300 })
+        expect(priorityOnly).not.toHaveProperty('enabled')
+        expect(priorityOnly).not.toHaveProperty('version')
+      }
+    })
+
+    test('should still validate defaulted fields when provided', () => {
+      const id = '123e4567-e89b-12d3-a456-426614174000'
+      expect(updateBusinessRuleSchema.safeParse({ id, priority: 10000 }).success).toBe(false)
+      expect(updateBusinessRuleSchema.safeParse({ id, version: 0 }).success).toBe(false)
+      expect(updateBusinessRuleSchema.safeParse({ id, enabled: 'yes' }).success).toBe(false)
     })
   })
 
@@ -679,6 +740,13 @@ describe('Business Rules Validators', () => {
       }
 
       expect(() => updateRuleSetSchema.parse(noId)).toThrow()
+    })
+
+    test('should not re-enable a rule set when enabled is omitted (issue #6940)', () => {
+      const id = '123e4567-e89b-12d3-a456-426614174000'
+      const result = updateRuleSetSchema.parse({ id, setName: 'Renamed' })
+      expect(result).toEqual({ id, setName: 'Renamed' })
+      expect(result).not.toHaveProperty('enabled')
     })
   })
 

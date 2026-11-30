@@ -8,8 +8,30 @@ import { pushOperation } from '../operations/store'
 import { pushPartialIndexWarning } from '../indexes/store'
 import { createScopedHeaderStack } from './scopedHeaderStack'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
+import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 
 const logger = createLogger('ui').child({ component: 'apiFetch' })
+
+const fallbackAuthNoticeTranslator: TranslateFn = (key) => key
+let authNoticeTranslator: TranslateFn | null = null
+
+/**
+ * Register the active i18n translator for the session-expired and
+ * access-denied flash banners, which fire outside React. Returns a cleanup
+ * that unregisters it unless another translator replaced it meanwhile.
+ */
+export function registerAuthNoticeTranslator(translate: TranslateFn): () => void {
+  authNoticeTranslator = translate
+  return () => {
+    if (authNoticeTranslator === translate) authNoticeTranslator = null
+  }
+}
+
+function translateAuthNotice(key: string, fallback: string, params?: TranslateParams): string {
+  return translateWithFallback(authNoticeTranslator ?? fallbackAuthNoticeTranslator, key, fallback, params)
+}
 
 const scopedHeaders = createScopedHeaderStack()
 
@@ -106,7 +128,7 @@ export function redirectToSessionRefresh() {
   if (recentlyAttemptedSessionRefresh(current)) return
   recordSessionRefreshAttempt(current)
   try {
-    flash('Session expired. Redirecting to sign in…', 'warning')
+    flash(translateAuthNotice('ui.auth.sessionExpired', 'Session expired. Redirecting to sign in…'), 'warning')
     setTimeout(() => {
       window.location.href = `/api/auth/session/refresh?redirect=${encodeURIComponent(current)}`
     }, 20)
@@ -144,12 +166,20 @@ function formatForbiddenAccessMessage(options?: { requiredRoles?: string[] | nul
   const roles = options?.requiredRoles?.filter(Boolean) ?? []
   const effectiveRoles = roles.length ? roles : DEFAULT_FORBIDDEN_ROLES.filter(Boolean)
   if (features.length) {
-    return `Access denied: you are missing the required permission "${features.join(', ')}". Contact your administrator.`
+    return translateAuthNotice(
+      'ui.auth.accessDenied.missingFeatures',
+      'Access denied: you are missing the required permission "{features}". Contact your administrator.',
+      { features: features.join(', ') },
+    )
   }
   if (effectiveRoles.length) {
-    return `Access denied: this area requires the role "${effectiveRoles.join(', ')}". Contact your administrator.`
+    return translateAuthNotice(
+      'ui.auth.accessDenied.requiredRoles',
+      'Access denied: this area requires the role "{roles}". Contact your administrator.',
+      { roles: effectiveRoles.join(', ') },
+    )
   }
-  return 'Access denied: you do not have permission to perform this action.'
+  return translateAuthNotice('ui.auth.accessDenied.generic', 'Access denied: you do not have permission to perform this action.')
 }
 
 /**
@@ -180,7 +210,9 @@ export function notifyForbiddenAccess(options?: { requiredRoles?: string[] | nul
  */
 export const redirectToForbiddenLogin = notifyForbiddenAccess
 
-export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function apiFetch(
+  input: RequestInfo | URL, init?: RequestInit, options?: { inheritScopedHeaders?: boolean },
+): Promise<Response> {
   type FetchType = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   const originalFetch =
     typeof window !== 'undefined'
@@ -194,7 +226,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       { status: 503, headers: { 'content-type': 'application/json' } },
     )
   }
-  const scoped = scopedHeaders.resolveScopedHeaders()
+  const scoped = options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders()
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }
     : init ?? {}
@@ -214,6 +246,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   // the post-login client-side navigation to /backend — otherwise the stale
   // pre-auth 401 raises a bogus "Session expired" banner right after signing in.
   const requestPathname = readPathname()
+  const requestScopeVersion = getCurrentOrganizationScopeVersion()
   const res = await baseFetch(input, mergedInit)
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
@@ -263,7 +296,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
         })
       } catch {}
       const hasAclHints = Boolean((roles && roles.length) || (features && features.length))
-      if (hasAclHints) {
+      if (hasAclHints && requestScopeVersion === getCurrentOrganizationScopeVersion()) {
         notifyForbiddenAccess({ requiredRoles: roles, requiredFeatures: features })
       }
       let msg = 'Forbidden'
@@ -276,12 +309,14 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       } else {
         msg = await res.clone().text().catch(() => 'Forbidden')
       }
-      // Attach ACL hints so callers (e.g. flashMutationError) can name the
-      // missing permission instead of surfacing a bare "Forbidden" toast.
-      throw new ForbiddenError(msg, { requiredFeatures: features, requiredRoles: roles })
+      const errorMessage = hasAclHints
+        ? formatForbiddenAccessMessage({ requiredRoles: roles, requiredFeatures: features })
+        : msg
+      throw new ForbiddenError(errorMessage, { requiredFeatures: features, requiredRoles: roles })
     }
     // If already on login, just return the response for the caller to handle
   }
+  if (requestScopeVersion !== getCurrentOrganizationScopeVersion()) return res
   try {
     const header = res.headers.get('x-om-operation')
     const metadata = deserializeOperationMetadata(header)

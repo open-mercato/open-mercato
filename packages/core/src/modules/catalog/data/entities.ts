@@ -1,5 +1,6 @@
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Entity, Enum, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type {
   CatalogExciseCategory,
   CatalogGtinType,
@@ -10,6 +11,7 @@ import type {
   CatalogProductType,
 } from './types'
 import type { ReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
+import type { PriceHistoryChangeType, PriceHistorySource } from '../lib/omnibusTypes'
 
 @Entity({ tableName: 'catalog_product_option_schemas' })
 @Index({
@@ -434,6 +436,108 @@ export class CatalogProductCategoryAssignment {
   updatedAt: Date = new Date()
 }
 
+export type CatalogCategorySuggestionOutcome = 'suggested' | 'no_match'
+export type CatalogCategorySuggestionStatus = 'pending' | 'accepted' | 'rejected' | 'auto_applied' | 'superseded'
+export type CatalogCategorySuggestionTrigger = 'manual' | 'bulk' | 'on_create'
+
+export type CatalogCategorySuggestionLevelAlternative = {
+  categoryId: string
+  probability: number
+}
+
+export type CatalogCategorySuggestionLevel = {
+  categoryId: string
+  probability: number
+  alternatives: CatalogCategorySuggestionLevelAlternative[]
+}
+
+// No `deleted_at`: suggestions are history, never soft-deleted. The partial
+// unique index enforcing "at most one pending suggestion per product" is
+// declared below via the `expression` form (same pattern as
+// `catalog_price_history_idempotency_uq` on `CatalogPriceHistoryEntry`).
+@Entity({ tableName: 'catalog_product_category_suggestions' })
+@Index({
+  name: 'catalog_product_category_suggestions_scope_idx',
+  properties: ['organizationId', 'tenantId'],
+})
+@Index({
+  name: 'catalog_product_category_suggestions_product_created_idx',
+  properties: ['product', 'createdAt'],
+})
+@Index({
+  name: 'catalog_product_category_suggestions_pending_unique',
+  expression:
+    'create unique index "catalog_product_category_suggestions_pending_unique" on "catalog_product_category_suggestions" ("product_id") where "status" = \'pending\'',
+})
+export class CatalogProductCategorySuggestion {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => CatalogProduct, { fieldName: 'product_id', deleteRule: 'cascade' })
+  product!: CatalogProduct
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ type: 'text' })
+  outcome!: CatalogCategorySuggestionOutcome
+
+  // Plain FK id, no ORM relation: categories are soft-deleted independently,
+  // so liveness/activity is checked at read and accept time, not via cascade.
+  @Property({ name: 'category_id', type: 'uuid', nullable: true })
+  categoryId?: string | null
+
+  @Property({ name: 'category_path_ids', type: 'jsonb', default: [], nullable: false })
+  categoryPathIds: string[] = []
+
+  @Property({ type: 'numeric', precision: 5, scale: 4, nullable: true })
+  confidence?: string | null
+
+  @Property({ name: 'levels', type: 'jsonb', default: [], nullable: false })
+  levels: CatalogCategorySuggestionLevel[] = []
+
+  @Property({ type: 'text' })
+  status!: CatalogCategorySuggestionStatus
+
+  @Property({ type: 'text' })
+  trigger!: CatalogCategorySuggestionTrigger
+
+  @Property({ type: 'text', nullable: true })
+  provider?: string | null
+
+  @Property({ type: 'text', nullable: true })
+  model?: string | null
+
+  @Property({ name: 'prompt_version', type: 'text', nullable: true })
+  promptVersion?: string | null
+
+  @Property({ name: 'cost_usd', type: 'numeric', precision: 10, scale: 6, nullable: true })
+  costUsd?: string | null
+
+  @Property({ name: 'duration_ms', type: 'int', nullable: true })
+  durationMs?: number | null
+
+  @Property({ name: 'requested_by_user_id', type: 'uuid', nullable: true })
+  requestedByUserId?: string | null
+
+  @Property({ name: 'reviewed_by_user_id', type: 'uuid', nullable: true })
+  reviewedByUserId?: string | null
+
+  @Property({ name: 'reviewed_at', type: Date, nullable: true })
+  reviewedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
 @Entity({ tableName: 'catalog_product_tags' })
 @Index({ name: 'catalog_product_tags_scope_idx', properties: ['organizationId', 'tenantId'] })
 @Unique({ name: 'catalog_product_tags_slug_unique', properties: ['organizationId', 'tenantId', 'slug'] })
@@ -785,6 +889,20 @@ export class CatalogPriceKind {
   name: 'catalog_product_variant_prices_product_scope_idx',
   properties: ['product', 'organizationId', 'tenantId'],
 })
+@Index({
+  name: 'catalog_product_variant_prices_customer_idx',
+  expression:
+    'create index "catalog_product_variant_prices_customer_idx" on "catalog_product_variant_prices" ("customer_id", "organization_id", "tenant_id") where "customer_id" is not null',
+})
+@Index({
+  name: 'catalog_product_variant_prices_customer_group_idx',
+  expression:
+    'create index "catalog_product_variant_prices_customer_group_idx" on "catalog_product_variant_prices" ("customer_group_id", "organization_id", "tenant_id") where "customer_group_id" is not null',
+})
+@Index({
+  name: 'catalog_product_variant_prices_product_lookup_idx',
+  properties: ['product', 'currencyCode', 'channelId', 'organizationId', 'tenantId'],
+})
 export class CatalogProductPrice {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
 
@@ -821,16 +939,16 @@ export class CatalogProductPrice {
   @Property({ name: 'max_quantity', type: 'integer', nullable: true })
   maxQuantity?: number | null
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 16, scale: 4, nullable: true })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   unitPriceNet?: string | null
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 16, scale: 4, nullable: true })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   unitPriceGross?: string | null
 
   @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, nullable: true })
   taxRate?: string | null
 
-  @Property({ name: 'tax_amount', type: 'numeric', precision: 16, scale: 4, nullable: true })
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   taxAmount?: string | null
 
   @Property({ name: 'channel_id', type: 'uuid', nullable: true })
@@ -862,4 +980,111 @@ export class CatalogProductPrice {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'catalog_price_history_entries' })
+@Index({
+  name: 'catalog_price_history_product_idx',
+  properties: ['tenantId', 'organizationId', 'productId', 'priceKindId', 'currencyCode', 'recordedAt'],
+})
+@Index({
+  name: 'catalog_price_history_product_channel_idx',
+  properties: ['tenantId', 'organizationId', 'productId', 'channelId', 'priceKindId', 'currencyCode', 'recordedAt'],
+})
+@Index({
+  name: 'catalog_price_history_variant_idx',
+  properties: ['tenantId', 'organizationId', 'variantId', 'priceKindId', 'currencyCode', 'recordedAt'],
+})
+@Index({
+  name: 'catalog_price_history_variant_channel_idx',
+  properties: ['tenantId', 'organizationId', 'variantId', 'channelId', 'priceKindId', 'currencyCode', 'recordedAt'],
+})
+@Index({
+  name: 'catalog_price_history_offer_idx',
+  properties: ['tenantId', 'organizationId', 'offerId', 'priceKindId', 'currencyCode', 'recordedAt'],
+})
+@Index({
+  name: 'catalog_price_history_price_idx',
+  properties: ['tenantId', 'organizationId', 'priceId'],
+})
+@Index({
+  name: 'catalog_price_history_idempotency_uq',
+  expression:
+    'create unique index "catalog_price_history_idempotency_uq" on "catalog_price_history_entries" ("tenant_id", "organization_id", "idempotency_key") where "idempotency_key" is not null',
+})
+export class CatalogPriceHistoryEntry {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'price_id', type: 'uuid' })
+  priceId!: string
+
+  @Property({ name: 'product_id', type: 'uuid' })
+  productId!: string
+
+  @Property({ name: 'variant_id', type: 'uuid', nullable: true })
+  variantId?: string | null
+
+  @Property({ name: 'offer_id', type: 'uuid', nullable: true })
+  offerId?: string | null
+
+  @Property({ name: 'channel_id', type: 'uuid', nullable: true })
+  channelId?: string | null
+
+  @Property({ name: 'price_kind_id', type: 'uuid' })
+  priceKindId!: string
+
+  @Property({ name: 'price_kind_code', type: 'text' })
+  priceKindCode!: string
+
+  @Property({ name: 'currency_code', type: 'varchar', length: 3 })
+  currencyCode!: string
+
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', nullable: true })
+  unitPriceNet?: string | null
+
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', nullable: true })
+  unitPriceGross?: string | null
+
+  @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, nullable: true })
+  taxRate?: string | null
+
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', nullable: true })
+  taxAmount?: string | null
+
+  @Property({ name: 'min_quantity', type: 'integer', nullable: true })
+  minQuantity?: number | null
+
+  @Property({ name: 'max_quantity', type: 'integer', nullable: true })
+  maxQuantity?: number | null
+
+  @Property({ name: 'starts_at', type: Date, nullable: true })
+  startsAt?: Date | null
+
+  @Property({ name: 'ends_at', type: Date, nullable: true })
+  endsAt?: Date | null
+
+  @Property({ name: 'recorded_at', type: Date })
+  recordedAt!: Date
+
+  @Enum({ items: ['create', 'update', 'delete', 'undo'], type: 'text', name: 'change_type' })
+  changeType!: PriceHistoryChangeType
+
+  @Enum({ items: ['api', 'system'], type: 'text', name: 'source' })
+  source!: PriceHistorySource
+
+  @Property({ name: 'is_announced', type: 'boolean', nullable: true })
+  isAnnounced?: boolean | null
+
+  @Property({ name: 'idempotency_key', type: 'text', nullable: true })
+  idempotencyKey?: string | null
+
+  @Property({ name: 'metadata', type: 'jsonb', nullable: true })
+  metadata?: Record<string, unknown> | null
 }

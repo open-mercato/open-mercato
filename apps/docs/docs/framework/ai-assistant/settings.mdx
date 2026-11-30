@@ -30,6 +30,31 @@ A form with two dropdowns — **Provider** and **Model** — populated from the 
 
 The settings `PUT /api/ai_assistant/settings` endpoint rejects out-of-allowlist values up-front with typed 400 codes — `provider_not_allowlisted` when the selected provider is missing from the **effective** allowlist (env ∩ tenant), and `model_not_allowlisted` when the selected model is missing — so a stale or hand-crafted PUT can never persist a setting that the runtime would only ever swap out at request time.
 
+### Base URL overrides (`AI_RUNTIME_BASEURL_ALLOWLIST`)
+
+A runtime base URL override can send the effective provider's API key to another endpoint. It is off by default. Set `AI_RUNTIME_BASEURL_ALLOWLIST` to a comma-separated list of origins you trust for each provider. Use `provider-id=scheme://host[:port]` with the registered provider ID:
+
+```env
+AI_RUNTIME_BASEURL_ALLOWLIST=openai=https://openai-gateway.example.com,anthropic=https://messages-gateway.example.com:8443
+```
+
+- A scoped entry must be an HTTP(S) origin. It can end with a single slash and can use a leading `*.` for subdomains. Entries with a path, query, fragment, user info, or malformed provider scope are ignored.
+- The runtime checks the provider selected after model and provider resolution, including fallback. A request without an explicit provider can use a scoped origin when its resolved provider matches. Saving a base URL through `PUT /api/ai_assistant/settings` and supplying `?baseUrl=` to the chat dispatcher both return `400 baseurl_not_allowlisted` when the override is denied.
+
+Existing unscoped entries still allow their matching origins for every provider and can coexist with scoped entries:
+
+```env
+AI_RUNTIME_BASEURL_ALLOWLIST=openrouter.ai,*.myproxy.io,http://localhost:11434,https://proxy.internal:8443
+```
+
+- A bare host (`openrouter.ai`) allows HTTPS on port 443 only. A leading `*.` matches any subdomain, never the apex.
+- Any other origin, such as a local model server over plain HTTP or a TLS proxy on a custom port, must be listed as a full origin `scheme://host[:port]`.
+- A base URL matches when its scheme, hostname and effective port all match one entry. The path and query are ignored, and only `http` and `https` URLs can match.
+
+For strict provider-specific access, replace all unscoped entries with scoped entries. A matching unscoped entry, including a wildcard, still grants access to that origin across providers.
+
+Saved base URLs are re-checked against the effective provider and current allowlist on every agent turn. If a saved override is denied, URL resolution continues through the configured module, agent, and provider defaults. The server logs `Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it`. `GET /api/ai_assistant/settings` returns the saved value in `tenantOverride.baseURL` and `agents[].override.baseURL`. Resolved `baseURL` fields (also shown in the playground) reflect what the runtime actually uses. Update or clear the saved override to stop the warning.
+
 ### Tenant allowlist editor (Phase 1780-6)
 
 The route `/backend/config/ai-assistant/allowlist` ships a dedicated editor for the per-tenant provider/model allowlist. Admins with `ai_assistant.settings.manage` see one provider section per env-allowed provider with a **provider checkbox** and a list of **model checkboxes** drawn from each provider's curated catalog (clipped to `OM_AI_AVAILABLE_MODELS_<PROVIDER>` when the env var is set). Models hidden by the tenant allowlist remain visible in this editor so they can be re-enabled later. Saving issues a `PUT /api/ai_assistant/settings/allowlist` which:
@@ -45,6 +70,8 @@ Tenant snapshots may NEVER widen the env allowlist: the PUT validator and the mo
 ### Per-agent provider/model overrides
 
 The route `/backend/config/ai-assistant/agents` now includes a **Provider and model** section for the selected agent. It shows the code-declared `defaultProvider` / `defaultModel`, the current tenant-scoped per-agent override (if one exists), the effective runtime pair, and dropdowns clipped to the effective allowlist. Saving writes an `ai_agent_runtime_overrides` row with `agentId = <module.agent>`; clearing removes only that agent-specific row and leaves the tenant-wide default untouched.
+
+The tenant and per-agent settings editors send the version they loaded when saving or clearing an override. If another editor changed it, the settings page shows a record conflict so the operator can reload and review the latest values.
 
 To clear the override and return to the env-based defaults, click **Clear override**. This clears the provider/model fields on the `ai_agent_runtime_overrides` row for that agent; any saved **Chat override choices** stay in place.
 

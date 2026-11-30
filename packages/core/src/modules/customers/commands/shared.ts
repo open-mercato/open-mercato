@@ -1,11 +1,17 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, EntityName, FilterQuery } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerEntity, CustomerTag, CustomerTagAssignment, CustomerDictionaryEntry, type CustomerEntityKind } from '../data/entities'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope, ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { loadEntityRecordScope } from '@open-mercato/shared/lib/db/recordScope'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { invalidateDictionaryCache } from '../api/dictionaries/cache'
+import { z } from 'zod'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -14,6 +20,35 @@ export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: ['before.entity.nextInteractionAt'],
 } as const
+
+export function resolveCreatorUserId(
+  ctx: CommandRuntimeContext,
+  { tenantId }: { tenantId: string },
+): string | null {
+  if (ctx.systemActor === true) return null
+  if (ctx.runAs) return null
+
+  const auth = ctx.auth
+  if (!auth) return null
+  const subject = typeof auth.sub === 'string' ? auth.sub : null
+  if (
+    auth.isApiKey === true ||
+    (typeof auth.keyId === 'string' && auth.keyId.length > 0) ||
+    (subject !== null && subject.startsWith('api_key:'))
+  ) {
+    return null
+  }
+
+  const actorTenantId = 'actorTenantId' in auth ? auth.actorTenantId : auth.tenantId
+  if (typeof actorTenantId !== 'string' || actorTenantId !== tenantId) return null
+
+  if (subject === null || !z.string().uuid().safeParse(subject).success) {
+    logger.warn('customers.creator_unresolved')
+    return null
+  }
+
+  return subject
+}
 
 export function normalizeDictionaryColor(input: unknown): string | null {
   if (typeof input !== 'string') return null
@@ -33,9 +68,88 @@ export function normalizeDictionaryIcon(input: unknown): string | null {
 
 export { assertFound } from '@open-mercato/shared/lib/crud/errors'
 
+export type CommandScopeWhere = {
+  tenantId?: string
+  organizationId?: { $in: string[] }
+}
+
+// Filter to merge into a write command's target lookup so ids outside the caller's
+// tenant (from auth, or organizationScope.tenantId for auth-less callers) and, for
+// restricted callers, outside the allowed organizations resolve as "not found"
+// instead of being loaded and rejected afterwards. The ensure*Scope checks stay as
+// the second layer (#7598, mirrors catalog #3825).
+export function commandScopeWhere(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'organizationScope'>,
+): CommandScopeWhere {
+  const where: CommandScopeWhere = {}
+  const tenantId = ctx.auth ? ctx.auth.tenantId ?? null : ctx.organizationScope?.tenantId ?? null
+  if (tenantId) where.tenantId = tenantId
+  const allowedIds = ctx.organizationScope?.allowedIds
+  if (ctx.auth?.isSuperAdmin !== true && Array.isArray(allowedIds)) {
+    where.organizationId = { $in: [...allowedIds] }
+  }
+  return where
+}
+
 export type CustomerEntityScope = {
   tenantId: string
   organizationId: string
+}
+
+export function buildCustomerCommandLookup(where: Record<string, unknown>, ctx: CommandRuntimeContext) {
+  const isSuperAdmin = ctx.auth?.isSuperAdmin === true
+  const organizationScope = ctx.organizationScope
+  const tenantId = ctx.auth ? (ctx.auth.tenantId ?? null) : (organizationScope?.tenantId ?? null)
+  if (ctx.auth && !isSuperAdmin && (!tenantId || (organizationScope && !organizationScope.tenantId))) {
+    throw forbidden()
+  }
+  let organizationIds: string[] | undefined
+  if (organizationScope) {
+    if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: organizationScope.allowedIds })) {
+      organizationIds = organizationScope.allowedIds ?? []
+    }
+  } else if (!isSuperAdmin) {
+    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    if (organizationId) organizationIds = [organizationId]
+  }
+  return {
+    where: buildScopedWhere(where, {
+      tenantId: tenantId ?? undefined,
+      organizationIds,
+      softDeleteField: null,
+    }),
+    scope: { tenantId, organizationId: organizationIds?.length === 1 ? organizationIds[0] : null },
+  }
+}
+
+export async function findScopedCustomerCommandRecord<Entity extends object, Hint extends string = never>(
+  em: EntityManager,
+  entity: EntityName<Entity>,
+  where: Record<string, unknown>,
+  options: Parameters<typeof findOneWithDecryption<Entity, Hint>>[3],
+  ctx: CommandRuntimeContext,
+): Promise<Entity | null> {
+  const record = await findScopedCustomerCommandTarget(em, entity, where, options, ctx)
+  if (!record && ctx.auth && typeof where.id === 'string') {
+    const entityType = em.getMetadata().get(entity).className
+    const recordScope = await loadEntityRecordScope(em as unknown as Parameters<typeof loadEntityRecordScope>[0], entityType, where.id)
+    if (recordScope && await em.count(entity, { ...where, ...recordScope } as FilterQuery<NoInfer<Entity>>)) {
+      if (recordScope.tenantId) ensureTenantScope(ctx, recordScope.tenantId)
+      if (recordScope.organizationId) ensureOrganizationScope(ctx, recordScope.organizationId)
+    }
+  }
+  return record
+}
+
+export async function findScopedCustomerCommandTarget<Entity extends object, Hint extends string = never>(
+  em: EntityManager,
+  entity: EntityName<Entity>,
+  where: Record<string, unknown>,
+  options: Parameters<typeof findOneWithDecryption<Entity, Hint>>[3],
+  ctx: CommandRuntimeContext,
+): Promise<Entity | null> {
+  const lookup = buildCustomerCommandLookup(where, ctx)
+  return findOneWithDecryption<Entity, Hint>(em, entity, lookup.where as FilterQuery<Entity>, options, lookup.scope)
 }
 
 export async function requireCustomerEntity(
@@ -45,12 +159,18 @@ export async function requireCustomerEntity(
   kind?: CustomerEntityKind,
   message = 'Customer entity not found'
 ): Promise<CustomerEntity> {
-  const entity = await em.findOne(CustomerEntity, {
-    id,
-    deletedAt: null,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-  })
+  const entity = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    {
+      id,
+      deletedAt: null,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    },
+    undefined,
+    scope,
+  )
   if (!entity) throw notFound(message)
   if (kind && entity.kind !== kind) {
     throw new CrudHttpError(400, { error: 'Invalid entity type' })
@@ -63,37 +183,64 @@ export async function requireTimelineParentEntity(
   id: string,
   scope: CustomerEntityScope,
 ): Promise<CustomerEntity> {
-  const entity = await em.findOne(CustomerEntity, {
-    id,
-    deletedAt: null,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-  })
+  const entity = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    {
+      id,
+      deletedAt: null,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    },
+    undefined,
+    scope,
+  )
   if (entity) {
     if (entity.kind !== 'person' && entity.kind !== 'company') {
       throw new CrudHttpError(422, { error: 'entityId must reference a person or company' })
     }
     return entity
   }
-  const deal = await em.findOne(CustomerDeal, {
-    id,
-    deletedAt: null,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-  })
+  const deal = await findOneWithDecryption(
+    em,
+    CustomerDeal,
+    {
+      id,
+      deletedAt: null,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    },
+    undefined,
+    scope,
+  )
   if (deal) {
     throw new CrudHttpError(422, { error: 'entityId must reference a person or company, not a deal' })
   }
   throw notFound('Customer not found')
 }
 
+// Profile columns, custom fields, and tags all live outside CustomerEntity, so a
+// save that only touches one of them never dirties the entity and its `updated_at`
+// (the optimistic-lock version) would stay put — letting a stale second tab
+// overwrite the change without a 409 (#7033, #8643). Bump it explicitly whenever
+// any sub-collection changed.
+export function shouldBumpOptimisticLockVersion(
+  profileFieldsUpdated: boolean,
+  custom: Record<string, unknown>,
+  tags: string[] | undefined | null
+): boolean {
+  return profileFieldsUpdated || Object.keys(custom).length > 0 || tags !== undefined
+}
+
 export async function syncEntityTags(
   em: EntityManager,
   entity: CustomerEntity,
-  tags: string[] | undefined | null
+  tags: string[] | undefined | null,
+  { ignoreMissing = false }: { ignoreMissing?: boolean } = {},
 ): Promise<void> {
   if (tags === undefined) return
-  const desired = Array.from(new Set((tags ?? []).filter((id) => typeof id === 'string')))
+  const requested = (tags ?? []).filter((id) => typeof id === 'string')
+  const desired = Array.from(new Set(ignoreMissing ? requested.map((id) => id.toLowerCase()) : requested))
   const existing = await loadEntityTagIds(em, entity)
   const toRemove = existing.filter((id) => !desired.includes(id))
   if (toRemove.length) {
@@ -106,10 +253,11 @@ export async function syncEntityTags(
     organizationId: entity.organizationId,
     tenantId: entity.tenantId,
   })
-  if (tagsInScope.length !== toAdd.length) {
+  if (!ignoreMissing && tagsInScope.length !== toAdd.length) {
     throw new CrudHttpError(400, { error: 'One or more tags not found for this scope' })
   }
-  for (const tag of toAdd) {
+  const tagsToAssign = ignoreMissing ? tagsInScope.map(({ id }) => id) : toAdd
+  for (const tag of tagsToAssign) {
     const assignment = em.create(CustomerTagAssignment, {
       tenantId: entity.tenantId,
       organizationId: entity.organizationId,
@@ -121,12 +269,13 @@ export async function syncEntityTags(
 }
 
 export async function loadEntityTagIds(em: EntityManager, entity: CustomerEntity): Promise<string[]> {
+  const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
   const assignments = await findWithDecryption(
     em,
     CustomerTagAssignment,
-    { entity },
+    { entity, ...scope },
     { populate: ['tag'] },
-    { tenantId: entity.tenantId, organizationId: entity.organizationId },
+    scope,
   )
   return assignments.map((assignment) =>
     typeof assignment.tag === 'string' ? assignment.tag : assignment.tag.id
@@ -140,7 +289,13 @@ export async function requireDealInScope(
   organizationId: string
 ): Promise<CustomerDeal | null> {
   if (!dealId) return null
-  const deal = await em.findOne(CustomerDeal, { id: dealId, deletedAt: null, tenantId, organizationId })
+  const deal = await findOneWithDecryption(
+    em,
+    CustomerDeal,
+    { id: dealId, deletedAt: null, tenantId, organizationId },
+    undefined,
+    { tenantId, organizationId },
+  )
   if (!deal) throw new CrudHttpError(400, { error: 'Deal not found' })
   ensureSameScope(deal, organizationId, tenantId)
   return deal
@@ -174,7 +329,8 @@ export async function ensureDictionaryEntry(
     label?: string | null
     color?: string | null | undefined
     icon?: string | null | undefined
-  }
+  },
+  createdKinds?: Set<string>,
 ): Promise<CustomerDictionaryEntry | null> {
   const trimmed = params.value?.trim()
   if (!trimmed) return null
@@ -184,44 +340,68 @@ export async function ensureDictionaryEntry(
   const normalized = trimmed.toLowerCase()
   const color = params.color === undefined ? undefined : normalizeDictionaryColor(params.color)
   const icon = params.icon === undefined ? undefined : normalizeDictionaryIcon(params.icon)
-  const existing = await em.findOne(CustomerDictionaryEntry, {
+  const scope = {
     tenantId: params.tenantId,
     organizationId: params.organizationId,
     kind: params.kind,
     normalizedValue: normalized,
-  })
-  if (existing) {
-    let changed = false
-    if (color !== undefined) {
-      if (existing.color !== color) {
-        existing.color = color ?? null
-        changed = true
-      }
-    }
-    if (icon !== undefined) {
-      if (existing.icon !== icon) {
-        existing.icon = icon ?? null
-        changed = true
-      }
-    }
-    if (changed) {
-      existing.updatedAt = new Date()
-      em.persist(existing)
-    }
-    return existing
   }
-  const entry = em.create(CustomerDictionaryEntry, {
-    tenantId: params.tenantId,
-    organizationId: params.organizationId,
-    kind: params.kind,
-    value: trimmed,
-    label: params.label?.trim() || trimmed,
-    normalizedValue: normalized,
-    color: color ?? null,
-    icon: icon ?? null,
-  })
-  em.persist(entry)
+  const now = new Date()
+  let entry = await em.findOne(CustomerDictionaryEntry, scope)
+  if (!entry) {
+    // Concurrent writers may insert the same entry; ON CONFLICT DO NOTHING keeps the caller's transaction alive.
+    entry = await em.upsert(
+      CustomerDictionaryEntry,
+      {
+        ...scope,
+        value: trimmed,
+        label: params.label?.trim() || trimmed,
+        color: color ?? null,
+        icon: icon ?? null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      { onConflictFields: ['organizationId', 'tenantId', 'kind', 'normalizedValue'], onConflictAction: 'ignore' },
+    )
+    createdKinds?.add(params.kind)
+  }
+  let changed = false
+  if (color !== undefined && entry.color !== color) {
+    entry.color = color ?? null
+    changed = true
+  }
+  if (icon !== undefined && entry.icon !== icon) {
+    entry.icon = icon ?? null
+    changed = true
+  }
+  if (changed) {
+    entry.updatedAt = now
+    em.persist(entry)
+  }
   return entry
+}
+
+export async function invalidateDictionaryKindCaches(
+  ctx: CommandRuntimeContext,
+  scope: CustomerEntityScope,
+  kinds: Iterable<string>,
+): Promise<void> {
+  const distinctKinds = Array.from(new Set(kinds))
+  if (!distinctKinds.length) return
+  let cache: CacheStrategy | undefined
+  try {
+    cache = ctx.container.resolve('cache') as CacheStrategy
+  } catch (err) {
+    logger.warn('cache resolve failed; skipping dictionary invalidation', { component: 'commands.shared', err })
+    return
+  }
+  for (const mappedKind of distinctKinds) {
+    await invalidateDictionaryCache(cache, {
+      tenantId: scope.tenantId,
+      mappedKind,
+      organizationIds: [scope.organizationId],
+    })
+  }
 }
 
 export function resolveParentResourceKind(entityKind: CustomerEntityKind | string | null | undefined): string | null {

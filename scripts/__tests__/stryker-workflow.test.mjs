@@ -19,9 +19,9 @@ test('is a standalone workflow, separate from ci.yml', () => {
   )
 })
 
-test('runs on pull requests to the long-lived branches only', () => {
+test('runs on pull requests to main only', () => {
   const on = workflow.on ?? workflow[true]
-  assert.deepEqual(on.pull_request.branches, ['main', 'develop'])
+  assert.deepEqual(on.pull_request.branches, ['main'])
   assert.equal(on.push, undefined, 'a push trigger would score merges, not changes')
 })
 
@@ -42,7 +42,7 @@ test('skips entirely when the diff contains nothing in scope', () => {
 
 test('one slow package never hides another, and a run is time-bounded', () => {
   assert.equal(workflow.jobs.mutate.strategy['fail-fast'], false)
-  assert.equal(workflow.jobs.mutate['timeout-minutes'], 60)
+  assert.equal(workflow.jobs.mutate['timeout-minutes'], 240)
 })
 
 test('fans out over the matrix the scope job computed', () => {

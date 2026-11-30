@@ -7,13 +7,19 @@ import { CustomerTokenService } from '@open-mercato/core/modules/customer_accoun
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
+import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function POST(req: Request) {
+  if (isCrossSiteBrowserRequest(req)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.crossSiteRequest', 'This sign-in request did not come from this application. Open the sign-in page and try again.') }, { status: 403 })
+  }
   let body: unknown
   try {
     body = await req.json()
@@ -33,21 +39,21 @@ export async function POST(req: Request) {
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const result = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link')
+  const result = await em.transactional(async (tx) => {
+    const identity = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link', undefined, tx)
+    if (!identity) return null
+    return { account: await verifyCustomerEmail(tx, identity, customerSessionService) }
+  })
   if (!result) {
     return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   }
 
-  const user = await customerUserService.findById(result.userId, result.tenantId)
-  if (!user || !user.isActive) {
+  if (!result.account) {
     return NextResponse.json({ ok: false, error: 'Account not found or deactivated' }, { status: 401 })
   }
 
-  // Auto-verify email on magic link login
-  if (!user.emailVerifiedAt) {
-    await em.nativeUpdate(CustomerUser, { id: user.id }, { emailVerifiedAt: new Date() })
-    user.emailVerifiedAt = new Date()
-  }
+  const { user, newlyVerified } = result.account
+  if (newlyVerified) emitCustomerEmailVerified(user)
 
   await customerUserService.resetFailedAttempts(user)
   await customerUserService.updateLastLoginAt(user)
@@ -124,6 +130,7 @@ const methodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
+    { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
   ],
 }
 

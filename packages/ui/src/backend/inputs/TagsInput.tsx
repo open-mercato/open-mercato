@@ -12,6 +12,7 @@ export type TagsInputOption = {
 }
 
 export type TagsInputProps = {
+  id?: string
   value: string[]
   onChange: (next: string[]) => void
   placeholder?: string
@@ -25,6 +26,7 @@ export type TagsInputProps = {
   allowCustomValues?: boolean
   showSuggestionsOnFocus?: boolean
   suppressInitialSuggestionsOnFocus?: boolean
+  closeSuggestionsOnSelect?: boolean
 }
 
 function normalizeOptions(input?: Array<string | TagsInputOption>): TagsInputOption[] {
@@ -48,6 +50,7 @@ function normalizeOptions(input?: Array<string | TagsInputOption>): TagsInputOpt
 }
 
 export function TagsInput({
+  id,
   value,
   onChange,
   placeholder,
@@ -61,6 +64,7 @@ export function TagsInput({
   allowCustomValues = true,
   showSuggestionsOnFocus = true,
   suppressInitialSuggestionsOnFocus = false,
+  closeSuggestionsOnSelect = false,
 }: TagsInputProps) {
   const t = useT()
   const [input, setInput] = React.useState('')
@@ -243,6 +247,7 @@ export function TagsInput({
           )
         })}
         <input
+          id={id}
           ref={inputRef}
           className="flex-1 min-w-[80px] sm:min-w-[120px] border-0 py-1 text-sm outline-none disabled:bg-transparent"
           value={input}
@@ -275,6 +280,7 @@ export function TagsInput({
               event.preventDefault()
               addTag(input)
               setInput('')
+              if (closeSuggestionsOnSelect) setSuggestionsDismissed(true)
             } else if (event.key === 'Backspace' && input === '' && value.length > 0) {
               removeTag(value[value.length - 1])
             }
@@ -301,7 +307,7 @@ export function TagsInput({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="w-full justify-start font-normal flex flex-col items-start text-xs px-1.5 py-1"
+                className="w-full min-w-0 h-auto min-h-8 justify-start font-normal flex flex-col items-start whitespace-normal text-left text-xs px-1.5 py-1"
                 onMouseDown={(event) => {
                   suppressBlurCommitRef.current = true
                   event.preventDefault()
@@ -310,11 +316,12 @@ export function TagsInput({
                   suppressBlurCommitRef.current = false
                   addValue(option.value)
                   setInput('')
+                  if (closeSuggestionsOnSelect) setSuggestionsDismissed(true)
                 }}
               >
-                <span>{option.label}</span>
+                <span className="max-w-full wrap-anywhere">{option.label}</span>
                 {option.description ? (
-                  <span className="text-overline text-muted-foreground">{option.description}</span>
+                  <span className="max-w-full wrap-anywhere text-overline text-muted-foreground">{option.description}</span>
                 ) : null}
               </Button>
             ))}

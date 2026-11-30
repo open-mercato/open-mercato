@@ -1,16 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { registerDomainSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import {
   DomainMappingService,
@@ -18,6 +16,7 @@ import {
   type ResolveResult,
 } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -59,7 +58,7 @@ function serializeRecord(record: DomainMapping) {
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+  if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
   const rbac = container.resolve('rbacService') as RbacService
@@ -71,11 +70,31 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   const orgFilter = url.searchParams.get('organizationId')
+  if (orgFilter && !await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
+    tenantId: auth.tenantId,
+    organizationId: orgFilter,
+  })) {
+    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  }
 
   const em = container.resolve('em') as EntityManager
-  const where: Record<string, unknown> = { tenantId: auth.tenantId }
-  if (orgFilter) where.organizationId = orgFilter
-  const records = await em.find(DomainMapping, where as never, { orderBy: { createdAt: 'desc' } })
+  const where: FilterQuery<DomainMapping> = { tenantId: auth.tenantId }
+  if (orgFilter) {
+    where.organizationId = orgFilter
+  } else {
+    const featureAccess = await rbac.resolveFeatureOrganizationAccess(auth.sub, [FEATURE], { tenantId: auth.tenantId })
+    if (!featureAccess.unrestricted) {
+      const organizations = await findWithDecryption(em, Organization, {
+        tenant: auth.tenantId,
+        deletedAt: null,
+      }, { fields: ['id', 'ancestorIds'] }, { tenantId: auth.tenantId })
+      where.organizationId = { $in: featureAccess.filterOrganizationIds(organizations) }
+    }
+  }
+  const records = await findWithDecryption(em, DomainMapping, where, { orderBy: { createdAt: 'desc' } }, {
+    tenantId: auth.tenantId,
+    organizationId: orgFilter,
+  })
 
   return NextResponse.json({
     ok: true,
@@ -87,49 +106,61 @@ export async function GET(req: Request) {
   })
 }
 
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json(
+    { ok: false, error: 'Invalid request', issues: error.flatten() },
+    { status: 400 },
+  )
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
   const rbac = container.resolve('rbacService') as RbacService
-  const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  })
-  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
   const body = await readJsonSafe(req, {})
   const parsed = registerDomainSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request', issues: parsed.error.flatten() },
-      { status: 400 },
-    )
-  }
-
-  const guardResult = await validateCrudMutationGuard(container, {
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
+  const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
     tenantId: auth.tenantId,
     organizationId: parsed.data.organizationId,
-    userId: auth.sub,
-    resourceKind: 'customer_accounts.domain_mapping',
-    resourceId: parsed.data.organizationId,
-    operation: 'create',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data as unknown as Record<string, unknown>,
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: parsed.data.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'customer_accounts.domain_mapping',
+      resourceId: parsed.data.organizationId,
+      operation: 'create',
+      mutationPayload: parsed.data as unknown as Record<string, unknown>,
+    },
+    legacyOperation: 'create',
+  })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = registerDomainSchema.safeParse({
+      ...guardResult.modifiedPayload,
+      organizationId: parsed.data.organizationId,
+    })
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   const service = container.resolve('domainMappingService') as DomainMappingService
 
   let entity: DomainMapping
   try {
-    // service.register normalizes hostname internally — guards may have
-    // returned modifiedPayload but the typed runner doesn't expose it,
-    // so we rely on the service for the canonical form.
     entity = await service.register({
       hostname: parsed.data.hostname,
       organizationId: parsed.data.organizationId,
@@ -153,19 +184,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: message }, { status: 500 })
   }
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: parsed.data.organizationId,
-      userId: auth.sub,
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: entity.id,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess(entity.id)
 
   return NextResponse.json({ ok: true, domainMapping: serializeRecord(entity) }, { status: 201 })
 }
@@ -176,11 +195,6 @@ export async function DELETE(req: Request) {
 
   const container = await createRequestContainer()
   const rbac = container.resolve('rbacService') as RbacService
-  const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  })
-  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
   const url = new URL(req.url)
   const id = url.searchParams.get('id')
@@ -189,36 +203,33 @@ export async function DELETE(req: Request) {
   const service = container.resolve('domainMappingService') as DomainMappingService
   const existing = await service.findById(id, { tenantId: auth.tenantId })
   if (!existing) return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
-
-  const guardResult = await validateCrudMutationGuard(container, {
+  const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
     tenantId: auth.tenantId,
     organizationId: existing.organizationId,
-    userId: auth.sub,
-    resourceKind: 'customer_accounts.domain_mapping',
-    resourceId: id,
-    operation: 'delete',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: existing.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'customer_accounts.domain_mapping',
+      resourceId: id,
+      operation: 'delete',
+    },
+  })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   await service.remove(id, { tenantId: auth.tenantId })
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: existing.organizationId,
-      userId: auth.sub,
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }
@@ -248,7 +259,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List domain mappings',
-      description: 'Returns all custom-domain mappings for the current tenant, optionally filtered by organization.',
+      description: 'Returns custom-domain mappings for authorized organizations in the current tenant, optionally filtered by organization.',
       responses: [
         {
           status: 200,

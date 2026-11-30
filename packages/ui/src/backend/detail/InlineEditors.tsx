@@ -18,11 +18,19 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { format } from 'date-fns/format'
 import { LoadingMessage } from './LoadingMessage'
+import { extractOptimisticLockConflict, extractRecordLockConflict } from '../utils/optimisticLock'
 import { mapCrudServerErrorToFormErrors } from '../utils/serverErrors'
 import { MarkdownPreview } from '../markdown'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui')
+
+// Coarse-pointer devices never fire hover, so the hover-only reveal would leave the
+// edit trigger permanently at opacity-0 and untappable. Keep it visible there instead.
+// Exported so sibling inline editors outside this file share one definition rather than
+// re-deriving it — the drift that left these triggers hover-only in the first place.
+export const INLINE_TRIGGER_HIDDEN_CLASSES =
+  'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
 
 // Server validation errors arrive as stable i18n keys (e.g. `customers.people.form.*`), the
 // same contract CrudForm resolves via translateValidationMessage; without this they render
@@ -32,6 +40,9 @@ function resolveInlineErrorMessage(
   fallbackMessage: string,
   translate: (key: string, fallback: string) => string,
 ): string {
+  if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) {
+    return translate('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.')
+  }
   const raw = resolveRawInlineErrorMessage(err, fallbackMessage)
   return translate(raw, raw)
 }
@@ -99,6 +110,8 @@ export type InlineTextEditorProps = {
     error: string | null
     saving: boolean
   }) => React.ReactNode
+  followUntouchedDraft?: boolean
+  draftEquals?: (draft: string, seed: string) => boolean
 }
 
 export function InlineTextEditor({
@@ -121,12 +134,15 @@ export function InlineTextEditor({
   saveLabel,
   onDraftChange,
   renderBelowInput,
+  followUntouchedDraft = false,
+  draftEquals,
 }: InlineTextEditorProps) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
+  const seedRef = React.useRef(value ?? '')
   const computedSaveLabel = saveLabel ?? t('ui.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')
   const fallbackError = React.useMemo(
     () => t('ui.detail.inline.error', 'Failed to save value.'),
@@ -144,8 +160,19 @@ export function InlineTextEditor({
   }, [inputType, type])
 
   React.useEffect(() => {
-    if (!editing) setDraft(value ?? '')
-  }, [editing, value])
+    if (!editing) {
+      seedRef.current = value ?? ''
+      setDraft(value ?? '')
+      return
+    }
+    if (!followUntouchedDraft) return
+    const nextValue = value ?? ''
+    const equals = draftEquals ?? ((a: string, b: string) => a === b)
+    if (equals(draft, seedRef.current)) {
+      seedRef.current = nextValue
+      setDraft(nextValue)
+    }
+  }, [draft, draftEquals, editing, followUntouchedDraft, value])
 
   React.useEffect(() => {
     if (onDraftChange) onDraftChange(draft)
@@ -170,11 +197,14 @@ export function InlineTextEditor({
     'shrink-0 transition-opacity duration-150',
     editing
       ? 'opacity-100'
-      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
+      : INLINE_TRIGGER_HIDDEN_CLASSES,
     variant === 'muted' ? 'h-8 w-8' : null,
     triggerClassName ?? null,
   )
   const triggerSize = variant === 'plain' ? 'icon' : 'sm'
+  const triggerLabel = editing
+    ? t('ui.detail.inline.cancel', 'Cancel')
+    : t('ui.detail.inline.edit', 'Edit')
 
   const setEditingSafe = React.useCallback(
     (next: boolean) => {
@@ -436,8 +466,10 @@ export function InlineTextEditor({
             const next = !editing
             setEditingSafe(next)
           }}
+          aria-label={triggerLabel}
+          title={triggerLabel}
         >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
         </Button>
       </div>
     </div>
@@ -456,6 +488,8 @@ export type InlineMultilineEditorProps = {
   containerClassName?: string
   triggerClassName?: string
   renderDisplay?: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
+  followUntouchedDraft?: boolean
+  draftEquals?: (draft: string, seed: string) => boolean
 }
 
 const isTestEnv =
@@ -486,12 +520,15 @@ export function InlineMultilineEditor({
   containerClassName,
   triggerClassName,
   renderDisplay,
+  followUntouchedDraft = false,
+  draftEquals,
 }: InlineMultilineEditorProps) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
+  const seedRef = React.useRef(value ?? '')
   const [isMarkdownEnabled, setIsMarkdownEnabled] = React.useState(true)
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
   const [markdownPlugins, setMarkdownPlugins] = React.useState<PluggableList>([])
@@ -537,10 +574,19 @@ export function InlineMultilineEditor({
 
   React.useEffect(() => {
     if (!editing) {
+      seedRef.current = value ?? ''
       setDraft(value ?? '')
       setError(null)
+      return
     }
-  }, [editing, value])
+    if (!followUntouchedDraft) return
+    const nextValue = value ?? ''
+    const equals = draftEquals ?? ((a: string, b: string) => a === b)
+    if (equals(draft, seedRef.current)) {
+      seedRef.current = nextValue
+      setDraft(nextValue)
+    }
+  }, [draft, draftEquals, editing, followUntouchedDraft, value])
 
   const handleActivate = React.useCallback(() => {
     if (!editing) setEditing(true)
@@ -597,9 +643,12 @@ export function InlineMultilineEditor({
     'transition-opacity duration-150',
     editing
       ? 'opacity-100'
-      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
+      : INLINE_TRIGGER_HIDDEN_CLASSES,
     triggerClassName ?? null,
   )
+  const triggerLabel = editing
+    ? t('ui.detail.inline.cancel', 'Cancel')
+    : t('ui.detail.inline.edit', 'Edit')
 
   const handleSave = React.useCallback(async () => {
     const trimmed = draft.trim()
@@ -732,8 +781,10 @@ export function InlineMultilineEditor({
             event.stopPropagation()
             setEditing((state) => !state)
           }}
+          aria-label={triggerLabel}
+          title={triggerLabel}
         >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
         </Button>
       </div>
     </div>
@@ -755,6 +806,8 @@ export type InlineSelectEditorProps = {
   hideLabel?: boolean
   renderEditor?: (params: { value: string; onChange: (next: string) => void }) => React.ReactNode
   renderDisplay?: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
+  followUntouchedDraft?: boolean
+  draftEquals?: (draft: string, seed: string) => boolean
 }
 
 export function InlineSelectEditor({
@@ -770,15 +823,29 @@ export function InlineSelectEditor({
   hideLabel = false,
   renderEditor,
   renderDisplay,
+  followUntouchedDraft = false,
+  draftEquals,
 }: InlineSelectEditorProps) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState<string>(value ?? '')
   const [saving, setSaving] = React.useState(false)
+  const seedRef = React.useRef(value ?? '')
 
   React.useEffect(() => {
-    if (!editing) setDraft(value ?? '')
-  }, [editing, value])
+    if (!editing) {
+      seedRef.current = value ?? ''
+      setDraft(value ?? '')
+      return
+    }
+    if (!followUntouchedDraft) return
+    const nextValue = value ?? ''
+    const equals = draftEquals ?? ((a: string, b: string) => a === b)
+    if (equals(draft, seedRef.current)) {
+      seedRef.current = nextValue
+      setDraft(nextValue)
+    }
+  }, [draft, draftEquals, editing, followUntouchedDraft, value])
 
   const containerClasses = cn(
     'group',
@@ -794,10 +861,13 @@ export function InlineSelectEditor({
     'shrink-0 transition-opacity duration-150',
     editing
       ? 'opacity-100'
-      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
+      : INLINE_TRIGGER_HIDDEN_CLASSES,
     variant === 'muted' ? 'h-8 w-8' : null,
     triggerClassName ?? null,
   )
+  const triggerLabel = editing
+    ? t('ui.detail.inline.cancel', 'Cancel')
+    : t('ui.detail.inline.edit', 'Edit')
 
   const handleSave = React.useCallback(async () => {
     setSaving(true)
@@ -891,8 +961,10 @@ export function InlineSelectEditor({
             event.stopPropagation()
             setEditing((state) => !state)
           }}
+          aria-label={triggerLabel}
+          title={triggerLabel}
         >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
         </Button>
       </div>
     </div>

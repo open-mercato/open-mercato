@@ -57,7 +57,8 @@ export type RoleIdentifier = z.infer<typeof roleIdentifierSchema>
  * Submission subject identifier. Polymorphic: subject_type is a free-form
  * string tag (`patient`, `customer`, `case`, etc.); subject_id MUST be a
  * UUID. Validation of the (subject_type, subject_id) pair against actual
- * domain entities is the responsibility of the calling module.
+ * domain entities is the responsibility of the calling module; the portal
+ * runtime enforces `lib/portal-subject-policy.ts`.
  */
 export const submissionSubjectSchema = z.object({
   subject_type: z.string().min(1).max(64),
@@ -75,6 +76,10 @@ export const submissionStartInputSchema = z.object({
 })
 
 export type SubmissionStartInput = z.infer<typeof submissionStartInputSchema>
+
+export const submissionsBySubjectQuerySchema = z.object({
+  resume_form_id: z.uuid().optional(),
+})
 
 /**
  * Body for `PATCH /api/form-submissions/:id` — autosave.

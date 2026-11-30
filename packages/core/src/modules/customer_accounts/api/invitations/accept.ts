@@ -3,6 +3,11 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { invitationAcceptSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { lockAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   CustomerInvitationService,
   isCustomerInvitationEmailConflictError,
@@ -12,10 +17,15 @@ import { CustomerRbacService } from '@open-mercato/core/modules/customer_account
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function POST(req: Request) {
+  if (isCrossSiteBrowserRequest(req)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.crossSiteRequest', 'This sign-in request did not come from this application. Open the sign-in page and try again.') }, { status: 403 })
+  }
   let body: unknown
   try {
     body = await req.json()
@@ -39,6 +49,27 @@ export async function POST(req: Request) {
       parsed.data.token,
       parsed.data.password,
       parsed.data.displayName,
+      async (inviterUserId, scope, transactionEm) => {
+        if (!transactionEm) return false
+        try {
+          await lockAuthorizationState(transactionEm, { userIds: [inviterUserId] })
+        } catch (error) {
+          if (isCrudHttpError(error) && error.status === 409) return false
+          throw error
+        }
+        const inviter = await findOneWithDecryption(
+          transactionEm,
+          User,
+          { id: inviterUserId, deletedAt: null, isConfirmed: true },
+          { fields: ['id'], refresh: true },
+        )
+        return !!inviter && await container.resolve<RbacService>('rbacService').userHasAllFeaturesWithEntityManager(
+          transactionEm,
+          inviterUserId,
+          ['customer_accounts.invite', 'customer_accounts.roles.manage'],
+          scope,
+        )
+      },
     )
   } catch (error) {
     if (isCustomerInvitationEmailConflictError(error)) {
@@ -133,6 +164,7 @@ const methodDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },
+    { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 409, description: 'An account with this email address already exists', schema: errorSchema },
   ],
 }

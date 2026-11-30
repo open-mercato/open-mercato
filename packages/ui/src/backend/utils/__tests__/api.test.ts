@@ -4,13 +4,23 @@
 jest.mock('../../FlashMessages', () => ({
   flash: jest.fn(),
 }))
+jest.mock('../../operations/store', () => ({
+  pushOperation: jest.fn(),
+}))
 
 import { flash } from '../../FlashMessages'
 import {
   ForbiddenError,
   UnauthorizedError,
   apiFetch,
+  notifyForbiddenAccess,
+  redirectToSessionRefresh,
+  registerAuthNoticeTranslator,
 } from '../../utils/api'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { pushOperation } from '../../operations/store'
 
 function createMockResponse(
   status: number,
@@ -54,6 +64,31 @@ describe('apiFetch', () => {
     jest.clearAllTimers()
     jest.useRealTimers()
     jest.restoreAllMocks()
+  })
+
+  it('publishes Undo only when the response still belongs to the active organization', async () => {
+    const metadata = {
+      id: 'operation-1',
+      undoToken: 'undo-1',
+      commandId: 'customers.deals.update',
+      actionLabel: null,
+      resourceKind: 'customers.deal',
+      resourceId: 'deal-1',
+      executedAt: '2026-11-20T09:00:00.000Z',
+    }
+    const response = createMockResponse(200, {}, { 'x-om-operation': serializeOperationMetadata(metadata) })
+    const mockFetch = jest.fn(async () => {
+      emitOrganizationScopeChanged({ organizationId: 'org-after-write', tenantId: 'tenant' })
+      return response
+    })
+    ;(window as unknown as Record<string, unknown>).__omOriginalFetch = mockFetch
+    emitOrganizationScopeChanged({ organizationId: 'org-before-write', tenantId: 'tenant' })
+
+    await expect(apiFetch('/api/customers/deals', { method: 'PUT' })).resolves.toBe(response)
+    expect(pushOperation).not.toHaveBeenCalled()
+
+    await expect(apiFetch('/api/customers/deals', { method: 'PUT' })).resolves.toBe(response)
+    expect(pushOperation).toHaveBeenCalledWith(metadata)
   })
 
   it('throws ForbiddenError and flashes a non-redirecting banner when backend returns ACL hints', async () => {
@@ -108,6 +143,22 @@ describe('apiFetch', () => {
     expect(rejection).toBeInstanceOf(ForbiddenError)
     expect((rejection as ForbiddenError).requiredFeatures).toEqual(['wms.manage_locations'])
     expect((rejection as ForbiddenError).status).toBe(403)
+  })
+
+  it('uses the missing feature in ForbiddenError.message for callers that surface the error', async () => {
+    ;(window as unknown as Record<string, unknown>).__omOriginalFetch = jest.fn(async () =>
+      createMockResponse(403, {
+        error: 'Forbidden',
+        requiredFeatures: ['customers.settings.manage'],
+      }),
+    )
+
+    const rejection = await apiFetch('/api/customers/settings/address-format').catch((error: unknown) => error)
+
+    expect(rejection).toBeInstanceOf(ForbiddenError)
+    expect((rejection as ForbiddenError).message).toBe(
+      'Access denied: you are missing the required permission "customers.settings.manage". Contact your administrator.',
+    )
   })
 
   it('throws ForbiddenError when ACL hints are missing', async () => {
@@ -225,5 +276,68 @@ describe('apiFetch', () => {
     // answers 401 again — the second attempt must not re-trigger the redirect.
     await expect(apiFetch('/api/private')).rejects.toBeInstanceOf(UnauthorizedError)
     expect(flash).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('auth notice banners i18n (GH #7381)', () => {
+  const polishTranslator = createTranslator({
+    'ui.auth.sessionExpired': 'Sesja wygasła. Przekierowanie do logowania…',
+    'ui.auth.accessDenied.missingFeatures': 'Odmowa dostępu: brakuje uprawnienia „{features}”.',
+    'ui.auth.accessDenied.requiredRoles': 'Odmowa dostępu: wymagana rola „{roles}”.',
+    'ui.auth.accessDenied.generic': 'Odmowa dostępu.',
+  })
+  let unregister: (() => void) | null = null
+
+  beforeEach(() => {
+    jest.resetAllMocks()
+    jest.useFakeTimers()
+    window.history.pushState({}, '', '/backend/customers/people')
+    window.sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    unregister?.()
+    unregister = null
+    jest.clearAllTimers()
+    jest.useRealTimers()
+  })
+
+  it('translates the session-expired banner with the registered translator', () => {
+    unregister = registerAuthNoticeTranslator(polishTranslator)
+
+    redirectToSessionRefresh()
+
+    expect(flash).toHaveBeenCalledWith('Sesja wygasła. Przekierowanie do logowania…', 'warning')
+  })
+
+  it('translates the access-denied banners and interpolates features and roles', () => {
+    unregister = registerAuthNoticeTranslator(polishTranslator)
+
+    notifyForbiddenAccess({ requiredFeatures: ['dashboards.view'] })
+    notifyForbiddenAccess({ requiredRoles: ['admin'] })
+
+    expect(flash).toHaveBeenNthCalledWith(1, 'Odmowa dostępu: brakuje uprawnienia „dashboards.view”.', 'warning')
+    expect(flash).toHaveBeenNthCalledWith(2, 'Odmowa dostępu: wymagana rola „admin”.', 'warning')
+  })
+
+  it('falls back to English copy once the translator is unregistered', () => {
+    registerAuthNoticeTranslator(polishTranslator)()
+
+    notifyForbiddenAccess({ requiredFeatures: ['dashboards.view'] })
+
+    expect(flash).toHaveBeenCalledWith(
+      'Access denied: you are missing the required permission "dashboards.view". Contact your administrator.',
+      'warning',
+    )
+  })
+
+  it('keeps a newer translator when an older registration is cleaned up', () => {
+    const releaseOlder = registerAuthNoticeTranslator(createTranslator({}))
+    unregister = registerAuthNoticeTranslator(polishTranslator)
+    releaseOlder()
+
+    redirectToSessionRefresh()
+
+    expect(flash).toHaveBeenCalledWith('Sesja wygasła. Przekierowanie do logowania…', 'warning')
   })
 })

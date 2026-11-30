@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   COMMUNICATION_CHANNELS_TOGGLE_OUTBOUND_REACTION_COMMAND_ID,
   type ToggleOutboundReactionInput,
@@ -97,18 +98,21 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     },
   })
 
+  if (result.status === 'not_found' || result.status === 'not_owner') {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.errors.messageNotFound', 'Message not found') },
+      { status: 404 },
+    )
+  }
   if (result.status === 'no_channel_link') {
     return NextResponse.json({ error: result.reason }, { status: 409 })
-  }
-  if (result.status === 'not_owner') {
-    // Reacting would send from another user's connected account — refuse.
-    return NextResponse.json({ error: result.reason }, { status: 403 })
   }
   if (result.status === 'noop') {
     return NextResponse.json({ error: result.reason }, { status: 409 })
   }
   if (result.status === 'added') {
-    await guard.afterSuccess()
+    if (!result.alreadyPresent) await guard.afterSuccess()
     return NextResponse.json(
       {
         id: result.reactionId,
@@ -117,7 +121,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         replaced: result.replaced,
         enqueued: result.enqueued,
       },
-      { status: 201 },
+      { status: result.alreadyPresent ? 200 : 201 },
     )
   }
   return NextResponse.json({ error: 'Unexpected result' }, { status: 500 })
@@ -130,11 +134,12 @@ export const openApi = {
       summary: 'Add a reaction to a channel-linked message',
       tags: ['CommunicationChannels'],
       responses: [
+        { status: 200, description: 'Identical reaction already present' },
         { status: 201, description: 'Reaction added' },
         { status: 400, description: 'Invalid messageId' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Channel is owned by another user' },
-        { status: 409, description: 'Message not channel-linked or duplicate reaction' },
+        { status: 404, description: 'Message not found or not accessible' },
+        { status: 409, description: 'Message not channel-linked or conflicting reaction unavailable' },
         { status: 422, description: 'Invalid request body' },
       ],
     },

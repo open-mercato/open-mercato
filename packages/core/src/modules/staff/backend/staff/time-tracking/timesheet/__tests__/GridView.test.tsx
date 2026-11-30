@@ -17,6 +17,7 @@ import * as React from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { buildGridCells, buildGridRows, GridView } from '../GridView'
 import type { TimesheetEntry } from '../../../../../lib/time-tracking-ui/timesheetData'
 
@@ -158,6 +159,30 @@ describe('the grid keeps its look (W3)', () => {
       ],
     })
     expect(firstCell().value).toBe('1.25')
+  })
+
+  // The sticky Project column is `z-10`, the same as the app top bar
+  // (`z-sticky`); without an isolated stacking context around the grid it
+  // painted over the top bar while the page scrolled (#7414).
+  it('confines the sticky Project column to the grid stacking context', () => {
+    renderGrid()
+    const scrollWrapper = screen.getByRole('table').parentElement
+    expect(scrollWrapper?.classList.contains('isolate')).toBe(true)
+    expect(scrollWrapper?.classList.contains('overflow-x-auto')).toBe(true)
+  })
+
+  // On a 390 px phone the week grid was squeezed to the card width, leaving
+  // ~19 px day columns under 64 px hour inputs (#9946). The week table keeps a
+  // minimum width so it scrolls inside the card instead.
+  it('keeps a minimum width on the week grid so it scrolls instead of squeezing the day columns', () => {
+    renderGrid()
+    expect(screen.getByRole('table').classList.contains('min-w-4xl')).toBe(true)
+  })
+
+  it('leaves the dense month grid to its fixed column widths', () => {
+    const monthDays = Array.from({ length: 30 }, (_, index) => `2026-07-${String(index + 1).padStart(2, '0')}`)
+    renderGrid({ days: monthDays })
+    expect(screen.getByRole('table').classList.contains('min-w-4xl')).toBe(false)
   })
 })
 
@@ -320,6 +345,131 @@ describe('locked cells', () => {
   })
 })
 
+describe('refused saves (#7393, #7394)', () => {
+  const OUTSIDE_WINDOW = 'This date is outside your assignment to this project.'
+
+  function accessRefusal(indexes: number[]): Error {
+    return Object.assign(new Error(OUTSIDE_WINDOW), {
+      status: 403,
+      ok: false,
+      errors: indexes.map((index) => ({
+        path: 'entries[].timeProjectId',
+        message: OUTSIDE_WINDOW,
+        value: PROJECT_ID,
+        index,
+        date: MONDAY,
+      })),
+    })
+  }
+
+  it('shows the server\'s reason and marks only the cell the 403 names', async () => {
+    mockApiCallOrThrow.mockRejectedValueOnce(accessRefusal([0]))
+    renderGrid({ entries: [] })
+    const row = screen.getByRole('row', { name: /Nordvik/ })
+    const [monday, tuesday] = Array.from(row.querySelectorAll('input[type="text"]')) as HTMLInputElement[]
+    fireEvent.change(monday, { target: { value: '1' } })
+    fireEvent.change(tuesday, { target: { value: '1' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+
+    // The shared fetch wrapper turns a plain 403 into a ForbiddenError without
+    // the body, so the request must opt out for errors[].index to arrive.
+    expect(mockApiCallOrThrow.mock.calls[0][1]?.headers).toEqual(
+      expect.objectContaining({ 'x-om-forbidden-redirect': '0' }),
+    )
+    expect(flash).toHaveBeenCalledWith(OUTSIDE_WINDOW, 'error')
+    expect(monday).toHaveAttribute('aria-invalid', 'true')
+    expect(monday).toHaveAttribute('title', OUTSIDE_WINDOW)
+    expect(tuesday).toHaveAttribute('aria-invalid', 'false')
+
+    fireEvent.change(monday, { target: { value: '' } })
+    expect(monday).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+  })
+
+  it('falls back to the generic message when the failure carries no reason', async () => {
+    mockApiCallOrThrow.mockRejectedValueOnce(new Error(''))
+    renderGrid({ entries: [] })
+    fireEvent.change(firstCell(), { target: { value: '1' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(flash).toHaveBeenCalledWith('Failed to save timesheets.', 'error')
+  })
+
+  it('does not create the stored project cells again after a task cell is refused', async () => {
+    mockCreateCrud.mockRejectedValueOnce(Object.assign(new Error(OUTSIDE_WINDOW), { status: 403 }))
+    const { onSaved } = renderGrid({
+      rowMode: 'tasks',
+      entries: [entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 60 })],
+    })
+    const projectRow = screen.getByRole('row', { name: /^Nordvik/ })
+    const taskRow = screen.getByRole('row', { name: /Cart migration/ })
+    const projectTuesday = projectRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    const taskTuesday = taskRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    fireEvent.change(projectTuesday, { target: { value: '1' } })
+    fireEvent.change(taskTuesday, { target: { value: '1' } })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(flash).toHaveBeenCalledWith(OUTSIDE_WINDOW, 'error')
+    expect(taskTuesday).toHaveAttribute('aria-invalid', 'true')
+    expect(onSaved).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(mockCreateCrud).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['a transient 5xx', Object.assign(new Error('Service unavailable'), { status: 503 }), 'Service unavailable'],
+    ['a network failure', new TypeError('Failed to fetch'), 'Failed to save timesheets.'],
+  ])('only flashes, without marking the task cell refused, after %s', async (_label, failure, shown) => {
+    mockCreateCrud.mockRejectedValueOnce(failure)
+    renderGrid({
+      rowMode: 'tasks',
+      entries: [entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 60 })],
+    })
+    const taskRow = screen.getByRole('row', { name: /Cart migration/ })
+    const taskTuesday = taskRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    fireEvent.change(taskTuesday, { target: { value: '1' } })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(flash).toHaveBeenCalledWith(shown, 'error')
+    expect(taskTuesday).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+  })
+
+  it('only flashes a task cell 5xx that follows a committed bulk save', async () => {
+    mockCreateCrud.mockRejectedValueOnce(Object.assign(new Error('Service unavailable'), { status: 503 }))
+    const { onSaved } = renderGrid({
+      rowMode: 'tasks',
+      entries: [entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 60 })],
+    })
+    const projectRow = screen.getByRole('row', { name: /^Nordvik/ })
+    const taskRow = screen.getByRole('row', { name: /Cart migration/ })
+    const projectTuesday = projectRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    const taskTuesday = taskRow.querySelectorAll('input[type="text"]')[1] as HTMLInputElement
+    fireEvent.change(projectTuesday, { target: { value: '1' } })
+    fireEvent.change(taskTuesday, { target: { value: '1' } })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    })
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(flash).toHaveBeenCalledWith('Service unavailable', 'error')
+    expect(taskTuesday).toHaveAttribute('aria-invalid', 'false')
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+})
+
 /**
  * U11 — the grid is a data table, so it has to read as one. Before this, every
  * row was eight unlabelled numbers to a screen reader and the weekend was
@@ -347,6 +497,18 @@ describe('table semantics', () => {
     // 2026-07-18 and 2026-07-19 are the Saturday and Sunday of this week.
     expect(weekendHeaders).toHaveLength(2)
     expect(weekendHeaders[0]).toHaveTextContent('Weekend day')
+  })
+
+  it('contains hidden weekend labels inside the scrolling day headers', () => {
+    renderGrid()
+    const labels = screen.getAllByText('Weekend day')
+    expect(labels).toHaveLength(2)
+    for (const label of labels) {
+      const header = label.closest('th')
+      expect(header).toHaveAccessibleName(/Weekend day/)
+      expect(header).toHaveClass('relative')
+      expect(label).toHaveClass('sr-only')
+    }
   })
 })
 

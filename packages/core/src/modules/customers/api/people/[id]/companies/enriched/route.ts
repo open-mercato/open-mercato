@@ -133,7 +133,7 @@ function buildSubtitle(industry: string | null | undefined, address: CustomerAdd
     const locationParts = [address.city, address.region].filter(Boolean)
     if (locationParts.length > 0) parts.push(locationParts.join(', '))
   }
-  return parts.length > 0 ? parts.join(' · ') : null
+  return parts.length > 0 ? parts.join(', ') : null
 }
 
 function matchesSearch(item: Record<string, unknown>, query: string): boolean {
@@ -386,6 +386,9 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
+    }
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed'), details: err.issues }, { status: 400 })
     }
     logger.error('/companies/enriched] GET failed', { component: 'people/[id', err })
     return NextResponse.json({ error: translate('customers.errors.internal', 'Internal server error') }, { status: 500 })

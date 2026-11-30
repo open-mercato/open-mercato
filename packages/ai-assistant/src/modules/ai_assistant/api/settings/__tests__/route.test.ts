@@ -1,3 +1,7 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { AwilixContainer } from 'awilix'
+import type { AiAgentRuntimeOverrideContext, AiAgentRuntimeOverrideInput } from '../../../data/repositories/AiAgentRuntimeOverrideRepository'
+
 /**
  * Tests for Phase 4a additions to /api/ai_assistant/settings:
  *   - PUT /api/ai_assistant/settings — upsert + ACL gate
@@ -12,6 +16,10 @@ const userHasAllFeaturesMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const upsertDefaultMock = jest.fn()
 const clearDefaultMock = jest.fn()
+const getDefaultMock = jest.fn()
+const getExactMock = jest.fn()
+const resolveModelMock = jest.fn()
+const listAgentsMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -26,6 +34,8 @@ jest.mock('../../../data/repositories/AiAgentRuntimeOverrideRepository', () => {
     AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({
       upsertDefault: upsertDefaultMock,
       clearDefault: clearDefaultMock,
+      getDefault: getDefaultMock,
+      getExact: getExactMock,
     })),
     AiAgentRuntimeOverrideValidationError: class AiAgentRuntimeOverrideValidationError extends Error {
       constructor(message: string) {
@@ -40,8 +50,15 @@ const readBaseurlAllowlistMock = jest.fn()
 const isBaseurlAllowlistedMock = jest.fn()
 
 jest.mock('../../../lib/baseurl-allowlist', () => ({
+  ...jest.requireActual('../../../lib/baseurl-allowlist'),
   readBaseurlAllowlist: (...args: unknown[]) => readBaseurlAllowlistMock(...args),
   isBaseurlAllowlisted: (...args: unknown[]) => isBaseurlAllowlistedMock(...args),
+}))
+
+jest.mock('../../../data/repositories/AiTenantModelAllowlistRepository', () => ({
+  AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
+    getSnapshot: jest.fn().mockResolvedValue(null),
+  })),
 }))
 
 // The GET handler uses opencode-provider helpers — mock only what is needed
@@ -59,27 +76,39 @@ jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
   llmProviderRegistry: {
     get: jest.fn(),
     list: jest.fn(() => []),
+    resolveFirstConfigured: jest.fn(),
   },
 }))
 
 jest.mock('../../../lib/agent-registry', () => ({
   loadAgentRegistry: jest.fn().mockResolvedValue(undefined),
-  listAgents: jest.fn(() => []),
+  listAgents: (...args: unknown[]) => listAgentsMock(...args),
 }))
 
 jest.mock('../../../lib/model-factory', () => ({
+  ...jest.requireActual('../../../lib/model-factory'),
   createModelFactory: jest.fn(() => ({
-    resolveModel: jest.fn(() => ({
-      providerId: 'openai',
-      modelId: 'gpt-4o-mini',
-      baseURL: null,
-      source: 'provider_default',
-    })),
+    resolveModel: (...args: unknown[]) => resolveModelMock(...args),
   })),
+  resolveAllowRuntimeOverride: jest.fn(() => true),
 }))
 
 import { llmProviderRegistry } from '@open-mercato/shared/lib/ai/llm-provider-registry'
 import { GET, PUT, DELETE } from '../route'
+
+const actualBaseurlAllowlist = jest.requireActual<typeof import('../../../lib/baseurl-allowlist')>(
+  '../../../lib/baseurl-allowlist',
+)
+
+beforeEach(() => {
+  listAgentsMock.mockReturnValue([])
+  resolveModelMock.mockImplementation(() => ({
+    providerId: 'openai',
+    modelId: 'gpt-4o-mini',
+    baseURL: null,
+    source: 'provider_default',
+  }))
+})
 
 function buildRequest(method: 'PUT' | 'DELETE', body: unknown): Request {
   return new Request('http://localhost/api/ai_assistant/settings', {
@@ -116,6 +145,19 @@ describe('PUT /api/ai_assistant/settings', () => {
     })
     readBaseurlAllowlistMock.mockReturnValue(['openrouter.ai'])
     isBaseurlAllowlistedMock.mockReturnValue(true)
+  })
+
+
+  it('transports a stale settings save as the shared structured409', async () => {
+    const expected = '2026-11-29T00:00:00.000Z'
+    const current = '2026-11-29T00:00:01.000Z'
+    upsertDefaultMock.mockRejectedValueOnce(new CrudHttpError(409, { code: 'optimistic_lock_conflict', currentUpdatedAt: current, expectedUpdatedAt: expected }))
+    const request = buildRequest('PUT', { modelId: 'gpt-4o-mini' })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', expected)
+    const response = await PUT(request as Parameters<typeof PUT>[0])
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'optimistic_lock_conflict', currentUpdatedAt: current, expectedUpdatedAt: expected })
+    expect(upsertDefaultMock).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ expectedUpdatedAt: expected }))
   })
 
   afterEach(() => {
@@ -304,6 +346,47 @@ describe('PUT /api/ai_assistant/settings', () => {
     expect(upsertDefaultMock).not.toHaveBeenCalled()
   })
 
+  describe('with the real AI_RUNTIME_BASEURL_ALLOWLIST helper (issue #7228)', () => {
+    const originalAllowlist = process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+
+    beforeEach(() => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'api.openai.com'
+      readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
+      isBaseurlAllowlistedMock.mockImplementation(actualBaseurlAllowlist.isBaseurlAllowlisted)
+    })
+
+    afterEach(() => {
+      if (originalAllowlist === undefined) delete process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+      else process.env.AI_RUNTIME_BASEURL_ALLOWLIST = originalAllowlist
+    })
+
+    it('rejects an http:// baseURL whose host is allowlisted host-only', async () => {
+      const response = await PUT(buildRequest('PUT', { baseURL: 'http://api.openai.com/v1' }) as any)
+
+      expect(response.status).toBe(400)
+      const json = await response.json()
+      expect(json.code).toBe('baseurl_not_allowlisted')
+      expect(upsertDefaultMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects an unexpected port for a host-only entry', async () => {
+      const response = await PUT(buildRequest('PUT', { baseURL: 'https://api.openai.com:8443/v1' }) as any)
+
+      expect(response.status).toBe(400)
+      expect(upsertDefaultMock).not.toHaveBeenCalled()
+    })
+
+    it('saves the https baseURL on the default port', async () => {
+      const response = await PUT(buildRequest('PUT', { baseURL: 'https://api.openai.com/v1' }) as any)
+
+      expect(response.status).toBe(200)
+      expect(upsertDefaultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ baseURL: 'https://api.openai.com/v1' }),
+        expect.anything(),
+      )
+    })
+  })
+
   it('returns 400 provider_unknown when upsert throws AiAgentRuntimeOverrideValidationError', async () => {
     const { AiAgentRuntimeOverrideValidationError } = await import('../../../data/repositories/AiAgentRuntimeOverrideRepository')
     upsertDefaultMock.mockRejectedValueOnce(
@@ -315,6 +398,86 @@ describe('PUT /api/ai_assistant/settings', () => {
     expect(response.status).toBe(400)
     const json = await response.json()
     expect(json.code).toBe('provider_unknown')
+  })
+
+  describe('provider-scoped baseURL writes', () => {
+    const originalAllowlist = process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+    const baseURL = 'https://settings-proxy.example.invalid/v1'
+    const persistSelection = jest.fn()
+    let lockedProvider: string
+    const providers = ['fixture-primary', 'fixture-secondary'].map((id) => ({
+      id,
+      isConfigured: () => true,
+      defaultModel: 'fixture-model',
+      createModel: jest.fn(),
+      name: id,
+      envKeys: [],
+      defaultModels: [],
+      resolveApiKey: jest.fn(() => 'fixture'),
+    }))
+
+    beforeEach(() => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'fixture-primary=https://settings-proxy.example.invalid'
+      readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
+      isBaseurlAllowlistedMock.mockImplementation(actualBaseurlAllowlist.isBaseurlAllowlisted)
+      jest.mocked(llmProviderRegistry.list).mockImplementation(() => providers)
+      jest.mocked(llmProviderRegistry.get).mockImplementation((id) =>
+        providers.find((provider) => provider.id === id) ?? null,
+      )
+      jest.mocked(llmProviderRegistry.resolveFirstConfigured).mockImplementation(({ order } = {}) =>
+        providers.find((provider) => provider.id === order?.[0]) ?? providers[0],
+      )
+      lockedProvider = 'fixture-primary'
+      upsertDefaultMock.mockImplementation(async (
+        input: AiAgentRuntimeOverrideInput,
+        context: AiAgentRuntimeOverrideContext,
+      ) => {
+        context.validateModelSelection?.({
+          providerId: input.providerId === undefined ? lockedProvider : input.providerId,
+          modelId: input.modelId === undefined ? 'fixture-model' : input.modelId,
+        })
+        persistSelection()
+        return { id: 'row-1', baseUrl: input.baseURL }
+      })
+    })
+
+    afterEach(() => {
+      if (originalAllowlist === undefined) delete process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+      else process.env.AI_RUNTIME_BASEURL_ALLOWLIST = originalAllowlist
+    })
+
+    it('validates a partial update against the locked provider', async () => {
+      const response = await PUT(buildRequest('PUT', { baseURL }) as Parameters<typeof PUT>[0])
+
+      expect(response.status).toBe(200)
+      expect(upsertDefaultMock).toHaveBeenCalledWith({ agentId: null, baseURL }, expect.anything())
+      expect(getExactMock).not.toHaveBeenCalled()
+      expect(persistSelection).toHaveBeenCalledTimes(1)
+      expect(providers[0].createModel).not.toHaveBeenCalled()
+    })
+
+    it('rejects a partial update when the provider locked at write time differs', async () => {
+      lockedProvider = 'fixture-secondary'
+
+      const response = await PUT(buildRequest('PUT', { baseURL }) as Parameters<typeof PUT>[0])
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
+      expect(persistSelection).not.toHaveBeenCalled()
+      expect(providers[1].createModel).not.toHaveBeenCalled()
+    })
+
+    it('checks the provider selected by the model when the provider override is cleared', async () => {
+      const response = await PUT(buildRequest('PUT', {
+        baseURL,
+        providerId: null,
+        modelId: 'fixture-secondary/fixture-model',
+      }) as Parameters<typeof PUT>[0])
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
+      expect(persistSelection).not.toHaveBeenCalled()
+    })
   })
 
   it('allows superAdmin even without the manage feature', async () => {
@@ -377,6 +540,79 @@ describe('GET /api/ai_assistant/settings', () => {
     expect(json.allowlistProviders[0].defaultModels).toEqual([
       { id: 'qwen/qwen3.5-9b', name: 'qwen/qwen3.5-9b' },
     ])
+  })
+
+  describe('stored baseURL resolution', () => {
+    const actualFactory = jest.requireActual<typeof import('../../../lib/model-factory')>('../../../lib/model-factory')
+    const provider = {
+      id: 'fixture-primary',
+      name: 'Fixture provider',
+      envKeys: [],
+      defaultModel: 'fixture-model',
+      defaultModels: [],
+      isConfigured: () => true,
+      resolveApiKey: () => 'fixture',
+      createModel: jest.fn(),
+    }
+    const updatedAt = new Date('2026-10-17T00:00:00Z')
+
+    beforeEach(() => {
+      readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
+      resolveModelMock.mockImplementation(actualFactory.createModelFactory({} as AwilixContainer, {
+        registry: {
+          resolveFirstConfigured: () => provider,
+          get: (id) => id === provider.id ? provider : null,
+          list: () => [provider],
+        },
+      }).resolveModel)
+      authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      createRequestContainerMock.mockResolvedValue({
+        resolve: (name: string) => (name === 'em' ? {} : null),
+      })
+      getDefaultMock.mockResolvedValue({
+        providerId: 'fixture-primary',
+        modelId: 'fixture-model',
+        baseUrl: 'http://settings-proxy.example.invalid/v1',
+        agentId: null,
+        inputModeration: null,
+        updatedAt,
+      })
+      getExactMock.mockResolvedValue({
+        providerId: null,
+        modelId: null,
+        baseUrl: 'https://settings-proxy.example.invalid:8443/v1',
+        allowedOverrideProviders: null,
+        allowedOverrideModelsByProvider: {},
+        inputModeration: null,
+        updatedAt,
+      })
+      listAgentsMock.mockReturnValue([{ id: 'customers.assistant', moduleId: 'customers' }])
+    })
+
+    it('resolves without a stored baseURL the allowlist no longer permits, but still shows the saved value', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'settings-proxy.example.invalid'
+
+      const response = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.resolvedDefault.baseURL).toBeNull()
+      expect(json.agents[0].baseURL).toBeNull()
+      expect(json.tenantOverride.baseURL).toBe('http://settings-proxy.example.invalid/v1')
+      expect(json.agents[0].override.baseURL).toBe('https://settings-proxy.example.invalid:8443/v1')
+    })
+
+    it('keeps a stored baseURL that still matches an explicit origin entry', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST =
+        'fixture-primary=http://settings-proxy.example.invalid,fixture-other=https://settings-proxy.example.invalid:8443'
+
+      const response = await GET(new Request('http://localhost/api/ai_assistant/settings') as Parameters<typeof GET>[0])
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.resolvedDefault.baseURL).toBe('http://settings-proxy.example.invalid/v1')
+      expect(json.agents[0].baseURL).toBeNull()
+    })
   })
 })
 

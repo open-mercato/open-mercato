@@ -4,7 +4,7 @@ Customer-facing identity and portal authentication with a two-tier RBAC model. T
 
 ## Always
 
-1. **MUST hash passwords with `bcryptjs` (cost >= 10)** — never store plaintext passwords
+1. **MUST hash and verify passwords through `getPasswordHasher()` (`@open-mercato/shared/lib/auth/passwordHasher`)** — never store plaintext passwords, never call `bcryptjs` directly for passwords
 2. **MUST return minimal error messages on auth endpoints** — never reveal whether an email exists (use generic "Invalid email or password")
 3. **MUST rate-limit all public auth endpoints** (login, signup, password reset, magic link) — both per-email and per-IP
 4. **MUST validate all inputs with zod** — schemas live in `data/validators.ts`
@@ -79,7 +79,7 @@ Both have `showInSidebar: false` and `defaultEditor: false`.
 2. Validate input with `loginSchema`
 3. Look up user by email hash + tenantId
 4. Check account active and not locked
-5. Verify password with bcrypt
+5. Verify password with `passwordHasher` (outdated hashes are re-hashed after a successful login)
 6. On failure: increment failed attempts, lock after 5 failures (15 min lockout)
 7. On success: reset failed attempts, update `lastLoginAt`
 8. Resolve RBAC features via `CustomerRbacService.loadAcl`
@@ -255,6 +255,7 @@ api/
 - **Public** (`/api/login`, `/api/signup`, `/api/password/*`, `/api/magic-link/*`, `/api/email/*`, `/api/invitations/*`) — unauthenticated, rate-limited
 - **Admin** (`/api/admin/*`) — requires staff auth + `customer_accounts.view` / `customer_accounts.manage` features
 - **Portal** (`/api/portal/*`) — requires customer auth (JWT), some endpoints require `isPortalAdmin`
+- **Portal SSE** (`/api/portal/events/stream`) — re-checks the customer session via `getCustomerAuthFromRequest` every `OM_EVENTS_SSE_AUTH_REVALIDATION_INTERVAL_MS` and closes after the jittered `OM_EVENTS_SSE_CONNECTION_MAX_AGE_MS`, so revoked sessions stop receiving events; never cache auth on a long-lived connection without the same revalidation
 
 ## Events
 
@@ -318,12 +319,11 @@ Both link to `/backend/customer_accounts/{sourceEntityId}` for staff review.
 
 | Spot ID | Widget | Purpose |
 |---------|--------|---------|
-| `customers.person` | `account-status` | Alias for hosts requesting the bare `customers.person` entity spot |
-| `crud-form:customers.person` | `account-status` | Shows portal account status on the person v2 detail page (`people-v2/[id]`) |
+| `detail:customers.person:tabs` | `account-status` | Portal account tab on the person detail page; reads the person id from `resourceId` / `personId` (or `recordId`) and renders nothing without one |
 | `customers.company` | `company-users` | Alias for hosts requesting the bare `customers.company` entity spot |
 | `crud-form:customers.company` | `company-users` | Shows portal users on every company surface that publishes the host — the company v2 detail page (`companies-v2/[id]`), the company create page (`companies/create`), and the sales document "Create company" quick dialog — where it has no `recordId` and renders its empty state |
 
-Both inject as column 2 groups with priority 200, gated by `customer_accounts.view` feature.
+`account-status` registers as a tab (`groupId: portal-account`, priority -50, after the built-in tabs). `company-users` injects as a column 1 group with priority 200. Both are gated by the `customer_accounts.view` feature.
 
 CrudForm derives its spot id as `crud-form:${entityId}` with every `:` normalized to `.`, so a
 registered `crud-form:` key whose entity segment still contains `:` can never be requested by any
@@ -350,7 +350,7 @@ host. Register against the normalized (dot) form only — `injection-table.test.
 
 ### Password Handling
 
-- Hash with `bcryptjs` cost 10 (`BCRYPT_COST = 10`)
+- Hash with `getPasswordHasher()` (bcrypt cost 10 by default, Argon2id with `OM_PASSWORD_HASH=argon2id`)
 - Minimum 8 characters, maximum 128 characters
 - Never log password values
 

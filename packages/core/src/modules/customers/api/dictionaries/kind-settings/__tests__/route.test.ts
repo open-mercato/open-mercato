@@ -11,18 +11,24 @@ const em = {
   flush: jest.fn(),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 
 const commandBus = { execute: commandBusExecuteMock }
+const container = {
+  resolve: (token: string) => {
+    if (token === 'crudMutationGuardService') return mutationGuard
+    if (token === 'commandBus') return commandBus
+    return {}
+  },
+}
 
 jest.mock('../../context', () => ({
   resolveDictionaryRouteContext: jest.fn(async () => ({
     auth: { tenantId, sub: userId },
-    container: { resolve: (token: string) => (token === 'commandBus' ? commandBus : {}) },
+    container,
     ctx: {
-      container: { resolve: (token: string) => (token === 'commandBus' ? commandBus : {}) },
+      container,
       auth: { tenantId, sub: userId },
       organizationId,
       tenantId,
@@ -34,11 +40,6 @@ jest.mock('../../context', () => ({
     readableOrganizationIds: [organizationId],
     cache: undefined,
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -60,8 +61,8 @@ describe('customer dictionary kind settings route', () => {
       ...payload,
     }))
     em.flush.mockResolvedValue(undefined)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         settingId: '44444444-4444-4444-8444-444444444444',
@@ -113,8 +114,7 @@ describe('customer dictionary kind settings route', () => {
 
     expect(metadata.PATCH.requireFeatures).toEqual(['customers.settings.manage'])
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      expect.objectContaining({ resolve: expect.any(Function) }),
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -124,8 +124,7 @@ describe('customer dictionary kind settings route', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      expect.objectContaining({ resolve: expect.any(Function) }),
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -146,5 +145,44 @@ describe('customer dictionary kind settings route', () => {
         }),
       }),
     )
+  })
+
+  it('rejects a kind longer than 100 characters with 400', async () => {
+    const response = await PATCH(
+      new Request('http://localhost/api/customers/dictionaries/kind-settings', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'k'.repeat(101) }),
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Validation failed')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a malformed organizationId query with 400', async () => {
+    const response = await GET(
+      new Request('http://localhost/api/customers/dictionaries/kind-settings?organizationId=not-a-uuid'),
+    )
+
+    expect(response.status).toBe(400)
+  })
+
+  it('still reports unexpected PATCH failures as 500', async () => {
+    commandBusExecuteMock.mockRejectedValueOnce(new Error('boom'))
+
+    const response = await PATCH(
+      new Request('http://localhost/api/customers/dictionaries/kind-settings', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'status' }),
+      }),
+    )
+
+    expect(response.status).toBe(500)
   })
 })

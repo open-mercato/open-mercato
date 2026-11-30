@@ -21,8 +21,10 @@ import {
 import { buildCustomFieldFiltersFromQuery, extractAllCustomFieldEntries, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
@@ -60,7 +62,10 @@ const listSchema = z
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
     id: z.string().uuid().optional(),
-    tagIds: z.string().optional(),
+    tagIds: z
+      .string()
+      .optional()
+      .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
     excludeIds: z.string().optional(),
     excludeLinkedCompanyId: z.string().uuid().optional(),
@@ -96,6 +101,7 @@ const crud = makeCrudRoute({
       'display_name',
       'description',
       'owner_user_id',
+      'created_by_user_id',
       'primary_email',
       'primary_phone',
       'status',
@@ -114,6 +120,8 @@ const crud = makeCrudRoute({
     ],
     sortFieldMap: {
       name: 'display_name',
+      displayName: 'display_name',
+      display_name: 'display_name',
       email: 'primary_email',
       primaryEmail: 'primary_email',
       status: 'status',
@@ -124,7 +132,7 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = consumeAdvancedFilterState(query)
+      const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {
@@ -205,11 +213,7 @@ const crud = makeCrudRoute({
       if (query.source) {
         filters.source = { $eq: query.source }
       }
-      const tagIdsRaw = typeof query.tagIds === 'string' ? query.tagIds : ''
-      const tagIds = tagIdsRaw
-        .split(',')
-        .map((value: string) => value.trim())
-        .filter((value: string) => value.length > 0)
+      const tagIds = splitIdListParam(query.tagIds)
       const tagIdsEmpty = parseBooleanToken(query.tagIdsEmpty) === true
       if (tagIdsEmpty) {
         filters.id = { $eq: '00000000-0000-0000-0000-000000000000' }
@@ -396,7 +400,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate)
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
         const normalized = normalizeProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = personUpdateSchema.parse(base)
@@ -493,12 +497,18 @@ const crud = makeCrudRoute({
         const record = item as Record<string, unknown>
         const entity = typeof record.id === 'string' ? entitiesById.get(record.id) : undefined
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
-        if (!entity && !profile) return item
+        if (!entity && !profile) {
+          return {
+            ...record,
+            created_by_user_id: record.created_by_user_id ?? null,
+          }
+        }
         return {
           ...record,
           display_name: entity?.displayName ?? record.display_name ?? null,
           description: entity?.description ?? record.description ?? null,
           owner_user_id: entity?.ownerUserId ?? record.owner_user_id ?? null,
+          created_by_user_id: entity?.createdByUserId ?? record.created_by_user_id ?? null,
           primary_email: entity?.primaryEmail ?? record.primary_email ?? null,
           primary_phone: entity?.primaryPhone ?? record.primary_phone ?? null,
           status: entity?.status ?? record.status ?? null,
@@ -538,6 +548,12 @@ const personListItemSchema = z.object({
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
+  created_by_user_id: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe('Read-only server-assigned creator attribution.'),
   primary_email: z.string().nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),

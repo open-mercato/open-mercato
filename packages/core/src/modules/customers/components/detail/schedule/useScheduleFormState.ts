@@ -1,6 +1,7 @@
 import * as React from 'react'
+import type { InteractionBodyFormat } from '../../../data/validators'
 import type { ActivityType } from './fieldConfig'
-import { isDateRequired } from './fieldConfig'
+import { isDateRequired, resolveScheduleActivityType } from './fieldConfig'
 
 export type RsvpStatus = 'pending' | 'accepted' | 'declined' | 'tentative'
 
@@ -33,6 +34,7 @@ export type ScheduleActivityEditData = {
   interactionType?: string
   title?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   scheduledAt?: string | null
   /**
    * Historical timestamp for completed activities (status `done`). Required for
@@ -138,14 +140,19 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   // the seeding below must agree or new records inherit edit-mode fallbacks (#5940).
   const isEditing = Boolean(editData?.id)
   const [initialStart] = React.useState(() => resolveDefaultActivityStart('meeting', new Date()))
-  const [activityType, setActivityType] = React.useState<ActivityType>('meeting')
+  // Holds the raw persisted/selected interaction type — may be a built-in Event, a
+  // custom dictionary key, or a historical key the type picker no longer offers
+  // (#7486). Lookups into the five-kind presentation maps (`FIELD_VISIBILITY`,
+  // `TYPE_CHROME`, `DEFAULT_REMINDER_MINUTES`) must resolve through
+  // `resolveScheduleActivityType` first; this state is saved back verbatim.
+  const [activityType, setActivityType] = React.useState<string>('meeting')
   const [title, setTitle] = React.useState('')
   const [date, setDate] = React.useState(() => formatLocalDateInput(initialStart))
   const [startTime, setStartTime] = React.useState(() => formatLocalTimeInput(initialStart))
   const [duration, setDuration] = React.useState(30)
   const [allDay, setAllDay] = React.useState(false)
   const [description, setDescription] = React.useState('')
-  const [markdownEnabled, setMarkdownEnabled] = React.useState(true)
+  const [markdownEnabled, setMarkdownEnabled] = React.useState(() => editData?.bodyFormat !== 'text')
   const [location, setLocation] = React.useState('')
   const [reminderMinutes, setReminderMinutes] = React.useState(15)
   const [visibility, setVisibility] = React.useState('team')
@@ -154,7 +161,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   const [recurrenceEnabled, setRecurrenceEnabled] = React.useState(false)
   const [recurrenceDays, setRecurrenceDays] = React.useState<boolean[]>([true, false, true, false, false, false, false])
   const [recurrenceEndType, setRecurrenceEndType] = React.useState<'never' | 'count' | 'date'>('never')
-  const [recurrenceCount, setRecurrenceCount] = React.useState(8)
+  const [recurrenceCount, setRecurrenceCount] = React.useState('8')
   const [recurrenceEndDate, setRecurrenceEndDate] = React.useState('')
   const [conflict, setConflict] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
@@ -162,10 +169,12 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
 
   React.useEffect(() => {
     if (open) {
+      setMarkdownEnabled(editData?.bodyFormat !== 'text')
       if (editData) {
         // Edit mode: populate from existing interaction
-        const resolvedType = (editData.interactionType as ActivityType) ?? 'meeting'
-        setActivityType(resolvedType)
+        const rawType = editData.interactionType ?? 'meeting'
+        const resolvedType = resolveScheduleActivityType(rawType)
+        setActivityType(rawType)
         setTitle(editData.title ?? '')
         // `scheduledAt` is the canonical term of anything that was ever planned, so it
         // wins whenever it is set: the save path recomputes `scheduledAt` from these
@@ -230,7 +239,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
           const untilMatch = rule.match(/UNTIL=(\d{8})/)
           if (countMatch) {
             setRecurrenceEndType('count')
-            setRecurrenceCount(Number(countMatch[1]))
+            setRecurrenceCount(countMatch[1])
           } else if (untilMatch) {
             setRecurrenceEndType('date')
             const raw = untilMatch[1]
@@ -277,7 +286,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   // Update the Reminder default when the activity type changes in create mode.
   // Skipped in edit mode (the persisted value wins), and gated by `open` to
   // avoid flipping the default in a closed-but-mounted dialog.
-  const lastReminderTypeRef = React.useRef<ActivityType>('meeting')
+  const lastReminderTypeRef = React.useRef<string>('meeting')
   React.useEffect(() => {
     if (!open || isEditing) {
       lastReminderTypeRef.current = activityType
@@ -285,7 +294,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
     }
     if (lastReminderTypeRef.current === activityType) return
     lastReminderTypeRef.current = activityType
-    setReminderMinutes(DEFAULT_REMINDER_MINUTES[activityType])
+    setReminderMinutes(DEFAULT_REMINDER_MINUTES[resolveScheduleActivityType(activityType)])
   }, [activityType, isEditing, open])
 
   const removeParticipant = React.useCallback((index: number) => {

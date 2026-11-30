@@ -22,6 +22,8 @@ export type UserListItem = {
 
 export type AttachmentListResponse = {
   items?: Array<{ id?: string }>
+  total?: number
+  totalPages?: number
 }
 
 export type MessageComposerVariant = 'compose' | 'reply' | 'forward'
@@ -109,6 +111,6 @@ export type MessageComposerProps = {
     replyAll?: boolean
     includeAttachments?: boolean
   }
-  onSuccess?: (result: { id?: string }) => void
+  onSuccess?: (result: { id?: string; deliveryEnqueueStatus?: 'unconfirmed' }) => void
   onCancel?: () => void
 }

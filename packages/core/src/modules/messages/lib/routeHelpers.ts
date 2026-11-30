@@ -1,4 +1,10 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { Message, MessageRecipient } from '../data/entities'
+import { messageRouteIdSchema } from '../data/validators'
 import {
   CHANNEL_THREAD_FALLBACK_FEATURE,
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -16,16 +22,25 @@ export function hasOrganizationAccess(
   return messageOrganizationId == null
 }
 
+export type ChannelThreadCallerContext = {
+  container: { resolve: <T = unknown>(name: string) => T }
+  auth?: unknown
+}
+
 export type MessageScope = {
   tenantId: string
   organizationId: string | null
   userId: string
 }
 
-export async function resolveMessageContext(req: Request): Promise<{
+export async function resolveMessageContext(req: Request, messageId?: string): Promise<{
   ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx']
   scope: MessageScope
 }> {
+  if (messageId !== undefined && !messageRouteIdSchema.safeParse(messageId).success) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Not found') })
+  }
   const { ctx } = await resolveRequestContext(req)
   return {
     ctx,
@@ -101,7 +116,7 @@ export async function canUseChannelThreadFallback(
  * message that is not explicitly public.
  */
 export async function hasChannelThreadReadAccess(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: ChannelThreadCallerContext,
   scope: MessageScope,
   message: { id: string; threadId?: string | null; sourceEntityType?: string | null },
 ): Promise<boolean> {
@@ -116,6 +131,81 @@ export async function hasChannelThreadReadAccess(
   return channelThread?.canAccess === true
 }
 
+export type MessageReadAccess = {
+  recipient: MessageRecipient | null
+  isSender: boolean
+  hasChannelThreadAccess: boolean
+  canRead: boolean
+}
+
+/**
+ * The read rule of `GET /api/messages/[id]`, for a message already loaded in the
+ * caller's scope: the sender, a recipient whose row is not deleted, or — for an
+ * explicitly public message only — a caller the channels hub lets work the
+ * channel thread. Channel access never opens an internal note.
+ *
+ * Shared by the detail read and by every write that names another message as its
+ * parent, so "may reference" can never be wider than "may read".
+ */
+export async function resolveMessageReadAccess(
+  ctx: ChannelThreadCallerContext,
+  scope: MessageScope,
+  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'>,
+): Promise<MessageReadAccess> {
+  const em = ctx.container.resolve('em') as EntityManager
+  const recipient = await em.findOne(MessageRecipient, {
+    messageId: message.id,
+    recipientUserId: scope.userId,
+    deletedAt: null,
+  })
+  const isSender = message.senderUserId === scope.userId
+  const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
+  const isParticipant = isSender || Boolean(recipient)
+  return {
+    recipient,
+    isSender,
+    hasChannelThreadAccess,
+    canRead: isParticipant || (hasChannelThreadAccess && message.visibility === 'public'),
+  }
+}
+
+export type ReplyParentResolution =
+  | { status: 'readable'; message: Message }
+  | { status: 'not_found' }
+  | { status: 'forbidden' }
+
+/**
+ * Resolve a caller-supplied parent message before a write threads onto it.
+ *
+ * The parent is looked up in exactly the scope the new message is written to —
+ * tenant, organization (null only matches null) and not deleted — so a parent
+ * that is unknown, deleted, or in another organization or tenant all answer
+ * `not_found`. A parent in scope that the caller may not read answers
+ * `forbidden`, the same distinction the detail read already makes.
+ */
+export async function resolveReplyParentMessage(
+  ctx: ChannelThreadCallerContext,
+  scope: MessageScope,
+  parentMessageId: string,
+): Promise<ReplyParentResolution> {
+  const em = ctx.container.resolve('em') as EntityManager
+  const parent = await findOneWithDecryption(
+    em,
+    Message,
+    {
+      id: parentMessageId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+  if (!parent) return { status: 'not_found' }
+  const access = await resolveMessageReadAccess(ctx, scope, parent)
+  return access.canRead ? { status: 'readable', message: parent } : { status: 'forbidden' }
+}
+
 /**
  * Whether the caller may post a message meant to leave the platform onto
  * `messageThreadId` (#5645 review, #6432).
@@ -125,9 +215,10 @@ export async function hasChannelThreadReadAccess(
  * needs both the hub's access rule and `messages.view`, because the hub grants
  * every shared channel regardless of features. Shared by the compose route and
  * the draft send transition so a draft cannot be used to skip the gate.
+ * A failed lookup denies the send rather than classifying the thread as internal.
  */
 export async function canPostToChannelThread(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: ChannelThreadCallerContext,
   scope: MessageScope,
   messageThreadId: string,
 ): Promise<boolean> {
@@ -136,13 +227,15 @@ export async function canPostToChannelThread(
     { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
     { messageThreadId },
     { userId: scope.userId, features: resolveActorFeatures(ctx.auth) },
-  )
-  if (!channelThread) return true
+    { throwOnError: true },
+  ).catch(() => undefined)
+  if (channelThread === undefined) return false
+  if (channelThread === null) return true
   return channelThread.canAccess && (await canUseChannelThreadFallback(ctx, scope))
 }
 
 export async function canUseMessageEmailFeature(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: ChannelThreadCallerContext,
   scope: MessageScope,
 ): Promise<boolean> {
   if (!scope.userId || !scope.tenantId) return false

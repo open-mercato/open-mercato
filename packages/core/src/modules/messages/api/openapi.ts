@@ -217,6 +217,7 @@ export const conversationMutationResponseSchema = z.object({
 export const composeResponseSchema = z.object({
   id: z.string().uuid(),
   threadId: z.string().uuid().nullable().optional(),
+  deliveryEnqueueStatus: z.literal('unconfirmed').optional(),
 })
 
 export const messageAttachmentResponseSchema = z.object({
@@ -229,9 +230,16 @@ export const okResponseSchema = z.object({
   message: z.string().optional(),
 })
 
+const validationIssueSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  path: z.array(z.union([z.string(), z.number()])),
+}).catchall(z.unknown())
+
 export const errorResponseSchema = z.object({
   code: z.string().optional(),
   error: z.string(),
+  details: z.array(validationIssueSchema).optional(),
 })
 
 export const messageTypeResponseItemSchema = z.object({

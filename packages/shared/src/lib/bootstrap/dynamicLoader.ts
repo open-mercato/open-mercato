@@ -1,9 +1,18 @@
 import { asValue } from 'awilix'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
+import { defineProcessDiRegistrar } from '../di/process-registrar'
 import { findAppRoot, type AppRoot } from './appResolver'
 import { registerEntityIds } from '../encryption/entityIds'
 import { createLogger } from '../logger'
+import { getTelemetryRuntime } from '../telemetry/runtime'
+import {
+  CacheProviderError,
+  readCacheProviderManifest,
+  readSelectedCacheProviderId,
+  setCacheProviderRegistrations,
+  type CacheProviderRegistration,
+} from '../cache/providers'
 import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
@@ -12,11 +21,12 @@ import {
   ensureMikroOrmV7GeneratedCacheCompatibility,
   recoverMikroOrmV7GeneratedCacheFromImportError,
 } from './generatedCacheRecovery'
+import { markBootstrapRegistrationsFailed } from './bootstrapRegistrations'
 import { CLIENT_ONLY_STUB_NAMESPACE, createClientOnlyStubPlugin } from './clientOnlyModules'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { createRequire } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
@@ -77,6 +87,44 @@ class GeneratedFileNotFoundError extends Error {
   }
 }
 
+function splitBareSpecifier(specifier: string): { packageName: string; subpath: string } | null {
+  const segments = specifier.split('/')
+  const nameLength = specifier.startsWith('@') ? 2 : 1
+  if (segments.length <= nameLength || segments.slice(0, nameLength).some((segment) => !segment)) return null
+  return {
+    packageName: segments.slice(0, nameLength).join('/'),
+    subpath: segments.slice(nameLength).join('/'),
+  }
+}
+
+/**
+ * Rewrites an externalized `pkg/subpath` specifier to the file Node's ESM resolver can load
+ * when `pkg` publishes no `exports` map (#6993). Builtins, packages with `exports`, subpaths
+ * that already carry an extension and anything that fails to resolve keep the original
+ * specifier, so the bundle never gets worse than before.
+ */
+function rewriteLegacySubpathSpecifier(
+  specifier: string,
+  appRequire: NodeRequire,
+  onRewrite: (manifestPath: string) => void,
+): string {
+  if (isBuiltin(specifier)) return specifier
+  const parts = splitBareSpecifier(specifier)
+  if (!parts || path.posix.extname(parts.subpath)) return specifier
+  try {
+    const manifestPath = appRequire.resolve(`${parts.packageName}/package.json`)
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { exports?: unknown }
+    if (manifest.exports != null) return specifier
+    const resolvedFile = appRequire.resolve(specifier)
+    const relativeFile = path.relative(path.dirname(manifestPath), resolvedFile)
+    if (!relativeFile || relativeFile.startsWith('..') || path.isAbsolute(relativeFile)) return specifier
+    onRewrite(manifestPath)
+    return `${parts.packageName}/${relativeFile.split(path.sep).join('/')}`
+  } catch {
+    return specifier
+  }
+}
+
 /**
  * esbuild plugins for the CLI bundle, in resolution order. The client-only stub must come
  * first so it wins over the alias and external plugins for `*.client` dynamic imports.
@@ -85,7 +133,10 @@ class GeneratedFileNotFoundError extends Error {
  * `createClientOnlyStubPlugin` in isolation stays green if the plugin is dropped from this
  * list, which would silently reintroduce #4623.
  */
-export function createCliBundlePlugins(appRoot: string): import('esbuild').Plugin[] {
+export function createCliBundlePlugins(
+  appRoot: string,
+  options: { onLegacySubpathRewrite?: (manifestPath: string) => void } = {},
+): import('esbuild').Plugin[] {
   // Plugin to resolve the @/ alias the way the app tsconfig maps it:
   // `@/.mercato/*` to the app root, every other `@/*` to the app's src/ directory.
   const aliasPlugin: import('esbuild').Plugin = {
@@ -113,6 +164,19 @@ export function createCliBundlePlugins(appRoot: string): import('esbuild').Plugi
     },
   }
 
+  // Node's ESM resolver only maps an extensionless package subpath (`next/link`) when the
+  // package publishes an `exports` map; legacy packages need the real file path instead.
+  const appRequire = createRequire(path.join(appRoot, 'package.json'))
+  const externalSpecifierCache = new Map<string, string>()
+  const onLegacySubpathRewrite = options.onLegacySubpathRewrite ?? (() => undefined)
+  const resolveExternalSpecifier = (specifier: string): string => {
+    const cached = externalSpecifierCache.get(specifier)
+    if (cached !== undefined) return cached
+    const resolved = rewriteLegacySubpathSpecifier(specifier, appRequire, onLegacySubpathRewrite)
+    externalSpecifierCache.set(specifier, resolved)
+    return resolved
+  }
+
   // Plugin to mark non-JSON package imports as external
   const externalNonJsonPlugin: import('esbuild').Plugin = {
     name: 'external-non-json',
@@ -129,7 +193,7 @@ export function createCliBundlePlugins(appRoot: string): import('esbuild').Plugi
           return null // Let esbuild handle it
         }
         // Otherwise mark as external
-        return { path: args.path, external: true }
+        return { path: resolveExternalSpecifier(args.path), external: true }
       })
     },
   }
@@ -137,7 +201,7 @@ export function createCliBundlePlugins(appRoot: string): import('esbuild').Plugi
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
-const DYNAMIC_LOADER_CACHE_VERSION = 4
+const DYNAMIC_LOADER_CACHE_VERSION = 5
 
 type DynamicLoaderCacheMetadata = {
   version: number
@@ -360,6 +424,7 @@ type CompileAndImportOptions = {
   appRoot?: string
   outFile?: string
   allowRecovery?: boolean
+  silent?: boolean
 }
 
 /**
@@ -374,6 +439,7 @@ export type CompileAppSourceOptions = {
   appRoot: string
   outFile: string
   format?: 'esm' | 'cjs'
+  silent?: boolean
 }
 
 /**
@@ -433,6 +499,7 @@ async function compileAppSourceFileWithActiveEsbuild(
   // Dynamically import esbuild only when needed
   const esbuild = await getEsbuildRuntime()
 
+  const rewrittenPackageManifests = new Set<string>()
   // Use esbuild.build with bundling to handle JSON imports
   const result = await esbuild.build({
     entryPoints: [tsPath],
@@ -441,10 +508,13 @@ async function compileAppSourceFileWithActiveEsbuild(
     bundle: true,
     metafile: true,
     format,
+    ...(options.silent ? { logLevel: 'silent' } : {}),
     platform: 'node',
     target: 'node18',
     tsconfig: appTsconfig,
-    plugins: createCliBundlePlugins(appRoot),
+    plugins: createCliBundlePlugins(appRoot, {
+      onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
+    }),
     // Allow JSON imports
     loader: { '.json': 'json' },
   })
@@ -455,6 +525,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     dependencies: {
       ...collectDependencyHashes(appRoot, result.metafile.inputs),
       ...hashFilesRelativeTo(appRoot, tsconfigPaths),
+      ...hashFilesRelativeTo(appRoot, [...rewrittenPackageManifests]),
     },
   }
   fs.writeFileSync(metadataPath, JSON.stringify(metadata))
@@ -476,7 +547,7 @@ async function compileAndImport(
   const jsPath = options.outFile ?? tsPath.replace(/\.ts$/, '.mjs')
   const appRoot = options.appRoot ?? path.dirname(path.dirname(path.dirname(tsPath)))
 
-  await compileAppSourceFile(tsPath, { appRoot, outFile: jsPath })
+  await compileAppSourceFile(tsPath, { appRoot, outFile: jsPath, silent: options.silent })
 
   // Import the compiled JavaScript
   try {
@@ -508,24 +579,29 @@ async function compileAndImport(
  * a registrar built from the same generated file keeps both processes in step.
  */
 function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegistrars'][number] {
-  return (container) => {
+  return defineProcessDiRegistrar((container) => {
     container.register({ [key]: asValue(value) })
-  }
+  })
 }
 
 /**
  * Load a generated registry that older apps may not have generated yet.
  *
  * An absent source file is the supported compatibility case and resolves to
- * `fallback` quietly. Any other failure — a compile error, a broken import, a
+ * `fallback` with a debug log. Any other failure — a compile error, a broken import, a
  * runtime throw at module scope — still resolves to `fallback` so bootstrap
  * keeps working, but is reported at error level: a registry that silently
  * degrades to nothing is exactly how command interceptors stopped applying in
  * worker/CLI processes (#4327, #4491).
+ *
+ * `onLoadFailure` runs for a broken file; `onMissing` runs for an absent one, for
+ * registries whose absence must not read as "nothing registered".
  */
 async function loadOptionalGeneratedModule(
   tsPath: string,
   fallback: Record<string, unknown>,
+  onLoadFailure?: (error: unknown) => void,
+  onMissing?: () => void,
 ): Promise<Record<string, unknown>> {
   try {
     return await compileAndImport(tsPath)
@@ -534,6 +610,7 @@ async function loadOptionalGeneratedModule(
       logger.debug('Optional generated registry not present, using empty fallback', {
         file: path.basename(tsPath),
       })
+      onMissing?.()
       return fallback
     }
 
@@ -542,8 +619,21 @@ async function loadOptionalGeneratedModule(
       filePath: tsPath,
       err: error,
     })
+    onLoadFailure?.(error)
     return fallback
   }
+}
+
+function recordBootstrapRegistrationsFailure(error: unknown): void {
+  markBootstrapRegistrationsFailed()
+  getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.bootstrap_registrations_load_failed' })
+}
+
+function recordBootstrapRegistrationsMissing(): void {
+  markBootstrapRegistrationsFailed()
+  logger.warn('Generated bootstrap registrations are missing; registries that protect data fail closed until `yarn generate` runs', {
+    file: 'bootstrap-registrations.generated.ts',
+  })
 }
 
 function resolveAppRootOrThrow(appRoot?: string): AppRoot {
@@ -698,6 +788,49 @@ async function loadAppModuleOverrides(appDir: string): Promise<void> {
   applyModuleOverridesFromEnabledModules(enabledModules as ModuleEntryWithOverrides[])
 }
 
+const CACHE_PROVIDERS_GENERATED_FILE = 'cache-providers.generated.ts'
+
+/**
+ * Load the app's generated infrastructure registration in plain Node processes.
+ * Both dynamic app bootstrap and bootstrap-free maintenance commands use this path.
+ */
+export async function loadCacheProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: {
+    generatedDir?: string
+    format?: 'esm' | 'cjs'
+  } = {},
+): Promise<CacheProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, CACHE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    setCacheProviderRegistrations([])
+    return []
+  }
+
+  const outFile = path.join(generatedDir, `cache-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  let loaded: Record<string, unknown>
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile)
+    } else {
+      loaded = await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    }
+  } catch (error) {
+    throw new CacheProviderError(
+      'load_failed',
+      'The cache provider manifest could not be loaded. Check src/providers/cache.ts.',
+      { cause: error },
+    )
+  }
+
+  const registrations = readCacheProviderManifest(loaded)
+  setCacheProviderRegistrations(registrations)
+  return registrations
+}
+
 /**
  * Dynamically load bootstrap data from a resolved app directory.
  *
@@ -728,16 +861,16 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
   // modules.cli.generated.ts excludes Next.js-dependent code (routes, APIs, widgets)
   const [
     modulesModule,
-    entitiesModule,
     diModule,
     searchModule,
     commandLoadersModule,
     webResearchModule,
     commandInterceptorsModule,
     workflowsModule,
+    eventsModule,
+    crudFormSectionModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts')),
-    compileAndImport(path.join(generatedDir, 'entities.generated.ts')),
     compileAndImport(path.join(generatedDir, 'di.generated.ts')),
     loadOptionalGeneratedModule(path.join(generatedDir, 'search.generated.ts'), { searchModuleConfigs: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-loaders.generated.ts'), { commandLoaderEntries: [] }),
@@ -748,11 +881,17 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       commandInterceptorEntries: [],
     }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
+    loadOptionalGeneratedModule(path.join(generatedDir, 'events.generated.ts'), {}),
+    loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
+      crudFormSectionServerModules: [],
+    }),
   ])
+  const entities = crudFormSectionModule.crudFormSectionOrmEntities
+    ?? (await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))).entities
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
-    entities: entitiesModule.entities as BootstrapData['entities'],
+    entities: entities as BootstrapData['entities'],
     diRegistrars: [
       ...(diModule.diRegistrars as BootstrapData['diRegistrars']),
       appValueRegistrar('webResearchAdapterEntries', webResearchModule.webResearchAdapterEntries ?? []),
@@ -769,6 +908,8 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       []) as BootstrapData['commandInterceptorEntries'],
     // Code workflow definitions are needed by workers to resume code-defined instances
     codeWorkflows: (workflowsModule.allCodeWorkflows ?? []) as BootstrapData['codeWorkflows'],
+    eventModuleConfigs: eventsModule.eventModuleConfigs as BootstrapData['eventModuleConfigs'],
+    crudFormSectionServerModules: (crudFormSectionModule.crudFormSectionServerModules ?? []) as BootstrapData['crudFormSectionServerModules'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
@@ -797,20 +938,39 @@ export async function loadBootstrapData(appRoot?: string): Promise<BootstrapData
 export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapData> {
   const { createBootstrap, waitForAsyncRegistration } = await import('./factory.js')
   const resolved = resolveAppRootOrThrow(appRoot)
-  // All three loads compile through esbuild, so they share one lifecycle scope: without it
-  // `loadBootstrapData` releases the esbuild helper process and `loadAppDiRegistrar`
-  // silently starts a second one that nothing ever stops.
-  const { data, appDiRegistrar } = await withEsbuildLifecycle(async () => {
+  // All generated and app-source loads compile through esbuild, so they share one lifecycle
+  // scope: without it `loadBootstrapData` releases the helper process and each later load silently
+  // starts a new one that nothing ever stops.
+  const {
+    data,
+    appDiRegistrar,
+    runBootstrapRegistrations,
+  } = await withEsbuildLifecycle(async () => {
     // Dispatch the app's `entry.overrides` (src/modules.ts) BEFORE any registry
     // first-loads — the `bootstrap()` call below runs `registerModules(data.modules)`,
     // and `registerCliModules` in the mercato bin right after this function returns;
     // both read the override side-registry this populates.
     await loadAppModuleOverrides(resolved.appDir)
+    if (readSelectedCacheProviderId(process.env)) {
+      await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    }
+    const data = await loadBootstrapData(resolved.appDir)
+    const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
+      loadAppDiRegistrar(resolved.appDir),
+      loadOptionalGeneratedModule(
+        path.join(resolved.generatedDir, 'bootstrap-registrations.generated.ts'),
+        { runBootstrapRegistrations: () => undefined },
+        recordBootstrapRegistrationsFailure,
+        recordBootstrapRegistrationsMissing,
+      ),
+    ])
     return {
-      data: await loadBootstrapData(resolved.appDir),
-      appDiRegistrar: await loadAppDiRegistrar(resolved.appDir),
+      data,
+      appDiRegistrar,
+      runBootstrapRegistrations: bootstrapRegistrationsModule.runBootstrapRegistrations as () => void,
     }
   })
+  runBootstrapRegistrations()
   const bootstrap = createBootstrap(data, appDiRegistrar ? { appDiRegistrar } : {})
   bootstrap()
   // In CLI context, wait for async registrations (UI widgets, search configs, etc.)
