@@ -180,6 +180,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato — generated registries with the example module disabled',
       },
       {
+        path: 'src/lib/generators/__tests__/module-registry-requires-enforcement.test.ts',
+        scans: 'live packages/core/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
+      },
+      {
         path: 'src/lib/__tests__/release-notes-retired.test.ts',
         scans: 'repo-root docs — RELEASE_NOTES.md retirement (#4024)',
       },

@@ -1,5 +1,7 @@
 # Optional upgrade actions
 
+The [runtime extraction spec](2026-11-30-optional-upgrade-actions-runtime.md) extends this initial banner extraction.
+
 ## TLDR
 
 Ship the upgrade-action banner in an opt-in `@open-mercato/upgrade-actions` workspace package. Configs retains the deprecated HTTP entry point for a one-minor compatibility bridge. Existing API callers and completion records keep working during the bridge.
