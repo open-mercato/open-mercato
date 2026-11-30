@@ -68,9 +68,13 @@ function createFakeEm() {
   return { em: em as unknown as EntityManager, storeFor }
 }
 
-function makeCtx(em: EntityManager): CommandRuntimeContext {
+function makeCtx(em: EntityManager, options: { workflowsAvailable?: boolean } = {}): CommandRuntimeContext {
+  const workflowsAvailable = options.workflowsAvailable ?? true
   return {
     container: {
+      hasRegistration(name: string) {
+        return name === 'workflowExecutor' ? workflowsAvailable : name === 'em'
+      },
       resolve(name: string) {
         if (name === 'em') return em
         throw new Error(`[internal] unexpected resolve(${name})`)
@@ -210,6 +214,46 @@ describe('agent_orchestrator.processes.startExecution', () => {
     )
     expect(result.deduplicated).toBe(false)
     expect(storeFor(ProcessInstance)[0].triggeredBy).toEqual({ kind: 'schedule' })
+  })
+
+  it('503s with workflows_unavailable and creates no execution, event or job when workflows is disabled', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+
+    let caught: unknown
+    try {
+      await startProcessExecutionCommand.execute(
+        { ...baseInput, idempotencyKey: 'no-workflows-1' },
+        makeCtx(em, { workflowsAvailable: false }),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(CrudHttpError)
+    expect((caught as CrudHttpError).status).toBe(503)
+    expect((caught as CrudHttpError).body).toMatchObject({
+      code: 'workflows_unavailable',
+      error: expect.any(String),
+    })
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('starts normally once workflows is available', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+
+    const result = await startProcessExecutionCommand.execute(
+      baseInput,
+      makeCtx(em, { workflowsAvailable: true }),
+    )
+
+    expect(result.deduplicated).toBe(false)
+    expect(storeFor(ProcessInstance)).toHaveLength(1)
+    expect(emitAgentOrchestratorEvent).toHaveBeenCalledTimes(1)
+    expect(enqueueMock).toHaveBeenCalledWith({ executionId: result.executionId })
   })
 
   it('409s a disabled definition', async () => {

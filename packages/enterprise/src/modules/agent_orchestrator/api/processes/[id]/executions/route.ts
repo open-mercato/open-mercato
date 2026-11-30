@@ -40,6 +40,7 @@ export const metadata = {
 }
 
 const errorSchema = z.object({ error: z.string() })
+const unavailableSchema = z.object({ error: z.string(), code: z.literal('workflows_unavailable') })
 const acceptedSchema = z.object({ executionId: z.string().uuid() })
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -206,6 +207,11 @@ export const openApi: OpenApiRouteDoc = {
         },
         { status: 404, description: 'Unknown process definition id (or cross-tenant)', schema: errorSchema },
         { status: 409, description: 'Process definition disabled', schema: errorSchema },
+        {
+          status: 503,
+          description: 'The workflows module is unavailable (code: workflows_unavailable); no execution is created',
+          schema: unavailableSchema,
+        },
       ],
     },
   },
