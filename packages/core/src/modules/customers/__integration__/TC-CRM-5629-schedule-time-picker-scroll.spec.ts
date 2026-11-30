@@ -70,6 +70,8 @@ test('wheel-scrolls the schedule dialog time list and restores the saved time on
     activityDate.setUTCHours(15)
     expect(new Date(savedTime).toISOString()).toBe(activityDate.toISOString())
     await expect(dialog).toBeHidden()
+    await expect(page.getByRole('button').filter({ has: page.getByText(title, { exact: true }) }))
+      .toContainText(/0?3:00\s+PM/i)
 
     await activity.click()
     await dialog.getByRole('button', { name: /^0?3:00\s+PM$/i }).click()
