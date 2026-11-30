@@ -206,7 +206,7 @@ export function assertNothingCapturedBeforeCancel(
   transaction: GatewayTransaction,
   translate: TranslateWithFallbackFn,
 ): void {
-  if (transaction.unifiedStatus !== 'partially_captured' && toLedgerAmount(transaction.capturedAmount).lte(0)) return
+  if (transaction.unifiedStatus !== 'partially_captured' && parseAmountUnits(transaction.capturedAmount) <= 0n) return
   throw captureConflict(
     'payment_cancel_captured_funds',
     translate(

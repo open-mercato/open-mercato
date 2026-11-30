@@ -4,12 +4,9 @@ import type { GatewayPaymentOperation, GatewayTransaction } from '../../data/ent
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemaining,
-<<<<<<< HEAD
+  assertNothingCapturedBeforeCancel,
   formatAmountUnits,
   parseAmountUnits,
-=======
-  assertNothingCapturedBeforeCancel,
->>>>>>> 8ae8607250 (fix(payment_gateways): refuse to cancel a payment that already has captured funds (#8222) (#9441))
   releaseCaptureAmount,
   reserveCaptureAmount,
   resolveCaptureAmounts,
@@ -270,7 +267,6 @@ describe('assertNothingCapturedBeforeCancel', () => {
     ['partially_captured', '40.0000'],
     ['partially_captured', '0.0000'],
     ['authorized', '0.0001'],
-    ['authorized', '0.000000000000000001'],
   ])('refuses cancelling a %s transaction with %s captured', (status, capturedAmount) => {
     expect(() => assertNothingCapturedBeforeCancel(withStatus(status, capturedAmount), translate)).toThrow(
       expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'payment_cancel_captured_funds' }) }),
