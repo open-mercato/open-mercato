@@ -47,8 +47,8 @@ Deliver the commercial `database_usage` Enterprise module under Settings → Sys
 
 ### Phase 3: UI — Settings Page, Client Island, Lazy Treemap & Detail Drawer
 
-- [ ] 3.1 Build server-rendered Settings → System page and route-local `DatabaseUsageClient` island
-- [ ] 3.2 Build lazy `UsageTreemap` leaf, `EntityDetailDrawer`, and complete i18n translations
+- [x] 3.1 Build server-rendered Settings → System page and route-local `DatabaseUsageClient` island — 807b5d9646
+- [x] 3.2 Build lazy `UsageTreemap` leaf, `EntityDetailDrawer`, and complete i18n translations — 807b5d9646
 
 ### Phase 4: Phase 2 — Optional Owning-Module Retention Policy Providers
 
