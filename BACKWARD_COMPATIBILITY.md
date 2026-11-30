@@ -618,3 +618,19 @@ STABLE superadmin reset and invite email uses the instance provider. Tenant fall
 The development Compose configuration changes optional `OPENCODE_PASSWORD` to required, anonymous direct OpenCode clients to HTTP Basic authentication, and default published service bindings to loopback. Keeping anonymous agent access as a bridge retains the exposure. Clients configure Basic credentials as `opencode`; operators generate a password, recreate app and agent together on rotation, and explicitly control remote publication with `INFRA_BIND_HOST`. Production and hybrid startup are unchanged. See the fullapp security sections in `.ai/specs/2026-07-17-hybrid-dev-runtime-and-starters.md` and `UPGRADE_NOTES.md`.
 
 Emergency steps 1–3 waiver: **pending named human maintainer acceptance for this release backport**. The merged origin's automation-only approval does not supply that acceptance. Protected personal QA must verify refusal, authorized client access and rotation on the final release head.
+
+## Workflow events (2026-11-20, #9134)
+
+**STABLE contract:** Stored workflow configurations targeting undeclared events or
+events without module opt-in stop emitting. Gateway status and index jobs now
+require trusted scope from the emitting server. A compatibility bridge for
+arbitrary workflow emission or payload-supplied authority would preserve the
+vulnerability those checks close.
+
+The v0.9 backport proposes the [Emergency Security Exception](#emergency-security-exception)
+for those two behaviors. It requires explicit approval from a maintainer. Workflow
+authors can declare a dedicated workflow-safe event or use the owning module's
+authorized operation. Operators must upgrade the app and workers together, then
+reconcile incomplete gateway statuses and resubmit affected index jobs through
+supported operations. See the [upgrade notes](UPGRADE_NOTES.md#workflow-event-emission-requires-module-opt-in-9134)
+and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migration--backward-compatibility).
