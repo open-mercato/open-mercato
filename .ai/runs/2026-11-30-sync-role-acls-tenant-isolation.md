@@ -40,3 +40,4 @@ Make `mercato auth sync-role-acls` resilient: one failing tenant must not abort 
 - [x] 1.1 Wrap each tenant's sync in try/catch, collect failures, print a summary and set a non-zero exit code — 1e4b1a6cac
 - [x] 1.2 Return early from ensureDefaultCustomerRoleAcls when CustomerRole metadata is missing — 1e4b1a6cac
 - [x] 1.3 Unit tests for tenant isolation and missing metadata no-op — 1e4b1a6cac
+- [x] Post-review fix: report per-tenant failures through reportError — 3bc4e1733e
