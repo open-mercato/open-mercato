@@ -1,3 +1,12 @@
+<<<<<<< HEAD
+=======
+import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
+import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
+import { ATTACHMENT_ROW_WRITE_LOCK, moveAttachmentOwnerAssignments } from './access-rows'
+import type { AttachmentAccessAction } from './access-types'
+import { throwAttachmentAccessError } from './access-errors'
+import { ensureAttachmentPartitionProtection } from './access-protection'
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -144,6 +153,47 @@ export type ReadScopedAttachmentResult = {
   mimeType: string
 }
 
+<<<<<<< HEAD
+=======
+export type DescribeScopedAttachmentInput = Omit<ReadScopedAttachmentInput, 'forceDownload'> & {
+  /** Owner-policy actions for metadata consumers. The default remains a read check. */
+  access?: 'metadata' | 'metadata-and-read'
+}
+
+function describeAccessActions(access: DescribeScopedAttachmentInput['access']): AttachmentAccessAction[] {
+  if (access === 'metadata') return ['metadata']
+  if (access === 'metadata-and-read') return ['metadata', 'read']
+  return ['read']
+}
+
+export type DescribedScopedAttachment = {
+  id: string
+  fileName: string
+  mimeType: string
+  fileSize: number
+  partitionCode: string
+}
+
+export type DescribeManyScopedAttachmentsInput = {
+  auth: NonNullable<AuthContext>
+  items: Array<Omit<DescribeScopedAttachmentInput, 'auth'>>
+}
+
+type ListScopedOwnerAttachmentIdsInput = {
+  auth: NonNullable<AuthContext>
+  expectedOwner: AttachmentOwner
+  limit: number
+}
+
+type ReassignScopedAttachmentsInput = {
+  auth: NonNullable<AuthContext>
+  attachmentIds: string[]
+  expectedOwner: AttachmentOwner
+  destination: AttachmentOwner
+  moveAssignments?: boolean
+}
+
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
 export type ReleaseScopedAttachmentInput = {
   attachmentId: string
   tenantId: string
@@ -169,6 +219,37 @@ export interface AttachmentService {
   readUploadForm?(request: Request): Promise<FormData>
   createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment>
   readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult>
+<<<<<<< HEAD
+=======
+  /**
+   * Returns metadata without loading the file. By default this applies the
+   * same checks as `readScoped`. Metadata consumers can request the metadata
+   * policy alone or alongside the read policy for extracted text.
+   */
+  describeScoped?(input: DescribeScopedAttachmentInput): Promise<DescribedScopedAttachment>
+  /**
+   * `describeScoped` for several attachments of one actor: the rows and their
+   * partitions load in one query each, then every item gets the same checks,
+   * in order. Resolves to one result per item, in input order; throws the
+   * first item's refusal, as a loop over `describeScoped` would.
+   */
+  describeManyScoped?(input: DescribeManyScopedAttachmentsInput): Promise<DescribedScopedAttachment[]>
+  listScopedOwnerAttachmentIds?(input: ListScopedOwnerAttachmentIdsInput): Promise<string[]>
+  reassignScopedAttachments?(input: ReassignScopedAttachmentsInput, em: EntityManager): Promise<boolean>
+  /**
+   * Permanently deletes an attachment row and its stored object once no other row references it,
+   * then emits `attachments.attachment.deleted` (with its query-index side effect) after commit.
+   *
+   * With `{ flush: false }` call it inside your own transaction and run the returned cleanup after
+   * commit; it deletes the stored object when no other row references it, queues removal of the
+   * purged sections' search records, clears cached thumbnails and emits the delete event. Always
+   * invoke a returned cleanup; `undefined` means there is nothing left to clean up.
+   *
+   * @deprecated Calling it with `{ flush: false }` outside a transaction. It still works for one
+   * minor version but logs a warning, and its reference check is not locked, so two racing releases
+   * of rows sharing the stored object keep it. Wrap the call in a transaction instead.
+   */
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   releaseScoped?(
     input: ReleaseScopedAttachmentInput,
     options?: { em?: EntityManager; flush?: boolean },
@@ -403,6 +484,191 @@ export class DefaultAttachmentService implements AttachmentService {
     }
   }
 
+<<<<<<< HEAD
+=======
+  async describeScoped(input: DescribeScopedAttachmentInput): Promise<DescribedScopedAttachment> {
+    return toDescribedScopedAttachment(await this.findReadableScoped(input, describeAccessActions(input.access)))
+  }
+
+  async listScopedOwnerAttachmentIds(input: ListScopedOwnerAttachmentIdsInput): Promise<string[]> {
+    const { auth, expectedOwner } = input
+    if (!auth.tenantId || !auth.orgId) return throwAttachmentAccessError(403)
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const limit = Number.isSafeInteger(input.limit) ? Math.max(1, Math.min(input.limit, 100)) : 100
+    const attachments = await findWithDecryption(
+      this.em,
+      Attachment,
+      { ...expectedOwner, ...scope },
+      { fields: ['id'], orderBy: { id: 'asc' }, limit },
+      scope,
+    )
+    const described = await this.describeManyScoped({
+      auth,
+      items: attachments.map(({ id: attachmentId }) => ({ attachmentId, expectedOwner })),
+    })
+    return described.map(({ id }) => id)
+  }
+
+  async reassignScopedAttachments(input: ReassignScopedAttachmentsInput, em: EntityManager): Promise<boolean> {
+    if (!em.isInTransaction()) throw new Error('[internal] Reassigning attachments requires a transaction')
+    const { auth, attachmentIds, expectedOwner, destination } = input
+    if (!auth.tenantId || !auth.orgId) return throwAttachmentAccessError(403)
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const attachments = await findWithDecryption(
+      em,
+      Attachment,
+      { id: { $in: attachmentIds }, ...expectedOwner, ...scope },
+      ATTACHMENT_ROW_WRITE_LOCK,
+      scope,
+    )
+    if (attachments.length !== attachmentIds.length) return false
+
+    if (attachments.length === 0) return true
+
+    const partitionCodes = [...new Set(attachments.map((attachment) => attachment.partitionCode))]
+    const partitions = await findWithDecryption(
+      em,
+      AttachmentPartition,
+      { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(scope) },
+      undefined,
+      scope,
+    )
+    const resolvePartition = indexAttachmentPartitions(partitions)
+    const partitionsByCode = new Map<string, AttachmentPartition>()
+    for (const code of partitionCodes) {
+      const partition = resolvePartition(code, scope)
+      if (!partition) return throwAttachmentAccessError(404)
+      partitionsByCode.set(code, partition)
+    }
+    for (const partition of partitionsByCode.values()) await ensureAttachmentPartitionProtection(em, partition)
+
+    const context = this.resolveAccessContext?.()
+    const changes = []
+    for (const attachment of attachments) {
+      const partition = partitionsByCode.get(attachment.partitionCode)!
+      const accessInput = { context, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
+      if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
+      const storageMetadata = input.moveAssignments
+        ? moveAttachmentOwnerAssignments(attachment, destination)
+        : attachment.storageMetadata
+      const destinationAccess = await evaluateAttachmentAccess({
+        ...accessInput, attachment: { ...attachment, ...destination, storageMetadata },
+      })
+      if (!destinationAccess.ok) await throwAttachmentAccessError(destinationAccess.status)
+      changes.push({ attachment, storageMetadata })
+    }
+    for (const { attachment, storageMetadata } of changes) {
+      attachment.entityId = destination.entityId
+      attachment.recordId = destination.recordId
+      if (input.moveAssignments) attachment.storageMetadata = storageMetadata
+    }
+    await em.flush()
+    return true
+  }
+
+  async describeManyScoped(input: DescribeManyScopedAttachmentsInput): Promise<DescribedScopedAttachment[]> {
+    if (input.items.length === 0) return []
+    const { auth } = input
+    const decryptionScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const attachmentIds = [...new Set(input.items.map((item) => item.attachmentId))]
+    const attachments = await findWithDecryption(
+      this.em,
+      Attachment,
+      {
+        id: { $in: attachmentIds },
+        tenantId: auth.tenantId ?? null,
+        organizationId: auth.orgId ?? null,
+      },
+      undefined,
+      decryptionScope,
+    )
+    const attachmentsById = new Map(attachments.map((attachment) => [attachment.id, attachment]))
+    const partitionCodes = [...new Set(attachments.map((attachment) => attachment.partitionCode))]
+    const partitions = partitionCodes.length
+      ? await findWithDecryption(this.em, AttachmentPartition, { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(decryptionScope) }, undefined, decryptionScope)
+      : []
+    const partitionsByCode = indexAttachmentPartitions(partitions)
+
+    const accessContext = this.resolveAccessContext?.()
+    const described: DescribedScopedAttachment[] = []
+    for (const item of input.items) {
+      const attachment = attachmentsById.get(item.attachmentId)
+      if (!attachment) throw new CrudHttpError(404, { error: 'Attachment not found' })
+      const partition = partitionsByCode(attachment.partitionCode, attachment)
+      if (!partition) throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
+      await this.assertScopedAccess({ ...item, auth }, attachment, partition, accessContext, describeAccessActions(item.access))
+      described.push(toDescribedScopedAttachment(attachment))
+    }
+    return described
+  }
+
+  private async findReadableScoped(
+    input: DescribeScopedAttachmentInput,
+    actions: readonly AttachmentAccessAction[] = ['read'],
+  ): Promise<Attachment> {
+    // Scope the lookup at the database boundary so a foreign-tenant row is
+    // never materialized, then keep checkAttachmentAccess below as defense in
+    // depth. This service only ever stores fully scoped rows, so global rows
+    // and super-admin status deliberately do not widen the requested scope —
+    // a super admin reads another tenant's attachment by switching scope, not
+    // by bypassing the filter.
+    const attachment = await findOneWithDecryption(
+      this.em,
+      Attachment,
+      {
+        id: input.attachmentId,
+        tenantId: input.auth.tenantId ?? null,
+        organizationId: input.auth.orgId ?? null,
+      },
+      undefined,
+      { tenantId: input.auth.tenantId, organizationId: input.auth.orgId },
+    )
+    if (!attachment) throw new CrudHttpError(404, { error: 'Attachment not found' })
+    const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, attachment, { decrypt: true })
+    if (!partition) throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
+    await this.assertScopedAccess(input, attachment, partition, this.resolveAccessContext?.(), actions)
+    return attachment
+  }
+
+  private async assertScopedAccess(
+    input: DescribeScopedAttachmentInput,
+    attachment: Attachment,
+    partition: AttachmentPartition,
+    accessContext: AttachmentAccessContext | undefined,
+    actions: readonly AttachmentAccessAction[],
+  ): Promise<void> {
+    for (const action of actions) {
+      const access = await evaluateAttachmentAccess({
+        auth: input.auth, attachment, partition, action,
+        context: accessContext, requireAuthForPublic: true,
+      })
+      if (!access.ok) await throwAttachmentAccessError(access.status)
+    }
+    if (!partitionMatchesScope(partition, input.auth.tenantId, input.auth.orgId)) {
+      throw new CrudHttpError(403, { error: 'Attachment partition is not accessible for this scope' })
+    }
+    if (input.requirePrivatePartition && partition.isPublic) {
+      throw new CrudHttpError(403, { error: 'Attachment partition is not accessible for this resource' })
+    }
+    if (input.expectedPartitionCode && attachment.partitionCode !== input.expectedPartitionCode) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+    if (
+      attachment.entityId !== input.expectedOwner.entityId ||
+      attachment.recordId !== input.expectedOwner.recordId
+    ) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+    if (input.expectedAssignment) {
+      const assignments = readAttachmentMetadata(attachment.storageMetadata).assignments ?? []
+      if (!assignments.some((candidate) => assignmentMatches(candidate, input.expectedAssignment!))) {
+        throw new CrudHttpError(404, { error: 'Attachment not found' })
+      }
+    }
+  }
+
+>>>>>>> 86766cdce5 (security(attachments): apply owner access policies to direct attachment readers (#10772))
   async releaseScoped(
     input: ReleaseScopedAttachmentInput,
     options: { em?: EntityManager; flush?: boolean } = {},
