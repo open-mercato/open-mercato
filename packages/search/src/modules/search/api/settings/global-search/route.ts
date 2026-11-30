@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -84,10 +85,12 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, enabledStrategies: parsed.data.enabledStrategies })
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : t('api.errors.internal', 'Internal error') },
-      { status: 500 }
-    )
+    return await toRouteErrorResponse(error, {
+      request: req,
+      module: 'search',
+      code: 'search.global_search_settings_save_failed',
+      translate: t,
+    })
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {

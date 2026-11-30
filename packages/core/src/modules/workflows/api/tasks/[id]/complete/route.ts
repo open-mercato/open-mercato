@@ -5,6 +5,7 @@
  * - POST /api/workflows/tasks/[id]/complete - Complete a user task with form data
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -208,13 +209,12 @@ export async function POST(
       }
     }
 
-    return NextResponse.json(
-      {
-        error: 'Failed to complete user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_complete_failed',
+      body: (message) => ({ error: 'Failed to complete user task', details: message }),
+    })
   }
 }
 

@@ -17,6 +17,7 @@
  * ownership would make the unrescuable task unrescuable by definition.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -151,13 +152,12 @@ export async function POST(
     }
 
     logger.error('Error reassigning user task', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to reassign user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_reassign_failed',
+      body: (message) => ({ error: 'Failed to reassign user task', details: message }),
+    })
   }
 }
 

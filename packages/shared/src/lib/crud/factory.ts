@@ -89,7 +89,8 @@ import {
   parsePendingOperationCapacity,
   type BoundedPendingOperationTracker,
 } from '../telemetry/pending'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { resolveRequestId } from './route-error-response'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 type RbacServiceLike = {
@@ -638,18 +639,6 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
     // no-op if headers already sent
   }
   return res
-}
-
-// An inbound `x-request-id` is caller-controlled, so it is only reused when it still
-// looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
-// which `??` would not replace — and an unbounded value carrying spaces or `=` would
-// forge fields in the unquoted `key=value` log line this id exists to be read from.
-const INBOUND_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
-
-function resolveRequestId(request?: Request): string {
-  const inbound = request?.headers.get('x-request-id')?.trim()
-  if (inbound && INBOUND_REQUEST_ID_PATTERN.test(inbound)) return inbound
-  return randomUUID()
 }
 
 /**

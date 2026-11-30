@@ -9,6 +9,7 @@
  * task list is still what a third party integrates against.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/core'
 import type { z } from 'zod'
@@ -125,13 +126,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing the work inbox', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to list the work inbox',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.work_inbox_list_failed',
+      body: (message) => ({ error: 'Failed to list the work inbox', details: message }),
+    })
   }
 }
 
