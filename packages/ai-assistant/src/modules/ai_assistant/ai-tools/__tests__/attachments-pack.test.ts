@@ -37,6 +37,10 @@ jest.mock('@open-mercato/core/modules/attachments/lib/metadata', () => ({
 
 import attachmentsAiTools from '../attachments-pack'
 
+const ORG_A = '10000000-0000-4000-8000-000000000001'
+const ORG_B = '10000000-0000-4000-8000-000000000002'
+const ATTACHMENT_ID = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+
 function findTool(name: string) {
   const tool = attachmentsAiTools.find((entry) => entry.name === name)
   if (!tool) throw new Error(`tool ${name} missing`)
@@ -52,25 +56,30 @@ type Ctx = {
   isSuperAdmin: boolean
 }
 
-function makeCtx(overrides: Partial<Ctx> = {}): {
-  ctx: Ctx
-  em: { persist: jest.Mock; flush: jest.Mock }
-} {
-  const em: any = {
-    persist: jest.fn(function (this: any) {
-      return em
-    }),
+function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = null) {
+  const em = {
+    find: jest.fn(async (_entity: unknown, where: { id: { $in: string[] } }) =>
+      [ORG_A, ORG_B].filter((id) => where.id.$in.includes(id)).map((id) => ({ id, descendantIds: [] })),
+    ),
+    persist: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
   }
+  em.persist.mockImplementation(() => em)
+  const loadAcl = jest.fn().mockResolvedValue({
+    organizations,
+    features: ['attachments.view', 'attachments.manage'],
+    isSuperAdmin: false,
+  })
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'rbacService') return { loadAcl }
       throw new Error(`unexpected resolve ${name}`)
     }),
   }
   const ctx: Ctx = {
     tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    organizationId: ORG_A,
     userId: 'user-1',
     container,
     userFeatures: ['attachments.view', 'attachments.manage'],
@@ -90,7 +99,7 @@ function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     fileSize: 2048,
     partitionCode: 'default',
     tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    organizationId: ORG_A,
     storageMetadata: null,
     content: null,
     createdAt: new Date('2026-04-18T10:00:00Z'),
@@ -122,7 +131,7 @@ describe('attachments.list_record_attachments', () => {
       entityId: 'customers:customer_person_profile',
       recordId: 'person-1',
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationId: { $in: [ORG_A] },
     })
     expect(result.total).toBe(2)
     const items = result.items as Array<Record<string, unknown>>
@@ -145,6 +154,20 @@ describe('attachments.list_record_attachments', () => {
     )) as Record<string, unknown>
     expect(result.total).toBe(0)
     expect(result.items).toEqual([])
+  })
+
+  it('filters an all-organizations listing to allowed attachments', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      makeRow(),
+      makeRow({ id: 'outside-grant', organizationId: ORG_B }),
+    ])
+    const { ctx } = makeCtx({ organizationId: null }, [ORG_A])
+    const result = await tool.handler(
+      { entityType: 'customers:customer_person_profile', recordId: 'person-1' },
+      ctx as Parameters<typeof tool.handler>[1],
+    )
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({ organizationId: { $in: [ORG_A] } })
+    expect(result).toMatchObject({ total: 1, items: [{ id: 'att-1' }] })
   })
 
   it('throws when tenant context is missing', async () => {
@@ -192,7 +215,7 @@ describe('attachments.read_attachment', () => {
 
   it('always scopes the query by tenantId (and organization when set)', async () => {
     findOneWithDecryptionMock.mockResolvedValue(null)
-    const { ctx } = makeCtx({ tenantId: 'tenant-X', organizationId: 'org-X' })
+    const { ctx } = makeCtx({ tenantId: 'tenant-X', organizationId: ORG_B })
     await tool.handler(
       { attachmentId: '6ba7b810-9dad-11d1-80b4-00c04fd430c8' },
       ctx as any,
@@ -201,8 +224,16 @@ describe('attachments.read_attachment', () => {
     expect(args[2]).toMatchObject({
       id: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
       tenantId: 'tenant-X',
-      organizationId: 'org-X',
+      organizationId: { $in: [ORG_B] },
     })
+  })
+
+  it('keeps a restricted attachment outside an all-organizations detail scope', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow({ organizationId: ORG_B }))
+    const { ctx } = makeCtx({ organizationId: null }, [ORG_A])
+    const result = await tool.handler({ attachmentId: ATTACHMENT_ID }, ctx as Parameters<typeof tool.handler>[1])
+    expect(result).toEqual({ found: false, attachmentId: ATTACHMENT_ID })
+    expect(findOneWithDecryptionMock.mock.calls[0][2]).toMatchObject({ organizationId: { $in: [ORG_A] } })
   })
 })
 
@@ -268,6 +299,23 @@ describe('attachments.transfer_record_attachments', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('limits transfer candidates to the allowed organizations', async () => {
+    const visible = makeRow({ recordId: 'draft-1' })
+    const outOfScope = makeRow({ id: 'att-other', recordId: 'draft-1', organizationId: ORG_B })
+    findWithDecryptionMock.mockResolvedValue([visible, outOfScope])
+    const { ctx, em } = makeCtx({ organizationId: null }, [ORG_A])
+    const result = await tool.handler({
+      fromEntityType: 'customers:customer_person_profile',
+      fromRecordId: 'draft-1',
+      toEntityType: 'customers:customer_person_profile',
+      toRecordId: 'person-1',
+    }, ctx as Parameters<typeof tool.handler>[1])
+    expect(result).toMatchObject({ transferred: 1, attachmentIds: ['att-1'] })
+    expect(em.persist).toHaveBeenCalledWith([visible])
+    expect(visible.recordId).toBe('person-1')
+    expect(outOfScope.recordId).toBe('draft-1')
+  })
+
   it('rejects cross-entity transfers', async () => {
     const { ctx } = makeCtx()
     await expect(
@@ -285,7 +333,7 @@ describe('attachments.transfer_record_attachments', () => {
 
   it('respects caller tenant + organization when querying', async () => {
     findWithDecryptionMock.mockResolvedValue([])
-    const { ctx } = makeCtx({ tenantId: 'tenant-Z', organizationId: 'org-Z' })
+    const { ctx } = makeCtx({ tenantId: 'tenant-Z', organizationId: ORG_B })
     await tool.handler(
       {
         fromEntityType: 'x:y',
@@ -300,7 +348,7 @@ describe('attachments.transfer_record_attachments', () => {
       entityId: 'x:y',
       recordId: 'r1',
       tenantId: 'tenant-Z',
-      organizationId: 'org-Z',
+      organizationId: { $in: [ORG_B] },
     })
   })
 })

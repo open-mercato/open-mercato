@@ -277,7 +277,7 @@ async function buildSingleRecordDiff(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const before: AiToolLoadBeforeSingleRecord | null = await resolver(
     input.toolCallArgs as never,
     handlerContext,
@@ -320,7 +320,7 @@ async function buildBatchRecords(
       sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
     }
   }
-  const handlerContext = toolHandlerContext(ctx)
+  const handlerContext = { ...toolHandlerContext(ctx), tool }
   const rows: AiToolLoadBeforeRecord[] = await resolver(
     input.toolCallArgs as never,
     handlerContext,

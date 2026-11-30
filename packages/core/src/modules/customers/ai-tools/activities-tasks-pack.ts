@@ -6,37 +6,29 @@
  * gate via `createAiApiOperationRunner` — same contract as
  * `customers.update_deal_stage`.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import {
   createAiApiOperationRunner,
   type AiToolExecutionContext,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
+import { loadDealForScope, resolveEm } from './_shared'
 import {
   CustomerActivity,
   CustomerComment,
-  CustomerDeal,
   CustomerDealCompanyLink,
   CustomerDealPersonLink,
   CustomerInteraction,
   CustomerTodoLink,
 } from '../data/entities'
 import {
-  assertTenantScope,
   type CustomersAiToolDefinition,
   type CustomersToolContext,
   type CustomersToolLoadBeforeSingleRecord,
 } from './types'
-
-function resolveEm(ctx: CustomersToolContext | AiToolExecutionContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CustomersToolContext | AiToolExecutionContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
 
 function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
   if (!updatedAt) return null
@@ -52,26 +44,6 @@ const blankToUndefined = (value: unknown): unknown => {
   if (typeof value !== 'string') return value
   const trimmed = value.trim()
   return trimmed.length === 0 ? undefined : trimmed
-}
-
-async function loadDealForScope(
-  em: EntityManager,
-  ctx: CustomersToolContext,
-  tenantId: string,
-  dealId: string,
-): Promise<CustomerDeal | null> {
-  const where: Record<string, unknown> = { id: dealId, tenantId, deletedAt: null }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
-  const deal = await findOneWithDecryption<CustomerDeal>(
-    em,
-    CustomerDeal,
-    where as any,
-    undefined,
-    buildScope(ctx, tenantId),
-  )
-  if (!deal || deal.tenantId !== tenantId) return null
-  if (ctx.organizationId && deal.organizationId !== ctx.organizationId) return null
-  return deal
 }
 
 /**
@@ -131,42 +103,35 @@ function dealHasNoLinkedContactMessage(dealId: string, what: 'comment' | 'activi
 
 async function loadCommentForScope(
   em: EntityManager,
-  ctx: CustomersToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   commentId: string,
 ): Promise<CustomerComment | null> {
-  const where: Record<string, unknown> = { id: commentId, tenantId }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
-  const row = await findOneWithDecryption<CustomerComment>(
+  if (scope.denyAll) return null
+  const row = await findOneWithDecryption(
     em,
     CustomerComment,
-    where as any,
+    { ...scope.where, id: commentId },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 async function loadActivityForScope(
   em: EntityManager,
-  ctx: CustomersToolContext,
-  tenantId: string,
+  _ctx: CustomersToolContext,
+  scope: AiToolScope,
   activityId: string,
 ): Promise<CustomerActivity | null> {
-  const where: Record<string, unknown> = { id: activityId, tenantId }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<CustomerActivity>(
     em,
     CustomerActivity,
-    where as any,
+    { ...scope.where, id: activityId } as FilterQuery<CustomerActivity>,
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 function commentEntityIdOf(row: CustomerComment): string | null {
@@ -205,13 +170,13 @@ const listActivitiesTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listActivitiesInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerActivity> = { ...scope.where }
     const entityId = input.personId ?? input.companyId ?? null
     if (entityId) where.entity = entityId
     if (input.dealId) where.deal = input.dealId
@@ -220,13 +185,13 @@ const listActivitiesTool: CustomersAiToolDefinition = {
       findWithDecryption<CustomerActivity>(
         em,
         CustomerActivity,
-        where as any,
-        { limit, offset, orderBy: { occurredAt: 'desc', createdAt: 'desc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { occurredAt: 'desc', createdAt: 'desc' } },
+        scope,
       ),
-      em.count(CustomerActivity, where as any),
+      em.count(CustomerActivity, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -271,18 +236,18 @@ const listTasksTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listTasksInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const entityId = input.personId ?? input.companyId ?? null
-    const interactionWhere: Record<string, unknown> = {
-      tenantId,
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const interactionWhere: FilterQuery<CustomerInteraction> = {
+      ...scope.where,
       interactionType: 'task',
       deletedAt: null,
     }
-    if (ctx.organizationId) interactionWhere.organizationId = ctx.organizationId
     if (entityId) interactionWhere.entity = entityId
     if (input.dealId) interactionWhere.dealId = input.dealId
     if (input.status) {
@@ -297,12 +262,11 @@ const listTasksTool: CustomersAiToolDefinition = {
     const interactionRows = await findWithDecryption<CustomerInteraction>(
       em,
       CustomerInteraction,
-      interactionWhere as any,
-      { limit, offset, orderBy: { scheduledAt: 'desc', createdAt: 'desc' } as any } as any,
-      buildScope(ctx, tenantId),
+      interactionWhere,
+      { limit, offset, orderBy: { scheduledAt: 'desc', createdAt: 'desc' } },
+      scope,
     )
-    const legacyWhere: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) legacyWhere.organizationId = ctx.organizationId
+    const legacyWhere: FilterQuery<CustomerTodoLink> = { ...scope.where }
     if (entityId) legacyWhere.entity = entityId
     const legacyRows =
       input.status || input.dealId
@@ -310,12 +274,12 @@ const listTasksTool: CustomersAiToolDefinition = {
         : await findWithDecryption<CustomerTodoLink>(
             em,
             CustomerTodoLink,
-            legacyWhere as any,
-            { limit, offset, orderBy: { createdAt: 'desc' } as any } as any,
-            buildScope(ctx, tenantId),
+            legacyWhere,
+            { limit, offset, orderBy: { createdAt: 'desc' } },
+            scope,
           )
-    const filteredInteractions = interactionRows.filter((row) => row.tenantId === tenantId)
-    const filteredLegacy = legacyRows.filter((row) => row.tenantId === tenantId)
+    const filteredInteractions = interactionRows.filter((row) => isInAiToolScope(row, scope))
+    const filteredLegacy = legacyRows.filter((row) => isInAiToolScope(row, scope))
     const items = [
       ...filteredInteractions.map((row) => ({
         kind: 'interaction' as const,
@@ -373,24 +337,24 @@ const listDealCommentsTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listDealCommentsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId, deal: input.dealId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerComment> = { ...scope.where, deal: input.dealId }
     const [rows, total] = await Promise.all([
       findWithDecryption<CustomerComment>(
         em,
         CustomerComment,
-        where as any,
-        { limit, offset, orderBy: { createdAt: 'desc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { createdAt: 'desc' } },
+        scope,
       ),
-      em.count(CustomerComment, where as any),
+      em.count(CustomerComment, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -464,11 +428,12 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     return (input as { operation?: unknown }).operation === 'delete'
   },
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    if (scope.denyAll) return null
     const input: ManageDealCommentInput = manageDealCommentInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, ctx, tenantId, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!)
       if (!deal) return null
       return {
         recordId: deal.id,
@@ -477,7 +442,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
         before: { commentId: null, body: null, dealId: deal.id },
       }
     }
-    const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+    const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) return null
     return {
       recordId: existing.id,
@@ -494,13 +459,14 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ManageDealCommentInput = manageDealCommentInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
 
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, ctx, tenantId, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!)
       if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
       const organizationId = deal.organizationId
       if (!organizationId) throw new Error(`Deal "${deal.id}" has no organization scope.`)
@@ -536,7 +502,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     }
 
     if (input.operation === 'update') {
-      const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+      const existing = await loadCommentForScope(em, scope, input.commentId!)
       if (!existing) throw new Error(`Comment "${input.commentId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Comment "${existing.id}" has no organization scope.`)
@@ -550,7 +516,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update comment "${existing.id}"`)
       }
-      const after = await loadCommentForScope(em, ctx, tenantId, existing.id)
+      const after = await loadCommentForScope(em, scope, existing.id)
       return {
         operation: 'update' as const,
         commentId: existing.id,
@@ -561,7 +527,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     }
 
     // delete
-    const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+    const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) throw new Error(`Comment "${input.commentId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
     const response = await runner.run({ method: 'DELETE', path: '/customers/comments', body })
@@ -628,11 +594,12 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
   tags: ['write', 'customers'],
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    if (scope.denyAll) return null
     const input: ManageDealActivityInput = manageDealActivityInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, ctx, tenantId, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!)
       if (!deal) return null
       return {
         recordId: deal.id,
@@ -641,7 +608,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
         before: { activityId: null, dealId: deal.id },
       }
     }
-    const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+    const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) return null
     return {
       recordId: existing.id,
@@ -659,13 +626,14 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ManageDealActivityInput = manageDealActivityInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
 
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, ctx, tenantId, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!)
       if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
       const organizationId = deal.organizationId
       if (!organizationId) throw new Error(`Deal "${deal.id}" has no organization scope.`)
@@ -707,7 +675,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     }
 
     if (input.operation === 'update') {
-      const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+      const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
       if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Activity "${existing.id}" has no organization scope.`)
@@ -720,7 +688,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
       }
-      const after = await loadActivityForScope(em, ctx, tenantId, existing.id)
+      const after = await loadActivityForScope(em, ctx, scope, existing.id)
       return {
         operation: 'update' as const,
         activityId: existing.id,
@@ -743,7 +711,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     }
 
     // delete
-    const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+    const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
     const response = await runner.run({ method: 'DELETE', path: '/customers/activities', body })
@@ -801,13 +769,13 @@ const listRecordCommentsTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listRecordCommentsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerComment> = { ...scope.where }
     const entityId = input.personId ?? input.companyId ?? null
     if (entityId) where.entity = entityId
     if (input.dealId) where.deal = input.dealId
@@ -815,13 +783,13 @@ const listRecordCommentsTool: CustomersAiToolDefinition = {
       findWithDecryption<CustomerComment>(
         em,
         CustomerComment,
-        where as any,
-        { limit, offset, orderBy: { createdAt: 'desc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { createdAt: 'desc' } },
+        scope,
       ),
-      em.count(CustomerComment, where as any),
+      em.count(CustomerComment, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -906,7 +874,8 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
   tags: ['write', 'customers'],
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    if (scope.denyAll) return null
     const input: ManageRecordCommentInput = manageRecordCommentInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
@@ -916,7 +885,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
       // scope. We do hydrate the deal when supplied so the approval card has
       // a stable record-version anchor.
       if (input.dealId) {
-        const deal = await loadDealForScope(em, ctx, tenantId, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId)
         if (!deal) return null
         return {
           recordId: deal.id,
@@ -932,7 +901,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
         before: { commentId: null, body: null, entityId, dealId: null },
       }
     }
-    const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+    const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) return null
     return {
       recordId: existing.id,
@@ -949,7 +918,8 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ManageRecordCommentInput = manageRecordCommentInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
@@ -958,10 +928,10 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
       const entityId = input.personId ?? input.companyId!
       // Resolve organization scope: prefer the deal's org when one is supplied,
       // otherwise fall back to the caller context's org.
-      let organizationId: string | null = ctx.organizationId
+      let organizationId = scope.organizationId
       let dealId: string | null = null
       if (input.dealId) {
-        const deal = await loadDealForScope(em, ctx, tenantId, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId)
         if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
         organizationId = deal.organizationId ?? organizationId
         dealId = deal.id
@@ -993,7 +963,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
     }
 
     if (input.operation === 'update') {
-      const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+      const existing = await loadCommentForScope(em, scope, input.commentId!)
       if (!existing) throw new Error(`Comment "${input.commentId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Comment "${existing.id}" has no organization scope.`)
@@ -1007,7 +977,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update comment "${existing.id}"`)
       }
-      const after = await loadCommentForScope(em, ctx, tenantId, existing.id)
+      const after = await loadCommentForScope(em, scope, existing.id)
       return {
         operation: 'update' as const,
         commentId: existing.id,
@@ -1018,7 +988,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
     }
 
     // delete
-    const existing = await loadCommentForScope(em, ctx, tenantId, input.commentId!)
+    const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) throw new Error(`Comment "${input.commentId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
     const response = await runner.run({ method: 'DELETE', path: '/customers/comments', body })
@@ -1105,13 +1075,14 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
   tags: ['write', 'customers'],
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    if (scope.denyAll) return null
     const input: ManageRecordActivityInput = manageRecordActivityInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
       const entityId = input.personId ?? input.companyId
       if (input.dealId) {
-        const deal = await loadDealForScope(em, ctx, tenantId, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId)
         if (!deal) return null
         return {
           recordId: deal.id,
@@ -1127,7 +1098,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
         before: { activityId: null, entityId, dealId: null },
       }
     }
-    const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+    const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) return null
     return {
       recordId: existing.id,
@@ -1146,17 +1117,18 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ManageRecordActivityInput = manageRecordActivityInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
 
     if (input.operation === 'create') {
       const entityId = input.personId ?? input.companyId!
-      let organizationId: string | null = ctx.organizationId
+      let organizationId = scope.organizationId
       let dealId: string | null = null
       if (input.dealId) {
-        const deal = await loadDealForScope(em, ctx, tenantId, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId)
         if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
         organizationId = deal.organizationId ?? organizationId
         dealId = deal.id
@@ -1196,7 +1168,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     }
 
     if (input.operation === 'update') {
-      const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+      const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
       if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Activity "${existing.id}" has no organization scope.`)
@@ -1209,7 +1181,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
       }
-      const after = await loadActivityForScope(em, ctx, tenantId, existing.id)
+      const after = await loadActivityForScope(em, ctx, scope, existing.id)
       return {
         operation: 'update' as const,
         activityId: existing.id,
@@ -1232,7 +1204,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     }
 
     // delete
-    const existing = await loadActivityForScope(em, ctx, tenantId, input.activityId!)
+    const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
     const body: Record<string, unknown> = { id: existing.id }
     const response = await runner.run({ method: 'DELETE', path: '/customers/activities', body })
