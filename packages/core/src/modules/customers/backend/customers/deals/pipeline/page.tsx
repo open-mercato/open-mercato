@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
 import { canonicalDealStatus } from '../../../../lib/dealStatus'
@@ -450,6 +451,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const scopeVersion = useOrganizationScopeVersion()
   const { vocabulary } = useDealStatusVocabulary()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
 
   const [search, setSearch] = React.useState('')
@@ -527,10 +529,10 @@ export default function DealsKanbanPage(): React.ReactElement {
   }, [])
 
   const staffQuery = useQuery<AssignableStaffMember[]>({
-    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     enabled: canViewAssignableStaff,
-    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
   })
 
   const ownerNamesById = React.useMemo(() => {
@@ -2442,7 +2444,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // Async loaders for entity-filter popovers (Owner / People / Companies)
   const loadOwnerOptions = React.useCallback(
     async (query: string, _signal: AbortSignal): Promise<EntityFilterOption[]> => {
-      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
       const opts: EntityFilterOption[] = items
         .filter((user) => !!user.userId && !!user.displayName)
         .map((user) => ({ value: user.userId!, label: user.displayName! }))
@@ -2454,7 +2456,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       })
       return opts
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
   const loadPeopleOptions = React.useCallback(
     async (query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {
@@ -2634,8 +2636,8 @@ export default function DealsKanbanPage(): React.ReactElement {
                  * surfaces the full breakdown and missing-rate disclosure. Clicking the
                  * popover trigger here gives the operator the same board-level detail view.
                  */
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                  <span className="whitespace-nowrap">
                     {translateWithFallback(
                       t,
                       'customers.deals.kanban.boardSummary.count',
