@@ -1234,15 +1234,16 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneUpdateSchema, rawInput ?? {})
     const em = resolveEm(ctx)
     const zone = await loadZone(em, ctx, parsed.id)
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      zone.warehouse = warehouse
+    const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
+    const code = parsed.code ?? zone.code
+    if (code !== zone.code || warehouseChanged) {
+      await ensureZoneCodeUnique(em, warehouseId, zone.tenantId, zone.organizationId, code, zone.id)
     }
-    const warehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
-    if (parsed.code !== undefined && parsed.code !== zone.code) {
-      await ensureZoneCodeUnique(em, warehouseId, zone.tenantId, zone.organizationId, parsed.code, zone.id)
-      zone.code = parsed.code
-    }
+    if (warehouse) zone.warehouse = warehouse
+    zone.code = code
     if (parsed.name !== undefined) zone.name = parsed.name
     if (parsed.priority !== undefined) zone.priority = parsed.priority
     if (parsed.metadata !== undefined) zone.metadata = toJsonValue(parsed.metadata)
@@ -1275,6 +1276,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, payload?.after?.custom))
@@ -1330,6 +1332,8 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
     // Parent may have been deleted independently — fall back to root level
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
+    const parentWarehouseId = parentRef ? (typeof parentRef.warehouse === 'string' ? parentRef.warehouse : parentRef.warehouse.id) : null
+    if (parentWarehouseId !== before.warehouseId) parentRef = null
   }
   let record = await findOneWithDecryption(em, WarehouseLocation, { id: before.id }, undefined, scope)
   if (!record) {
@@ -1438,18 +1442,26 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const parsed = warehouseLocationUpdateSchema.parse(rawInput ?? {})
     const em = resolveEm(ctx)
     const location = await loadLocation(em, ctx, parsed.id)
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      location.warehouse = warehouse
-    }
-    const warehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+    const currentWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
+    let parent = location.parent ?? null
     if (parsed.parentId !== undefined) {
-      location.parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
+      parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
+    } else if (warehouseChanged && parent) {
+      const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
+      const current = await findOneWithDecryption(em, WarehouseLocation, { id: parent.id, ...scope, deletedAt: null }, undefined, scope)
+      const parentWarehouseId = current ? (typeof current.warehouse === 'string' ? current.warehouse : current.warehouse.id) : null
+      if (parentWarehouseId !== warehouseId) parent = null
     }
-    if (parsed.code !== undefined && parsed.code !== location.code) {
-      await ensureLocationCodeUnique(em, warehouseId, location.tenantId, location.organizationId, parsed.code, location.id)
-      location.code = parsed.code
+    const code = parsed.code ?? location.code
+    if (code !== location.code || warehouseChanged) {
+      await ensureLocationCodeUnique(em, warehouseId, location.tenantId, location.organizationId, code, location.id)
     }
+    if (warehouse) location.warehouse = warehouse
+    location.parent = parent
+    location.code = code
     if (parsed.type !== undefined) location.type = parsed.type
     if (parsed.isActive !== undefined) location.isActive = parsed.isActive
     if (parsed.capacityUnits !== undefined) location.capacityUnits = toNumericString(parsed.capacityUnits)
@@ -1483,6 +1495,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
