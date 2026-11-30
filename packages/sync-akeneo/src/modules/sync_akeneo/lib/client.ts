@@ -73,9 +73,13 @@ type AkeneoMediaBinary = {
   revision: AkeneoMediaRevision | null
 }
 
-type AkeneoMediaDownload = AkeneoMediaBinary & {
+type AkeneoMediaDownload = Omit<AkeneoMediaBinary, 'revision'> & {
   fileName: string | null
   code: string | null
+}
+
+export type AkeneoMediaDownloadWithRevision = AkeneoMediaDownload & {
+  revision?: AkeneoMediaRevision | null
 }
 
 export type AkeneoClientDeps = {
@@ -883,9 +887,9 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
     return mediaFileCache.get(code) ?? null
   }
 
+  async function downloadMediaFile(codeOrUrl: string, rejection: AkeneoMediaRejection | null): Promise<AkeneoMediaDownloadWithRevision | null>
   async function downloadMediaFile(codeOrUrl: string): Promise<AkeneoMediaDownload>
-  async function downloadMediaFile(codeOrUrl: string, rejection: AkeneoMediaRejection | null): Promise<AkeneoMediaDownload | null>
-  async function downloadMediaFile(codeOrUrl: string, rejection: AkeneoMediaRejection | null = null): Promise<AkeneoMediaDownload | null> {
+  async function downloadMediaFile(codeOrUrl: string, rejection?: AkeneoMediaRejection | null): Promise<AkeneoMediaDownloadWithRevision | null> {
     const direct = codeOrUrl.startsWith('http://') || codeOrUrl.startsWith('https://') || codeOrUrl.startsWith('/')
     const mediaFile = direct ? null : await getMediaFile(codeOrUrl)
     if (!direct && !mediaFile) throw new Error(`Akeneo media file ${codeOrUrl} was not found`)
@@ -903,11 +907,13 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
     if (immutable && matchingRejection?.etag === null) return null
     const binary = await requestMediaBinary(url, resource, immutable, matchingRejection)
     if (!binary) return null
-    return {
-      ...binary,
+    const { revision, ...download } = binary
+    const result = {
+      ...download,
       fileName,
       code: direct ? null : mediaFile?.code ?? codeOrUrl,
     }
+    return rejection === undefined ? result : { ...result, revision }
   }
 
   async function collectDiscoveryData(): Promise<{

@@ -60,7 +60,13 @@ import {
   type AkeneoValues,
   buildDefaultAkeneoMapping,
 } from './shared'
-import { isAkeneoResponseTooLargeError, type AkeneoClient, type AkeneoMediaRejection, type AkeneoMediaRevision } from './client'
+import {
+  isAkeneoResponseTooLargeError,
+  type AkeneoClient,
+  type AkeneoMediaDownloadWithRevision,
+  type AkeneoMediaRejection,
+  type AkeneoMediaRevision,
+} from './client'
 import { inferAkeneoProductMapping } from './inference'
 import { normalizeMarkdownText } from './markdown'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
@@ -2424,7 +2430,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       : null
     const cachedRejection = rejectionKey ? await cacheService?.get?.(rejectionKey).catch(() => null) : null
     const rejection = isCachedMediaRejection(cachedRejection) ? cachedRejection : null
-    let binary: Awaited<ReturnType<AkeneoClient['downloadMediaFile']>>
+    let binary: AkeneoMediaDownloadWithRevision | null
     try {
       binary = await client.downloadMediaFile(asset.remote.codeOrUrl, rejection)
     } catch (error) {
@@ -2449,7 +2455,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     } catch (error) {
       if (!isScopedAttachmentUploadError(error)) throw error
       if (REJECTED_MEDIA_UPLOAD_CODES.has(error.code)) {
-        await recordRejectedMedia(asset, error.code, rejectionKey, binary.revision)
+        await recordRejectedMedia(asset, error.code, rejectionKey, binary.revision ?? null)
         return null
       }
       const { translate } = await resolveTranslations()
