@@ -26,7 +26,7 @@ type DetailPayload = {
   people?: Array<{ id: string }>
 }
 
-const USER_PASSWORD = 'Valid1!Pass'
+const USER_PASSWORD = 'QaValid1!Pass'
 const CRM_READ_FEATURES = ['customers.people.view', 'customers.companies.view', 'customers.deals.view']
 
 async function readDetail(request: APIRequestContext, token: string, path: string): Promise<DetailPayload> {

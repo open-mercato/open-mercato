@@ -13,7 +13,7 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
-const USER_PASSWORD = 'Valid1!Pass'
+const USER_PASSWORD = 'QaValid1!Pass'
 
 async function openCompanyDetail(
   browser: Browser,

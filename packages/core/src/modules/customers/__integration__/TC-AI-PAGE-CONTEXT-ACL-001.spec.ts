@@ -21,7 +21,7 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
-const USER_PASSWORD = 'Valid1!Pass'
+const USER_PASSWORD = 'QaValid1!Pass'
 const EXECUTE = '/api/ai_assistant/tools/execute'
 const ALL_CRM_READ = ['ai_assistant.view', 'customers.people.view', 'customers.companies.view', 'customers.deals.view']
 
