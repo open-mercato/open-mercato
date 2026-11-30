@@ -40,4 +40,4 @@ before calling the helper. Ciphertext and empty strings still resolve to nothing
 
 ### Phase 1: Parse string payloads in the facts helpers
 
-- [ ] 1.1 Resolve the payload through `proposalPayloadSource` in `asProposalShaped`, with string-payload regression tests.
+- [x] 1.1 Resolve the payload through `proposalPayloadSource` in `asProposalShaped`, with string-payload regression tests. — cb61e97763
