@@ -1,13 +1,18 @@
 import path from 'node:path'
 import os from 'node:os'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import {
   PREBUILT_ARTIFACTS_ENV_VAR,
+  PREBUILT_BUILD_ENV_RECORD_FILE,
   assertPrebuiltArtifactsUsable,
   findMissingPrebuiltArtifacts,
   findPrebuiltBuildEnvironmentMismatches,
+  pickBuildShapingEnvironment,
+  readPrebuiltBuildEnvironmentRecord,
+  resolveEphemeralBuildDecision,
   resolvePrebuiltArtifactRequirements,
   resolvePrebuiltArtifactsMode,
+  writePrebuiltBuildEnvironmentRecord,
 } from '../integration'
 import type { PrebuiltArtifactRequirement } from '../integration'
 
@@ -28,6 +33,11 @@ describe('prebuilt integration artifacts', () => {
     await writeFile(filePath, contents, 'utf8')
     return filePath
   }
+
+  const buildOutputDirectories = (): string[] => [
+    path.join(tempDirectory, '.mercato/next'),
+    path.join(tempDirectory, '.next'),
+  ]
 
   const buildRequirements = (): PrebuiltArtifactRequirement[] => [
     {
@@ -84,26 +94,26 @@ describe('prebuilt integration artifacts', () => {
   })
 
   describe('findPrebuiltBuildEnvironmentMismatches', () => {
-    it('returns nothing when the runner injects no different build-shaping values', () => {
-      const callerEnvironment = { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_ENABLE_ENTERPRISE_MODULES: 'true' }
+    it('returns nothing when the runner uses the values the app was built with', () => {
+      const builtEnvironment = { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_ENABLE_ENTERPRISE_MODULES: 'true' }
       const runtimeEnvironment = {
-        ...callerEnvironment,
+        ...builtEnvironment,
         NODE_ENV: 'production',
         OM_TEST_MODE: '1',
         DATABASE_URL: 'postgres://x',
         NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769',
       }
-      expect(findPrebuiltBuildEnvironmentMismatches(callerEnvironment, runtimeEnvironment)).toEqual([])
+      expect(findPrebuiltBuildEnvironmentMismatches(builtEnvironment, runtimeEnvironment)).toEqual([])
     })
 
     it('flags build-shaping keys and NEXT_PUBLIC_* values the artifacts were not built with', () => {
-      const callerEnvironment = { OM_ENABLE_ENTERPRISE_MODULES: 'true', NEXT_PUBLIC_ONLY_AT_BUILD: 'x' }
+      const builtEnvironment = { OM_ENABLE_ENTERPRISE_MODULES: 'true', NEXT_PUBLIC_ONLY_AT_BUILD: 'x' }
       const runtimeEnvironment = {
         OM_ENABLE_ENTERPRISE_MODULES: 'true',
         OM_INTEGRATION_TEST: 'true',
         NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       }
-      expect(findPrebuiltBuildEnvironmentMismatches(callerEnvironment, runtimeEnvironment)).toEqual([
+      expect(findPrebuiltBuildEnvironmentMismatches(builtEnvironment, runtimeEnvironment)).toEqual([
         'NEXT_PUBLIC_ONLY_AT_BUILD',
         'NEXT_PUBLIC_UMES_DEVTOOLS',
         'OM_INTEGRATION_TEST',
@@ -111,45 +121,194 @@ describe('prebuilt integration artifacts', () => {
     })
 
     it('treats an unset module flag as false and compares boolean tokens by meaning', () => {
-      const callerEnvironment = { OM_INTEGRATION_TEST: '1', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' }
+      const builtEnvironment = { OM_INTEGRATION_TEST: '1', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' }
       const runtimeEnvironment = {
         OM_ENABLE_ENTERPRISE_MODULES: 'false',
         OM_INTEGRATION_TEST: 'true',
         NEXT_PUBLIC_UMES_DEVTOOLS: 'yes',
       }
-      expect(findPrebuiltBuildEnvironmentMismatches(callerEnvironment, runtimeEnvironment)).toEqual([])
+      expect(findPrebuiltBuildEnvironmentMismatches(builtEnvironment, runtimeEnvironment)).toEqual([])
+    })
+  })
+
+  describe('pickBuildShapingEnvironment', () => {
+    it('keeps the build-shaping keys and NEXT_PUBLIC_* values, except the per-run app URL', () => {
+      expect(pickBuildShapingEnvironment({
+        OM_INTEGRATION_TEST: 'true',
+        NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
+        NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769',
+        DATABASE_URL: 'postgres://x',
+        JWT_SECRET: 'not-recorded',
+      })).toEqual({ NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_INTEGRATION_TEST: 'true' })
+    })
+  })
+
+  describe('build environment record', () => {
+    it('refuses to record when there is no build output', async () => {
+      await expect(
+        writePrebuiltBuildEnvironmentRecord({ environment: {}, buildOutputDirectories: buildOutputDirectories() }),
+      ).rejects.toThrow(/^\[internal\] No Next\.js build output \(BUILD_ID\)/)
+    })
+
+    it('writes the record next to the BUILD_ID it describes and reads it back', async () => {
+      await writeArtifact('.next/BUILD_ID')
+      const written = await writePrebuiltBuildEnvironmentRecord({
+        environment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true', SECRET_TOKEN: 'x' },
+        buildOutputDirectories: buildOutputDirectories(),
+      })
+      expect(written.recordPath).toBe(path.join(tempDirectory, '.next', PREBUILT_BUILD_ENV_RECORD_FILE))
+      expect(await readFile(written.recordPath, 'utf8')).not.toContain('SECRET_TOKEN')
+      await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).resolves.toEqual({
+        recordPath: written.recordPath,
+        environment: { NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_INTEGRATION_TEST: 'true' },
+      })
+    })
+
+    it('reads nothing when the build has no record', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).resolves.toBeNull()
+    })
+
+    it('rejects a malformed record instead of trusting it', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 1, environment: { OM_INTEGRATION_TEST: true } }))
+      await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).rejects.toThrow(/^\[internal\] .*not a valid build environment record/)
     })
   })
 
   describe('assertPrebuiltArtifactsUsable', () => {
+    const writeRecord = (environment: Record<string, string>) =>
+      writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 1, environment }))
+
     it('fails loudly with an [internal] error when artifacts are missing', async () => {
       await expect(
-        assertPrebuiltArtifactsUsable({ callerEnvironment: {}, runtimeEnvironment: {}, requirements: buildRequirements() }),
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: {},
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+        }),
       ).rejects.toThrow(/^\[internal\] OM_INTEGRATION_PREBUILT_ARTIFACTS is set but prebuilt artifacts are missing: Next\.js build output/)
     })
 
-    it('fails loudly when the build environment differs from the runner environment', async () => {
+    it('fails loudly when the build did not record its environment', async () => {
       await writeArtifact('.mercato/next/BUILD_ID')
       await writeArtifact('core/dist/index.js')
       await expect(
         assertPrebuiltArtifactsUsable({
-          callerEnvironment: {},
           runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
           requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
         }),
-      ).rejects.toThrow(/^\[internal\] .*OM_INTEGRATION_TEST \(build env "", runner "true"\)/)
+      ).rejects.toThrow(/^\[internal\] .*has no om-integration-build-env\.json.*yarn mercato test record-build-env/)
     })
 
-    it('passes when artifacts exist and the environments agree', async () => {
+    it('fails loudly when the app was built with different values than the runner uses', async () => {
       await writeArtifact('.mercato/next/BUILD_ID')
       await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true' })
       await expect(
         assertPrebuiltArtifactsUsable({
-          callerEnvironment: { OM_INTEGRATION_TEST: 'true' },
-          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NODE_ENV: 'production' },
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' },
           requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+        }),
+      ).rejects.toThrow(/^\[internal\] .*NEXT_PUBLIC_UMES_DEVTOOLS \(built "", runner "true"\)/)
+    })
+
+    it('passes when artifacts exist and the recorded environment matches the runner', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: {
+            OM_INTEGRATION_TEST: 'true',
+            NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
+            NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769',
+            NODE_ENV: 'production',
+          },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
         }),
       ).resolves.toBeUndefined()
+    })
+  })
+
+  describe('resolveEphemeralBuildDecision', () => {
+    const baseOptions = {
+      logPrefix: 'test',
+      forceRebuild: false,
+      buildCacheTtlSeconds: 600,
+      environmentFingerprint: 'fingerprint',
+      buildToolEnvironment: { OM_INTEGRATION_TEST: 'true' },
+      prebuiltArtifactsRequested: false,
+    }
+    const buildDependencies = (overrides: { cacheValid?: boolean } = {}) => ({
+      assertPrebuiltArtifactsUsable: jest.fn().mockResolvedValue(undefined),
+      buildSourceFingerprint: jest.fn().mockResolvedValue('source-fingerprint'),
+      shouldRebuildBuildArtifacts: jest.fn().mockResolvedValue(!(overrides.cacheValid ?? false)),
+    })
+
+    beforeEach(() => {
+      jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it('uses the prebuilt artifacts without fingerprinting sources or writing the build cache', async () => {
+      const dependencies = buildDependencies()
+      await expect(
+        resolveEphemeralBuildDecision({ ...baseOptions, prebuiltArtifactsRequested: true }, dependencies),
+      ).resolves.toEqual({ mode: 'prebuilt', sourceFingerprint: null, shouldPersistBuildCache: false })
+      expect(dependencies.assertPrebuiltArtifactsUsable).toHaveBeenCalledWith({
+        runtimeEnvironment: baseOptions.buildToolEnvironment,
+      })
+      expect(dependencies.buildSourceFingerprint).not.toHaveBeenCalled()
+      expect(dependencies.shouldRebuildBuildArtifacts).not.toHaveBeenCalled()
+    })
+
+    it('propagates the prebuilt check failure instead of falling back to a rebuild', async () => {
+      const dependencies = buildDependencies()
+      dependencies.assertPrebuiltArtifactsUsable.mockRejectedValue(new Error('[internal] artifacts missing'))
+      await expect(
+        resolveEphemeralBuildDecision({ ...baseOptions, prebuiltArtifactsRequested: true }, dependencies),
+      ).rejects.toThrow('[internal] artifacts missing')
+      expect(dependencies.buildSourceFingerprint).not.toHaveBeenCalled()
+    })
+
+    it('lets --force-rebuild win over the prebuilt switch', async () => {
+      const dependencies = buildDependencies({ cacheValid: true })
+      await expect(
+        resolveEphemeralBuildDecision({ ...baseOptions, prebuiltArtifactsRequested: true, forceRebuild: true }, dependencies),
+      ).resolves.toEqual({ mode: 'rebuild', sourceFingerprint: 'source-fingerprint', shouldPersistBuildCache: true })
+      expect(dependencies.assertPrebuiltArtifactsUsable).not.toHaveBeenCalled()
+      expect(dependencies.shouldRebuildBuildArtifacts).not.toHaveBeenCalled()
+    })
+
+    it('reuses the runner build cache when it is valid', async () => {
+      const dependencies = buildDependencies({ cacheValid: true })
+      await expect(resolveEphemeralBuildDecision(baseOptions, dependencies)).resolves.toEqual({
+        mode: 'cached',
+        sourceFingerprint: 'source-fingerprint',
+        shouldPersistBuildCache: true,
+      })
+      expect(dependencies.shouldRebuildBuildArtifacts).toHaveBeenCalledWith(600, 'test', {
+        environmentFingerprint: 'fingerprint',
+        precomputedSourceFingerprint: 'source-fingerprint',
+      })
+    })
+
+    it('rebuilds without persisting the cache when the cache check fails', async () => {
+      const dependencies = buildDependencies()
+      dependencies.buildSourceFingerprint.mockRejectedValue(new Error('disk gone'))
+      await expect(resolveEphemeralBuildDecision(baseOptions, dependencies)).resolves.toEqual({
+        mode: 'rebuild',
+        sourceFingerprint: null,
+        shouldPersistBuildCache: false,
+      })
     })
   })
 })

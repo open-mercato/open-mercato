@@ -136,6 +136,14 @@ jobs:
       core_timezone_reason: ${{ steps.job-scope.outputs.core_timezone_reason }}
       run_documents_multi_instance: ${{ steps.job-scope.outputs.run_documents_multi_instance }}
       documents_multi_instance_reason: ${{ steps.job-scope.outputs.documents_multi_instance_reason }}
+    env:
+      # The integration runner builds with these two values: OM_INTEGRATION_TEST adds its test-only
+      # modules (e.g. ratelimit_probe) and the Example overrides, and TC-UMES-010..012 need the
+      # devtools. Job-level so `yarn generate`, `yarn build:app` and the build-environment record
+      # below all see the same values. The shards reuse this build through
+      # OM_INTEGRATION_PREBUILT_ARTIFACTS and refuse it when the record differs from their own values.
+      OM_INTEGRATION_TEST: 'true'
+      NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -386,12 +394,7 @@ jobs:
       - name: Prepare generated modules
         # Always run fully — generator discovers all modules regardless of what
         # changed, and its output is consumed by the app, not packages.
-        # OM_INTEGRATION_TEST matches the integration runner's build env so the
-        # registry includes its test-only modules (e.g. ratelimit_probe); the
-        # shards reuse this output via OM_INTEGRATION_PREBUILT_ARTIFACTS.
         run: yarn generate
-        env:
-          OM_INTEGRATION_TEST: 'true'
 
       - name: Rebuild packages with generated files
         run: yarn build:packages
@@ -407,13 +410,19 @@ jobs:
         # shard will download the artifact, so there is nothing to produce.
         if: steps.integration-scope.outputs.skip != 'true'
         run: yarn build:app
-        env:
-          # Same build-shaping values the integration runner would build with;
-          # it refuses OM_INTEGRATION_PREBUILT_ARTIFACTS when they differ.
-          OM_INTEGRATION_TEST: 'true'
-          NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
+
+      - name: Record integration build environment
+        # Writes .mercato/next/om-integration-build-env.json, which travels with
+        # the app-build artifact. The shards compare it with the values the
+        # integration runner uses and fail instead of testing a different app.
+        if: steps.integration-scope.outputs.skip != 'true'
+        run: yarn mercato test record-build-env
 
       - name: Check Documents bundle budgets
+        # Measures the integration build above (UMES devtools and the
+        # OM_INTEGRATION_TEST modules included), not a production build. Those
+        # extras can only add to the measured size, so the budget is stricter
+        # here than in production, never looser.
         if: steps.integration-scope.outputs.skip != 'true'
         run: yarn documents:check-bundles
 
@@ -1506,7 +1515,8 @@ jobs:
       - name: Download app build
         # The Next.js build produced by prepare. The runner steps below reuse it
         # only because they set OM_INTEGRATION_PREBUILT_ARTIFACTS=1; without that
-        # switch `yarn test:integration:*` rebuilds everything itself.
+        # switch `yarn test:integration:*` rebuilds everything itself. The runner
+        # checks the build's recorded environment against its own values.
         uses: actions/download-artifact@v8
         with:
           name: app-build
@@ -1531,8 +1541,6 @@ jobs:
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
-          OM_INTEGRATION_TEST: 'true'
-          NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
@@ -1627,8 +1635,6 @@ jobs:
           RATE_LIMIT_LOGIN_IP_POINTS: '2'
           RATE_LIMIT_CUSTOMER_LOGIN_IP_POINTS: '2'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
-          OM_INTEGRATION_TEST: 'true'
-          NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
         run: yarn test:integration:ephemeral TC-AUTH-016 --no-reuse-env
 
       - name: Verify Entities settings with Configs omitted

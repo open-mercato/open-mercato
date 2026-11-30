@@ -99,8 +99,9 @@ through `yarn mercato test:integration [filter]`.
   `OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS=86400 yarn mercato test:integration <filter>` — but only
   when no source file changed since boot; otherwise rebuild (never test stale code).
 - `OM_INTEGRATION_PREBUILT_ARTIFACTS=1` is the CI switch for builds made outside the runner: it
-  skips the build pipeline entirely and fails loudly if the artifacts are missing or were built
-  with different build-shaping env. Do not use it locally after a source change.
+  skips the build pipeline entirely and fails loudly if the artifacts or their
+  `yarn mercato test record-build-env` record are missing, or if the recorded build-shaping env
+  differs from the runner's. Do not use it locally after a source change.
 
 ## Stale-port zombie check
 

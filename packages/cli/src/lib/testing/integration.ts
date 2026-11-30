@@ -404,12 +404,19 @@ const FOLDER_TO_CATEGORY_CODE: Record<string, string> = {
 const BACKEND_BROWSER_AUTH_REDIRECT_LIMIT = 6
 const AUTHENTICATED_API_PROBE_PATH = '/api/auth/profile'
 const BUILD_CACHE_STATE_VERSION = 2
-const BUILD_CACHE_ENV_KEYS = [
-  'NODE_ENV',
+// Variables that change what `yarn generate` / `next build` emit, besides the NEXT_PUBLIC_* values
+// Next inlines. Both the runner's own build cache and the prebuilt-artifact check key on this list.
+const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES',
   'OM_ENABLE_ENTERPRISE_MODULES_SSO',
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
+  'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
+  'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_STORAGE_S3',
+  'OM_INTEGRATION_TEST',
+  'SELF_SERVICE_ONBOARDING_ENABLED',
 ] as const
+const BUILD_CACHE_ENV_KEYS = ['NODE_ENV', ...BUILD_SHAPING_ENV_KEYS] as const
 const IGNORED_EPHEMERAL_BUILD_CACHE_DIRS = new Set([
   'node_modules',
   '.next',
@@ -1302,19 +1309,11 @@ export async function shouldRebuildBuildArtifacts(
   return !(await shouldReuseBuildArtifacts(ttlSeconds, logPrefix, options))
 }
 
-// Variables that change what `yarn generate` / `next build` emit. In prebuilt mode the build ran
-// outside this runner (CI `prepare`), so the runner must not inject a different value for any of
-// them — otherwise the app under test would silently differ from the one the runner would build.
-const PREBUILT_BUILD_ENV_KEYS = [
-  'OM_ENABLE_ENTERPRISE_MODULES',
-  'OM_ENABLE_ENTERPRISE_MODULES_SSO',
-  'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
-  'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
-  'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
-  'OM_ENABLE_STORAGE_S3',
-  'OM_INTEGRATION_TEST',
-  'SELF_SERVICE_ONBOARDING_ENABLED',
-] as const
+// In prebuilt mode the build ran outside this runner (CI `prepare`). `mercato test record-build-env`
+// stores the build-shaping values that build used next to its output, and the runner refuses to start
+// when its own values differ, so the app under test cannot silently differ from the one it would build.
+export const PREBUILT_BUILD_ENV_RECORD_FILE = 'om-integration-build-env.json'
+const PREBUILT_BUILD_ENV_RECORD_VERSION = 1
 // The runner points this at the per-run port, so no prebuilt bundle can match it. Every reader falls
 // back to the runtime APP_URL the runner also sets, so an unset build-time value is safe.
 const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
@@ -1322,6 +1321,11 @@ const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
 export type PrebuiltArtifactRequirement = {
   label: string
   anyOf: string[]
+}
+
+export type PrebuiltBuildEnvironmentRecord = {
+  recordPath: string
+  environment: Record<string, string>
 }
 
 export function resolvePrebuiltArtifactsMode(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -1365,18 +1369,32 @@ export async function findMissingPrebuiltArtifacts(
   return missing
 }
 
+function isBuildShapingEnvKey(key: string): boolean {
+  return (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key)
+    || (key.startsWith('NEXT_PUBLIC_') && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key))
+}
+
+export function pickBuildShapingEnvironment(environment: NodeJS.ProcessEnv): Record<string, string> {
+  const picked: Record<string, string> = {}
+  for (const key of Object.keys(environment).sort((left, right) => left.localeCompare(right))) {
+    const value = environment[key]
+    if (value !== undefined && isBuildShapingEnvKey(key)) picked[key] = value
+  }
+  return picked
+}
+
 export function findPrebuiltBuildEnvironmentMismatches(
-  callerEnvironment: NodeJS.ProcessEnv,
+  builtEnvironment: NodeJS.ProcessEnv,
   runtimeEnvironment: NodeJS.ProcessEnv,
 ): string[] {
-  const publicKeys = [...Object.keys(callerEnvironment), ...Object.keys(runtimeEnvironment)]
-    .filter((key) => key.startsWith('NEXT_PUBLIC_') && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key))
-  const keys = Array.from(new Set<string>([...PREBUILT_BUILD_ENV_KEYS, ...publicKeys]))
+  const publicKeys = [...Object.keys(builtEnvironment), ...Object.keys(runtimeEnvironment)]
+    .filter((key) => key.startsWith('NEXT_PUBLIC_') && isBuildShapingEnvKey(key))
+  const keys = Array.from(new Set<string>([...BUILD_SHAPING_ENV_KEYS, ...publicKeys]))
     .sort((left, right) => left.localeCompare(right))
   return keys.filter((key) => {
-    const unsetValue = (PREBUILT_BUILD_ENV_KEYS as readonly string[]).includes(key) ? 'false' : ''
+    const unsetValue = (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key) ? 'false' : ''
     return (
-      normalizePrebuiltEnvValue(callerEnvironment[key], unsetValue)
+      normalizePrebuiltEnvValue(builtEnvironment[key], unsetValue)
       !== normalizePrebuiltEnvValue(runtimeEnvironment[key], unsetValue)
     )
   })
@@ -1389,27 +1407,151 @@ function normalizePrebuiltEnvValue(raw: string | undefined, unsetValue: string):
   return parsed === null ? trimmed : String(parsed)
 }
 
+async function findNextBuildOutputDirectory(directories: readonly string[]): Promise<string | null> {
+  for (const directory of directories) {
+    if (!(await isBuildArtifactMissing(path.join(directory, 'BUILD_ID')))) return directory
+  }
+  return null
+}
+
+export async function writePrebuiltBuildEnvironmentRecord(options: {
+  environment?: NodeJS.ProcessEnv
+  buildOutputDirectories?: readonly string[]
+} = {}): Promise<PrebuiltBuildEnvironmentRecord> {
+  const directories = options.buildOutputDirectories ?? NEXT_BUILD_OUTPUT_DIRECTORIES
+  const directory = await findNextBuildOutputDirectory(directories)
+  if (!directory) {
+    throw new Error(
+      `[internal] No Next.js build output (BUILD_ID) found in ${directories.join(' or ')}. Build the app first (yarn build:app), then record its environment.`,
+    )
+  }
+  const environment = pickBuildShapingEnvironment(options.environment ?? process.env)
+  const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
+  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment }
+  await writeFile(recordPath, `${JSON.stringify(contents, null, 2)}\n`, 'utf8')
+  return { recordPath, environment }
+}
+
+function parsePrebuiltBuildEnvironmentRecord(raw: string, recordPath: string): Record<string, string> {
+  const invalid = new Error(`[internal] ${recordPath} is not a valid build environment record. Record it again after the app build.`)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw invalid
+  }
+  if (!parsed || typeof parsed !== 'object') throw invalid
+  const { version, environment } = parsed as { version?: unknown; environment?: unknown }
+  if (version !== PREBUILT_BUILD_ENV_RECORD_VERSION || !environment || typeof environment !== 'object') throw invalid
+  const entries = Object.entries(environment)
+  if (entries.some(([, value]) => typeof value !== 'string')) throw invalid
+  return Object.fromEntries(entries) as Record<string, string>
+}
+
+export async function readPrebuiltBuildEnvironmentRecord(
+  buildOutputDirectories: readonly string[] = NEXT_BUILD_OUTPUT_DIRECTORIES,
+): Promise<PrebuiltBuildEnvironmentRecord | null> {
+  const directory = await findNextBuildOutputDirectory(buildOutputDirectories)
+  if (!directory) return null
+  const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
+  let raw: string
+  try {
+    raw = await readFile(recordPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  return { recordPath, environment: parsePrebuiltBuildEnvironmentRecord(raw, recordPath) }
+}
+
 export async function assertPrebuiltArtifactsUsable(options: {
-  callerEnvironment: NodeJS.ProcessEnv
   runtimeEnvironment: NodeJS.ProcessEnv
   requirements?: PrebuiltArtifactRequirement[]
+  buildOutputDirectories?: readonly string[]
 }): Promise<void> {
   const missing = await findMissingPrebuiltArtifacts(options.requirements ?? resolvePrebuiltArtifactRequirements())
   if (missing.length > 0) {
     const details = missing.map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`).join('; ')
     throw new Error(
-      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but prebuilt artifacts are missing: ${details}. Build them first (yarn build:packages && yarn generate && yarn build:packages && yarn build:app) or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but prebuilt artifacts are missing: ${details}. Build them first (yarn build:packages && yarn generate && yarn build:packages && yarn build:app && yarn mercato test record-build-env) or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
     )
   }
-  const mismatches = findPrebuiltBuildEnvironmentMismatches(options.callerEnvironment, options.runtimeEnvironment)
+  const record = await readPrebuiltBuildEnvironmentRecord(options.buildOutputDirectories)
+  if (!record) {
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app has no ${PREBUILT_BUILD_ENV_RECORD_FILE} next to its BUILD_ID. Run "yarn mercato test record-build-env" right after the app build, with the same environment, or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const mismatches = findPrebuiltBuildEnvironmentMismatches(record.environment, options.runtimeEnvironment)
   if (mismatches.length > 0) {
     const details = mismatches
-      .map((key) => `${key} (build env "${options.callerEnvironment[key] ?? ''}", runner "${options.runtimeEnvironment[key] ?? ''}")`)
+      .map((key) => `${key} (built "${record.environment[key] ?? ''}", runner "${options.runtimeEnvironment[key] ?? ''}")`)
       .join('; ')
     throw new Error(
-      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the integration runner would build with different build-shaping environment: ${details}. Export the runner values when building the artifacts or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built with different build-shaping environment than the integration runner uses: ${details}. Rebuild the artifacts with the runner values or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
     )
   }
+}
+
+export type EphemeralBuildDecision = {
+  mode: 'prebuilt' | 'cached' | 'rebuild'
+  sourceFingerprint: string | null
+  shouldPersistBuildCache: boolean
+}
+
+export type EphemeralBuildDecisionDependencies = {
+  assertPrebuiltArtifactsUsable?: typeof assertPrebuiltArtifactsUsable
+  buildSourceFingerprint?: () => Promise<string | null>
+  shouldRebuildBuildArtifacts?: typeof shouldRebuildBuildArtifacts
+}
+
+export async function resolveEphemeralBuildDecision(
+  options: {
+    logPrefix: string
+    forceRebuild: boolean
+    buildCacheTtlSeconds: number
+    environmentFingerprint: string
+    buildToolEnvironment: NodeJS.ProcessEnv
+    prebuiltArtifactsRequested: boolean
+  },
+  dependencies: EphemeralBuildDecisionDependencies = {},
+): Promise<EphemeralBuildDecision> {
+  if (options.prebuiltArtifactsRequested && options.forceRebuild) {
+    console.log(`[${options.logPrefix}] --force-rebuild overrides ${PREBUILT_ARTIFACTS_ENV_VAR}.`)
+  }
+  if (options.prebuiltArtifactsRequested && !options.forceRebuild) {
+    await (dependencies.assertPrebuiltArtifactsUsable ?? assertPrebuiltArtifactsUsable)({
+      runtimeEnvironment: options.buildToolEnvironment,
+    })
+    return { mode: 'prebuilt', sourceFingerprint: null, shouldPersistBuildCache: false }
+  }
+  try {
+    const sourceFingerprint = await (dependencies.buildSourceFingerprint ?? (() => buildSourceFingerprint()))()
+    const needsBuild = options.forceRebuild
+      ? true
+      : await (dependencies.shouldRebuildBuildArtifacts ?? shouldRebuildBuildArtifacts)(
+          options.buildCacheTtlSeconds,
+          options.logPrefix,
+          {
+            environmentFingerprint: options.environmentFingerprint,
+            precomputedSourceFingerprint: sourceFingerprint ?? undefined,
+          },
+        )
+    return { mode: needsBuild ? 'rebuild' : 'cached', sourceFingerprint, shouldPersistBuildCache: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`)
+    return { mode: 'rebuild', sourceFingerprint: null, shouldPersistBuildCache: false }
+  }
+}
+
+export async function runRecordPrebuiltBuildEnvironment(args: string[] = []): Promise<void> {
+  if (args.length > 0) {
+    throw new Error(`[internal] record-build-env takes no arguments (received: ${args.join(' ')}).`)
+  }
+  const { recordPath, environment } = await writePrebuiltBuildEnvironmentRecord()
+  const keys = Object.keys(environment)
+  console.log(`[integration] Recorded the build environment in ${recordPath} (${keys.length > 0 ? keys.join(', ') : 'no build-shaping values set'}).`)
 }
 
 async function getFreePort(): Promise<number> {
@@ -4147,42 +4289,14 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       const buildCacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
       const environmentFingerprint = buildEnvironmentFingerprint(commandEnvironment)
       const buildToolEnvironment = withoutCoverageEnvironment(commandEnvironment)
-      const prebuiltArtifactsRequested = resolvePrebuiltArtifactsMode()
-      const usePrebuiltArtifacts = prebuiltArtifactsRequested && !options.forceRebuild
-      let sourceFingerprintValue: string | null = null
-      let needsBuild = true
-      let shouldPersistBuildCache = true
-
-      if (prebuiltArtifactsRequested && options.forceRebuild) {
-        console.log(`[${options.logPrefix}] --force-rebuild overrides ${PREBUILT_ARTIFACTS_ENV_VAR}.`)
-      }
-
-      if (usePrebuiltArtifacts) {
-        await assertPrebuiltArtifactsUsable({
-          callerEnvironment: process.env,
-          runtimeEnvironment: buildToolEnvironment,
-        })
-        needsBuild = false
-        shouldPersistBuildCache = false
-      } else {
-        try {
-          sourceFingerprintValue = await buildSourceFingerprint()
-          needsBuild = options.forceRebuild
-            ? true
-            : await shouldRebuildBuildArtifacts(buildCacheTtlSeconds, options.logPrefix, {
-                environmentFingerprint,
-                precomputedSourceFingerprint: sourceFingerprintValue ?? undefined,
-              })
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          shouldPersistBuildCache = false
-          needsBuild = true
-          sourceFingerprintValue = null
-          console.warn(
-            `[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`,
-          )
-        }
-      }
+      const buildDecision = await resolveEphemeralBuildDecision({
+        logPrefix: options.logPrefix,
+        forceRebuild: options.forceRebuild === true,
+        buildCacheTtlSeconds,
+        environmentFingerprint,
+        buildToolEnvironment,
+        prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
+      })
 
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
       console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
@@ -4191,11 +4305,11 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           silent: !options.verbose,
         }, appDirectory))
 
-      if (usePrebuiltArtifacts) {
+      if (buildDecision.mode === 'prebuilt') {
         console.log(
           `[${options.logPrefix}] ${PREBUILT_ARTIFACTS_ENV_VAR} is set. Skipping build pipeline and using the prebuilt artifacts.`,
         )
-      } else if (!needsBuild) {
+      } else if (buildDecision.mode === 'cached') {
         console.log(
           `[${options.logPrefix}] Build cache valid (within ${BUILD_CACHE_TTL_ENV_VAR}=${buildCacheTtlSeconds}s). Skipping build pipeline.`,
         )
@@ -4240,8 +4354,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           }, appDirectory))
       }
 
-      if (shouldPersistBuildCache && sourceFingerprintValue) {
-        await writeBuildCacheState(sourceFingerprintValue, { environmentFingerprint })
+      if (buildDecision.shouldPersistBuildCache && buildDecision.sourceFingerprint) {
+        await writeBuildCacheState(buildDecision.sourceFingerprint, { environmentFingerprint })
       }
 
       console.log(`[${options.logPrefix}] Starting application on ${applicationBaseUrl}...`)
