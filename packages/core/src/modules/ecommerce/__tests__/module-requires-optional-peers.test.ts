@@ -8,5 +8,6 @@ describe('ecommerce module dependencies', () => {
   it('treats customer_groups and customer_accounts as optional peers', () => {
     expect(metadata.requires).not.toContain('customer_groups')
     expect(metadata.requires).not.toContain('customer_accounts')
+    expect(metadata.optionalRequires).toContain('customer_accounts')
   })
 })

@@ -315,6 +315,7 @@
   "ecommerce.notifications.store.assortmentEmpty.title": "Shop-Sortiment ist für einige Käufer leer",
   "ecommerce.notifications.store.channelBindingMissing.body": "Der Storefront kann keine Anfragen bedienen, bis eine Standard-Kanalbindung konfiguriert ist.",
   "ecommerce.notifications.store.channelBindingMissing.title": "Shop hat keinen Standard-Vertriebskanal",
+  "ecommerce.optionalRequires.customer_accounts": "Käuferkonten und benutzerdefinierte Shop-Domains",
   "ecommerce.search.badge.store": "Shop",
   "ecommerce.search.status.active": "Aktiv",
   "ecommerce.search.status.archived": "Archiviert",

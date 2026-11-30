@@ -1,7 +1,6 @@
 'use client'
 
 import * as React from 'react'
-import Link from 'next/link'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -10,10 +9,10 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { DomainMappingSummary } from '../lib/domainMappingSummaries'
+import { DomainManagementLink } from './DomainManagementLink'
 import { DomainStatusWarning } from './DomainStatusWarning'
 import {
   DOMAIN_BINDINGS_API_PATH,
-  DOMAIN_SETTINGS_HREF,
   buildDomainBindingCreatePayload,
   buildDomainBindingInitialValues,
   buildDomainBindingUpdatePayload,
@@ -114,9 +113,7 @@ export function StoreDomainBindingDialog({
                   'ecommerce.backend.store.domains.noMappings',
                   'This organization has no domains yet. Register one in domain management, then bind it here.',
                 )}{' '}
-                <Link className="underline" href={DOMAIN_SETTINGS_HREF}>
-                  {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
-                </Link>
+                <DomainManagementLink />
               </AlertDescription>
             </Alert>
           )

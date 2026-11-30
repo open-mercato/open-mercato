@@ -52,6 +52,7 @@ type UserRow = {
   organizationId: string
   personEntityId: string | null
   customerEntityId: string | null
+  isActive: boolean
 }
 
 type GroupFixture = {
@@ -69,6 +70,7 @@ type HarnessOptions = {
   defaultGroup?: GroupFixture
   overlayCustomerIds?: string[]
   withoutCustomerGroups?: boolean
+  withoutCustomerAccounts?: boolean
   customerGroupsResolutionError?: Error
 }
 
@@ -163,6 +165,12 @@ function createHarness(options: HarnessOptions = {}) {
   const services: Record<string, unknown> = options.withoutCustomerGroups
     ? { em, cache }
     : { em, cache, customerGroupsService }
+  if (!options.withoutCustomerAccounts) {
+    services.customerSessionService = {}
+    services.customerUserService = {
+      findById: (id: string, tenantId: string, organizationId: string) => findOne(CustomerUser, { id, tenantId, organizationId }),
+    }
+  }
   const container: BuyerContextContainer = {
     hasRegistration: (name: string) => Object.hasOwn(services, name),
     resolve: (name: string) => {
@@ -236,7 +244,7 @@ function sessionFor(sub: string, overrides: Record<string, unknown> = {}) {
 }
 
 function user(id: string, personEntityId: string | null, customerEntityId: string | null): UserRow {
-  return { id, tenantId: TENANT_ID, organizationId: ORG_ID, personEntityId, customerEntityId }
+  return { id, tenantId: TENANT_ID, organizationId: ORG_ID, personEntityId, customerEntityId, isActive: true }
 }
 
 const request = () => new Request('https://shop.example.com/', { headers: { host: 'shop.example.com' } })
@@ -255,6 +263,14 @@ describe('resolveBuyerContext', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAuth.mockResolvedValue(null)
+  })
+
+  it('serves a guest without consulting portal authentication when Customer Accounts is absent', async () => {
+    const harness = createHarness({ withoutCustomerAccounts: true })
+    const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
+
+    expect(buyer).toMatchObject({ isAuthenticated: false, customerUserId: null })
+    expect(mockedAuth).not.toHaveBeenCalled()
   })
 
   it('resolves an anonymous buyer to the default group with the channel price kind tax mode', async () => {

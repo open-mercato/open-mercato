@@ -1,7 +1,6 @@
 'use client'
 
 import * as React from 'react'
-import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -20,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@open
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { DomainMappingSummary } from '../lib/domainMappingSummaries'
+import { DomainManagementLink } from './DomainManagementLink'
 import { DomainStatusWarning } from './DomainStatusWarning'
 import { StoreDomainBindingDialog } from './StoreDomainBindingDialog'
 import type { StoreAdminRecord } from './storeAdmin'
@@ -28,7 +28,6 @@ import {
   DOMAIN_BINDINGS_API_URL,
   DOMAIN_BINDINGS_PAGE_SIZE,
   DOMAIN_MAPPINGS_API_URL,
-  DOMAIN_SETTINGS_HREF,
   describeDomainFailureReason,
   describeDomainStatus,
   findPreviousPrimary,
@@ -229,9 +228,7 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
                     'ecommerce.backend.store.domains.removed.description',
                     'The domain this binding points at was deleted in domain management, so the store no longer answers here. Edit the binding to pick another domain, or remove it.',
                   )}{' '}
-                  <Link className="underline" href={DOMAIN_SETTINGS_HREF}>
-                    {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
-                  </Link>
+                  <DomainManagementLink />
                 </p>
               </div>
             )
@@ -370,9 +367,7 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
             'ecommerce.backend.store.domains.description',
             'The domains this store is served on. Domain status is managed in domain management and shown here read-only. Only an active domain serves.',
           )}{' '}
-          <Link className="underline" href={DOMAIN_SETTINGS_HREF}>
-            {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
-          </Link>
+          <DomainManagementLink />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

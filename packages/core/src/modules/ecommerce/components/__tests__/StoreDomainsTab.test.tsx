@@ -17,6 +17,7 @@ const confirmMock = jest.fn()
 const flashMock = jest.fn()
 const scopedHeaderCalls: Array<Record<string, string>> = []
 let access: StoreAccess
+let customerAccountsEnabled = true
 
 type CapturedTableProps = {
   columns: Array<{ id?: string; cell?: (ctx: { row: { original: DomainBindingRecord } }) => React.ReactNode }>
@@ -115,6 +116,10 @@ jest.mock('../useStoreAccess', () => ({
   useStoreAccess: () => access,
 }))
 
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: () => customerAccountsEnabled,
+}))
+
 const store: StoreAdminRecord = {
   id: 'store-1',
   code: 'main',
@@ -177,6 +182,7 @@ describe('StoreDomainsTab', () => {
     confirmMock.mockReset()
     flashMock.mockReset()
     scopedHeaderCalls.length = 0
+    customerAccountsEnabled = true
     access = {
       isResolved: true,
       canManage: true,
@@ -198,6 +204,15 @@ describe('StoreDomainsTab', () => {
     expect(screen.getByText(/give it a path prefix such as \/de/)).toBeTruthy()
     const links = screen.getAllByText('Open domain management').map((node) => node.closest('a')?.getAttribute('href'))
     expect(links).toContain('/backend/customer_accounts/settings/domain')
+  })
+
+  it('hides the domain management link when Customer Accounts is disabled', async () => {
+    customerAccountsEnabled = false
+    mockApi([binding('a', { _domainMapping: { state: 'removed' } })])
+    renderTab()
+
+    await screen.findByTestId('row-a')
+    expect(screen.queryAllByRole('link', { name: 'Open domain management' })).toEqual([])
   })
 
   it.each([

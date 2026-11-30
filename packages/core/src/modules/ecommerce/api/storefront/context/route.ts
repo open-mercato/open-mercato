@@ -1,13 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { ecommercePriceDisplayModeSchema, ecommerceStorefrontContextQuerySchema } from '../../../data/validators'
+import { loadStorefrontCustomerUser } from '../../../lib/buyerContext'
 import { parseStorefrontContextQuery } from '../../../lib/storefrontQuery'
 import { enforceStorefrontRateLimit } from '../../../lib/storefrontRateLimit'
 import type { StoreContextService } from '../../../lib/storeContextService'
@@ -91,20 +91,14 @@ function nonEmptyOrNull(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null
 }
 
-async function loadBuyerNames(em: EntityManager, context: StoreContext): Promise<StorefrontBuyerNames> {
+async function loadBuyerNames(container: AppContainer, context: StoreContext): Promise<StorefrontBuyerNames> {
   const { buyer } = context
   if (!buyer.isAuthenticated || !buyer.customerUserId) return { displayName: null, companyName: null }
   const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
-  const user = await findOneWithDecryption(
-    em,
-    CustomerUser,
-    { id: buyer.customerUserId, ...scope, deletedAt: null },
-    undefined,
-    scope,
-  )
+  const user = await loadStorefrontCustomerUser(container, buyer.customerUserId, scope)
   const company = buyer.companyId
     ? await findOneWithDecryption(
-        em,
+        container.resolve<EntityManager>('em'),
         CustomerEntity,
         { id: buyer.companyId, ...scope, deletedAt: null },
         undefined,
@@ -126,8 +120,7 @@ export async function GET(req: Request) {
     return await runInStoreCacheTenant(context, async () => {
       const rateLimited = await enforceStorefrontRateLimit(container, req, context, 'context')
       if (rateLimited) return rateLimited
-      const em = container.resolve('em') as EntityManager
-      const names = await loadBuyerNames(em, context)
+      const names = await loadBuyerNames(container, context)
       const body = projectStorefrontContext(context, names)
       return NextResponse.json(body, { headers: storefrontSuccessHeaders(context, ANONYMOUS_CACHE_CONTROL) })
     })

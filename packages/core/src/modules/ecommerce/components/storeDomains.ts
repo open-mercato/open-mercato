@@ -7,7 +7,6 @@ import { isDomainMappingStatus, type DomainMappingStatus, type DomainMappingSumm
 export const DOMAIN_BINDINGS_API_PATH = 'ecommerce/store-domain-bindings'
 export const DOMAIN_BINDINGS_API_URL = `/api/${DOMAIN_BINDINGS_API_PATH}`
 export const DOMAIN_MAPPINGS_API_URL = '/api/ecommerce/domain-mappings'
-export const DOMAIN_SETTINGS_HREF = '/backend/customer_accounts/settings/domain'
 export const DOMAIN_BINDINGS_PAGE_SIZE = 100
 
 export type DomainBindingRecord = {
