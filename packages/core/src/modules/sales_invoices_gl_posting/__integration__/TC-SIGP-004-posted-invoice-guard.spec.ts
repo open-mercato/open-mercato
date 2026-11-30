@@ -138,6 +138,22 @@ test.describe('TC-SIGP-004: a posted sales invoice cannot be changed', () => {
       });
       expect(posted.status(), `post: ${JSON.stringify(await readJsonSafe(posted))}`).toBe(200);
 
+      const isDeleted = async (id: string) =>
+        withClient(async (client) =>
+          (await client.query<{ deleted: boolean }>('select deleted_at is not null as deleted from sales_invoices where id = $1', [id])).rows[0]?.deleted,
+        );
+
+      if (createOperation) {
+        const undo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+          token: superadminToken,
+          headers,
+          data: { undoToken: createOperation.undoToken },
+        });
+        expect(undo.status(), `undo of the create: ${JSON.stringify(await readJsonSafe(undo))}`).toBe(409);
+        expect(await readJsonSafe<{ code?: string }>(undo)).toMatchObject({ code: 'INVOICE_POSTED' });
+        expect(await isDeleted(invoiceId), 'the posted invoice survives the refused undo').toBe(false);
+      }
+
       const update = (data: Record<string, unknown>) =>
         apiRequest(request, 'PUT', '/api/sales/invoices', { token: superadminToken, headers, data: { id: invoiceId, ...data } });
 
@@ -154,26 +170,10 @@ test.describe('TC-SIGP-004: a posted sales invoice cannot be changed', () => {
       const dueDate = await update({ dueDate: '2035-04-10T00:00:00.000Z' });
       expect(dueDate.status(), `due date: ${JSON.stringify(await readJsonSafe(dueDate))}`).toBe(200);
 
-      const isDeleted = async (id: string) =>
-        withClient(async (client) =>
-          (await client.query<{ deleted: boolean }>('select deleted_at is not null as deleted from sales_invoices where id = $1', [id])).rows[0]?.deleted,
-        );
-
       const deleted = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token: superadminToken, headers });
       expect(deleted.status(), `delete with query.id: ${JSON.stringify(await readJsonSafe(deleted))}`).toBe(409);
       expect(await readJsonSafe<{ code?: string }>(deleted)).toMatchObject({ code: 'INVOICE_POSTED' });
       expect(await isDeleted(invoiceId), 'the posted invoice survives the refused delete').toBe(false);
-
-      if (createOperation) {
-        const undo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-          token: superadminToken,
-          headers,
-          data: { undoToken: createOperation.undoToken },
-        });
-        expect(undo.status(), `undo of the create: ${JSON.stringify(await readJsonSafe(undo))}`).toBe(409);
-        expect(await readJsonSafe<{ code?: string }>(undo)).toMatchObject({ code: 'INVOICE_POSTED' });
-        expect(await isDeleted(invoiceId), 'the posted invoice survives the refused undo').toBe(false);
-      }
 
       const freeChange = await apiRequest(request, 'PUT', '/api/sales/invoices', {
         token: superadminToken,
