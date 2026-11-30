@@ -44,7 +44,7 @@ Run the inventory and fulfillment layers in independently selectable module comb
 - `wms_sales` requires `wms` and `sales`. It registers the Sales lifecycle subscribers, order inventory and warehouse assignment routes, Sales enrichers, order widgets and reservation source labels. It uses WMS inventory commands for reservation changes.
 - `wms_customers` requires `wms` and `customers`. It implements the ASN vendor resolver using scoped Customers lookups. An ASN can omit its vendor or retain an opaque vendor UUID when the adapter is absent. When the adapter is present, a supplied UUID must resolve in the current organization.
 - Catalog delegates Sales tax and channel lookups to contributions supplied by Sales. Catalog owns the offer API and declares the channel entitlement descriptors alongside it. The entitlement IDs are still scoped to the Sales module at runtime.
-- `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Modules with their own direct customer dependency declare it directly.
+- `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Modules with mandatory Customers operations declare their own Customers dependency.
 - The literal Classic and WMS starter configurations register both integrations. The `wms-inventory` starter adds Catalog and WMS to the Empty platform with Catalog's required modules. A resolver bridge adds the appropriate integration to legacy app registrations using the corresponding built-in Core modules.
 
 ## Data Models
@@ -68,7 +68,7 @@ For at least one minor release, regeneration automatically configures the corres
 - With Sales absent, a reservation record created while the integration was enabled still has its original ID and source reference.
 - With Customers present, a vendor or address that cannot be resolved in the active scope produces its existing validation response. An operational failure in an enabled provider is still an error.
 - Legacy activation requires both corresponding stock modules and an available connector descriptor. Explicit connector registration and the bridge can coexist without generating duplicate route or subscriber registrations.
-- Before this change, Sales generated only when Customers was enabled in the application configuration. Upgrades honor those entries. Apps selecting Sales without Customers can use manual snapshots. Module authors whose own features access Customers must declare it directly.
+- Before this change, Sales generated only when Customers was enabled in the application configuration. Upgrades honor those entries. Apps selecting Sales without Customers can use manual snapshots. Module authors whose modules require Customers at runtime must declare it directly.
 - With Sales absent, Catalog skips Sales-provided channel and tax lookups. Numeric tax amounts remain available. Catalog channel offers retain their existing Sales entitlement and require Sales to be enabled.
 
 ## Risks & Impact Review

@@ -11,19 +11,18 @@ import { z } from 'zod'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { filterAiToolAttachments, resolveAiToolAttachmentActor } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { defineAiTool } from '../lib/ai-tool-definition'
 import type { AiToolDefinition } from '../lib/types'
+import { filterAttachmentRowsByOwnerAccess } from '../lib/attachment-owner-access'
+import { resolveAttachmentTransferDeniedMessage } from '../lib/pending-action-messages'
 
 type AttachmentMetadataModule = {
   readAttachmentMetadata: (raw: unknown) => {
     tags?: string[]
     assignments?: Array<{ type: string; id: string; href?: string | null; label?: string | null }>
   }
-  mergeAttachmentMetadata: (
-    raw: unknown,
-    patch: { assignments?: unknown; tags?: unknown },
-  ) => Record<string, unknown>
 }
 
 type AttachmentEntityModule = {
@@ -56,7 +55,7 @@ type AttachmentRow = {
   content?: string | null
   tenantId?: string | null
   organizationId?: string | null
-  partitionCode?: string
+  partitionCode: string
   createdAt?: Date
 }
 
@@ -97,7 +96,7 @@ const listRecordAttachmentsTool = defineAiTool({
       { orderBy: { createdAt: 'desc' } },
       scope,
     )
-    const visibleRows = await filterAiToolAttachments(ctx, scope, rows)
+    const visibleRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
     return {
       entityType: input.entityType,
       recordId: input.recordId,
@@ -147,7 +146,8 @@ const readAttachmentTool = defineAiTool({
       undefined,
       scope,
     )
-    if (!row || (await filterAiToolAttachments(ctx, scope, [row])).length === 0) return notFound
+    const access = input.includeExtractedText === true ? 'metadata-and-read' : 'metadata'
+    if (!row || (await filterAiToolAttachments(ctx, scope, [row], access)).length === 0) return notFound
     const metadata = readAttachmentMetadata(row.storageMetadata)
     return {
       found: true as const,
@@ -205,13 +205,12 @@ const transferRecordAttachmentsTool = defineAiTool({
       toRecordId: input.toRecordId,
     }
     if (scope.denyAll) return { transferred: 0, ...transfer }
-    const actor = resolveAiToolAttachmentActor(ctx)
     const service = ctx.container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
-    if (!actor || !service?.reassignScopedAttachments) return { transferred: 0, ...transfer }
+    if (!service?.reassignScopedAttachments) return { transferred: 0, ...transfer }
     const reassignScopedAttachments = service.reassignScopedAttachments.bind(service)
     const em = resolveEm(ctx)
     const Attachment = await loadAttachmentEntity()
-    const { readAttachmentMetadata, mergeAttachmentMetadata } = await loadAttachmentMetadata()
+    const { ATTACHMENT_ROW_WRITE_LOCK } = await import('@open-mercato/core/modules/attachments/lib/access-rows')
     const where: Record<string, unknown> = {
       entityId: input.fromEntityType,
       recordId: input.fromRecordId,
@@ -225,7 +224,7 @@ const transferRecordAttachmentsTool = defineAiTool({
         transaction,
         Attachment as unknown as new () => AttachmentRow,
         where,
-        { orderBy: { organizationId: 'asc', id: 'asc' } },
+        ATTACHMENT_ROW_WRITE_LOCK,
         scope,
       )
       const byOrganization = new Map<string, AttachmentRow[]>()
@@ -235,26 +234,29 @@ const transferRecordAttachmentsTool = defineAiTool({
         group.push(row)
         byOrganization.set(row.organizationId, group)
       }
+      const movedRows: AttachmentRow[] = []
       for (const [organizationId, group] of byOrganization) {
-        const moved = await reassignScopedAttachments({
-          auth: { ...actor, tenantId: scope.tenantId, orgId: organizationId },
-          attachmentIds: group.map((row) => row.id),
-          expectedOwner: { entityId: input.fromEntityType, recordId: input.fromRecordId },
-          destination: { entityId: input.toEntityType, recordId: input.toRecordId },
-        }, transaction)
-        if (!moved) throw new Error('[internal] Attachment ownership changed during transfer')
+        const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
+        if (!auth) continue
+        const { allowed } = await filterAttachmentRowsByOwnerAccess({
+          ...ctx, organizationId, em: transaction,
+        }, group, 'metadata')
+        if (!allowed.length) continue
+        try {
+          const moved = await reassignScopedAttachments({
+            auth,
+            attachmentIds: allowed.map((row) => row.id),
+            expectedOwner: { entityId: input.fromEntityType, recordId: input.fromRecordId },
+            destination: { entityId: input.toEntityType, recordId: input.toRecordId },
+            moveAssignments: true,
+          }, transaction)
+          if (!moved) throw new Error('[internal] Attachment ownership changed during transfer')
+        } catch (error) {
+          if (!isCrudHttpError(error) || ![401, 403, 404, 504].includes(error.status)) throw error
+          throw new CrudHttpError(error.status, await resolveAttachmentTransferDeniedMessage(), { cause: error })
+        }
+        movedRows.push(...allowed)
       }
-      const movedRows = [...byOrganization.values()].flat()
-      for (const row of movedRows) {
-        const metadata = readAttachmentMetadata(row.storageMetadata)
-        const assignments = metadata.assignments?.map((assignment) => (
-          assignment.type === input.fromEntityType && assignment.id === input.fromRecordId
-            ? { ...assignment, id: input.toRecordId }
-            : assignment
-        )) ?? []
-        row.storageMetadata = mergeAttachmentMetadata(row.storageMetadata, { assignments })
-      }
-      if (movedRows.length) await transaction.flush()
       return movedRows
     })
     if (!rows.length) return { transferred: 0, ...transfer }
