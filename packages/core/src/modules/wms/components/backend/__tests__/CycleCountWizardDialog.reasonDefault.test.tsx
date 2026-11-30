@@ -1,0 +1,218 @@
+/**
+ * @jest-environment jsdom
+ */
+import * as React from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { CycleCountWizardDialog } from '../CycleCountWizardDialog'
+
+const UUID_WAREHOUSE = '11111111-1111-4111-8111-111111111111'
+const UUID_ZONE = '22222222-2222-4222-8222-222222222222'
+const UUID_VARIANT = '33333333-3333-4333-8333-333333333333'
+const UUID_LOCATION = '55555555-5555-4555-8555-555555555555'
+const UUID_USER = '99999999-9999-4999-8999-999999999999'
+
+const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
+
+const mockT = (_key: string, fallback: string) => fallback ?? _key
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => mockT,
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
+  flash: jest.fn(),
+}))
+
+jest.mock('../../../lib/flashMutationError', () => ({
+  flashMutationError: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
+  raiseCrudError: jest.fn(),
+  readJsonSafe: jest.fn(async () => null),
+}))
+
+jest.mock('@open-mercato/ui/backend/inputs/DateTimePicker', () => ({
+  DateTimePicker: ({ placeholder }: { placeholder?: string }) => <input placeholder={placeholder} readOnly />,
+}))
+
+jest.mock('@open-mercato/ui/primitives/dialog', () => ({
+  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
+    open ? <div>{children}</div> : null,
+  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
+}))
+
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+}))
+
+jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
+  ComboboxInput: ({
+    placeholder,
+    value,
+    onChange,
+  }: {
+    placeholder: string
+    value: string
+    onChange: (next: string) => void
+  }) => <input placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />,
+}))
+
+jest.mock('../inventoryMutationLoaders', () => {
+  const actual = jest.requireActual('../inventoryMutationLoaders')
+  return {
+    ...actual,
+    loadWarehouseOptions: jest.fn(async () => []),
+    loadZoneOptions: jest.fn(async () => []),
+    loadBinLocationOptions: jest.fn(async () => []),
+    loadLocationOptions: jest.fn(async () => []),
+    loadAllLocations: jest.fn(async () => []),
+    loadAssigneeOptions: jest.fn(async () => ({ options: [], canListUsers: true })),
+    loadCatalogVariantOptions: jest.fn(async () => []),
+    loadLotOptionsForBalanceLocation: jest.fn(async () => []),
+    resolveWarehouseLabel: jest.fn(async () => null),
+    resolveZoneLabel: jest.fn(async () => null),
+    resolveLocationLabel: jest.fn(async () => null),
+    resolveCatalogVariantLabel: jest.fn(async () => null),
+    resolveLotLabel: jest.fn(async () => null),
+    resolveAssigneeLabel: jest.fn(async () => null),
+    fetchCycleCountScopeEstimate: jest.fn(async () => ({ expectedSkus: 1, binCount: 1 })),
+    fetchBalanceOnHand: jest.fn(async () => 0),
+    buildCycleCountScopeQueue: jest.fn(async () => []),
+  }
+})
+
+const access = {
+  loading: false,
+  organizationId: 'org-uuid-1',
+  tenantId: 'tenant-uuid-1',
+  userId: UUID_USER,
+  scopeReady: true,
+  canAdjust: true,
+  canReceive: true,
+  canReserve: true,
+  canCycleCount: true,
+  canImport: true,
+  canMove: true,
+  canRelease: true,
+} as unknown as React.ComponentProps<typeof CycleCountWizardDialog>['access']
+
+async function advanceToReviewStep(): Promise<HTMLTextAreaElement> {
+  render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+
+  fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
+    target: { value: UUID_WAREHOUSE },
+  })
+  fireEvent.change(await screen.findByPlaceholderText('Select zone'), {
+    target: { value: UUID_ZONE },
+  })
+  await waitFor(() => expect(screen.getByDisplayValue('1')).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: 'Start counting' }))
+
+  await screen.findByPlaceholderText('Select lot (optional)')
+  fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), {
+    target: { value: UUID_VARIANT },
+  })
+  fireEvent.change(screen.getByPlaceholderText('Select location'), {
+    target: { value: UUID_LOCATION },
+  })
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  )
+  await act(async () => {
+    await Promise.resolve()
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+
+  return (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
+}
+
+function postedPayload(): Record<string, unknown> {
+  const calls = (apiCall as jest.Mock).mock.calls.filter(
+    ([url]) => url === '/api/wms/inventory/cycle-count',
+  )
+  expect(calls).toHaveLength(1)
+  const init = calls[0][1] as { body: string }
+  return JSON.parse(init.body) as Record<string, unknown>
+}
+
+describe('CycleCountWizardDialog reason field (issue #11174)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('does not pre-fill the Reason field with the internal cycle_count code', async () => {
+    const reasonField = await advanceToReviewStep()
+    expect(reasonField.value).not.toBe('cycle_count')
+    expect(reasonField.value).toBe('')
+  })
+
+  it('records the stable cycle_count reason when the Reason field is left empty', async () => {
+    await advanceToReviewStep()
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayload().reason).toBe('cycle_count'))
+  })
+
+  it('records the stable cycle_count reason when the Reason field holds only whitespace', async () => {
+    const reasonField = await advanceToReviewStep()
+    fireEvent.change(reasonField, { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayload().reason).toBe('cycle_count'))
+  })
+
+  it('sends the reason the operator typed', async () => {
+    const reasonField = await advanceToReviewStep()
+    fireEvent.change(reasonField, { target: { value: '  Recount after damaged pallet  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayload().reason).toBe('Recount after damaged pallet'))
+  })
+
+  it('clears the Reason field again for the next line after a commit', async () => {
+    const reasonField = await advanceToReviewStep()
+    fireEvent.change(reasonField, { target: { value: 'Recount' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+    await waitFor(() => expect(postedPayload().reason).toBe('Recount'))
+
+    await screen.findByPlaceholderText('Select lot (optional)')
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), {
+      target: { value: UUID_VARIANT },
+    })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), {
+      target: { value: UUID_LOCATION },
+    })
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+
+    const nextReasonField = (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
+    expect(nextReasonField.value).toBe('')
+  })
+})

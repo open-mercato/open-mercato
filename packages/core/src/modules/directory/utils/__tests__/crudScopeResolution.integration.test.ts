@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
-import { asValue, createContainer, type AwilixContainer } from 'awilix'
+import { asFunction, asValue, createContainer, type AwilixContainer } from 'awilix'
 import { MikroORM } from '@mikro-orm/core'
 import { Entity, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
@@ -141,6 +141,23 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
     } finally {
       await em.execute('alter table organizations_unavailable rename to organizations')
     }
+    expect(await orm.em.fork().find(ScopeFixture, {})).toEqual(before)
+  })
+
+  it.each(['GET', 'POST', 'PUT', 'DELETE'] as const)('refuses %s when a registered RBAC service fails to initialize', async (method) => {
+    mockContainer.register('rbacService', asFunction(() => {
+      throw new Error('[internal] RBAC initialization failed')
+    }))
+    const currentRequest = request(method, otherOrganizationId)
+    await expect(getAuthFromRequest(currentRequest)).resolves.toMatchObject({ sub: userId, tenantId, orgId: organizationId })
+    const before = await orm.em.fork().find(ScopeFixture, {})
+
+    queries.length = 0
+    const response = await route[method](currentRequest)
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toMatchObject({ code: 'INTERNAL_ERROR' })
+    expect(queries.some((query) => query.includes('crud_scope_boundary_fixtures'))).toBe(false)
     expect(await orm.em.fork().find(ScopeFixture, {})).toEqual(before)
   })
 

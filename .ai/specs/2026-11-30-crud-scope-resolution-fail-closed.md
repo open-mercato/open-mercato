@@ -4,9 +4,9 @@ Status: implementation in progress; named compatibility acceptance and protected
 
 ## Problem and scope
 
-`makeCrudRoute` previously caught a rejected `resolveOrganizationScopeForRequest` call and continued with the authenticated session's tenant/home organization. A selected or narrowed organization could not be verified, yet the handler could read or mutate the fallback organization. Removing only this catch stops context construction before hooks, interceptors, data access and mutations.
+`makeCrudRoute` previously caught a rejected `resolveOrganizationScopeForRequest` call and continued with the authenticated session's tenant/home organization. A selected or narrowed organization could not be verified, yet the handler could read or mutate the fallback organization. Propagating scope resolution failures stops context construction before hooks, interceptors, data access and mutations.
 
-The directory resolver's successful fallback when its optional dependencies are absent remains supported. Successfully resolved request-bound feature scopes and valid tenant-only routes continue to use the resolver's tenant and organization restrictions. No schema, role grant, public signature or route changes are required.
+The directory resolver keeps its fallback for unregistered optional dependencies. Errors from registered entity manager or RBAC service initialization propagate to the request error handler. Successfully resolved request-bound feature scopes and valid tenant-only routes continue to use the resolver's tenant and organization restrictions. No schema, role grant, public signature or route changes are required.
 
 ## Responses and recovery
 
@@ -30,10 +30,11 @@ Rollout requires current-head source, QA and CI evidence and named exception acc
 ## Verification
 
 - Shared factory regression suite exercises GET/POST/PUT/DELETE refusal on resolver rejection; empty and missing scopes; the resolver-owned optional-dependency fallback; request-bound scopes; valid tenant-only behavior; translated 400 bodies.
-- `directory/utils/__tests__/crudScopeResolution.integration.test.ts` runs the real factory, JWT/session authentication, Awilix container, directory resolver, RBAC service, PostgreSQL and ORM data engine. A test-owned directory-table outage verifies refusal on all four HTTP methods, no fallback data access and unchanged records. A successful scoped read excludes the other organization's fixture and a successful create is assigned only to the resolved tenant/organization.
+- `directory/utils/__tests__/crudScopeResolution.integration.test.ts` runs the real factory, JWT/session authentication, Awilix container, directory resolver, RBAC service, PostgreSQL and ORM data engine. A test-owned directory-table outage and a registered RBAC service that throws during initialization each verify refusal on all four HTTP methods, no fallback data access and unchanged records. A successful scoped read excludes the other organization's fixture and a successful create is assigned only to the resolved tenant/organization.
 - Core PostgreSQL test discovery includes this directory regression. Each run owns its disposable database and container.
 - The production scope-failure change remains separate from the existing hook-order and stale-selection follow-ups in #9220. Those are not silently changed by this repair.
 
 ## Changelog
 
 - 2026-11-30: Documented scope-failure behavior, requested compatibility exception, migration, release routing and authenticated PostgreSQL coverage.
+- 2026-12-01: Preserved optional service absence and made registered directory dependency initialization failures fail closed. Added authenticated boundary coverage for all four methods.

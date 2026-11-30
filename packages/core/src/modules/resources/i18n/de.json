@@ -329,6 +329,7 @@
   "resources.resources.detail.activities.dictionary.prompt": "Benennen Sie den Typ",
   "resources.resources.detail.activities.dictionary.save": "Speichern",
   "resources.resources.detail.activities.dictionary.saveShortcut": "Cmd/Ctrl + Enter",
+  "resources.resources.detail.activities.dictionary.unavailable": "Aktivitätstypen sind nicht verfügbar, da das Wörterbuchmodul deaktiviert ist.",
   "resources.resources.detail.activities.dictionary.valueLabel": "Name",
   "resources.resources.detail.activities.dictionary.valuePlaceholder": "Name",
   "resources.resources.detail.activities.editTitle": "Aktivität bearbeiten",
