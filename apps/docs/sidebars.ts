@@ -216,6 +216,7 @@ const sidebars: SidebarsConfig = {
       items: [
         "enterprise/overview",
         "enterprise/record-locks",
+        "enterprise/maintenance-mode",
         {
           type: "category",
           label: "Security",
@@ -530,6 +531,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "framework/security/rate-limiting",
             "framework/security/cross-site-login",
+            "framework/security/password-hashing",
           ],
         },
         {
