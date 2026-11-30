@@ -7,6 +7,7 @@ import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type {
   CommandHandler,
   CommandRuntimeContext,
+  CommandUndoLogEntry,
 } from "@open-mercato/shared/lib/commands";
 import {
   buildChanges,
@@ -787,9 +788,13 @@ async function restoreOffersFromSnapshot(
   snapshot: OfferSnapshot[] | null | undefined,
   baseline: OfferSnapshot[] | null | undefined,
 ): Promise<void> {
+  const scope = {
+    tenantId: product.tenantId,
+    organizationId: product.organizationId,
+  };
   const existing = await em.find(
     CatalogOffer,
-    { product },
+    { product, ...scope },
     {
       lockMode: LockMode.PESSIMISTIC_WRITE,
       refresh: true,
@@ -838,10 +843,6 @@ async function restoreOffersFromSnapshot(
     target.isActive = snap.isActive;
   };
   const missing = restorable.filter((snap) => !findRemaining(snap.id));
-  const scope = {
-    tenantId: product.tenantId,
-    organizationId: product.organizationId,
-  };
   const presentElsewhere = missing.length
     ? await findWithDecryption(
         em,
@@ -887,6 +888,26 @@ async function restoreOffersFromSnapshot(
     em.persist(target);
     remaining.push(target);
   }
+}
+
+function resolveOfferReplay(
+  logEntry: CommandUndoLogEntry,
+  product: CatalogProduct,
+): { before: OfferSnapshot[]; after: OfferSnapshot[] } {
+  const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
+  const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
+  const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
+  if (
+    before?.id !== product.id ||
+    after?.id !== product.id ||
+    !Array.isArray(before.offers) ||
+    !Array.isArray(after.offers)
+  ) {
+    throw new Error("[internal] offer snapshots unavailable for product update redo");
+  }
+  ensureSameScope(before, product.organizationId, product.tenantId);
+  ensureSameScope(after, product.organizationId, product.tenantId);
+  return { before: before.offers, after: after.offers };
 }
 
 async function syncOffers(
@@ -1840,10 +1861,7 @@ const createProductCommand: CommandHandler<
   },
 };
 
-const updateProductCommand: CommandHandler<
-  ProductUpdateInput,
-  { productId: string; updatedAt: string }
-> = {
+const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
   async prepare(input, ctx) {
@@ -1856,7 +1874,7 @@ const updateProductCommand: CommandHandler<
     }
     return snapshot ? { before: snapshot } : {};
   },
-  async execute(rawInput, ctx) {
+  async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const { parsed, custom } = parseWithCustomFields(
       productUpdateSchema,
       rawInput,
@@ -1895,6 +1913,9 @@ const updateProductCommand: CommandHandler<
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);
     ensureSameScope(record, organizationId, tenantId);
+    const offerReplay = redoLogEntry && parsed.offers !== undefined
+      ? resolveOfferReplay(redoLogEntry, record)
+      : null;
     // Re-validate range constraints against the merged record state: a partial
     // update may carry only one half of a (min, max) or (from, until) pair
     // while the other half is stored — payload-level zod cannot see it.
@@ -2185,7 +2206,9 @@ const updateProductCommand: CommandHandler<
         em,
         [
           () => em.flush(),
-          () => syncOffers(em, record, parsed.offers),
+          () => offerReplay
+            ? restoreOffersFromSnapshot(em, record, offerReplay.after, offerReplay.before)
+            : syncOffers(em, record, parsed.offers),
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
         ],
@@ -2211,6 +2234,8 @@ const updateProductCommand: CommandHandler<
     });
     return { productId: record.id, updatedAt: record.updatedAt.toISOString() };
   },
+  redo: async ({ input, ctx, logEntry }): Promise<{ productId: string; updatedAt: string }> =>
+    updateProductCommand.execute(input, ctx, logEntry),
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadProductSnapshot(em, result.productId);
@@ -2373,7 +2398,7 @@ const updateProductCommand: CommandHandler<
       product: record,
     });
   },
-};
+} satisfies CommandHandler<ProductUpdateInput, { productId: string; updatedAt: string }>;
 
 const deleteProductCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },

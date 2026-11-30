@@ -1,4 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type { ProductUpdateInput } from '../../data/validators'
 
 const registerCommand = jest.fn()
 const findWithDecryption = jest.fn()
@@ -30,7 +32,10 @@ type OfferRow = {
   isActive: boolean
 }
 
-type UndoHandler = { undo: (opts: { logEntry: unknown; ctx: unknown }) => Promise<void> }
+type ProductUpdateResult = { productId: string; updatedAt: string }
+type ProductUpdateHandler = CommandHandler<ProductUpdateInput, ProductUpdateResult> & {
+  undo: (opts: { logEntry: unknown; ctx: unknown }) => Promise<void>
+}
 
 const productId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -85,8 +90,8 @@ function productSnapshot(offers: OfferRow[], title = 'Old title') {
   }
 }
 
-function loadUpdateCommand(): UndoHandler {
-  let command: UndoHandler | undefined
+function loadUpdateCommand(): ProductUpdateHandler {
+  let command: ProductUpdateHandler | undefined
   jest.isolateModules(() => {
     require('../products')
     command = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.products.update')?.[0]
@@ -175,12 +180,12 @@ async function undoUpdate(
   return harness
 }
 
-describe('catalog.products.update undo — offers', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    jest.resetModules()
-  })
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.resetModules()
+})
 
+describe('catalog.products.update undo — offers', () => {
   it('reads the product offers under a row lock before comparing them', async () => {
     const offerA = offer('offer-a', 'web')
     const { em } = await undoUpdate([], [offerA], [offerA])
@@ -327,5 +332,95 @@ describe('catalog.products.update undo — offers', () => {
     expect(harness.removed).toHaveLength(0)
     expect(harness.byId('offer-a')?.title).toBe('Before')
     expect(harness.byId('offer-b')).toBeDefined()
+  })
+})
+
+describe('catalog.products.update redo — offers', () => {
+  const editedChannelId = '44444444-4444-4444-8444-444444444444'
+  const replacedChannelId = '55555555-5555-4555-8555-555555555555'
+  const laterChannelId = '66666666-6666-4666-8666-666666666666'
+  const editedBefore = offer('edited', editedChannelId, { title: 'Before edit' })
+  const editedAfter = { ...editedBefore, title: 'After edit' }
+  const deletedByUpdate = offer('deleted', replacedChannelId)
+  const addedByUpdate = offer('added', laterChannelId)
+  const input = {
+    id: productId,
+    title: 'New title',
+    offers: [
+      { channelId: editedChannelId, title: editedAfter.title },
+      { channelId: laterChannelId, title: addedByUpdate.title },
+    ],
+  }
+
+  function redoUpdate(
+    harness: ReturnType<typeof createHarness>,
+    logEntry: CommandUndoLogEntry,
+    replayInput: ProductUpdateInput = input,
+  ) {
+    const handler = loadUpdateCommand()
+    const ctx = harness.ctx as unknown as CommandRuntimeContext
+    return handler.redo
+      ? handler.redo({ input: replayInput, ctx, logEntry })
+      : handler.execute(replayInput, ctx)
+  }
+
+  it('reapplies the original offer changes and keeps an independent offer', async () => {
+    const later = offer('later', 'independent-channel', { title: 'Added independently' })
+    const harness = createHarness([editedBefore, deletedByUpdate, later])
+    const result = await redoUpdate(harness, {
+      snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
+      snapshotAfter: productSnapshot([editedAfter, addedByUpdate], 'New title'),
+    })
+    expect(harness.byId('edited')?.title).toBe('After edit')
+    expect(harness.byId('later')).toEqual(later)
+    expect(harness.removed.map((row) => row.id)).toEqual(['deleted'])
+    expect(harness.created.map((row) => row.id)).toEqual(['added'])
+    expect(result).toEqual({ productId, updatedAt: expect.any(String) })
+  })
+
+  it('preserves later edits and offers whose channels have since been taken', async () => {
+    const editedLater = { ...editedBefore, title: 'Edited independently' }
+    const deletedOfferEditedLater = { ...deletedByUpdate, title: 'Keep this edit' }
+    const channelTaken = offer('later', laterChannelId)
+    const harness = createHarness([editedLater, deletedOfferEditedLater, channelTaken])
+    await redoUpdate(harness, {
+      commandPayload: { undo: {
+        before: productSnapshot([editedBefore, deletedByUpdate]),
+        after: productSnapshot([editedAfter, addedByUpdate]),
+      } },
+    })
+    expect(harness.byId('edited')).toEqual(editedLater)
+    expect(harness.byId('deleted')).toEqual(deletedOfferEditedLater)
+    expect(harness.byId('later')).toEqual(channelTaken)
+    expect(harness.created).toHaveLength(0)
+    expect(harness.removed).toHaveLength(0)
+  })
+
+  it('rejects redo with an offer list and incomplete history before writing', async () => {
+    const harness = createHarness([editedBefore, deletedByUpdate])
+    await expect(redoUpdate(harness, {
+      snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
+    })).rejects.toThrow('offer snapshots unavailable for product update redo')
+    expect(harness.em.flush).not.toHaveBeenCalled()
+    expect(harness.removed).toHaveLength(0)
+  })
+
+  it('rejects offer snapshots from a different organization before writing', async () => {
+    const harness = createHarness([editedBefore, deletedByUpdate])
+    await expect(redoUpdate(harness, {
+      snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
+      snapshotAfter: { ...productSnapshot([editedAfter, addedByUpdate]), organizationId: 'other-organization' },
+    })).rejects.toMatchObject({ status: 403 })
+    expect(harness.em.flush).not.toHaveBeenCalled()
+    expect(harness.removed).toHaveLength(0)
+  })
+
+  it('replays a scalar-only update without requiring offer snapshots', async () => {
+    const harness = createHarness([editedBefore, deletedByUpdate])
+    await expect(redoUpdate(harness, {}, { id: productId, title: 'New title' }))
+      .resolves.toEqual({ productId, updatedAt: expect.any(String) })
+    expect(harness.em.find).not.toHaveBeenCalled()
+    expect(harness.byId('edited')).toEqual(editedBefore)
+    expect(harness.removed).toHaveLength(0)
   })
 })
