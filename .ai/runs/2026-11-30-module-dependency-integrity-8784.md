@@ -21,7 +21,13 @@ The packed kernel is a separate runtime check from the reduced starter preset ma
 
 The coupling report found zero unresolved pairs from a shipped reduced preset to a disabled module. Declaring optional capabilities also exposed pre-existing incoming references in Backups, Customer Accounts, Data Sync, Example, InboxOps, Staff, and Translations. Those source modules are outside the reduced presets. The baseline records these pairs to keep the repository-wide check focused on regressions.
 
-An isolated packed CRM run reached Playwright after provisioning Verdaccio, installing dependencies, migrating, and initializing. Ten tests passed and one was skipped. The crawl identified a staff lookup during hydration and missing-provider requests from the AI playground. The packed rerun passed the crawl on its first attempt. Ten tests passed, one was skipped, and the dashboard assertion was corrected and checked against the captured live catalog response. Hosted CI will exercise the revised assertion and run Empty and WMS.
+The ordered local gate passed with Node 24.22.3. Both package builds, generation, both translation checks, typechecking, all 52 workspace test tasks, and the production app build succeeded. The follow-up Staff guard passed 40 focused tests. The pagination guard passed with the exact, locally calculated Modules table total documented.
+
+The first hosted matrix passed Empty and all ten applicable CRM functional cases. It exposed cross-navigation cancellation in the crawl and an organization-scope failure in the WMS Catalog fixture. The crawl now uses eight bounded batches and a fresh tab per route. A Chromium fixture confirmed that real API 404/503 responses and script exceptions still fail against the right route. WMS business fixtures now use the tenant admin. Customer owner pickers use the active-organization fallback whenever Staff is unavailable or its deployment is still loading. The rerun covers these changes.
+
+The local WMS rerun installed the published workspace packages, initialized a disposable database, and passed all eight navigation batches plus the Catalog-to-Sales warehouse assignment. The Empty-only scenario skipped as expected.
+
+The local CRM rerun passed 18 tests, including all eight navigation batches, both Modules Settings cases, the inventory authorization checks, and the CRM workflows. The Empty-only scenario skipped as expected. The [CRM Modules screenshot](https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-11257/module-dependency-integrity-8784/crm-modules.png) shows the expanded Customers capabilities from the running packed app.
 
 ## Progress
 
@@ -38,4 +44,4 @@ PR: #11257
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Run ordered validation and review the combined change
+- [x] 2.1 Run ordered validation and review the combined change — 515ce39ef9
