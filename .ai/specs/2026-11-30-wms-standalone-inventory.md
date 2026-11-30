@@ -44,7 +44,7 @@ Run the inventory and fulfillment layers in independently selectable module comb
 - `wms_sales` requires `wms` and `sales`. It registers the Sales lifecycle subscribers, order inventory and warehouse assignment routes, Sales enrichers, order widgets and reservation source labels. It uses WMS inventory commands for reservation changes.
 - `wms_customers` requires `wms` and `customers`. It implements the ASN vendor resolver using scoped Customers lookups. An ASN can omit its vendor or retain an opaque vendor UUID when the adapter is absent. When the adapter is present, a supplied UUID must resolve in the current organization.
 - Catalog delegates Sales tax and channel lookups to contributions supplied by Sales. Catalog owns the offer API and declares the channel entitlement descriptors alongside it. The entitlement IDs are still scoped to the Sales module at runtime.
-- `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Modules with mandatory Customers operations declare their own Customers dependency.
+- `sales` requires Catalog and Dictionaries. Sales stores its own customer and address snapshots and consults Customers only when available. Ecommerce declares its existing Customers dependency directly for linked buyer reads. Customer Accounts and Customer Groups stay optional in Ecommerce.
 - The literal Classic and WMS starter configurations register both integrations. The `wms-inventory` starter adds Catalog and WMS to the Empty platform with Catalog's required modules. A resolver bridge adds the appropriate integration to legacy app registrations using the corresponding built-in Core modules.
 
 ## Data Models
