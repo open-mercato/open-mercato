@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   createFixedTemplateInput,
   createLinkFixture,
@@ -40,23 +39,24 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
 
-      const container = await createRequestContainer()
-      const em = (container.resolve('em') as EntityManager).fork()
-      const checkoutRecord = await em.getConnection().execute(
-        'SELECT organization_id, tenant_id, link_id FROM checkout_transactions WHERE id = ? AND link_id = ?',
-        [transactionId, linkId],
-      )
-      const checkout = checkoutRecord[0] as { organization_id: string; tenant_id: string; link_id: string } | undefined
-      expect(checkout).toBeTruthy()
-      const expiredRows = await em.getConnection().execute(
-        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
-      )
-      expect(expiredRows.rowCount).toBe(1)
-      await em.getConnection().execute(
-        'UPDATE checkout_links SET active_reservation_count = ?, is_locked = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
-      )
+      await withClient(async (client) => {
+        const expiredLink = await client.query(
+          `WITH expired_checkout AS (
+             UPDATE checkout_transactions
+             SET status = 'expired', payment_status = 'expired'
+             WHERE id = $1 AND link_id = $2
+             RETURNING link_id, organization_id, tenant_id
+           )
+           UPDATE checkout_links AS link
+           SET active_reservation_count = 0, is_locked = false
+           FROM expired_checkout AS checkout
+           WHERE link.id = checkout.link_id
+             AND link.organization_id = checkout.organization_id
+             AND link.tenant_id = checkout.tenant_id`,
+          [transactionId, link.id],
+        )
+        expect(expiredLink.rowCount).toBe(1)
+      })
 
       const webhook = await sendMockGatewayWebhook(
         request,
