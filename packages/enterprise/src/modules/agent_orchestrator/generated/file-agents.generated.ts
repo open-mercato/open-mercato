@@ -108,6 +108,13 @@ export type FileAgentDescriptor = {
    * validates them with the `defineAgent` parsers.
    */
   governance?: FileAgentGovernance
+  /**
+   * Optional judge rubrics read from `agents/<id>/rubrics/<key>.json`, keyed by
+   * file name. An `llm_judge` assertion names one with `{ "rubricRef": "<key>" }`;
+   * it shadows a built-in of the same key. The loader validates them with
+   * `parseAgentEvalRubrics`, exactly as `defineAgent({ evalRubrics })`.
+   */
+  evalRubrics?: Record<string, Record<string, unknown>>
 }
 
 export const fileAgentDescriptors: FileAgentDescriptor[] = [
