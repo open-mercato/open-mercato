@@ -15,6 +15,8 @@ import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercat
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['catalog'] }
+
 test('a person editor can resolve product relation options with catalog view permission', async ({ request, page, baseURL }, testInfo) => {
   const adminToken = await getAuthToken(request, 'admin')
   const superadminToken = await getAuthToken(request, 'superadmin')
