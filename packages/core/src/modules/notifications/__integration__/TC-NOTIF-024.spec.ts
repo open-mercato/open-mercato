@@ -6,6 +6,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-024: Direct notification card keys', () => {
   for (const key of nativeKeys) {
     test(`${key} reads and opens the card without executing a child action`, async ({ page, keyboardFixture }) => {

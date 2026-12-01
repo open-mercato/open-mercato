@@ -9,7 +9,7 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
-export const integrationMeta = { dependsOnModules: ['customers'] };
+export const integrationMeta = { dependsOnModules: ['customers', 'dictionaries'] };
 
 type DictionarySummary = { id: string; key: string; isInherited?: boolean };
 type DictionaryEntrySummary = { id: string; value: string };
