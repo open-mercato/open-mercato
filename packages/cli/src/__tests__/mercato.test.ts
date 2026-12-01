@@ -774,6 +774,26 @@ describe('--help never triggers side effects (issue #5581)', () => {
 describe('db command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
 
+  it('refuses opt-in migration if bootstrap did not register the database runtime', async () => {
+    const originalTenantRls = process.env.OM_TENANT_RLS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      registerCliModules([])
+      process.env.OM_TENANT_RLS = 'on'
+
+      const exitCode = await run(['node', 'mercato', 'db', 'migrate'])
+
+      expect(exitCode).toBe(1)
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant boundaries were requested but are not registered.'))
+    } finally {
+      if (originalTenantRls === undefined) delete process.env.OM_TENANT_RLS
+      else process.env.OM_TENANT_RLS = originalTenantRls
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
+
   beforeEach(() => {
     jest.restoreAllMocks()
     process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
@@ -1420,6 +1440,74 @@ describe('init command failure output', () => {
       const mercato = await import('../mercato')
       expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(0)
       expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Unique-Owner-937!']))
+      expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('keeps development demo defaults out of explicit password overrides', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBeUndefined()
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBeUndefined()
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users', '--skip-password-policy']))
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('preserves explicitly configured development derived passwords', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_ADMIN_PASSWORD = 'Custom-Admin-937!'
+    process.env.OM_INIT_EMPLOYEE_PASSWORD = 'Custom-Employee-937!'
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBe('Custom-Admin-937!')
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBe('Custom-Employee-937!')
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it.each(['production', 'PRODUCTION', ' production '])('forwards policy-compliant derived passwords with NODE_ENV=%s', async (nodeEnvironment) => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = nodeEnvironment
+    process.env.OM_PASSWORD_MIN_LENGTH = '32'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'.repeat(3)
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      const { buildPasswordSchema } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+      for (const password of [process.env.OM_INIT_ADMIN_PASSWORD, process.env.OM_INIT_EMPLOYEE_PASSWORD]) {
+        expect(buildPasswordSchema().safeParse(password).success).toBe(true)
+      }
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users']))
       expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
     } finally {
       process.env = previousEnv
