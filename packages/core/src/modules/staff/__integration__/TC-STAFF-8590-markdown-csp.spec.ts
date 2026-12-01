@@ -65,7 +65,7 @@ for (const width of [1440, 390]) {
       if (!probe) throw new Error('The document CSP probe was not installed')
       return probe
     })
-    const description = page.getByRole('group', { name: 'Description', exact: true })
+    const description = page.locator('[data-crud-field-id="description"]')
     const sourceMode = description.getByRole('radio', { name: 'Source mode', exact: true })
     const richTextMode = description.getByRole('radio', { name: 'Rich text', exact: true })
     const sourceEditor = description.locator('.mdxeditor-source-editor .cm-editor')
