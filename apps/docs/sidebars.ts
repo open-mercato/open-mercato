@@ -456,6 +456,7 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/ui-parts",
             "framework/ai-assistant/output-integrity",
             "framework/ai-assistant/citations",
+            "framework/ai-assistant/reference-checks",
             "framework/ai-assistant/attachments",
             "framework/ai-assistant/web-research",
             "framework/ai-assistant/agent-trace-capture",
