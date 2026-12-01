@@ -87,6 +87,11 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
+COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
+COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
+COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
+COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
+COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -94,6 +99,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -109,6 +115,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/scheduler/package.json ./packages/scheduler/
@@ -117,9 +124,11 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
+COPY packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY packages/web-research/package.json ./packages/web-research/
 COPY packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY packages/web-research-exa/package.json ./packages/web-research-exa/
@@ -212,6 +221,11 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
+COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
+COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
+COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
+COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
+COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -219,6 +233,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -234,6 +249,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/scheduler/package.json ./packages/scheduler/
@@ -242,9 +258,11 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
+COPY packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY packages/web-research/package.json ./packages/web-research/
 COPY packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY packages/web-research-exa/package.json ./packages/web-research-exa/
@@ -316,6 +334,11 @@ COPY --from=dev-build /app/packages/shared/dist /opt/prebuilt/dist/shared
 COPY --from=dev-build /app/packages/ui/dist /opt/prebuilt/dist/ui
 COPY --from=dev-build /app/packages/cli/dist /opt/prebuilt/dist/cli
 COPY --from=dev-build /app/packages/cache/dist /opt/prebuilt/dist/cache
+COPY --from=dev-build /app/packages/cache-provider-jsonfile/dist /opt/prebuilt/dist/cache-provider-jsonfile
+COPY --from=dev-build /app/packages/cache-provider-kit/dist /opt/prebuilt/dist/cache-provider-kit
+COPY --from=dev-build /app/packages/cache-provider-memory/dist /opt/prebuilt/dist/cache-provider-memory
+COPY --from=dev-build /app/packages/cache-provider-redis-legacy/dist /opt/prebuilt/dist/cache-provider-redis-legacy
+COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dist/cache-provider-sqlite
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
@@ -378,6 +401,11 @@ COPY --from=builder /app/.yarn ./.yarn
 COPY --from=builder /app/apps/mercato/package.json ./apps/mercato/
 COPY --from=builder /app/packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY --from=builder /app/packages/cache/package.json ./packages/cache/
+COPY --from=builder /app/packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
+COPY --from=builder /app/packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
+COPY --from=builder /app/packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
+COPY --from=builder /app/packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
+COPY --from=builder /app/packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
 COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/
@@ -385,6 +413,7 @@ COPY --from=builder /app/packages/channel-expo/package.json ./packages/channel-e
 COPY --from=builder /app/packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY --from=builder /app/packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY --from=builder /app/packages/channel-imap/package.json ./packages/channel-imap/
+COPY --from=builder /app/packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY --from=builder /app/packages/channel-resend/package.json ./packages/channel-resend/
 COPY --from=builder /app/packages/channel-ses/package.json ./packages/channel-ses/
 COPY --from=builder /app/packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -400,6 +429,7 @@ COPY --from=builder /app/packages/events/package.json ./packages/events/
 COPY --from=builder /app/packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY --from=builder /app/packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY --from=builder /app/packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY --from=builder /app/packages/gus-regon/package.json ./packages/gus-regon/
 COPY --from=builder /app/packages/onboarding/package.json ./packages/onboarding/
 COPY --from=builder /app/packages/queue/package.json ./packages/queue/
 COPY --from=builder /app/packages/scheduler/package.json ./packages/scheduler/
@@ -409,8 +439,10 @@ COPY --from=builder /app/packages/starter/package.json ./packages/starter/
 COPY --from=builder /app/packages/telemetry/package.json ./packages/telemetry/
 COPY --from=builder /app/packages/storage-s3/package.json ./packages/storage-s3/
 COPY --from=builder /app/packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY --from=builder /app/packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY --from=builder /app/packages/tillio/package.json ./packages/tillio/
 COPY --from=builder /app/packages/ui/package.json ./packages/ui/
+COPY --from=builder /app/packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY --from=builder /app/packages/web-research/package.json ./packages/web-research/
 COPY --from=builder /app/packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY --from=builder /app/packages/web-research-exa/package.json ./packages/web-research-exa/
