@@ -36,6 +36,10 @@ import {
 import { listClaimableWorkInbox, listWorkInbox } from '../work-inbox/service'
 import { UserTask } from '../../data/entities'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
+import {
+  clearTaskEntityRegistrationsForTests,
+  registerTaskEntityLinkBuilders,
+} from '../task-entity-registry'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -372,6 +376,34 @@ describe('user_task row projection', () => {
     expect(row.priority).toBe('high')
     expect(row.entityTypes).toEqual(['sales:order'])
     expect(row.entityBindings).toHaveLength(2)
+    expect(row.entityBindings.map((binding) => binding.href)).toEqual([
+      '/backend/sales/orders/order-1',
+      '/backend/sales/orders/order-2',
+    ])
+  })
+
+  test('links a registered app entity through its builder and leaves an unregistered one unlinked', () => {
+    registerTaskEntityLinkBuilders([
+      { entityId: 'notary:notary_case', buildHref: (recordId) => `/backend/notary/cases/${recordId}` },
+    ])
+    try {
+      const row = toUserTaskWorkInboxRow(
+        makeTask({
+          entityBindings: [
+            { entityType: 'notary:notary_case', entityId: 'case-1' },
+            { entityType: 'notary:notary_deed', entityId: 'deed-1' },
+          ],
+        }),
+        NOW,
+      )
+
+      expect(row.entityBindings).toEqual([
+        { entityType: 'notary:notary_case', entityId: 'case-1', label: null, href: '/backend/notary/cases/case-1' },
+        { entityType: 'notary:notary_deed', entityId: 'deed-1', label: null, href: null },
+      ])
+    } finally {
+      clearTaskEntityRegistrationsForTests()
+    }
   })
 
   test('ignores malformed bindings instead of surfacing them', () => {
@@ -397,6 +429,16 @@ describe('user_task row projection', () => {
     )
     expect(result.total).toBe(1)
     expect(result.rows[0]?.kind).toBe('user_task')
+  })
+
+  test('orders the candidate window by due date, recency and an id tiebreak so tied tasks cannot shift between requests', async () => {
+    const findAndCount = jest.fn(async () => [[], 0] as [UserTask[], number])
+    const em = { findAndCount } as unknown as EntityManager
+
+    await userTaskWorkInboxSource.list(makeQuery({ limit: 20, offset: 40 }), makeContext(em))
+
+    const options = (findAndCount.mock.calls[0] as unknown[])[2] as { orderBy: unknown }
+    expect(options.orderBy).toEqual([{ dueDate: 'ASC' }, { createdAt: 'DESC' }, { id: 'ASC' }])
   })
 })
 

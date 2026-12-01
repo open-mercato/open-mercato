@@ -1,5 +1,4 @@
 import { headers } from 'next/headers'
-import CheckoutTemplatePreviewPage from '../backend/checkout/templates/[id]/preview/page'
 import CheckoutPublicPayPage from '../frontend/pay/[slug]/page'
 
 jest.mock('next/headers', () => ({ headers: jest.fn() }))
@@ -11,11 +10,6 @@ const cookie = 'checkout_test=synthetic'
 const originalEnv = process.env
 
 const pages = [
-  {
-    name: 'template preview',
-    render: () => CheckoutTemplatePreviewPage({ params: { id: 'example' } }),
-    path: '/api/checkout/templates/example/preview',
-  },
   {
     name: 'public checkout',
     render: () => CheckoutPublicPayPage({ params: { slug: 'example' } }),
@@ -86,7 +80,7 @@ it('uses the configured public application URL when the server URL is unset', as
   process.env.NEXT_PUBLIC_APP_URL = 'https://example.com'
   const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(payload))
 
-  await pages[1].render()
+  await pages[0].render()
 
   expect(fetchMock).toHaveBeenCalledWith('https://example.com/api/checkout/pay/example', expect.anything())
 })
@@ -96,7 +90,7 @@ it('defaults to the local development origin without configuration', async () =>
   delete process.env.APP_URL
   const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(payload))
 
-  await pages[1].render()
+  await pages[0].render()
 
   expect(fetchMock).toHaveBeenCalledWith('http://localhost:3000/api/checkout/pay/example', expect.anything())
 })

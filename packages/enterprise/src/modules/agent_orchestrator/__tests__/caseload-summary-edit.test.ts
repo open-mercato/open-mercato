@@ -40,6 +40,17 @@ describe('summarizeProposalActions', () => {
     expect(summarizeProposalActions({ actions: [{ payload: {} }] })).toBeNull()
   })
 
+  it('summarizes an encrypted payload delivered as a decrypted JSON string', () => {
+    expect(summarizeProposalActions(JSON.stringify(canonicalPayload))).toEqual(
+      summarizeProposalActions(canonicalPayload),
+    )
+    expect(
+      summarizeProposalActions(
+        JSON.stringify({ options: [{ id: 'primary', actions: [{ type: 'set_stage', payload: { stage: 'Discovery' } }] }] }),
+      ),
+    ).toEqual({ typeRaw: 'set_stage', typeLabel: 'Set stage', extraCount: 0 })
+  })
+
   it('humanizes snake_case and camelCase types, non-Latin-safe', () => {
     expect(summarizeProposalActions({ actions: [{ type: 'ustaw_etap', payload: {} }] })?.typeLabel).toBe('Ustaw etap')
     expect(summarizeProposalActions({ actions: [{ type: 'setStage', payload: {} }] })?.typeLabel).toBe('Set Stage')
