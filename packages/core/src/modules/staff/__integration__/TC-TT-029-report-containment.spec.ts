@@ -30,59 +30,80 @@ async function reachableColumns(page: Page, card: Locator) {
     .locator('div.overflow-x-auto')
     .filter({ has: page.getByRole('table') })
   await expect(table.getByRole('columnheader')).toHaveCount(6)
-  const measure = () => scrollport.evaluate((element) => {
-    const bounds = element.getBoundingClientRect()
-    const headers = Array.from(element.querySelectorAll('thead th'))
-    const cells = Array.from(element.querySelectorAll('tbody tr:first-child td'))
-    return {
-      left: element.scrollLeft, max: element.scrollWidth - element.clientWidth, width: element.clientWidth,
-      columns: headers.map((header, index) => {
-        const heading = header.getBoundingClientRect()
-        const cell = cells[index]?.getBoundingClientRect()
-        return { index, label: header.textContent, left: heading.left, right: heading.right,
-          reachable: heading.left >= bounds.left - 1 && heading.right <= bounds.right + 1
-            && Boolean(cell && cell.left >= bounds.left - 1 && cell.right <= bounds.right + 1) }
-      }),
-    }
-  })
-  const samples: Awaited<ReturnType<typeof measure>>[] = []
-  const record = async (seen: Set<number>) => {
-    const geometry = await measure()
-    samples.push(geometry)
-    for (const column of geometry.columns) if (column.reachable) seen.add(column.index)
-    return geometry
-  }
-  const resetScroll = () => scrollport.evaluate((element) => element.scrollTo({ left: 0, behavior: 'instant' }))
-
-  await resetScroll()
+  await scrollport.evaluate((element) => element.scrollTo({ left: 0, behavior: 'instant' }))
   await scrollport.focus()
   await expect(scrollport, 'Native scrollport receives keyboard focus').toBeFocused()
-  const keyboardSeen = new Set<number>()
-  let keyboardPosition = await record(keyboardSeen)
-  expect(keyboardPosition.max, 'Phone table must scroll internally').toBeGreaterThan(100)
-  for (let step = 0; step < 30 && keyboardPosition.left < keyboardPosition.max - 1; step += 1) {
-    const previousLeft = keyboardPosition.left
-    await page.keyboard.press('ArrowRight')
-    await expect.poll(async () => (await measure()).left).toBeGreaterThan(previousLeft)
-    keyboardPosition = await record(keyboardSeen)
-  }
-  expect(keyboardPosition.left, 'Keyboard reaches the last column').toBeGreaterThanOrEqual(keyboardPosition.max - 1)
-  expect([...keyboardSeen].sort(), 'Every column is reachable by keyboard from the left edge').toEqual([0, 1, 2, 3, 4, 5])
 
-  await resetScroll()
-  await scrollport.hover()
-  const wheelSeen = new Set<number>()
-  let wheelPosition = await record(wheelSeen)
-  for (let step = 0; step < 10 && wheelPosition.left < wheelPosition.max - 1; step += 1) {
-    const previousLeft = wheelPosition.left
-    await page.mouse.wheel(80, 0)
-    await expect.poll(async () => (await measure()).left).toBeGreaterThan(previousLeft)
-    wheelPosition = await record(wheelSeen)
+  const observer = await scrollport.evaluateHandle((element) => {
+    const measure = () => {
+      const bounds = element.getBoundingClientRect()
+      const headers = Array.from(element.querySelectorAll('thead th'))
+      const cells = Array.from(element.querySelectorAll('tbody tr:first-child td'))
+      return {
+        left: element.scrollLeft, max: element.scrollWidth - element.clientWidth, width: element.clientWidth,
+        columns: headers.map((header, index) => {
+          const heading = header.getBoundingClientRect()
+          const cell = cells[index]?.getBoundingClientRect()
+          return { index, label: header.textContent, left: heading.left, right: heading.right,
+            reachable: heading.left >= bounds.left - 1 && heading.right <= bounds.right + 1
+              && Boolean(cell && cell.left >= bounds.left - 1 && cell.right <= bounds.right + 1) }
+        }),
+      }
+    }
+    const samples = [measure()]
+    let settledLeft = element.scrollLeft
+    const record = () => { samples.push(measure()) }
+    const settle = () => {
+      settledLeft = element.scrollLeft
+      record()
+    }
+    element.addEventListener('scroll', record)
+    element.addEventListener('scrollend', settle)
+    return {
+      get settledLeft() { return settledLeft },
+      max: element.scrollWidth - element.clientWidth,
+      takeSamples: () => {
+        const completed = samples.splice(0)
+        samples.push(measure())
+        return completed
+      },
+      stop: () => {
+        element.removeEventListener('scroll', record)
+        element.removeEventListener('scrollend', settle)
+      },
+    }
+  })
+
+  try {
+    const max = await observer.evaluate((state) => state.max)
+    expect(max, 'Phone table must scroll internally').toBeGreaterThan(100)
+    for (const { name, direction, input, limit, destination } of [
+      { name: 'Keyboard', direction: 1, input: () => page.keyboard.press('ArrowRight'), limit: 30, destination: max },
+      { name: 'Wheel', direction: -1, input: () => page.mouse.wheel(-80, 0), limit: 10, destination: 0 },
+    ]) {
+      if (name === 'Wheel') await scrollport.hover()
+      let position = await observer.evaluate((state) => state.settledLeft)
+      for (let step = 0; step < limit && Math.abs(position - destination) > 1; step += 1) {
+        const previous = position
+        await input()
+        await expect.poll(() => observer.evaluate((state, sign) => sign * state.settledLeft, direction), {
+          message: `${name} input moves the table and completes scrolling`, timeout: 3000,
+        }).toBeGreaterThan(direction * previous)
+        position = await observer.evaluate((state) => state.settledLeft)
+      }
+      const samples = await observer.evaluate((state) => state.takeSamples())
+      const seen = new Set(samples.flatMap(({ columns }) => columns.filter((column) => column.reachable).map((column) => column.index)))
+      await test.info().attach('column-reachability', {
+        body: JSON.stringify({ input: name, samples }), contentType: 'application/json',
+      })
+      expect(Math.abs(position - destination), `${name} reaches the far edge`).toBeLessThanOrEqual(1)
+      expect([...seen].sort(), `${name} reaches every header and its first-row cell`).toEqual([0, 1, 2, 3, 4, 5])
+    }
+    expect(await page.evaluate(() => scrollX), 'Scrolling stays inside the report card').toBe(0)
+  } finally {
+    await observer.evaluate((state) => state.stop())
+    await observer.dispose()
   }
-  expect(wheelPosition.left, 'Wheel reaches the last column').toBeGreaterThanOrEqual(wheelPosition.max - 1)
-  expect([...wheelSeen].sort(), 'Every header and its first data cell is fully reachable by wheel').toEqual([0, 1, 2, 3, 4, 5])
-  expect(await page.evaluate(() => scrollX), 'Scrolling stays inside the report card').toBe(0)
-  await test.info().attach('column-reachability', { body: JSON.stringify(samples), contentType: 'application/json' })
 }
 
 async function feedbackClearance(page: Page, content: Locator, atBottom = false) {
@@ -183,6 +204,7 @@ test.describe('TC-TT-029: owned report containment across responsive states', ()
 
   test('closed report retains six rows and totals; phone wheel/keyboard reaches every column', async ({ page }) => {
     if (!fixtures) throw new Error('[internal] Report fixtures unavailable')
+    test.setTimeout(30_000)
     await page.setViewportSize(PHONE)
     await page.goto(`/backend/staff/time-tracking/reports/${fixtures.closedId}`)
     await expect(page.getByRole('heading', { name: fixtures.closedTitle, exact: true })).toBeVisible()
