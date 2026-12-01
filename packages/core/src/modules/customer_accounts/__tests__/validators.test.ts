@@ -144,7 +144,8 @@ describe.each(credentialSchemas)('%s credential policy', (_name, schema, field, 
   it('preserves the customer minimum and maximum length', () => {
     expect(schema.safeParse({ ...input, [field]: 'Aa1!aaa' }).success).toBe(false)
     expect(schema.safeParse({ ...input, [field]: 'Aa1!' + 'a'.repeat(125) }).success).toBe(false)
-    expect(schema.safeParse({ ...input, [field]: 'Aa1!' + 'a'.repeat(124) }).success).toBe(true)
+    expect(schema.safeParse({ ...input, [field]: 'Aa1!' + 'a'.repeat(69) }).success).toBe(false)
+    expect(schema.safeParse({ ...input, [field]: 'Aa1!' + 'a'.repeat(68) }).success).toBe(true)
   })
 
   it('accepts a policy-compliant password', () => {
