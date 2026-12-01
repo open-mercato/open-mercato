@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -395,6 +396,32 @@ describe('server start lock', () => {
     expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).pid).toBe(process.pid)
     handle.release()
     expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+  })
+
+  it('preserves a live takeover guard when reading it fails', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    const staleLock = { pid: 999999, port: '3000', startedAt: new Date(0).toISOString() }
+    writeLock(lockPath, staleLock)
+
+    const generation = createHash('sha256').update(JSON.stringify(staleLock)).digest('hex').slice(0, 16)
+    const guardPath = `${lockPath}.${generation}.0.takeover`
+    const liveGuard = { pid: process.ppid, port: null, startedAt: '' }
+    writeLock(guardPath, liveGuard)
+
+    const readError = Object.assign(new Error('takeover guard read failed'), { code: 'EIO' })
+    const realReadFileSync = fs.readFileSync
+    const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementation(((
+      filePath: fs.PathOrFileDescriptor,
+      options?: Parameters<typeof fs.readFileSync>[1],
+    ) => {
+      if (filePath === guardPath) throw readError
+      return realReadFileSync(filePath, options)
+    }) as typeof fs.readFileSync)
+
+    expect(() => acquireServerStartLock(tempDir)).toThrow(readError)
+    readSpy.mockRestore()
+    expect(JSON.parse(fs.readFileSync(guardPath, 'utf8'))).toEqual(liveGuard)
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toEqual(staleLock)
   })
 
   it('lets exactly one of two processes recover the same stale lock', async () => {

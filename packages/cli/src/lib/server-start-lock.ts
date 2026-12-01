@@ -160,28 +160,26 @@ function sleepSync(ms: number): void {
  */
 function removeStaleGeneration(lockPath: string, staleRaw: string, ownRaw: string): boolean {
   const generation = createHash('sha256').update(staleRaw).digest('hex').slice(0, 16)
-  const guardPaths: string[] = []
+  const skippedGuards: string[] = []
+  let ownedGuard: string | null = null
   try {
     for (let slot = 0; ; slot += 1) {
       const guardPath = `${lockPath}.${generation}.${slot}.takeover`
-      guardPaths.push(guardPath)
-      if (publishExclusive(guardPath, ownRaw)) break
-      const holder = parseServerStartLock(readRawFile(guardPath))
-      if (isHeldByAnotherLiveProcess(holder)) {
-        // Leave every guard in place: dropping a dead one while the holder is
-        // still working would let a third process claim the same generation.
-        guardPaths.length = 0
-        return false
+      if (publishExclusive(guardPath, ownRaw)) {
+        ownedGuard = guardPath
+        break
       }
+      const guardRaw = readRawFile(guardPath)
+      if (guardRaw === null || isHeldByAnotherLiveProcess(parseServerStartLock(guardRaw))) return false
+      skippedGuards.push(guardPath)
     }
     if (readRawFile(lockPath) === staleRaw) {
       fs.rmSync(lockPath, { force: true })
     }
+    for (const guardPath of skippedGuards) fs.rmSync(guardPath, { force: true })
     return true
   } finally {
-    // The stale generation is gone at this point (removed here or by another
-    // process), so its guards no longer protect anything.
-    for (const guardPath of guardPaths) fs.rmSync(guardPath, { force: true })
+    if (ownedGuard !== null) fs.rmSync(ownedGuard, { force: true })
   }
 }
 
