@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { defaultExportFilename, serializeExport, type PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -18,7 +20,7 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { loadAuditLogDisplayMaps } from '../../display'
-import { requireResolvedTenantScope } from '../../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 export const metadata = {
@@ -123,15 +125,15 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const { organizationId: defaultOrganizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  try {
+    resolveSingleOrganizationIdOrDeny(scope, auth)
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
   const rbac = container.resolve('rbacService') as RbacService
   const actionLogs = container.resolve('actionLogService') as ActionLogService
   const em = container.resolve('em') as EntityManager
-
-  const canViewTenant = await rbac.userHasAllFeatures(
-    auth.sub,
-    ['audit_logs.view_tenant'],
-    { tenantId: auth.tenantId ?? null, organizationId: defaultOrganizationId ?? null },
-  )
 
   const url = new URL(req.url)
   const queryOrgId = url.searchParams.get('organizationId')
@@ -154,6 +156,8 @@ export async function GET(req: Request) {
       organizationId = queryOrgId
     }
   }
+
+  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
   const actorSubject = canViewTenant ? undefined : canonicalAuthSubject.subject
   let actorUserId: string | undefined
@@ -286,7 +290,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid filter values', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
-        { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin', schema: errorSchema },
+        { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin, or its organization scope is explicitly empty', schema: errorSchema },
       ],
     },
   },

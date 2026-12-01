@@ -34,6 +34,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       container,
       config: checkoutPasswordRateLimitConfig,
       namespace: 'checkout-password',
+      checkoutSlug: resolvedParams.slug,
       errorMessage: 'Too many password attempts. Please try again later.',
       posture: 'fail-closed',
       resolveResource: async () => {
