@@ -111,6 +111,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `OAuthClientConfig` (communication_channels hub): added 2026-05-27 with `clientId` required; optional `clientSecret`, `tenantId`, `scopes`. New optional fields may be added; required `clientId` MUST NOT be removed.
 - `BackendChromePayload`: `groups`, `settingsSections`, `settingsPathPrefixes`, `profileSections`, `profilePathPrefixes`, `grantedFeatures`, `roles` — MUST NOT remove. `currentOrganization?` (`BackendChromeCurrentOrganization | null`) was added 2026-07-30 as an additive optional field (see [spec](.ai/specs/2026-07-30-backend-chrome-current-organization.md)); it is `null` under an all-organizations selection, when no organization is in scope, and when the lookup fails, so consumers MUST treat `null` as "unknown" rather than "no organization". `brand?` is **unchanged** and remains the branding channel — it populates only when the organization has a `logoUrl`, and `currentOrganization` does not supersede it.
 - `KanbanView`/`DEALS_VIEWS` (deals `ViewTabsRow`): **ADDITIVE-ONLY union**; append only.
+- `@open-mercato/queue/driver` v1 is additive.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -805,7 +806,3 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
-
-## Packaged default queue providers and optional drivers (#10510)
-
-`@open-mercato/queue` keeps its public `Queue<T>` type, factory overloads, worker metadata, strategy names and existing strategy import paths. Local and BullMQ use the same file layout, Redis keys, and data format through the default npm providers. The `@open-mercato/queue/driver` v1 contract, static package metadata, generated queue provider registry and optional `QUEUE_STRATEGY=npm:<package-name>`/`QUEUE_ROUTES` settings are additive. Existing deployments retain their existing strategy. Switching the transport of a live queue requires a coordinated pause, drain and route verification. [Queue worker configuration](apps/docs/docs/framework/events/queue-workers.mdx#register-an-npm-driver).
