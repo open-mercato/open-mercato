@@ -202,14 +202,13 @@ test('planRelatedUnitTests plans 0 runs for a docs-only PR', () => {
   }
 })
 
-test('planRelatedUnitTests runs related mode with absolute file paths and skips deleted files', () => {
+test('planRelatedUnitTests runs related mode with absolute file paths', () => {
   const root = createFixtureRepo()
   try {
     const plan = planRelatedUnitTests({
       repoRoot: root,
       changedFiles: [
         'packages/core/src/modules/configs/index.ts',
-        'packages/core/src/modules/configs/deleted-file.ts',
       ],
     })
     assert.deepEqual(plan, {
@@ -228,6 +227,43 @@ test('planRelatedUnitTests runs related mode with absolute file paths and skips 
       ],
       nonJestWorkspaces: [],
     })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('planRelatedUnitTests runs full owning and consumer suites when source files are deleted', () => {
+  const root = createFixtureRepo()
+  try {
+    writeFile(root, 'packages/core/src/modules/configs/__tests__/deleted-file.test.ts', "import '../deleted-file'\n")
+    writeFile(
+      root,
+      'packages/checkout/package.json',
+      JSON.stringify({ name: '@open-mercato/checkout', dependencies: { '@open-mercato/core': 'workspace:*' } }),
+    )
+    writeFile(root, 'packages/checkout/jest.config.cjs', "module.exports = { testMatch: ['<rootDir>/src/**/*.test.ts'] }\n")
+    writeFile(
+      root,
+      'packages/channel-demo/package.json',
+      JSON.stringify({ name: '@open-mercato/channel-demo', dependencies: { '@open-mercato/checkout': 'workspace:*' } }),
+    )
+    writeFile(root, 'packages/channel-demo/jest.config.cjs', "module.exports = { testMatch: ['<rootDir>/src/**/*.test.ts'] }\n")
+
+    for (const changedFiles of [
+      ['packages/core/src/modules/configs/deleted-file.ts'],
+      ['packages/core/src/modules/configs/deleted-file.ts', 'packages/core/src/modules/configs/index.ts'],
+    ]) {
+      const plan = planRelatedUnitTests({ repoRoot: root, changedFiles })
+      assert.equal(plan.fullSuite, false)
+      assert.deepEqual(
+        plan.jestRuns.map(({ workspaceDir, mode, files }) => ({ workspaceDir, mode, files })),
+        [
+          { workspaceDir: 'packages/channel-demo', mode: 'full', files: [] },
+          { workspaceDir: 'packages/checkout', mode: 'full', files: [] },
+          { workspaceDir: 'packages/core', mode: 'full', files: [] },
+        ],
+      )
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

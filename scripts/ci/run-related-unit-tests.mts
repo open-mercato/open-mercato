@@ -508,7 +508,8 @@ export function planRelatedUnitTests({
   const normalizedAreaModules = normalizeAreaModules(areaModules)
 
   const groupedByWorkspace = new Map<string, string[]>()
-  const changedWorkspacesWithExistingFiles = new Set<string>()
+  const changedWorkspaces = new Set<string>()
+  const workspacesWithDeletedFiles = new Set<string>()
   const allExistingChangedFilesSet = new Set<string>()
 
   for (const file of activeFiles) {
@@ -532,14 +533,17 @@ export function planRelatedUnitTests({
       groupedByWorkspace.set(workspaceDir, [relativePath])
     }
 
-    if (exists) {
-      changedWorkspacesWithExistingFiles.add(workspaceDir)
-    }
+    changedWorkspaces.add(workspaceDir)
+    if (!exists) workspacesWithDeletedFiles.add(workspaceDir)
   }
 
   const allExistingChangedFiles = [...allExistingChangedFilesSet].sort(compareStrings)
   const affectedWorkspaces = collectTransitiveConsumers(
-    changedWorkspacesWithExistingFiles,
+    changedWorkspaces,
+    consumersByWorkspace,
+  )
+  const workspacesRequiringFullTests = collectTransitiveConsumers(
+    workspacesWithDeletedFiles,
     consumersByWorkspace,
   )
 
@@ -561,7 +565,9 @@ export function planRelatedUnitTests({
     const needsWidenedRoots = affectedDependencies.length > 0
     const canWidenRoots = isTestMatchAnchoredToRootDir(workspace.jestConfigContent)
     const mode: 'full' | 'related' =
-      triggersFull || (needsWidenedRoots && !canWidenRoots) ? 'full' : 'related'
+      triggersFull || workspacesRequiringFullTests.has(workspaceDir) || (needsWidenedRoots && !canWidenRoots)
+        ? 'full'
+        : 'related'
 
     const files =
       mode === 'full'
