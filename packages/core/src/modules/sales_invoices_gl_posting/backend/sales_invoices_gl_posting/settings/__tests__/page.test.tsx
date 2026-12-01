@@ -7,7 +7,9 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 type CapturedProps = {
   optimisticLockUpdatedAt?: string | null
   initialValues: Record<string, unknown>
-  groups: Array<{ fields: Array<{ id: string; type: string; required?: boolean }> }>
+  groups: Array<{
+    fields: Array<{ id: string; type: string; required?: boolean; loadOptions?: (query?: string) => Promise<unknown> }>
+  }>
   onSubmit: (values: Record<string, unknown>) => Promise<void>
 }
 
@@ -53,10 +55,6 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: (...args: unknown[]) => mockFlash(...args),
-}))
-
-jest.mock('@open-mercato/core/modules/ledger/backend/lib/optionLoaders', () => ({
-  loadLedgerAccountOptions: async () => [],
 }))
 
 import SalesInvoiceGlPostingSettingsPage from '../page'
@@ -120,4 +118,44 @@ it('shows an error instead of the form when the settings cannot be loaded', asyn
   render(<SalesInvoiceGlPostingSettingsPage />)
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Failed to load the settings'))
   expect(captured.props).toBeNull()
+})
+
+it('loads every account picker from the settings account options of the selected organization, not from the ledger list', async () => {
+  mockApiCall.mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/sales_invoices_gl_posting/settings/accounts')) {
+      return {
+        ok: true,
+        result: {
+          items: [
+            { id: RECEIVABLE, number: '200', description: 'Rozrachunki z odbiorcami' },
+            { id: VAT, number: '221', description: null },
+          ],
+        },
+      }
+    }
+    return {
+      ok: true,
+      result: { receivableAccountId: null, vatOutputAccountId: null, roundingAccountId: null, postingEnabled: false, updatedAt: null },
+    }
+  })
+
+  render(<SalesInvoiceGlPostingSettingsPage />)
+  await waitFor(() => expect(screen.getByTestId('crud-form')).toBeTruthy())
+
+  const pickers = captured.props!.groups.flatMap((group) => group.fields).filter((field) => field.loadOptions)
+  expect(pickers.map((field) => field.id)).toEqual(['receivableAccountId', 'vatOutputAccountId', 'roundingAccountId'])
+  for (const picker of pickers) {
+    mockApiCall.mockClear()
+    await expect(picker.loadOptions!(' 20 ')).resolves.toEqual([
+      { value: RECEIVABLE, label: '200 — Rozrachunki z odbiorcami' },
+      { value: VAT, label: '221' },
+    ])
+    expect(mockApiCall).toHaveBeenCalledWith('/api/sales_invoices_gl_posting/settings/accounts?search=20', undefined, {
+      fallback: { items: [] },
+    })
+  }
+  mockApiCall.mockClear()
+  await pickers[0].loadOptions!()
+  expect(mockApiCall).toHaveBeenCalledWith('/api/sales_invoices_gl_posting/settings/accounts', undefined, { fallback: { items: [] } })
+  expect(mockApiCall.mock.calls.some(([url]) => String(url).startsWith('/api/ledger/'))).toBe(false)
 })
