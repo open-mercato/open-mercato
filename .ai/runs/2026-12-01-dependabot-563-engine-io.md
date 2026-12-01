@@ -24,11 +24,13 @@ Engine.IO is transitive through React Email tooling. Check that the selected pat
 
 ## Progress
 
+PR: #11392
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Patch the dependency
 
-- [ ] 1.1 Resolve and verify the patched dependency
+- [x] 1.1 Resolve and verify the patched dependency — ac733234a90187bc8cd67d8f127ce331a61d2d2a
 
 ### Phase 2: Verify the change
 
