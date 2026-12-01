@@ -6,6 +6,25 @@ import { fileURLToPath } from 'node:url'
 const CREATE_APP_TEMPLATE_PREFIX = 'packages/create-app/template/'
 const INTEGRATION_DIR_PATTERN = /(?:^|\/)__integration__\//
 const WORKSPACE_DIR_PATTERN = /^(packages|apps)\/([^/]+)(?:\/|$)/
+const TEST_FILE_PATTERN = /\.test\.tsx?$/
+const GUARD_TEST_FILE_PATTERN = /\.guard\.test\.tsx?$/
+const DISK_SCAN_PATTERN = /(?:readFileSync|readdirSync|globSync)\s*\(/
+const MKDTEMP_PATTERN = /\bmkdtempSync\b/
+const MODULE_PATH_PATTERN = /^src\/modules\/([^/]+)\//
+const IGNORED_SCAN_DIRS = new Set(['node_modules', 'dist', 'generated', '.turbo', '__integration__'])
+
+const ROOT_UNIT_TEST_INFRA_FILES = new Set([
+  'package.json',
+  'yarn.lock',
+  '.yarnrc.yml',
+  'turbo.json',
+  'jest.config.base.cjs',
+  'jest.setup.ts',
+  'jest.dom.setup.ts',
+  'scripts/jest-mikroorm-transformer.cjs',
+  'scripts/jest-typescript-resolver.cjs',
+])
+const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
 
 const FULL_TEST_TRIGGER_PATTERNS: readonly RegExp[] = [
   /^package\.json$/,
@@ -20,6 +39,7 @@ export type JestWorkspaceRun = {
   mode: 'full' | 'related'
   files: string[]
   areaModulePaths: string[]
+  guardTestPaths: string[]
   forceExit: boolean
 }
 
@@ -29,9 +49,9 @@ export type NonJestWorkspaceRun = {
 }
 
 export type UnitTestPlan = {
+  fullSuite: boolean
   jestRuns: JestWorkspaceRun[]
   nonJestWorkspaces: NonJestWorkspaceRun[]
-  runRootScriptsTests: boolean
 }
 
 export type PlanRelatedUnitTestsInput = {
@@ -44,10 +64,23 @@ type DiscoveredWorkspace = {
   workspaceDir: string
   packageName: string
   hasJestConfig: boolean
+  packageDeps: string[]
+  jestConfigContent: string | null
+}
+
+function compareStrings(a: string, b: string): number {
+  return a.localeCompare(b)
 }
 
 function normalizePath(file: string): string {
   return file.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+}
+
+export function isRootUnitTestInfraPath(file: string): boolean {
+  const normalized = normalizePath(file)
+  if (!normalized) return false
+  if (ROOT_UNIT_TEST_INFRA_FILES.has(normalized)) return true
+  return ROOT_TSCONFIG_PATTERN.test(normalized)
 }
 
 export function isIgnoredForUnitTests(file: string): boolean {
@@ -78,6 +111,18 @@ export function isWorkspaceFullTestTrigger(relativePathInWorkspace: string): boo
   return FULL_TEST_TRIGGER_PATTERNS.some((pattern) => pattern.test(normalized))
 }
 
+function extractDependencyNames(parsed: Record<string, unknown>): string[] {
+  const deps = new Set<string>()
+  for (const field of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+    const record = parsed[field]
+    if (!record || typeof record !== 'object' || Array.isArray(record)) continue
+    for (const key of Object.keys(record as Record<string, unknown>)) {
+      if (key.trim().length > 0) deps.add(key.trim())
+    }
+  }
+  return [...deps]
+}
+
 function discoverWorkspaces(repoRoot: string): Map<string, DiscoveredWorkspace> {
   const workspaces = new Map<string, DiscoveredWorkspace>()
 
@@ -93,25 +138,274 @@ function discoverWorkspaces(repoRoot: string): Map<string, DiscoveredWorkspace> 
       if (!fs.existsSync(packageJsonPath)) continue
 
       let packageName = workspaceDir
+      let packageDeps: string[] = []
       try {
-        const parsed = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as { name?: unknown }
+        const parsed = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as Record<string, unknown>
         if (typeof parsed.name === 'string' && parsed.name.trim().length > 0) {
           packageName = parsed.name.trim()
         }
+        packageDeps = extractDependencyNames(parsed)
       } catch {
         // Fall back to workspaceDir if package.json cannot be parsed.
       }
 
-      const hasJestConfig = fs.existsSync(path.join(repoRoot, workspaceDir, 'jest.config.cjs'))
+      const jestConfigPath = path.join(repoRoot, workspaceDir, 'jest.config.cjs')
+      const hasJestConfig = fs.existsSync(jestConfigPath)
+      let jestConfigContent: string | null = null
+      if (hasJestConfig) {
+        try {
+          jestConfigContent = fs.readFileSync(jestConfigPath, 'utf8')
+        } catch {
+          jestConfigContent = null
+        }
+      }
+
       workspaces.set(workspaceDir, {
         workspaceDir,
         packageName,
         hasJestConfig,
+        packageDeps,
+        jestConfigContent,
       })
     }
   }
 
   return workspaces
+}
+
+function buildWorkspaceConsumerGraph(
+  workspaces: Map<string, DiscoveredWorkspace>,
+): Map<string, Set<string>> {
+  const workspaceByPackageName = new Map<string, string>()
+  for (const [workspaceDir, workspace] of workspaces) {
+    workspaceByPackageName.set(workspace.packageName, workspaceDir)
+  }
+
+  const consumersByWorkspace = new Map<string, Set<string>>()
+  const addConsumer = (depDir: string, consumerDir: string): void => {
+    if (depDir === consumerDir || !workspaces.has(depDir)) return
+    let consumers = consumersByWorkspace.get(depDir)
+    if (!consumers) {
+      consumers = new Set<string>()
+      consumersByWorkspace.set(depDir, consumers)
+    }
+    consumers.add(consumerDir)
+  }
+
+  const workspacePathRefPattern = /(?:^|[^A-Za-z0-9_.-])(packages|apps)\/([A-Za-z0-9._-]+)(?:\/|['"`\s,)\]}]|$)/g
+  const siblingPathRefPattern = /(?:^|[^.])\.\.\/([A-Za-z0-9._-]+)(?:\/|['"`\s,)\]}]|$)/g
+  const scopedPkgRefPattern = /@[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+/g
+
+  for (const [consumerDir, workspace] of workspaces) {
+    for (const depName of workspace.packageDeps) {
+      const depDir = workspaceByPackageName.get(depName)
+      if (depDir) addConsumer(depDir, consumerDir)
+    }
+
+    if (workspace.jestConfigContent) {
+      const content = workspace.jestConfigContent
+      const consumerGroup = consumerDir.split('/')[0]
+
+      workspacePathRefPattern.lastIndex = 0
+      let match = workspacePathRefPattern.exec(content)
+      while (match) {
+        addConsumer(`${match[1]}/${match[2]}`, consumerDir)
+        match = workspacePathRefPattern.exec(content)
+      }
+
+      siblingPathRefPattern.lastIndex = 0
+      match = siblingPathRefPattern.exec(content)
+      while (match) {
+        addConsumer(`${consumerGroup}/${match[1]}`, consumerDir)
+        match = siblingPathRefPattern.exec(content)
+      }
+
+      scopedPkgRefPattern.lastIndex = 0
+      match = scopedPkgRefPattern.exec(content)
+      while (match) {
+        const depDir = workspaceByPackageName.get(match[0])
+        if (depDir) addConsumer(depDir, consumerDir)
+        match = scopedPkgRefPattern.exec(content)
+      }
+    }
+  }
+
+  return consumersByWorkspace
+}
+
+function collectTransitiveConsumers(
+  startWorkspaces: Iterable<string>,
+  consumersByWorkspace: Map<string, Set<string>>,
+): Set<string> {
+  const visited = new Set<string>()
+  const queue: string[] = []
+
+  for (const workspaceDir of startWorkspaces) {
+    if (!visited.has(workspaceDir)) {
+      visited.add(workspaceDir)
+      queue.push(workspaceDir)
+    }
+  }
+
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    const consumers = consumersByWorkspace.get(current)
+    if (!consumers) continue
+    for (const consumer of consumers) {
+      if (!visited.has(consumer)) {
+        visited.add(consumer)
+        queue.push(consumer)
+      }
+    }
+  }
+
+  return visited
+}
+
+function loadRepoWideGuardPaths(repoRoot: string): Set<string> {
+  const guardPaths = new Set<string>()
+  const manifestPath = path.join(repoRoot, 'scripts', 'repo-wide-guards.mjs')
+  if (!fs.existsSync(manifestPath)) return guardPaths
+
+  let content: string
+  try {
+    content = fs.readFileSync(manifestPath, 'utf8')
+  } catch {
+    return guardPaths
+  }
+
+  const startIndex = content.indexOf('export const REPO_WIDE_GUARDS')
+  if (startIndex === -1) return guardPaths
+  const endIndex = content.indexOf('export const CROSS_PACKAGE_EXCEPTIONS', startIndex)
+  const block = endIndex === -1 ? content.slice(startIndex) : content.slice(startIndex, endIndex)
+
+  const tokenPattern = /\b(workspaceDir|path)\s*:\s*['"]([^'"]+)['"]/g
+  let currentWorkspaceDir: string | null = null
+  let match = tokenPattern.exec(block)
+  while (match) {
+    if (match[1] === 'workspaceDir') {
+      currentWorkspaceDir = normalizePath(match[2])
+    } else if (match[1] === 'path' && currentWorkspaceDir) {
+      guardPaths.add(`${currentWorkspaceDir}/${normalizePath(match[2])}`)
+    }
+    match = tokenPattern.exec(block)
+  }
+
+  return guardPaths
+}
+
+function collectTestFilesUnderDir(dir: string, collected: string[]): void {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+
+  for (const entry of entries) {
+    if (IGNORED_SCAN_DIRS.has(entry.name)) continue
+    const fullPath = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectTestFilesUnderDir(fullPath, collected)
+    } else if (TEST_FILE_PATTERN.test(entry.name)) {
+      collected.push(fullPath)
+    }
+  }
+}
+
+function collectTestFilesInNestedTestDirs(dir: string, collected: string[]): void {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+
+  for (const entry of entries) {
+    if (IGNORED_SCAN_DIRS.has(entry.name)) continue
+    if (!entry.isDirectory()) continue
+    const fullPath = path.join(dir, entry.name)
+    if (entry.name === '__tests__') {
+      collectTestFilesUnderDir(fullPath, collected)
+    } else {
+      collectTestFilesInNestedTestDirs(fullPath, collected)
+    }
+  }
+}
+
+export function findDiskScanningGuardTests(
+  repoRoot: string,
+  workspaceDir: string,
+  changedFilesInWorkspace: readonly string[],
+  repoWideGuardPaths?: ReadonlySet<string>,
+): string[] {
+  if (changedFilesInWorkspace.length === 0) return []
+
+  const normalizedWorkspaceDir = normalizePath(workspaceDir).replace(/\/+$/, '')
+  const workspaceRoot = path.join(repoRoot, normalizedWorkspaceDir)
+  const excludedGuards = repoWideGuardPaths ?? loadRepoWideGuardPaths(repoRoot)
+  const candidateFiles: string[] = []
+
+  const rootTestsDir = path.join(workspaceRoot, 'src', '__tests__')
+  if (fs.existsSync(rootTestsDir) && fs.statSync(rootTestsDir).isDirectory()) {
+    collectTestFilesUnderDir(rootTestsDir, candidateFiles)
+  }
+
+  const modulesRootTestsDir = path.join(workspaceRoot, 'src', 'modules', '__tests__')
+  if (fs.existsSync(modulesRootTestsDir) && fs.statSync(modulesRootTestsDir).isDirectory()) {
+    collectTestFilesUnderDir(modulesRootTestsDir, candidateFiles)
+  }
+
+  const modulesDir = path.join(workspaceRoot, 'src', 'modules')
+  const hasModulesDir = fs.existsSync(modulesDir) && fs.statSync(modulesDir).isDirectory()
+
+  if (hasModulesDir) {
+    const changedModules = new Set<string>()
+    const prefix = `${normalizedWorkspaceDir}/`
+    for (const rawFile of changedFilesInWorkspace) {
+      let rel = normalizePath(rawFile)
+      if (rel.startsWith(prefix)) rel = rel.slice(prefix.length)
+      const match = MODULE_PATH_PATTERN.exec(rel)
+      if (match) changedModules.add(match[1])
+    }
+
+    for (const mod of changedModules) {
+      const modDir = path.join(modulesDir, mod)
+      if (fs.existsSync(modDir) && fs.statSync(modDir).isDirectory()) {
+        collectTestFilesInNestedTestDirs(modDir, candidateFiles)
+      }
+    }
+  } else {
+    const srcDir = path.join(workspaceRoot, 'src')
+    if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) {
+      collectTestFilesInNestedTestDirs(srcDir, candidateFiles)
+    }
+  }
+
+  const guardTests = new Set<string>()
+  for (const fullPath of candidateFiles) {
+    const relPath = path.relative(workspaceRoot, fullPath).split(path.sep).join('/')
+    const repoRelPath = `${normalizedWorkspaceDir}/${relPath}`
+    if (excludedGuards.has(repoRelPath)) continue
+
+    if (GUARD_TEST_FILE_PATTERN.test(path.basename(fullPath))) {
+      guardTests.add(relPath)
+      continue
+    }
+
+    let source: string
+    try {
+      source = fs.readFileSync(fullPath, 'utf8')
+    } catch {
+      continue
+    }
+
+    if (DISK_SCAN_PATTERN.test(source) && !MKDTEMP_PATTERN.test(source)) {
+      guardTests.add(relPath)
+    }
+  }
+
+  return [...guardTests].sort(compareStrings)
 }
 
 function normalizeAreaModules(areaModules: readonly string[] | undefined): string[] {
@@ -125,7 +419,7 @@ function normalizeAreaModules(areaModules: readonly string[] | undefined): strin
     }
     unique.add(trimmed)
   }
-  return [...unique].sort()
+  return [...unique].sort(compareStrings)
 }
 
 export function planRelatedUnitTests({
@@ -133,9 +427,6 @@ export function planRelatedUnitTests({
   changedFiles,
   areaModules,
 }: PlanRelatedUnitTestsInput): UnitTestPlan {
-  const workspaces = discoverWorkspaces(repoRoot)
-  const normalizedAreaModules = normalizeAreaModules(areaModules)
-
   const activeFiles: string[] = []
   const seenFiles = new Set<string>()
   for (const rawFile of changedFiles) {
@@ -146,23 +437,56 @@ export function planRelatedUnitTests({
     activeFiles.push(normalized)
   }
 
+  if (activeFiles.some((file) => isRootUnitTestInfraPath(file))) {
+    return {
+      fullSuite: true,
+      jestRuns: [],
+      nonJestWorkspaces: [],
+    }
+  }
+
+  const workspaces = discoverWorkspaces(repoRoot)
+  const consumersByWorkspace = buildWorkspaceConsumerGraph(workspaces)
+  const repoWideGuardPaths = loadRepoWideGuardPaths(repoRoot)
+  const normalizedAreaModules = normalizeAreaModules(areaModules)
+
   const groupedByWorkspace = new Map<string, string[]>()
+  const changedWorkspacesWithExistingFiles = new Set<string>()
+  const allExistingChangedFilesSet = new Set<string>()
+
   for (const file of activeFiles) {
+    const absFile = path.resolve(repoRoot, file)
+    const exists = fs.existsSync(absFile)
+    if (exists) {
+      allExistingChangedFilesSet.add(absFile)
+    }
+
     const workspaceDir = workspaceDirForFile(file)
     if (!workspaceDir) continue
     const prefix = `${workspaceDir}/`
     if (!file.startsWith(prefix)) continue
     const relativePath = file.slice(prefix.length)
     if (!relativePath) continue
+
     const list = groupedByWorkspace.get(workspaceDir)
     if (list) {
       list.push(relativePath)
     } else {
       groupedByWorkspace.set(workspaceDir, [relativePath])
     }
+
+    if (exists) {
+      changedWorkspacesWithExistingFiles.add(workspaceDir)
+    }
   }
 
-  const sortedWorkspaceDirs = [...workspaces.keys()].sort()
+  const allExistingChangedFiles = [...allExistingChangedFilesSet].sort(compareStrings)
+  const affectedWorkspaces = collectTransitiveConsumers(
+    changedWorkspacesWithExistingFiles,
+    consumersByWorkspace,
+  )
+
+  const sortedWorkspaceDirs = [...workspaces.keys()].sort(compareStrings)
   const jestRuns: JestWorkspaceRun[] = []
 
   for (const workspaceDir of sortedWorkspaceDirs) {
@@ -173,12 +497,17 @@ export function planRelatedUnitTests({
     const triggersFull = wsChangedFiles.some((rel) => isWorkspaceFullTestTrigger(rel))
     const mode: 'full' | 'related' = triggersFull ? 'full' : 'related'
 
-    const existingFiles =
+    const files =
       mode === 'full'
         ? []
-        : wsChangedFiles
-            .filter((rel) => fs.existsSync(path.join(repoRoot, workspaceDir, rel)))
-            .sort()
+        : affectedWorkspaces.has(workspaceDir)
+          ? [...allExistingChangedFiles]
+          : []
+
+    const guardTestPaths =
+      mode === 'full'
+        ? []
+        : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths)
 
     const areaModulePaths: string[] = []
     for (const moduleId of normalizedAreaModules) {
@@ -190,13 +519,19 @@ export function planRelatedUnitTests({
 
     const forceExit = workspaceDir === 'packages/ai-assistant'
 
-    if (mode === 'full' || existingFiles.length > 0 || areaModulePaths.length > 0) {
+    if (
+      mode === 'full' ||
+      files.length > 0 ||
+      areaModulePaths.length > 0 ||
+      guardTestPaths.length > 0
+    ) {
       jestRuns.push({
         workspaceDir,
         packageName: workspace.packageName,
         mode,
-        files: existingFiles,
+        files,
         areaModulePaths,
+        guardTestPaths,
         forceExit,
       })
     }
@@ -227,14 +562,10 @@ export function planRelatedUnitTests({
     })
   }
 
-  const runRootScriptsTests = activeFiles.some(
-    (file) => file.startsWith('scripts/') || file.startsWith('.github/'),
-  )
-
   return {
+    fullSuite: false,
     jestRuns,
     nonJestWorkspaces,
-    runRootScriptsTests,
   }
 }
 
@@ -346,10 +677,13 @@ function runCli(): void {
     return
   }
 
-  const totalPlanned =
-    plan.jestRuns.length +
-    plan.nonJestWorkspaces.length +
-    (plan.runRootScriptsTests ? 1 : 0)
+  if (plan.fullSuite) {
+    console.log('[related-unit-tests] Root test infrastructure changed; running full yarn test suite.')
+    runStep('yarn', ['test'], options.repoRoot)
+    return
+  }
+
+  const totalPlanned = plan.jestRuns.length + plan.nonJestWorkspaces.length
 
   if (totalPlanned === 0) {
     console.log('[related-unit-tests] No unit test runs planned; skipping.')
@@ -357,7 +691,7 @@ function runCli(): void {
   }
 
   console.log(
-    `[related-unit-tests] Plan: ${plan.jestRuns.length} Jest workspace(s), ${plan.nonJestWorkspaces.length} non-Jest workspace(s), root scripts=${plan.runRootScriptsTests ? 'yes' : 'no'}.`,
+    `[related-unit-tests] Plan: ${plan.jestRuns.length} Jest workspace(s), ${plan.nonJestWorkspaces.length} non-Jest workspace(s).`,
   )
 
   const jestBin = path.join(options.repoRoot, 'node_modules', '.bin', 'jest')
@@ -390,6 +724,24 @@ function runCli(): void {
       )
     }
 
+    if (run.guardTestPaths.length > 0) {
+      console.log(
+        `[related-unit-tests] Running disk-scanning guard tests in ${run.workspaceDir} (${run.guardTestPaths.length} file(s))`,
+      )
+      runStep(
+        jestBin,
+        [
+          '--config',
+          'jest.config.cjs',
+          '--runTestsByPath',
+          '--passWithNoTests',
+          ...forceExitArgs,
+          ...run.guardTestPaths,
+        ],
+        cwd,
+      )
+    }
+
     if (run.areaModulePaths.length > 0) {
       console.log(
         `[related-unit-tests] Running area module Jest tests in ${run.workspaceDir} (${run.areaModulePaths.join(', ')})`,
@@ -411,11 +763,6 @@ function runCli(): void {
   for (const workspace of plan.nonJestWorkspaces) {
     console.log(`[related-unit-tests] Running yarn workspace ${workspace.packageName} test`)
     runStep('yarn', ['workspace', workspace.packageName, 'test'], options.repoRoot)
-  }
-
-  if (plan.runRootScriptsTests) {
-    console.log('[related-unit-tests] Running yarn test:scripts')
-    runStep('yarn', ['test:scripts'], options.repoRoot)
   }
 
   console.log('[related-unit-tests] Completed all planned unit test runs.')
