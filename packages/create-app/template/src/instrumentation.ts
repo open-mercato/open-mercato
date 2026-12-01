@@ -52,8 +52,9 @@ export async function register(): Promise<void> {
         qualifications: queueManifest.queueRouteQualifications,
       })
     } catch (error) {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
-      process.exit(1)
+      const nodeProcess = process
+      nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+      nodeProcess.exit(1)
     }
     const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
     if (enabledModuleIds.includes('maintenance')) {
