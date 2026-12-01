@@ -478,8 +478,16 @@ async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: Exec
 
 function toPermissionFailure(err: unknown): ExecutionResult {
   const message = err instanceof Error ? err.message : 'Unable to verify permissions'
-  const statusCode = err instanceof ExecutionError ? err.statusCode : 503
-  return { success: false, error: message, statusCode }
+  if (err instanceof ExecutionError) {
+    return { success: false, error: message, statusCode: err.statusCode }
+  }
+  getTelemetryRuntime()?.reportError(err, {
+    module: 'inbox_ops', code: 'inbox_ops.action_permission_check_failed',
+  })
+  logger.error('Failed to verify permissions for an inbox action', {
+    errorType: err instanceof Error ? err.name : typeof err,
+  })
+  return { success: false, error: message, statusCode: 503 }
 }
 
 function haveSameFeatures(left: string[], right: string[]): boolean {

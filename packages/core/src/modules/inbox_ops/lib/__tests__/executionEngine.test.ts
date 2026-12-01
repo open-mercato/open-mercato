@@ -19,6 +19,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const sales = require('@open-mercato/core/modules/sales/inbox-actions')
@@ -657,6 +663,10 @@ describe('executionEngine', () => {
       expect(result.statusCode).toBe(403)
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
       expect(em.fork).toHaveBeenCalledTimes(2)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+        code: 'inbox_ops.action_claim_release_failed',
+      }))
       expect(em.nativeUpdate.mock.calls.slice(1)).toEqual([
         [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
         [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
@@ -680,6 +690,37 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).not.toHaveBeenCalled()
       expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
       expect(em.nativeUpdate).toHaveBeenLastCalledWith(expect.anything(), CLAIMED_ROW, { status: 'pending' })
+      expect(mockReportError).toHaveBeenCalledTimes(2)
+    })
+
+    it('reports a permission check that fails after the claim and releases the claim', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      mockRbacService.userHasAllFeatures
+        .mockResolvedValueOnce(true)
+        .mockRejectedValueOnce(new Error('[internal] rbac unavailable'))
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+
+      const result = await executeAction(makeContactAction('person', { status: 'failed' }), makeCtx(em))
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(503)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenLastCalledWith(expect.anything(), CLAIMED_ROW, { status: 'failed' })
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+        code: 'inbox_ops.action_permission_check_failed',
+      }))
+    })
+
+    it('does not report a plain permission denial as an error', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+
+      const result = await executeAction(makeContactAction('Company'), makeCtx(em))
+
+      expect(result.statusCode).toBe(403)
+      expect(mockReportError).not.toHaveBeenCalled()
     })
 
     it('executes the claimed company action when the user has access to the changed type', async () => {
