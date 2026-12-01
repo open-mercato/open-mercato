@@ -40,5 +40,5 @@ With a parent organization selected, `?search=` on customers deals, companies an
 
 ### Phase 2: Align TC-CRM-9007 with rejected organization selections (#10219)
 
-- [ ] 2.1 Assert 422 organization_selection_invalid for a child-only user selecting the parent organization
-- [ ] 2.2 Run TC-CRM-9007 against an ephemeral environment
+- [x] 2.1 Assert 422 organization_selection_invalid for a child-only user selecting the parent organization — 1acb7e21ec
+- [x] 2.2 Run TC-CRM-9007 against an ephemeral environment — 1acb7e21ec (2 passed)
