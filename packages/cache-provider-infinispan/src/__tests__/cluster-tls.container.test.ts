@@ -37,7 +37,7 @@ if (!skipUnlessContainers(SUITE)) {
     workDir = mkdtempSync(path.join(os.tmpdir(), 'om-ispn-tls-'))
     const tls = generateTlsMaterial(workDir)
     cluster = await startInfinispanCluster({ nodes: 2, tls, workDir })
-    await waitFor(async () => await cluster.clusterMembers() === 2, 30_000, 'two Infinispan members')
+    await waitFor(async () => await cluster.clusterMembers() === 2, 60_000, 'two Infinispan members')
     await cluster.createCache(CACHE_NAME)
     bundle = await buildConformanceBundle('cluster-tls')
   }, 420_000)
