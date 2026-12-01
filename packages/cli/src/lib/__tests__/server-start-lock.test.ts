@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -39,6 +40,69 @@ function mockProcFs(entries: Record<string, string>) {
 function writeLock(lockPath: string, record: Record<string, unknown>) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
   fs.writeFileSync(lockPath, JSON.stringify(record))
+}
+
+const LOCK_MODULE_PATH = path.resolve(__dirname, '../server-start-lock.ts')
+
+// Runs acquireServerStartLock in a separate Node process. The "late" contender
+// pauses right after it has inspected the stale lock, at the first step that
+// could remove it (claiming the takeover guard, or deleting the lock file), and
+// waits for the `late-resume` marker. Each contender reports `acquired` or
+// `refused` and stays alive, holding what it got, until the `exit` marker.
+const CONTENDER_SCRIPT = `
+import fs from 'node:fs'
+import path from 'node:path'
+
+const [modulePath, appDir, role, syncDir] = process.argv.slice(2)
+const lockPath = path.join(appDir, '.mercato', 'server-start.lock')
+const marker = (name) => path.join(syncDir, name)
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const waitFor = (name) => { while (!fs.existsSync(marker(name))) sleep(5) }
+
+if (role === 'late') {
+  const realLinkSync = fs.linkSync
+  const realRmSync = fs.rmSync
+  let paused = false
+  const pause = () => {
+    if (paused) return
+    paused = true
+    fs.writeFileSync(marker('late-paused'), '')
+    waitFor('late-resume')
+  }
+  fs.linkSync = (source, target) => {
+    if (String(target).endsWith('.takeover')) pause()
+    return realLinkSync(source, target)
+  }
+  fs.rmSync = (target, options) => {
+    if (String(target) === lockPath) pause()
+    return realRmSync(target, options)
+  }
+}
+
+const { acquireServerStartLock } = await import(modulePath)
+let result
+try {
+  acquireServerStartLock(appDir, { port: role })
+  result = 'acquired'
+} catch (error) {
+  result = 'refused: ' + error.message
+}
+fs.writeFileSync(marker(role + '-result'), result)
+waitFor('exit')
+`
+
+async function waitForFile(filePath: string, timeoutMs = 15000): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  while (!fs.existsSync(filePath)) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${filePath}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  return fs.readFileSync(filePath, 'utf8')
+}
+
+function waitForExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise((resolve) => child.once('exit', () => resolve()))
 }
 
 describe('server start lock', () => {
@@ -248,4 +312,128 @@ describe('server start lock', () => {
     expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).processStartTime).toBe(readProcessStartTime(process.pid))
     handle.release()
   })
+
+  it('does not let an old owner release a lock that has been taken over', () => {
+    const handle = acquireServerStartLock(tempDir, { port: '3000' })
+    const lockPath = handle.lockPath
+    const winner = {
+      pid: process.pid,
+      port: '3001',
+      startedAt: new Date().toISOString(),
+      token: 'winner-token',
+    }
+    writeLock(lockPath, winner)
+
+    handle.release()
+
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toMatchObject(winner)
+  })
+
+  it('waits for a live takeover in progress and then refuses the new owner', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    const staleRaw = JSON.stringify({ pid: 999999, port: '3000', startedAt: new Date(0).toISOString() })
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+    fs.writeFileSync(lockPath, staleRaw)
+
+    // Another live process holds the takeover guard of this generation. While it
+    // holds it, this process must neither remove the stale lock nor claim a guard
+    // slot of its own. Once the holder has written its lock, this process refuses.
+    const realLinkSync = fs.linkSync
+    let guardAttempts = 0
+    jest.spyOn(fs, 'linkSync').mockImplementation(((source: fs.PathLike, target: fs.PathLike) => {
+      if (String(target).endsWith('.takeover')) {
+        guardAttempts += 1
+        if (guardAttempts === 1) {
+          realLinkSync(source, target)
+          fs.writeFileSync(String(target), JSON.stringify({ pid: process.ppid, port: '3001', startedAt: '' }))
+          const busy = new Error('EEXIST') as NodeJS.ErrnoException
+          busy.code = 'EEXIST'
+          throw busy
+        }
+      }
+      return realLinkSync(source, target)
+    }) as typeof fs.linkSync)
+    const realRmSync = fs.rmSync
+    let finishedForeignTakeover = false
+    jest.spyOn(global.Atomics, 'wait').mockImplementation(() => {
+      if (!finishedForeignTakeover) {
+        finishedForeignTakeover = true
+        expect(fs.readFileSync(lockPath, 'utf8')).toBe(staleRaw)
+        realRmSync(lockPath)
+        fs.writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, port: '3001', startedAt: '' }))
+        for (const entry of fs.readdirSync(path.dirname(lockPath))) {
+          if (entry.endsWith('.takeover')) realRmSync(path.join(path.dirname(lockPath), entry))
+        }
+      }
+      return 'timed-out'
+    })
+
+    expect(() => acquireServerStartLock(tempDir, { port: '3000' })).toThrow(
+      `Another Open Mercato production server is already running for ${tempDir} (pid ${process.ppid} on port 3001)`,
+    )
+    expect(guardAttempts).toBe(1)
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).port).toBe('3001')
+  })
+
+  it('skips a takeover guard left behind by a process that died mid-takeover', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, port: '3000', startedAt: new Date(0).toISOString() }))
+    const realLinkSync = fs.linkSync
+    let plantedDeadGuard = false
+    jest.spyOn(fs, 'linkSync').mockImplementation(((source: fs.PathLike, target: fs.PathLike) => {
+      if (!plantedDeadGuard && String(target).endsWith('.0.takeover')) {
+        plantedDeadGuard = true
+        fs.writeFileSync(String(target), JSON.stringify({ pid: 999998, port: null, startedAt: '' }))
+      }
+      return realLinkSync(source, target)
+    }) as typeof fs.linkSync)
+
+    const handle = acquireServerStartLock(tempDir, { port: '3000' })
+
+    expect(plantedDeadGuard).toBe(true)
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).pid).toBe(process.pid)
+    handle.release()
+    expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+  })
+
+  it('lets exactly one of two processes recover the same stale lock', async () => {
+    const scriptPath = path.join(tempDir, 'contender.mjs')
+    fs.writeFileSync(scriptPath, CONTENDER_SCRIPT)
+    const env = { ...process.env }
+    delete env.NODE_OPTIONS
+
+    for (let trial = 0; trial < 10; trial += 1) {
+      const appDir = path.join(tempDir, `app-${trial}`)
+      const syncDir = path.join(tempDir, `sync-${trial}`)
+      fs.mkdirSync(syncDir, { recursive: true })
+      const lockPath = getServerStartLockPath(appDir)
+      writeLock(lockPath, { pid: 999999, port: '3000', startedAt: new Date(0).toISOString() })
+
+      const startContender = (role: 'early' | 'late') =>
+        spawn(process.execPath, [scriptPath, LOCK_MODULE_PATH, appDir, role, syncDir], {
+          env,
+          stdio: ['ignore', 'ignore', 'inherit'],
+        })
+
+      const late = startContender('late')
+      let early: ChildProcess | null = null
+      try {
+        await waitForFile(path.join(syncDir, 'late-paused'))
+        early = startContender('early')
+        expect(await waitForFile(path.join(syncDir, 'early-result'))).toBe('acquired')
+
+        fs.writeFileSync(path.join(syncDir, 'late-resume'), '')
+        expect(await waitForFile(path.join(syncDir, 'late-result'))).toContain(
+          `refused: [server] Another Open Mercato production server is already running for ${appDir} (pid ${early.pid} on port early)`,
+        )
+        expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toMatchObject({ pid: early.pid, port: 'early' })
+      } finally {
+        fs.writeFileSync(path.join(syncDir, 'exit'), '')
+        await Promise.all([waitForExit(late), early ? waitForExit(early) : Promise.resolve()])
+      }
+
+      expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+    }
+  }, 120000)
 })

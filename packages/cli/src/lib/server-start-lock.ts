@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -7,6 +8,7 @@ type ServerStartLockRecord = {
   startedAt: string
   processStartTime: string | null
   bootId: string | null
+  token: string | null
 }
 
 export type ServerStartLockHandle = {
@@ -17,14 +19,25 @@ export type ServerStartLockHandle = {
 const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
 const STAT_FIRST_FIELD_AFTER_COMMAND = 3
 const STAT_START_TIME_FIELD = 22
+const TAKEOVER_BUSY_WAIT_MS = 25
+const MAX_TAKEOVER_ATTEMPTS = 400
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
-function readServerStartLock(lockPath: string): ServerStartLockRecord | null {
+function readRawFile(filePath: string): string | null {
   try {
-    const raw = fs.readFileSync(lockPath, 'utf8')
+    return fs.readFileSync(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function parseServerStartLock(raw: string | null): ServerStartLockRecord | null {
+  if (raw === null) return null
+  try {
     const parsed = JSON.parse(raw) as Partial<ServerStartLockRecord>
     if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
       return null
@@ -35,6 +48,7 @@ function readServerStartLock(lockPath: string): ServerStartLockRecord | null {
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
       processStartTime: readOptionalString(parsed.processStartTime),
       bootId: readOptionalString(parsed.bootId),
+      token: readOptionalString(parsed.token),
     }
   } catch {
     return null
@@ -101,6 +115,76 @@ function isLockOwnerAlive(lock: ServerStartLockRecord): boolean {
   return true
 }
 
+/**
+ * Treats a record written by this very pid as dead: this process never holds a
+ * lock or a takeover guard while it inspects one, so a matching pid can only come
+ * from a previous run (pid numbering restarts with the container).
+ */
+function isHeldByAnotherLiveProcess(record: ServerStartLockRecord | null): record is ServerStartLockRecord {
+  return record !== null && record.pid !== process.pid && isLockOwnerAlive(record)
+}
+
+/**
+ * Creates `target` with `content` only if it does not exist yet. The content is
+ * written to a private temporary file first and hard-linked into place, so other
+ * processes never observe a half-written file. Returns `false` when `target`
+ * already exists.
+ */
+function publishExclusive(target: string, content: string): boolean {
+  const tempPath = `${target}.${process.pid}.${randomUUID()}.tmp`
+  fs.writeFileSync(tempPath, content, { encoding: 'utf8', flag: 'wx' })
+  try {
+    fs.linkSync(tempPath, target)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  } finally {
+    fs.rmSync(tempPath, { force: true })
+  }
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Removes the stale lock generation `staleRaw` unless another process has already
+ * replaced it. Several starts can inspect the same stale lock at once, and a plain
+ * unlink would let a late one delete the lock a faster one has just written. Only
+ * the process that exclusively creates the takeover guard for this generation may
+ * remove it, and it re-reads the lock under the guard first. A guard left behind
+ * by a process that died mid-takeover is skipped in favour of the next slot.
+ *
+ * Returns `false` when a live process holds the guard and the caller must retry.
+ */
+function removeStaleGeneration(lockPath: string, staleRaw: string, ownRaw: string): boolean {
+  const generation = createHash('sha256').update(staleRaw).digest('hex').slice(0, 16)
+  const guardPaths: string[] = []
+  try {
+    for (let slot = 0; ; slot += 1) {
+      const guardPath = `${lockPath}.${generation}.${slot}.takeover`
+      guardPaths.push(guardPath)
+      if (publishExclusive(guardPath, ownRaw)) break
+      const holder = parseServerStartLock(readRawFile(guardPath))
+      if (isHeldByAnotherLiveProcess(holder)) {
+        // Leave every guard in place: dropping a dead one while the holder is
+        // still working would let a third process claim the same generation.
+        guardPaths.length = 0
+        return false
+      }
+    }
+    if (readRawFile(lockPath) === staleRaw) {
+      fs.rmSync(lockPath, { force: true })
+    }
+    return true
+  } finally {
+    // The stale generation is gone at this point (removed here or by another
+    // process), so its guards no longer protect anything.
+    for (const guardPath of guardPaths) fs.rmSync(guardPath, { force: true })
+  }
+}
+
 export function getServerStartLockPath(appDir: string): string {
   return path.join(appDir, '.mercato', 'server-start.lock')
 }
@@ -116,29 +200,31 @@ export function acquireServerStartLock(
     startedAt: new Date().toISOString(),
     processStartTime: readProcessStartTime(process.pid),
     bootId: readBootId(),
+    token: randomUUID(),
   }
+  const ownRaw = JSON.stringify(lockRecord)
 
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
 
-  for (;;) {
-    try {
-      fs.writeFileSync(lockPath, JSON.stringify(lockRecord), { encoding: 'utf8', flag: 'wx' })
-      break
-    } catch (error) {
-      const writeError = error as NodeJS.ErrnoException
-      if (writeError.code !== 'EEXIST') {
-        throw writeError
-      }
+  for (let attempt = 0; !publishExclusive(lockPath, ownRaw); attempt += 1) {
+    const existingRaw = readRawFile(lockPath)
+    if (existingRaw === null) continue
 
-      const existingLock = readServerStartLock(lockPath)
-      if (existingLock && existingLock.pid !== process.pid && isLockOwnerAlive(existingLock)) {
-        const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
+    const existingLock = parseServerStartLock(existingRaw)
+    if (isHeldByAnotherLiveProcess(existingLock)) {
+      const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
+      throw new Error(
+        `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
+      )
+    }
+
+    if (!removeStaleGeneration(lockPath, existingRaw, ownRaw)) {
+      if (attempt >= MAX_TAKEOVER_ATTEMPTS) {
         throw new Error(
-          `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
+          `[server] Another process is still replacing the stale server start lock for ${appDir}. Try again.`,
         )
       }
-
-      fs.rmSync(lockPath, { force: true })
+      sleepSync(TAKEOVER_BUSY_WAIT_MS)
     }
   }
 
@@ -147,8 +233,10 @@ export function acquireServerStartLock(
     if (released) return
     released = true
 
-    const currentLock = readServerStartLock(lockPath)
-    if (currentLock?.pid === process.pid) {
+    // Compare the token, not the pid: after a takeover the file belongs to
+    // another process even if it reuses this pid in a later container run.
+    const currentLock = parseServerStartLock(readRawFile(lockPath))
+    if (currentLock?.token === lockRecord.token) {
       fs.rmSync(lockPath, { force: true })
     }
   }
