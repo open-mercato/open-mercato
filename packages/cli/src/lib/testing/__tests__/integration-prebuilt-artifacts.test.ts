@@ -143,6 +143,13 @@ describe('prebuilt integration artifacts', () => {
       )).toEqual(['NEXT_PUBLIC_UMES_DEVTOOLS'])
     })
 
+    it.each(['NEXT_PUBLIC_UMES_DEVTOOLS', 'SELF_SERVICE_ONBOARDING_ENABLED'])(
+      'preserves whitespace when comparing %s',
+      (key) => {
+        expect(findPrebuiltBuildEnvironmentMismatches({ [key]: 'true ' }, { [key]: 'true' })).toEqual([key])
+      },
+    )
+
     it('does not compare the per-run NEXT_PUBLIC_APP_URL', () => {
       expect(findPrebuiltBuildEnvironmentMismatches(
         { NEXT_PUBLIC_APP_URL: '' },
@@ -351,10 +358,10 @@ describe('prebuilt integration artifacts', () => {
       ).rejects.toThrow(/^\[internal\] .*current source revision cannot be determined/)
     })
 
-    it('fails loudly when the app inlined a fixed NEXT_PUBLIC_APP_URL', async () => {
+    it.each(['https://other.example.com', ' '])('rejects a nonempty baked NEXT_PUBLIC_APP_URL (%j)', async (appUrl) => {
       await writeArtifact('.mercato/next/BUILD_ID')
       await writeArtifact('core/dist/index.js')
-      await writeRecord({ OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_APP_URL: 'https://other.example.com' })
+      await writeRecord({ OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_APP_URL: appUrl })
       await expect(
         assertPrebuiltArtifactsUsable({
           runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769' },
@@ -362,7 +369,7 @@ describe('prebuilt integration artifacts', () => {
           buildOutputDirectories: buildOutputDirectories(),
           resolveSourceRevision: sameSource,
         }),
-      ).rejects.toThrow(/^\[internal\] .*inlined a fixed app URL: NEXT_PUBLIC_APP_URL \(built "https:\/\/other\.example\.com"\)/)
+      ).rejects.toThrow('inlined a fixed app URL: NEXT_PUBLIC_APP_URL')
     })
 
     it('fails loudly when NEXT_PUBLIC_UMES_DEVTOOLS was built as 1 but the runner expects true', async () => {

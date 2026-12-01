@@ -1411,10 +1411,9 @@ export function findPrebuiltBuildEnvironmentMismatches(
   ))
 }
 
-function normalizePrebuiltEnvValue(key: string, raw: string | undefined): string {
-  const isModuleFlag = (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key)
+function normalizePrebuiltEnvValue(key: string, raw: string | undefined): string | undefined {
+  if (key.startsWith('NEXT_PUBLIC_') || key === 'SELF_SERVICE_ONBOARDING_ENABLED') return raw
   const trimmed = raw?.trim() ?? ''
-  if (!isModuleFlag) return trimmed
   if (!trimmed) return 'false'
   const parsed = parseBooleanToken(trimmed)
   return parsed === null ? trimmed : String(parsed)
@@ -1550,7 +1549,7 @@ export async function assertPrebuiltArtifactsUsable(options: {
     )
   }
   const bakedAppUrl = Array.from(PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS)
-    .filter((key) => (record.environment[key] ?? '').trim().length > 0)
+    .filter((key) => (record.environment[key] ?? '').length > 0)
   if (bakedAppUrl.length > 0) {
     const details = bakedAppUrl.map((key) => `${key} (built "${record.environment[key]}")`).join('; ')
     throw new Error(
