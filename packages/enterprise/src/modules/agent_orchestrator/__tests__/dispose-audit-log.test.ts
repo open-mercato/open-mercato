@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { AgentProposal, AgentRun } from '../data/entities'
@@ -11,6 +13,11 @@ jest.mock('../events', () => ({
 }))
 jest.mock('../lib/disposition/resume', () => ({
   resumeWorkflowForProposal: jest.fn(async () => {}),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string) => `t:${key}`,
+  })),
 }))
 import '../commands/dispose'
 import '../commands/corrections'
@@ -280,6 +287,50 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
 
     expect(entriesFor(DISPOSE)[0].context?.correlation).toMatchObject({ workflowInstanceId: WORKFLOW_INSTANCE_ID })
     expect(entriesFor(CORRECTION)[0].context?.correlation).toMatchObject({ workflowInstanceId: WORKFLOW_INSTANCE_ID })
+  })
+
+  it.each([
+    ['approved', { selectedOptionId: OPTION_ID }, 'agent_orchestrator.audit.proposals.approve'],
+    ['rejected', { reason: 'not actionable' }, 'agent_orchestrator.audit.proposals.reject'],
+    [
+      'edited',
+      { payload: EDITED_PAYLOAD, reason: 'wrong stage', selectedOptionId: OPTION_ID },
+      'agent_orchestrator.audit.proposals.edit',
+    ],
+  ])('titles a %s verdict with a translated action label', async (disposition, extra, labelKey) => {
+    const { dispose, entriesFor } = setup()
+
+    await dispose({ userId: USER, disposition, ...extra })
+
+    expect(entriesFor(DISPOSE)[0].actionLabel).toBe(`t:${labelKey}`)
+  })
+
+  it('titles an auto-approve and a correction with translated action labels', async () => {
+    const autoApprove = setup()
+    await autoApprove.dispose(
+      { userId: null, disposition: 'auto_approved', dispositionBy: 'rule:threshold', selectedOptionId: OPTION_ID, skipResume: true },
+      true,
+    )
+    expect(autoApprove.entriesFor(DISPOSE)[0].actionLabel).toBe('t:agent_orchestrator.audit.proposals.autoApprove')
+
+    const reject = setup()
+    await reject.dispose({ userId: USER, disposition: 'rejected', reason: 'not actionable' })
+    expect(reject.entriesFor(CORRECTION)[0].actionLabel).toBe('t:agent_orchestrator.audit.corrections.create')
+  })
+
+  it('ships every action label key in every locale', () => {
+    const i18nDir = path.join(__dirname, '..', 'i18n')
+    const keys = [
+      'agent_orchestrator.audit.proposals.approve',
+      'agent_orchestrator.audit.proposals.edit',
+      'agent_orchestrator.audit.proposals.reject',
+      'agent_orchestrator.audit.proposals.autoApprove',
+      'agent_orchestrator.audit.corrections.create',
+    ]
+    for (const file of fs.readdirSync(i18nDir).filter((name) => /^[a-z]{2}\.json$/.test(name))) {
+      const dictionary = JSON.parse(fs.readFileSync(path.join(i18nDir, file), 'utf8')) as Record<string, unknown>
+      for (const key of keys) expect([file, typeof dictionary[key]]).toEqual([file, 'string'])
+    }
   })
 
   it('writes no entry for an idempotent re-dispose of an already-disposed proposal', async () => {

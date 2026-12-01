@@ -9,6 +9,7 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AgentRun, AgentEvalCase } from '../data/entities'
 import { correctionAction } from '../data/validators'
 import { draftEvalCase, recordCorrection } from '../lib/trace/correctionService'
@@ -46,14 +47,16 @@ export type CreateCorrectionCommandResult = { correctionId: string; evalCaseId: 
 
 const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, CreateCorrectionCommandResult> = {
   id: 'agent_orchestrator.corrections.create',
-  buildLog({ input, result }) {
+  async buildLog({ input, result }) {
     const correlation: Record<string, string> = {
       [PROPOSAL_CORRELATION_KEY]: input.proposalId,
       [AGENT_CORRELATION_KEY]: input.agentDefinitionId,
     }
     if (input.agentRunId) correlation[RUN_CORRELATION_KEY] = input.agentRunId
     if (input.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = input.workflowInstanceId
+    const { translate } = await resolveTranslations()
     return {
+      actionLabel: translate('agent_orchestrator.audit.corrections.create', 'Record correction'),
       replayable: false,
       tenantId: input.tenantId,
       organizationId: input.organizationId,

@@ -7,6 +7,7 @@ import type {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -167,6 +168,13 @@ function isProposalAuditSnapshot(value: unknown): value is ProposalAuditSnapshot
   return typeof record.id === 'string' && typeof record.disposition === 'string'
 }
 
+const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition'], { key: string; fallback: string }> = {
+  approved: { key: 'agent_orchestrator.audit.proposals.approve', fallback: 'Approve proposal' },
+  edited: { key: 'agent_orchestrator.audit.proposals.edit', fallback: 'Edit and approve proposal' },
+  rejected: { key: 'agent_orchestrator.audit.proposals.reject', fallback: 'Reject proposal' },
+  auto_approved: { key: 'agent_orchestrator.audit.proposals.autoApprove', fallback: 'Auto-approve proposal' },
+}
+
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
   async prepare(rawInput, ctx) {
@@ -176,7 +184,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
   async captureAfter(rawInput, _result, ctx) {
     return loadProposalAuditSnapshot(ctx, rawInput)
   },
-  buildLog({ input, result, snapshots }) {
+  async buildLog({ input, result, snapshots }) {
     const before = snapshots.before
     // Only a verdict that moved the proposal out of `pending` is a data change;
     // the idempotent re-dispose of an already-terminal proposal writes nothing.
@@ -189,7 +197,10 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       agentId: before.agentId,
     })
     if (before.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = before.workflowInstanceId
+    const { translate } = await resolveTranslations()
+    const label = DISPOSITION_ACTION_LABELS[input.disposition]
     return {
+      actionLabel: translate(label.key, label.fallback),
       replayable: false,
       tenantId: input.tenantId,
       organizationId: input.organizationId,
