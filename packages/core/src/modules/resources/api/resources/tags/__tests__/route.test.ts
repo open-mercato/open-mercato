@@ -12,13 +12,13 @@ const commandBus = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'commandBus') return commandBus
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -38,11 +38,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     selectedId: organizationId,
     filterIds: [organizationId],
   })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -69,12 +64,12 @@ function buildTagRequest(path: string) {
 describe('resources resource tag assignment routes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({
+    mutationGuard.validateMutation.mockResolvedValue({
       ok: true,
       shouldRunAfterSuccess: true,
       metadata: { lockToken: 'guard-token' },
     })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({
       result: { assignmentId },
       logEntry: null,
@@ -82,7 +77,7 @@ describe('resources resource tag assignment routes', () => {
   })
 
   it('blocks resource tag assignment before executing the command when the mutation guard rejects it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({
+    mutationGuard.validateMutation.mockResolvedValueOnce({
       ok: false,
       status: 409,
       body: { error: 'Resource is locked' },
@@ -92,8 +87,7 @@ describe('resources resource tag assignment routes', () => {
 
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toEqual({ error: 'Resource is locked' })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -111,7 +105,7 @@ describe('resources resource tag assignment routes', () => {
       }),
     )
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('runs the mutation guard after-success hook after resource tag unassignment succeeds', async () => {
@@ -129,8 +123,7 @@ describe('resources resource tag assignment routes', () => {
         }),
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,

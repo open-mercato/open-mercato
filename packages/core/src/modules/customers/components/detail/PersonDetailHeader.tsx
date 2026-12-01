@@ -91,6 +91,25 @@ export function PersonDetailHeader({
   const displayName = person.displayName || t('customers.people.detail.untitled', 'Untitled')
 
   const jobTitle = profile?.jobTitle ?? null
+  const tagDialogData = React.useMemo(() => ({
+    status: person.status,
+    lifecycleStage: person.lifecycleStage,
+    source: person.source,
+    temperature: person.temperature,
+    renewalQuarter: person.renewalQuarter,
+    jobTitle,
+    customFields: data.customFields,
+    tags: data.tags,
+  }), [
+    person.status,
+    person.lifecycleStage,
+    person.source,
+    person.temperature,
+    person.renewalQuarter,
+    jobTitle,
+    data.customFields,
+    data.tags,
+  ])
   const linkedCompanies = React.useMemo(() => {
     const items = Array.isArray(data.companies) && data.companies.length > 0
       ? data.companies
@@ -237,16 +256,7 @@ export function PersonDetailHeader({
         onClose={() => setManageTagsOpen(false)}
         personId={person.id}
         personOrganizationId={person.organizationId ?? null}
-        personData={{
-          status: person.status,
-          lifecycleStage: person.lifecycleStage,
-          source: person.source,
-          temperature: person.temperature,
-          renewalQuarter: person.renewalQuarter,
-          jobTitle: data.profile?.jobTitle ?? null,
-          customFields: data.customFields,
-          tags: data.tags,
-        }}
+        personData={tagDialogData}
         onSaved={() => {
           void invalidateCustomerDictionary(queryClient, 'statuses')
           void invalidateCustomerDictionary(queryClient, 'lifecycle-stages')

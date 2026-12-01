@@ -374,7 +374,7 @@ type EvalReport = {
 | `--min-pass-score <0..1>` | Narrowing threshold (the caller policy that `runEvalGate` deliberately does not own) |
 | `--tenant`/`--org` | Unchanged; fall back to `OM_EVAL_TENANT_ID`/`OM_EVAL_ORG_ID` (Q4) |
 
-Also new: `mercato agent_orchestrator eval-set export|validate`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2.
+Also new: `mercato agent_orchestrator eval-set export|validate|import`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2. `import <file> --agent --tenant --org [--approve true --user <userId>]` (added 2026-12-01, gap C-8) validates the file, refuses a file for another agent, and runs `agent_orchestrator.evalSets.import` for that organization; it exits 0, 2 (usage, invalid file, 422) or 1 (unexpected failure). `--approve true` needs `--user` (or `OM_EVAL_USER_ID`) so the approver is recorded.
 
 ## Internationalization (i18n)
 
@@ -391,6 +391,10 @@ Eval run detail (`backend/eval-runs/[id]/page.tsx`):
 - A header action menu "Download report" (`DropdownMenu` with JSON, Markdown, JUnit). It downloads through `apiCall` and a Blob, never raw `fetch`. It is visible only with `eval.export`. Shift-click or a checkbox item toggles "Include inputs and outputs".
 - `StatusBadge` variants for "Flaky" (`warning`) and "File case" (`neutral`). The "dataset drift" `Alert` (`variant="warning"`) appears when the baseline manifest hash differs under the same label.
 - No new page. Start-run dialog: an optional "Snapshot" `Select` (latest / previous hashes from this agent's runs). The dialog keeps its `Cmd/Ctrl+Enter` submit and `Escape` cancel.
+
+Agent detail Evaluation tab, Cases section (added 2026-12-01, gap C-8):
+- "Export" menu (JSON / YAML) downloads `GET /eval-sets/current/export` through `apiCall` and a Blob. It is visible only with `eval.export`; downgraded judge assertions from `x-om-eval-set-downgraded` are named in a warning flash.
+- "Import" dialog takes an uploaded `.json`/`.yaml`/`.yml` file or pasted text, with an "Approve imported cases" checkbox, and posts to `POST /eval-sets/import` through `useGuardedMutation`. A file for another agent is refused before sending, a 422 lists its field-level issues, and success flashes the created/updated/unchanged counts and reloads cases and assertions. `Cmd/Ctrl+Enter` submits, `Escape` cancels. The tab itself already requires `eval.manage`.
 
 ### Frontend Architecture Contract (delta only)
 - **Server/Client:** the existing client page gains one menu. No new `"use client"` file.
@@ -594,6 +598,9 @@ None. One ask-first item (generated descriptor field) is open; the YAML dependen
 
 ## Changelog
 
+### 2026-12-01
+- Gap C-8 (PR #9648 audit, row 25): eval-set import and export are now reachable without the API. The agent Evaluation tab's Cases section gains an Export menu (JSON/YAML, `eval.export`) and an Import dialog (file or pasted text, optional approve, 422 issue list); the CLI gains `eval-set import`. No API, DB, ACL or event changes. Coverage: `cli-eval-set.test.ts`, `eval-set-import-ui.test.ts`, `TC-AGENT-EVAL-SET-003`.
+
 ### 2026-11-19
 
 - #8922: enforce tool feature grants before replay/mock lookup and propagate forbidden replay misses to eval case failure, including SDK-caught errors and live fallback. Regression coverage spans the AI adapter and enterprise eval consumer.
@@ -652,3 +659,4 @@ Existing CLI invocations keep live model behavior unless `--offline true` or `fi
 - **2026-11-17 A-4:** hand-written per-case tool mocks extend §(d) tool replay; see [`2026-11-17-eval-case-tool-mocks.md`](./2026-11-17-eval-case-tool-mocks.md).
 - **2026-11-18 A-3 mixed model fixtures:** without `--offline true`, `fixtures.model` replays the model per case. Cases without it run live, and `summary.__evalRun.modelMode` records `mixed`; the report environment keeps its `live | scripted` enum and shows `live`. `--offline true` stays strict. `--repeat` above 1 with any `fixtures.model` case exits 2 unless `--record`/`--replay <dir>` supplies per-trial files.
 - **2026-11-18 judge-gate rule:** the file refusal of a judge `gate` is no longer called an "existing invariant". Database rows may carry it for manual runs (`judgeMayGate`). The round-trip claim now names the two exceptions. Docs only.
+- **2026-12-01 C-9 rubric library:** file-agent rubric files are delivered as specified: `agents/<id>/rubrics/<key>.json` (primaries and sub-agents) is emitted by `yarn generate` as optional `evalRubrics` on `FileAgentDescriptor`, validated at load with `parseAgentEvalRubrics` and registered with `registerAgentRubrics`; an invalid rubric keeps the agent from registering. Rubric files are baked into `sourceFiles` as not-in-context files, so they show in the Files tab and leave the agent version hash unchanged (eval manifests already freeze the resolved rubric). `GET /eval-scorers` rubric entries gain an additive `rubric` field with the full rubric, and the assertion form's `rubricRef` field becomes a picker by title with a read-only preview of the wording, evaluation steps and scoring. Admin-authored (database) rubrics remain out of scope.
