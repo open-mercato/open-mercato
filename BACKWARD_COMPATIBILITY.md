@@ -32,7 +32,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Authors or 
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-The following file names, their expected export names, and their role in module auto-discovery MUST NOT change. New convention files may be added, but existing ones are immutable.
+Add new conventions freely. Keep existing file names, exports, and discovery roles.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -168,28 +168,18 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 
 ### 4. Import Paths (STABLE)
 
-All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
+Paths documented in "When You Need an Import" and package `AGENTS.md` files are public API. Re-export a moved module from its old path with `@deprecated`.
 
 ### 5. Event IDs (FROZEN)
 
-Published event IDs (declared in any module's `events.ts`) are consumed by subscribers in other modules and by workflow triggers. Changing an event ID is a **breaking change**.
-
-- MUST NOT rename an existing event ID
-- MUST NOT remove an existing event ID
-- MUST NOT change an event's payload shape in a way that removes existing fields
-- MAY add new optional fields to event payloads
-- MAY add new event IDs freely
+- Keep published `events.ts` IDs and existing payload fields
+- Add new IDs and optional payload fields freely
 - To retire an event: deprecate it, emit both old and new IDs during the bridge period, then remove after one minor version
 
 ### 6. Widget Injection Spot IDs (FROZEN)
 
-Spot IDs are the addresses where external modules inject UI. Renaming or removing a spot ID silently breaks all modules targeting it.
-
-- MUST NOT rename an existing spot ID (e.g., `crud-form:catalog.product`, `sales.document.detail.order:tabs`, `backend:record:current`)
-- MUST NOT remove an existing spot ID from a page
-- MUST NOT change the context/data type passed to widgets at existing spots
-- MAY add new spot IDs to new or existing pages
-- MAY add new optional context fields to existing spots
+- Keep existing spot IDs on their pages and preserve widget context and data types. Examples include `crud-form:catalog.product`, `sales.document.detail.order:tabs`, and `backend:record:current`.
+- Add new spots to any page and optional fields to existing contexts
 - Wildcard spots (`crud-form:*`, `data-table:*`) MUST continue to match as documented
 
 ### 7. API Route URLs (STABLE)
@@ -206,32 +196,18 @@ Spot IDs are the addresses where external modules inject UI. Renaming or removin
 
 ### 8. Database Schema (ADDITIVE-ONLY)
 
-Module developers create entities and run migrations. Core schema changes can break their data.
-
-- MUST NOT rename existing tables or columns
-- MUST NOT remove existing columns (use soft-deprecation: stop writing, keep column)
-- MUST NOT change column types in a narrowing way (e.g., `text` → `varchar(50)`)
-- MUST NOT remove or rename indexes that modules may depend on
-- MUST NOT change the standard column contract (`id`, `created_at`, `updated_at`, `deleted_at`, `is_active`, `organization_id`, `tenant_id`)
-- MAY add new columns with defaults (non-breaking)
-- MAY add new tables freely
-- MAY add new indexes freely
-- MAY widen column types (e.g., `varchar(100)` → `text`)
-- Foreign key column names on core entities (e.g., `organization_id`, `tenant_id`) are frozen
+- Keep existing tables, columns, and module-facing indexes under their published names. To soft-deprecate a column, keep it and stop writing it.
+- Widen column types as needed. Narrowing is breaking.
+- Preserve the standard column contract for `id`, `created_at`, `updated_at`, `deleted_at`, `is_active`, `organization_id`, and `tenant_id`. Keep core foreign-key column names.
+- Add columns with defaults, tables, and indexes freely.
 
 ### 9. DI Service Names (STABLE)
 
-Module code resolves services by name from the Awilix container. Renaming a DI registration breaks all resolvers.
-
-- MUST NOT rename existing DI service registration keys
-- MUST NOT change the interface of a resolved service in a breaking way
-- MAY add new DI registrations freely
-- MAY add optional methods to existing service interfaces
+- Keep existing Awilix registration keys and compatible service interfaces.
+- Add registrations and optional service methods freely.
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 
 ### 10. ACL Feature IDs (FROZEN)
-
-Feature IDs are stored in database role configurations. Renaming a feature ID orphans existing role assignments.
 
 - MUST NOT rename an existing feature ID
 - MUST NOT remove an existing feature ID without a data migration that updates all stored role configs
@@ -242,11 +218,7 @@ Feature IDs are stored in database role configurations. Renaming a feature ID or
 
 ### 11. Notification Type IDs (FROZEN)
 
-Notification types are referenced by subscribers, stored in database records, and rendered by client-side renderers.
-
-- MUST NOT rename a `type` string on `NotificationTypeDefinition`
-- MUST NOT remove an existing notification type
-- MAY add new notification types freely
+Keep each published `NotificationTypeDefinition.type` and add new types freely.
 
 ### 12. AI Agent, Tool, UI Part, and Override IDs (FROZEN / STABLE)
 
@@ -305,23 +277,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Allowed vs Breaking Changes — Quick Reference
 
-|Surface|Add new|Add optional field|Remove field|Rename|Change type|
-|---|---|---|---|---|---|
-|Convention files|OK|OK|BREAKING|BREAKING|BREAKING|
-|Type interfaces|OK|OK|BREAKING|BREAKING|BREAKING (narrowing)|
-|Function params|OK (optional)|OK|BREAKING|BREAKING|BREAKING|
-|Event IDs|OK|OK (payload)|BREAKING|BREAKING|n/a|
-|Spot IDs|OK|OK (context)|BREAKING|BREAKING|BREAKING (context)|
-|API routes|OK|OK (req/res fields)|BREAKING (res fields)|BREAKING|BREAKING|
-|DB columns|OK (with default)|n/a|BREAKING|BREAKING|BREAKING (narrowing)|
-|DI names|OK|OK|BREAKING|BREAKING|BREAKING|
-|Feature IDs|OK|n/a|BREAKING*|BREAKING|n/a|
-|AI agent/tool IDs|OK|OK|BREAKING|BREAKING|BREAKING|
-|AI override surfaces|OK|OK|BREAKING|BREAKING|BREAKING|
-|Import paths|OK|n/a|BREAKING|BREAKING|n/a|
-|Generated registry exports|OK|OK|BREAKING|BREAKING|BREAKING|
-
-\* Feature ID removal requires a data migration.
+Use the category rules above for additive changes, including optional fields and parameters. Apply the deprecation protocol to removals, renames, and incompatible type changes. Feature ID removal also requires a data migration.
 
 ---
 
@@ -343,7 +299,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 `.ai/specs/implemented/2026-05-27-email-integration-inbound-reliability-and-threading.md` adds provider push delivery to communication channels. All changes are additive and pass contract checks above:
 
-> **Update (2026-06-02):** the Microsoft Graph push surfaces (the two `/webhooks/microsoft/*` routes, the `…-microsoft-delta-sync` / `…-microsoft-renew-subscriptions` queues, and `OM_MICROSOFT_WEBHOOK_BASE_URL` / `OM_PUSH_RENEWAL_MICROSOFT_LEAD_HOURS`) were removed together with the `@open-mercato/channel-microsoft` provider — they never shipped in a release, so the removal is not a breaking change. The rows below reflect the Gmail-only surfaces that remain. The `client_state_encrypted` column — proposed solely for Microsoft Graph's anti-tampering nonce — was dropped from scope together with the provider before this branch's migrations were finalized; it appears in no committed migration or snapshot, so there is no schema change to reconcile.
+> **Update (2026-06-02)**. This release shipped the Gmail surfaces below. The proposed Microsoft Graph routes `/webhooks/microsoft/*`, queues `…-microsoft-delta-sync` and `…-microsoft-renew-subscriptions`, variables `OM_MICROSOFT_WEBHOOK_BASE_URL` and `OM_PUSH_RENEWAL_MICROSOFT_LEAD_HOURS`, and nonce column `client_state_encrypted` were dropped before the `@open-mercato/channel-microsoft` provider shipped.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -352,7 +308,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 |Event IDs|Four new events: `communication_channels.push.{registered,failed,renewed,deactivated}`|✓ ADDITIVE (new event IDs)|
 |ACL feature IDs|One new feature: `communication_channels.channel.push.manage`|✓ ADDITIVE (new feature ID)|
 |API routes|Two new routes: `/webhooks/gmail`, `/channels/[id]/push/register`|✓ ADDITIVE (new routes)|
-|Database schema|No change. The `client_state_encrypted` column proposed for Microsoft Graph was removed from scope before the migrations were finalized — it is absent from every committed migration and the snapshot.|✓ No net schema change|
+|Database schema|Committed migrations and snapshots exclude the proposed `client_state_encrypted` column.|✓ No net schema change|
 |Queue names|Two new queues: `…-gmail-history-sync`, `…-gmail-renew-watch`|✓ ADDITIVE|
 |Env vars|New optional: `OM_GMAIL_PUBSUB_TOPIC`, `OM_GMAIL_PUBSUB_AUDIENCE`, `OM_GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL`, `OM_PUSH_RENEWAL_GMAIL_LEAD_HOURS`|✓ ADDITIVE|
 |Polling cadence|`pollIntervalSeconds` flips 60 → 1800 only when `pushStatus='active'` is persisted. Non-push channels unchanged.|✓ Behavior-preserving for existing channels|

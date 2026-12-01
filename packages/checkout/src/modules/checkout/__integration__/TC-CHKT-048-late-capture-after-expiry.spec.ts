@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createFixedTemplateInput,
   createLinkFixture,
@@ -40,23 +39,20 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
 
-      const container = await createRequestContainer()
-      const em = (container.resolve('em') as EntityManager).fork()
-      const checkoutRecord = await em.getConnection().execute(
-        'SELECT organization_id, tenant_id, link_id FROM checkout_transactions WHERE id = ? AND link_id = ?',
-        [transactionId, linkId],
-      )
-      const checkout = checkoutRecord[0] as { organization_id: string; tenant_id: string; link_id: string } | undefined
-      expect(checkout).toBeTruthy()
-      const expiredRows = await em.getConnection().execute(
-        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ? RETURNING id',
-        ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
-      )
-      expect(expiredRows).toEqual([{ id: transactionId }])
-      await em.getConnection().execute(
-        'UPDATE checkout_links SET active_reservation_count = ?, is_locked = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
-      )
+      const { organizationId, tenantId } = getTokenContext(token)
+      await withClient(async (client) => {
+        const expired = await client.query(
+          "UPDATE checkout_transactions SET status = 'expired', payment_status = 'expired' WHERE id = $1 AND link_id = $2 AND organization_id = $3 AND tenant_id = $4 RETURNING id",
+          [transactionId, linkId, organizationId, tenantId],
+        )
+        expect(expired.rows).toEqual([{ id: transactionId }])
+
+        const released = await client.query(
+          'UPDATE checkout_links SET active_reservation_count = 0, is_locked = false WHERE id = $1 AND organization_id = $2 AND tenant_id = $3 RETURNING id',
+          [linkId, organizationId, tenantId],
+        )
+        expect(released.rows).toEqual([{ id: linkId }])
+      })
 
       const webhook = await sendMockGatewayWebhook(
         request,
