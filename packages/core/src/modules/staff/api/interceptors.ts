@@ -1,4 +1,5 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
@@ -41,8 +42,14 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
   )
 }
 
-const NOT_STAFF_MEMBER_MESSAGE = 'User is not a staff member.'
-const AMBIGUOUS_STAFF_MEMBER_MESSAGE = 'Select a single organization to view your own time entries.'
+async function denyMissingStaffMember() {
+  const { translate } = await resolveTranslations()
+  return {
+    ok: false as const,
+    statusCode: 403,
+    message: translate('staff.timesheets.errors.notStaffMember', 'User is not a staff member.'),
+  }
+}
 
 /**
  * Self-scope narrowing for callers without `staff.timesheets.manage_all`.
@@ -75,18 +82,15 @@ export async function scopeTimeEntryList(
   )
 
   if (staffMembers.length === 0) {
-    return {
-      ok: false,
-      statusCode: 403,
-      message: NOT_STAFF_MEMBER_MESSAGE,
-    }
+    return denyMissingStaffMember()
   }
 
   if (spansSeveralOrganizations(staffMembers)) {
+    const { translate } = await resolveTranslations()
     return {
       ok: false,
       statusCode: 403,
-      message: AMBIGUOUS_STAFF_MEMBER_MESSAGE,
+      message: translate('staff.timesheets.errors.selectSingleOrganization', 'Select a single organization to view your own time entries.'),
     }
   }
 
@@ -123,11 +127,7 @@ export const interceptors: ApiInterceptor[] = [
       )
 
       if (staffMembers.length === 0) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: NOT_STAFF_MEMBER_MESSAGE,
-        }
+        return denyMissingStaffMember()
       }
 
       const ownStaffMemberFilter = staffMembers.length === 1
