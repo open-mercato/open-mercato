@@ -818,7 +818,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Ohne diese Option sind importierte Fälle Entwürfe und müssen freigegeben werden, bevor sie in Läufen zählen.",
   "agent_orchestrator.evalSets.import.browse": "Datei auswählen",
   "agent_orchestrator.evalSets.import.cancel": "Abbrechen",
-  "agent_orchestrator.evalSets.import.description": "Laden Sie eine Eval-Set-Datei (JSON oder YAML) für diesen Agenten hoch oder fügen Sie sie ein. Fälle und Assertions werden per Schlüssel abgeglichen, ein erneuter Import derselben Datei ändert also nichts, und der Import lässt sich rückgängig machen.",
+  "agent_orchestrator.evalSets.import.description": "Laden Sie eine Eval-Set-Datei (JSON oder YAML) für diesen Agenten hoch oder fügen Sie sie ein. Fälle und Assertions werden per Schlüssel abgeglichen: Ein Fall aus der Datei ersetzt den gespeicherten, auch Änderungen nach dem Export der Datei. Ein erneuter Import einer unveränderten Datei ändert nichts, und der Import lässt sich in den Audit-Logs rückgängig machen.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON oder YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wählen Sie eine Eval-Set-Datei oder ziehen Sie sie hierher.",
   "agent_orchestrator.evalSets.import.error": "Das Eval-Set konnte nicht importiert werden.",

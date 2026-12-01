@@ -818,7 +818,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Bez tego importowane przypadki są szkicami i trzeba je zatwierdzić, zanim zostaną uwzględnione w uruchomieniach.",
   "agent_orchestrator.evalSets.import.browse": "Wybierz plik",
   "agent_orchestrator.evalSets.import.cancel": "Anuluj",
-  "agent_orchestrator.evalSets.import.description": "Prześlij lub wklej plik zestawu ewaluacyjnego (JSON lub YAML) dla tego agenta. Przypadki i asercje są dopasowywane po kluczu, więc ponowny import tego samego pliku niczego nie zmienia, a import można cofnąć.",
+  "agent_orchestrator.evalSets.import.description": "Prześlij lub wklej plik zestawu ewaluacyjnego (JSON lub YAML) dla tego agenta. Przypadki i asercje są dopasowywane po kluczu: przypadek z pliku zastępuje zapisany, także zmiany wprowadzone po eksporcie pliku. Ponowny import niezmienionego pliku niczego nie zmienia, a import można cofnąć w logach audytu.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON lub YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wybierz plik zestawu ewaluacyjnego lub przeciągnij go tutaj.",
   "agent_orchestrator.evalSets.import.error": "Nie udało się zaimportować zestawu ewaluacyjnego.",

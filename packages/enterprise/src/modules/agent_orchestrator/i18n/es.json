@@ -818,7 +818,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Sin esto, los casos importados son borradores y hay que aprobarlos antes de que cuenten en las ejecuciones.",
   "agent_orchestrator.evalSets.import.browse": "Elegir archivo",
   "agent_orchestrator.evalSets.import.cancel": "Cancelar",
-  "agent_orchestrator.evalSets.import.description": "Sube o pega un archivo de conjunto de evaluación (JSON o YAML) para este agente. Los casos y las aserciones se emparejan por clave, así que reimportar el mismo archivo no cambia nada, y la importación se puede deshacer.",
+  "agent_orchestrator.evalSets.import.description": "Sube o pega un archivo de conjunto de evaluación (JSON o YAML) para este agente. Los casos y las aserciones se emparejan por clave: un caso del archivo reemplaza al guardado, incluidos los cambios hechos después de exportar el archivo. Reimportar un archivo sin cambios no cambia nada, y la importación se puede deshacer desde los registros de auditoría.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON o YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Elige un archivo de conjunto de evaluación o arrástralo aquí.",
   "agent_orchestrator.evalSets.import.error": "No se pudo importar el conjunto de evaluación.",
