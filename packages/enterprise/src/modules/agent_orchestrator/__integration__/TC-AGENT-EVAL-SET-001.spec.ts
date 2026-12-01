@@ -502,14 +502,25 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     }
   })
 
-  test('GET /eval-scorers lists the built-in judge rubrics', async ({ request }) => {
+  test('GET /eval-scorers lists the built-in judge rubrics with their content', async ({ request }) => {
     const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
     const response = await apiRequest(request, 'GET', '/api/agent_orchestrator/eval-scorers', { token })
     expect(response.status(), await response.text()).toBe(200)
-    const body = await readJsonSafe<{ scorers?: unknown[]; rubrics?: Array<{ key?: string; source?: string }> }>(response)
+    type ListedRubric = {
+      key?: string
+      source?: string
+      rubric?: { promptTemplate?: unknown; evaluationSteps?: unknown; scoring?: { kind?: unknown } }
+    }
+    const body = await readJsonSafe<{ scorers?: unknown[]; rubrics?: ListedRubric[] }>(response)
     expect(Array.isArray(body?.scorers)).toBe(true)
-    const builtins = (body?.rubrics ?? []).filter((rubric) => rubric.source === 'builtin').map((rubric) => rubric.key)
-    for (const key of BUILTIN_RUBRIC_KEYS) expect(builtins, `built-in rubric ${key}`).toContain(key)
+    const builtins = (body?.rubrics ?? []).filter((rubric) => rubric.source === 'builtin')
+    for (const key of BUILTIN_RUBRIC_KEYS) {
+      const entry = builtins.find((rubric) => rubric.key === key)
+      expect(entry, `built-in rubric ${key}`).toBeTruthy()
+      expect(typeof entry?.rubric?.promptTemplate, `${key} prompt`).toBe('string')
+      expect(Array.isArray(entry?.rubric?.evaluationSteps), `${key} evaluation steps`).toBe(true)
+      expect(entry?.rubric?.scoring?.kind, `${key} scoring`).toBe('choice')
+    }
   })
 
   test('the eval case page labels an imported case as an eval-set file case', async ({ page, request }) => {
