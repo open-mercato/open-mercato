@@ -66,6 +66,7 @@ services:
       - /bin/sh
       - -lc
       - |
+        set -e
         if [ ! -f /app/docker/scripts/init-or-migrate.sh ]; then
           echo "ERROR: init-or-migrate.sh not found. Please rebuild the container: docker compose build --no-cache app"
           exit 1
