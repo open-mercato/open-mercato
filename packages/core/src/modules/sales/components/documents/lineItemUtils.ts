@@ -19,6 +19,39 @@ import {
 } from '@open-mercato/shared/lib/decimal'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 
+type TranslateWithFallback = (key: string, fallback?: string) => string
+
+export function translateLineItemServerError(
+  message: string,
+  t: TranslateWithFallback,
+): string {
+  const translations: Record<string, { key: string; fallback: string }> = {
+    "uom.unit_not_found": {
+      key: "sales.documents.items.errors.uom.unitNotFound",
+      fallback: "The specified unit code was not found.",
+    },
+    "uom.conversion_not_found": {
+      key: "sales.documents.items.errors.uom.conversionNotFound",
+      fallback: "No unit conversion found for this product.",
+    },
+    "uom.default_unit_missing": {
+      key: "sales.documents.items.errors.uom.defaultUnitMissing",
+      fallback: "Product is missing a default base unit.",
+    },
+    "uom.invalid_factor": {
+      key: "sales.documents.items.errors.uom.invalidFactor",
+      fallback: "Conversion factor must be a positive number.",
+    },
+    "uom.precision_overflow": {
+      key: "sales.documents.items.errors.uom.precisionOverflow",
+      fallback: "Result exceeds the allowed decimal precision.",
+    },
+  }
+  const translation = translations[message]
+  if (translation) return t(translation.key, translation.fallback)
+  return message
+}
+
 export function normalizeNumber(value: unknown, fallback = 0): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && value.trim().length) {
@@ -265,4 +298,31 @@ export function resolveLineDiscountDisplay(
   }
   if (percent > 0) return { amount: null, percent }
   return null
+}
+
+export function normalizeCurrencyCode(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length ? value.trim().toUpperCase() : null
+}
+
+export function buildServiceLookupSubtitle(
+  title: string | null | undefined,
+  scope: string | null | undefined,
+  description: string | null | undefined,
+): string | undefined {
+  const normalizedTitle = typeof title === 'string' ? title.trim() : ''
+  const normalizedTitleLower = normalizedTitle.toLowerCase()
+  for (const candidate of [scope, description]) {
+    const text = typeof candidate === 'string' ? candidate.trim() : ''
+    if (!text) continue
+    if (!normalizedTitleLower) return text
+    const lower = text.toLowerCase()
+    if (lower === normalizedTitleLower) continue
+    if (lower.startsWith(normalizedTitleLower)) {
+      const remainder = text.slice(normalizedTitle.length).replace(/^[\s:–—-]+/, '').trim()
+      if (remainder) return remainder
+      continue
+    }
+    return text
+  }
+  return undefined
 }

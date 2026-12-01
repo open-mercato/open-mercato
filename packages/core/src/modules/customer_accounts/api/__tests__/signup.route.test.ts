@@ -146,7 +146,7 @@ describe('POST /api/customer_accounts/signup', () => {
 
       const res = await POST(makeRequest({
         email: 'existing@example.com',
-        password: 'Secret123!',
+        password: 'Secret12345!',
         displayName: 'Probe User',
         tenantId,
         organizationId,
@@ -160,7 +160,7 @@ describe('POST /api/customer_accounts/signup', () => {
       expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
       expect(mockSendEmail).toHaveBeenCalledTimes(1)
       expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
-      expect(mockEqualizeTiming).toHaveBeenCalledWith('Secret123!')
+      expect(mockEqualizeTiming).toHaveBeenCalledWith('Secret12345!')
       expect(mockPasswordHash).not.toHaveBeenCalled()
     },
   )
@@ -212,7 +212,7 @@ describe('POST /api/customer_accounts/signup', () => {
     mockNativeUpdate.mockResolvedValueOnce(1)
 
     const res = await POST(makeRequest({
-      email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId,
+      email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId,
     }))
     expect(res.status).toBe(202)
     expect(mockNativeUpdate).toHaveBeenCalledWith(
