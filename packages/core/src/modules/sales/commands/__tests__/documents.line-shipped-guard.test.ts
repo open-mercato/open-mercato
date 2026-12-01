@@ -35,6 +35,9 @@ const TENANT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ORDER_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const LINE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const SHIPMENT_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+const PRODUCT_ID = '55555555-5555-4555-8555-555555555555'
+const VARIANT_ID = '66666666-6666-4666-8666-666666666666'
+const SERVICE_ID = '77777777-7777-4777-8777-777777777777'
 
 const UNIT_PRICE_NET = 100
 const UNIT_PRICE_GROSS = 123
@@ -47,13 +50,17 @@ function setWorld(options: {
   shipments: Array<{ id: string }>
   shipmentItems: ShipmentItem[]
   quantityUnit?: string | null
+  references?: Record<string, string | null>
+  currencyCode?: string
+  line?: Record<string, string>
 }) {
+  const currencyCode = options.currencyCode ?? 'USD'
   const order = {
     id: ORDER_ID,
     organizationId: ORG_ID,
     tenantId: TENANT_ID,
     deletedAt: null,
-    currencyCode: 'USD',
+    currencyCode,
     updatedAt: new Date('2026-07-08T09:21:29.000Z'),
   }
   const orderLine = {
@@ -62,13 +69,15 @@ function setWorld(options: {
     kind: 'product',
     productId: null,
     productVariantId: null,
+    serviceId: null,
+    ...options.references,
     name: 'Shipped line',
     quantity: String(ORDERED_QUANTITY),
     quantityUnit: options.quantityUnit ?? null,
     normalizedQuantity: String(ORDERED_QUANTITY),
     normalizedUnit: options.quantityUnit ?? null,
     uomSnapshot: null,
-    currencyCode: 'USD',
+    currencyCode,
     unitPriceNet: String(UNIT_PRICE_NET),
     unitPriceGross: String(UNIT_PRICE_GROSS),
     discountAmount: '0',
@@ -78,6 +87,7 @@ function setWorld(options: {
     totalNetAmount: '400',
     totalGrossAmount: '492',
     updatedAt: new Date(),
+    ...options.line,
   }
   ;(globalThis as any).__lineGuardWorld = {
     order,
@@ -138,6 +148,9 @@ function makeCtx(em: unknown) {
     salesCalculationService: asValue({
       calculateDocumentTotals: jest.fn(async () => ({ totals: {}, lines: [{}] })),
     }),
+    currencyPrecisionService: asValue({
+      getDecimalPlaces: async ({ code }: { code: string }) => (code === 'ETH' ? 18 : null),
+    }),
   })
   return {
     container,
@@ -179,11 +192,82 @@ async function runUpsert(input: ReturnType<typeof editInput>) {
   return { caught, em }
 }
 
-const shippedWorld = () =>
+function partiallyShippedWorld(currencyCode: string, line: Record<string, string>) {
+  return setWorld({
+    shipments: [{ id: SHIPMENT_ID }],
+    shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '1' }],
+    currencyCode,
+    line: { normalizedQuantity: line.quantity, ...line },
+  })
+}
+
+function rescaleInput(currencyCode: string, quantity: number, totals: Record<string, string | number>) {
+  return {
+    body: {
+      id: LINE_ID,
+      orderId: ORDER_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      currencyCode,
+      kind: 'product',
+      quantity,
+      ...totals,
+    },
+  }
+}
+
+const shippedWorld = (references?: Record<string, string | null>) =>
   setWorld({
     shipments: [{ id: SHIPMENT_ID }],
     shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '2' }],
+    references,
   })
+
+const REFERENCE_SHIPPED_MESSAGE =
+  'You cannot change the item type or catalog reference of a line that has shipped items.'
+
+const catalogReferences = { kind: 'product', productId: PRODUCT_ID, productVariantId: VARIANT_ID }
+
+function undoInput(line: Record<string, unknown>) {
+  return {
+    logEntry: {
+      commandPayload: {
+        undo: {
+          before: {
+            order: { id: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID },
+            lines: [{
+              id: LINE_ID,
+              kind: 'product',
+              quantity: ORDERED_QUANTITY,
+              quantityUnit: null,
+              currencyCode: 'USD',
+              unitPriceNet: UNIT_PRICE_NET,
+              unitPriceGross: UNIT_PRICE_GROSS,
+              discountAmount: 0,
+              discountPercent: 0,
+              taxRate: TAX_RATE,
+              totalNetAmount: 400,
+              totalGrossAmount: 492,
+              ...line,
+            }],
+          },
+        },
+      },
+    },
+  }
+}
+
+async function runOrderUpdateUndo(line: Record<string, unknown>) {
+  const handler = commandRegistry.get('sales.orders.update')!
+  const em = makeEm()
+  let caught: unknown
+  try {
+    await handler.undo?.({ ...undoInput(line), ctx: makeCtx(em), input: {} } as never)
+  } catch (err) {
+    caught = err
+  }
+  return { caught, em }
+}
 
 describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
   beforeAll(async () => {
@@ -246,6 +330,18 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('rejects clearing the quantity unit of a shipped line', async () => {
+    setWorld({
+      shipments: [{ id: SHIPMENT_ID }],
+      shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '2' }],
+      quantityUnit: 'pcs',
+    })
+    const { caught, em } = await runUpsert(editInput({ quantityUnit: null }))
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('allows a resolved unit to be sent when the line has no stored unit', async () => {
     shippedWorld()
     const { caught } = await runUpsert(editInput({ quantity: 5, quantityUnit: 'pcs' }))
@@ -303,6 +399,49 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
   })
 
+  it.each([
+    ['service reference', { serviceId: SERVICE_ID }],
+    ['line kind', { kind: 'service' }],
+    ['product', { productId: '88888888-8888-4888-8888-888888888888' }],
+    ['variant', { productVariantId: null }],
+  ])('rejects changing the %s of a shipped line', async (_label, overrides) => {
+    shippedWorld(catalogReferences)
+    const { caught, em } = await runUpsert(editInput({ ...catalogReferences, ...overrides }))
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect((caught as CrudHttpError).body?.error).toBe(REFERENCE_SHIPPED_MESSAGE)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('allows resending the stored references of a shipped line', async () => {
+    shippedWorld(catalogReferences)
+    const { caught } = await runUpsert(
+      editInput({ ...catalogReferences, serviceId: null, quantity: 10 }),
+    )
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it('allows a shipped-line edit that omits the references', async () => {
+    shippedWorld(catalogReferences)
+    const { caught } = await runUpsert(editInput({ kind: undefined, quantity: 10 }))
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it('rejects undo when its snapshot would restore a different catalog reference onto a shipped line', async () => {
+    shippedWorld(catalogReferences)
+    const { caught, em } = await runOrderUpdateUndo({ ...catalogReferences, productId: null })
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect((caught as CrudHttpError).body?.error).toBe(REFERENCE_SHIPPED_MESSAGE)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('does not reject undo whose snapshot restores the same references onto a shipped line', async () => {
+    shippedWorld(catalogReferences)
+    const { caught } = await runOrderUpdateUndo({ ...catalogReferences, serviceId: null })
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
   it('rejects undo when its snapshot would restore older prices onto a shipped line', async () => {
     shippedWorld()
     const handler = commandRegistry.get('sales.orders.update')!
@@ -343,6 +482,108 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     } catch (err) {
       caught = err
     }
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the rounded total the line dialog sends', '16.6667'],
+    ['the float product an older client sends', 16.666666666666668],
+  ])('accepts a 3 to 2 quantity change of a 25.00 line carrying %s', async (_label, totalNetAmount) => {
+    partiallyShippedWorld('USD', { quantity: '3', totalNetAmount: '25.00', totalGrossAmount: '30.75' })
+    const { caught } = await runUpsert(
+      rescaleInput('USD', 2, { totalNetAmount, totalGrossAmount: '20.5' }),
+    )
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it('rejects a 3 to 2 quantity change of a 25.00 line that moves the total to 17', async () => {
+    partiallyShippedWorld('USD', { quantity: '3', totalNetAmount: '25.00', totalGrossAmount: '30.75' })
+    const { caught, em } = await runUpsert(
+      rescaleInput('USD', 2, { totalNetAmount: 17, totalGrossAmount: '20.5' }),
+    )
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('accepts a total rescaled from a line total that was itself stored rounded', async () => {
+    partiallyShippedWorld('USD', { quantity: '3', totalNetAmount: '24.9999', totalGrossAmount: '30.7499' })
+    const { caught } = await runUpsert(
+      rescaleInput('USD', 1, { totalNetAmount: '8.3333', totalGrossAmount: '10.25' }),
+    )
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it.each([
+    ['rounded to the 18 ETH decimals', '0.166666666666666667'],
+    ['as a float product', 0.16666666666666666],
+  ])('accepts a 3 to 2 quantity change of an ETH line with the total %s', async (_label, totalNetAmount) => {
+    partiallyShippedWorld('ETH', { quantity: '3', totalNetAmount: '0.25', totalGrossAmount: '0.3075' })
+    const { caught } = await runUpsert(
+      rescaleInput('ETH', 2, { totalNetAmount, totalGrossAmount: '0.205' }),
+    )
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it.each([
+    ['a unit price moved by one smallest unit', { unitPriceNet: '0.00000002' }],
+    ['a unit price whose float equals the stored one', { unitPriceNet: '0.000000010000000000000001' }],
+    ['a discount moved by one smallest unit', { discountAmount: '0.000000000000000002' }],
+  ])('rejects %s on a shipped ETH line', async (_label, overrides) => {
+    partiallyShippedWorld('ETH', {
+      quantity: '3',
+      unitPriceNet: '0.00000001',
+      unitPriceGross: '0.0000000123',
+      discountAmount: '0.000000000000000001',
+      totalNetAmount: '0.00000003',
+      totalGrossAmount: '0.0000000369',
+    })
+    const { caught, em } = await runUpsert(
+      rescaleInput('ETH', 3, { unitPriceNet: '0.00000001', unitPriceGross: '0.0000000123', ...overrides }),
+    )
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('accepts a quantity-only change of a shipped ETH line echoing its exact prices', async () => {
+    partiallyShippedWorld('ETH', {
+      quantity: '3',
+      unitPriceNet: '0.00000001',
+      unitPriceGross: '0.0000000123',
+      discountAmount: '0.000000000000000001',
+      totalNetAmount: '0.00000003',
+      totalGrossAmount: '0.0000000369',
+    })
+    const { caught } = await runUpsert(
+      rescaleInput('ETH', 2, {
+        unitPriceNet: '0.00000001',
+        unitPriceGross: '0.0000000123',
+        discountAmount: '0.000000000000000001',
+        totalNetAmount: '0.00000002',
+        totalGrossAmount: '0.0000000246',
+      }),
+    )
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it('rejects a micro total moved by less than the old 1e-6 floor on a quantity change', async () => {
+    partiallyShippedWorld('ETH', { quantity: '3', totalNetAmount: '0.00000003', totalGrossAmount: '0.0000000369' })
+    const { caught, em } = await runUpsert(
+      rescaleInput('ETH', 2, { totalNetAmount: '0.0000005', totalGrossAmount: '0.0000000246' }),
+    )
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a 3 to 2 quantity change of an ETH line rounded far coarser than its precision', async () => {
+    partiallyShippedWorld('ETH', { quantity: '3', totalNetAmount: '0.25', totalGrossAmount: '0.3075' })
+    const { caught, em } = await runUpsert(
+      rescaleInput('ETH', 2, { totalNetAmount: '0.1667', totalGrossAmount: '0.205' }),
+    )
     expect(isCrudHttpError(caught)).toBe(true)
     expect((caught as CrudHttpError).status).toBe(409)
     expect(em.flush).not.toHaveBeenCalled()
