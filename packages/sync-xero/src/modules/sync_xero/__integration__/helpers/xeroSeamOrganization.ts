@@ -78,21 +78,27 @@ export async function openXeroSeamOrganization(
   }
 }
 
-/**
- * Signs the page in as the organization's user, whose home organization is the throwaway one, so
- * the backend renders that organization.
- */
-export async function signInToXeroSeamOrganization(page: Page, organization: XeroSeamOrganization): Promise<void> {
+/** Signs the page in as a user and selects the given organization, so the backend renders it. */
+export async function signInToOrganization(
+  page: Page,
+  credentials: { email: string; password: string },
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
   const response = await page.request.post('/api/auth/login', {
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    data: new URLSearchParams({ email: organization.email, password: SEAM_USER_PASSWORD }).toString(),
+    data: new URLSearchParams(credentials).toString(),
   })
   expect(response.ok(), `login answered ${response.status()}`).toBeTruthy()
   const url = process.env.BASE_URL || 'http://localhost:3000'
   await page.context().addCookies([
-    { name: 'om_selected_tenant', value: organization.tenantId, url, sameSite: 'Lax' },
-    { name: 'om_selected_org', value: organization.organizationId, url, sameSite: 'Lax' },
+    { name: 'om_selected_tenant', value: scope.tenantId, url, sameSite: 'Lax' },
+    { name: 'om_selected_org', value: scope.organizationId, url, sameSite: 'Lax' },
   ])
+}
+
+/** Signs the page in as the organization's user, whose home organization is the throwaway one. */
+export async function signInToXeroSeamOrganization(page: Page, organization: XeroSeamOrganization): Promise<void> {
+  await signInToOrganization(page, { email: organization.email, password: SEAM_USER_PASSWORD }, organization)
 }
 
 async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<void> {

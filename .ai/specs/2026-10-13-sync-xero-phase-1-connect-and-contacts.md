@@ -850,7 +850,7 @@ Real-Postgres coverage of the claim under concurrency arrives with Phase 2, toge
 
 ### Integration coverage
 
-Every new API path and key UI path, in module `__integration__/` specs that create their own fixtures through the API and clean up. TC-XERO-001, 002, 004 and 005 connect in throwaway organizations the spec creates and removes with their credentials and the two Xero Company field definitions, so they leave nothing in the admin's organization. `__integration__/meta.ts` declares `dependsOnModules` (`integrations`, `data_sync`, `customers`, `sync_xero`), so a standalone app that installs the package with the module off does not discover them:
+Every new API path and key UI path, in module `__integration__/` specs that create their own fixtures through the API and clean up. TC-XERO-001 to 005 run in throwaway organizations the spec creates and removes with their Companies, users, credentials and the two Xero Company field definitions, so they leave nothing in the admin's organization. `__integration__/meta.ts` declares `dependsOnModules` (`integrations`, `data_sync`, `customers`, `sync_xero`), so a standalone app that installs the package with the module off does not discover them:
 
 | Spec | Covers |
 |---|---|
