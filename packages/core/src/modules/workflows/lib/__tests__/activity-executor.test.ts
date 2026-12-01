@@ -1014,9 +1014,10 @@ describe('Activity Executor (Unit Tests)', () => {
         const pending = activityExecutor.executeActivity(mockEm, mockContainer, activity, context)
         const settled = jest.fn()
         pending.then(settled, settled)
-        for (let tick = 0; tick < 20 && !settled.mock.calls.length; tick += 1) {
+        for (let tick = 0; tick < 50 && !settled.mock.calls.length; tick += 1) {
           await Promise.resolve()
         }
+        expect(settled).toHaveBeenCalled()
         expect(jest.getTimerCount()).toBe(0)
         return pending
       }
@@ -1046,17 +1047,9 @@ describe('Activity Executor (Unit Tests)', () => {
         expect(mockCommandBus.execute).not.toHaveBeenCalled()
       })
 
-      test('fails an unauthorized UPDATE_ENTITY on the first attempt and checks permissions once', async () => {
+      test('fails an UPDATE_ENTITY for an undeclared command on the first attempt', async () => {
         const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: {} }) }
-        const mockRbacService = { userHasAllFeatures: jest.fn().mockResolvedValue(false) }
-        registerWorkflowSafeCommands([
-          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
-        ])
-        mockContainer.resolve.mockImplementation((name: string) => {
-          if (name === 'rbacService') return mockRbacService as any
-          if (name === 'commandBus') return mockCommandBus as any
-          throw new Error(`Unexpected service: ${name}`)
-        })
+        mockContainer.resolve.mockReturnValue(mockCommandBus as any)
 
         const result = await runWithoutBackoff(
           {
@@ -1071,9 +1064,43 @@ describe('Activity Executor (Unit Tests)', () => {
 
         expect(result.success).toBe(false)
         expect(result.retryCount).toBe(1)
-        expect(result.error).toContain('command is not authorized')
-        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(1)
+        expect(result.error).toContain('command is not allowed')
         expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      })
+
+      test('keeps retrying a permission denial, which a transient RBAC lookup failure also produces', async () => {
+        const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: { ok: true }, logEntry: null }) }
+        const mockRbacService = {
+          userHasAllFeatures: jest.fn()
+            .mockRejectedValueOnce(new Error('timeout exceeded when trying to connect'))
+            .mockResolvedValueOnce(true),
+        }
+        registerWorkflowSafeCommands([
+          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
+        ])
+        mockContainer.resolve.mockImplementation((name: string) => {
+          if (name === 'rbacService') return mockRbacService as any
+          if (name === 'commandBus') return mockCommandBus as any
+          throw new Error(`Unexpected service: ${name}`)
+        })
+
+        const result = await activityExecutor.executeActivity(
+          mockEm,
+          mockContainer,
+          {
+            activityId: 'set_pending_status',
+            activityName: 'Set Order to Pending Approval',
+            activityType: 'UPDATE_ENTITY',
+            config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+            retryPolicy: { maxAttempts: 2, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+          },
+          mockContext,
+        )
+
+        expect(result.success).toBe(true)
+        expect(result.retryCount).toBe(1)
+        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(2)
+        expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
       })
 
       test('still retries a command failure that a later attempt can recover from', async () => {

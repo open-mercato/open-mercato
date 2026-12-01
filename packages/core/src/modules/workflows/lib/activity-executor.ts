@@ -283,15 +283,20 @@ export class ActivityExecutionError extends Error {
 }
 
 /**
- * An activity refusal that no retry can change: the code, the tenant's command
- * policy, or the workflow user's identity or permissions forbid the activity.
- * `executeActivity` fails it on the first attempt instead of sleeping through
- * the retry backoff — synchronous activities run inside the workflow execution
- * transaction, so every backoff kept a database connection idle in that
- * transaction (#11272).
+ * An activity refusal that no retry can change, decided from the activity's
+ * own inputs without any I/O (e.g. a command the code never declared, or a run
+ * with no workflow user). `executeActivity` fails it on the first attempt
+ * instead of sleeping through the retry backoff — synchronous activities run
+ * inside the workflow execution transaction, so every backoff kept a database
+ * connection idle in that transaction (#11272). A refusal that depends on a
+ * lookup (tenant policy, RBAC) MUST stay a plain error: those lookups fail
+ * closed on transient errors, which a retry can still recover from.
+ *
+ * Recognised structurally (`activityRefused: true`), like dry-run refusals, so
+ * it survives crossing a module boundary.
  */
 export class ActivityRefusalError extends Error {
-  readonly retryable = false
+  readonly activityRefused = true
 
   constructor(message: string) {
     super(message)
@@ -300,7 +305,8 @@ export class ActivityRefusalError extends Error {
 }
 
 function isActivityRefusal(error: unknown): error is ActivityRefusalError {
-  return error instanceof ActivityRefusalError
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
 }
 
 /**
@@ -1120,7 +1126,7 @@ export async function executeUpdateEntity(
   )
   throwIfAborted(signal)
   if (!isWorkflowCommandEnabled(workflowSafeCommand, commandPolicy)) {
-    throw new ActivityRefusalError('UPDATE_ENTITY command is not enabled for this tenant')
+    throw new Error('UPDATE_ENTITY command is not enabled for this tenant')
   }
 
   if (!input || typeof input !== 'object') {
@@ -1141,7 +1147,7 @@ export async function executeUpdateEntity(
   )
   throwIfAborted(signal)
   if (!authorized) {
-    throw new ActivityRefusalError('UPDATE_ENTITY command is not authorized')
+    throw new Error('UPDATE_ENTITY command is not authorized')
   }
 
   // Resolve CommandBus from container
