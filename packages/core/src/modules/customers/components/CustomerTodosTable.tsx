@@ -3,11 +3,11 @@
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import type { PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
@@ -23,10 +23,11 @@ import {
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDateTime } from '@open-mercato/shared/lib/time'
-import { resolveTodoHref } from './detail/utils'
+import { CUSTOMER_TASKS_CUSTOMER_PARAM, resolveTodoHref } from './detail/utils'
 import { TaskDialog } from './detail/TaskDialog'
 import { buildCanonicalTaskUpdatePayload, buildTaskFormInitialValues } from './detail/taskFormValues'
 import type { TaskFormPayload } from './detail/hooks/usePersonTasks'
@@ -89,6 +90,13 @@ const SORT_FIELD_BY_COLUMN: Record<string, 'dueAt' | 'priority'> = {
   todoDueAt: 'dueAt',
   todoPriority: 'priority',
 }
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function readCustomerIdParam(searchParams: URLSearchParams | null): string | null {
+  const raw = searchParams?.get(CUSTOMER_TASKS_CUSTOMER_PARAM)?.trim()
+  if (!raw || !UUID_PATTERN.test(raw)) return null
+  return raw
+}
 
 function buildCustomerHref(item: CustomerTodoItem): string | null {
   const customerId = item.customer?.id
@@ -147,6 +155,7 @@ function buildCustomerTasksQueryString(input: {
   search: string
   filterValues: FilterValues
   sorting: SortingState
+  customerId?: string | null
   all?: boolean
 }): string {
   const usp = new URLSearchParams({
@@ -155,6 +164,7 @@ function buildCustomerTasksQueryString(input: {
   })
   if (input.search.trim().length > 0) usp.set('search', input.search.trim())
   appendFilterParams(usp, input.filterValues)
+  if (input.customerId) usp.set('entityId', input.customerId)
   const primarySort = input.sorting[0]
   const sortField = primarySort ? SORT_FIELD_BY_COLUMN[primarySort.id] : undefined
   if (primarySort && sortField) {
@@ -200,11 +210,19 @@ function mapItemToTaskSummary(item: CustomerTodoItem): TodoLinkSummary {
 export function CustomerTodosTable(): React.JSX.Element {
   const t = useT()
   const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
   const canManageTasks = useCanManageInteractions()
+  const customerId = readCustomerIdParam(searchParams)
 
   const [search, setSearch] = React.useState('')
-  const [page, setPage] = React.useState(1)
+  const [pageState, setPageState] = React.useState<{ customerId: string | null; page: number }>({ customerId, page: 1 })
+  if (pageState.customerId !== customerId) setPageState({ customerId, page: 1 })
+  const page = pageState.customerId === customerId ? pageState.page : 1
+  const setPage = React.useCallback((next: number) => {
+    setPageState({ customerId, page: next })
+  }, [customerId])
   const [pageSize] = React.useState(50)
   const [filterValues, setFilterValues] = React.useState<FilterValues>(DEFAULT_FILTER_VALUES)
   const [sorting, setSorting] = React.useState<SortingState>([])
@@ -228,7 +246,8 @@ export function CustomerTodosTable(): React.JSX.Element {
     search,
     filterValues,
     sorting,
-  }), [filterValues, page, pageSize, search, sorting])
+    customerId,
+  }), [customerId, filterValues, page, pageSize, search, sorting])
 
   const filters = React.useMemo<FilterDef[]>(() => [
     {
@@ -288,13 +307,36 @@ export function CustomerTodosTable(): React.JSX.Element {
     )
   }, [t])
 
-  const { data, isLoading, error, refetch, isFetching } = useQuery<CustomerTodosResponse>({
-    queryKey: ['customers-interactions-tasks', params, scopeVersion],
+  const customerScopeKey = customerId ?? null
+  const { data, isLoading, error, refetch, isFetching, isPlaceholderData } = useQuery<CustomerTodosResponse>({
+    queryKey: ['customers-interactions-tasks', scopeVersion, customerScopeKey, params],
     queryFn: async () => fetchTasks(params),
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) => {
+      const previousKey = previousQuery?.queryKey
+      if (!previousKey) return undefined
+      if (previousKey[1] !== scopeVersion || previousKey[2] !== customerScopeKey) return undefined
+      return keepPreviousData(previousData)
+    },
   })
 
   const rows = React.useMemo(() => data?.items ?? [], [data])
+  const viewRowsAreCurrent = !!data && !isPlaceholderData
+
+  const rowCustomerName = customerId
+    ? rows.find((row) => row.customer?.id === customerId)?.customer?.displayName ?? null
+    : null
+  const [knownCustomer, setKnownCustomer] = React.useState<{ id: string; name: string } | null>(null)
+  React.useEffect(() => {
+    if (customerId && rowCustomerName) setKnownCustomer({ id: customerId, name: rowCustomerName })
+  }, [customerId, rowCustomerName])
+  const customerName = rowCustomerName ?? (knownCustomer && knownCustomer.id === customerId ? knownCustomer.name : null)
+
+  const clearCustomerFilter = React.useCallback(() => {
+    const next = new URLSearchParams(searchParams?.toString() ?? '')
+    next.delete(CUSTOMER_TASKS_CUSTOMER_PARAM)
+    const query = next.toString()
+    router.replace(query ? `${pathname}?${query}` : pathname)
+  }, [pathname, router, searchParams])
 
   const runTaskMutation = React.useCallback(
     async (item: CustomerTodoItem, request: () => Promise<unknown>, mutationPayload: Record<string, unknown>) => {
@@ -466,7 +508,7 @@ export function CustomerTodosTable(): React.JSX.Element {
     },
   ], [canManageTasks, handleToggleDone, pendingToggleId, t])
 
-  const viewExportColumns = React.useMemo(() => {
+  const fullExportColumns = React.useMemo(() => {
     return columns
       .map((col) => {
         const accessorKey = (col as { accessorKey?: unknown }).accessorKey
@@ -493,16 +535,11 @@ export function CustomerTodosTable(): React.JSX.Element {
     }),
   }), [])
 
-  const exportConfig = React.useMemo(() => ({
-    view: {
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => ({
+    view: viewRowsAreCurrent ? {
       description: t('customers.workPlan.customerTodos.table.export.view'),
-      prepare: async (): Promise<{ prepared: PreparedExport; filename: string }> => {
-        return {
-          prepared: buildPreparedExport(rows, viewExportColumns),
-          filename: 'customer_todos_view',
-        }
-      },
-    },
+      prepare: (_format, view) => view ? { prepared: view, filename: 'customer_todos_view' } : null,
+    } : undefined,
     full: {
       description: t('customers.workPlan.customerTodos.table.export.full'),
       prepare: async (_format: DataTableExportFormat): Promise<{ prepared: PreparedExport; filename: string }> => {
@@ -512,15 +549,16 @@ export function CustomerTodosTable(): React.JSX.Element {
           search,
           filterValues,
           sorting,
+          customerId,
           all: true,
         }))
         return {
-          prepared: buildPreparedExport(fullData.items, viewExportColumns),
+          prepared: buildPreparedExport(fullData.items, fullExportColumns),
           filename: 'customer_todos_full',
         }
       },
     },
-  }), [buildPreparedExport, fetchTasks, filterValues, pageSize, rows, search, sorting, t, viewExportColumns])
+  }), [buildPreparedExport, customerId, fetchTasks, filterValues, fullExportColumns, pageSize, search, sorting, t, viewRowsAreCurrent])
 
   const handleRefresh = React.useCallback(async () => {
     try {
@@ -541,8 +579,25 @@ export function CustomerTodosTable(): React.JSX.Element {
   const hasActiveFilters = Object.values(filterValues).some((value) => value !== undefined && value !== null && value !== '')
   const errorMessage = error ? (error instanceof Error ? error.message : t('customers.workPlan.customerTodos.table.error.load')) : null
   const emptyStateMessage = !isLoading && !errorMessage && rows.length === 0
-    ? (search || hasActiveFilters ? t('customers.workPlan.customerTodos.table.state.noMatches') : t('customers.workPlan.customerTodos.table.state.empty'))
+    ? (search || hasActiveFilters || customerId ? t('customers.workPlan.customerTodos.table.state.noMatches') : t('customers.workPlan.customerTodos.table.state.empty'))
     : undefined
+
+  const customerFilterChip = customerId ? (
+    <div
+      className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2"
+      data-testid="customer-tasks-customer-filter"
+    >
+      <Tag
+        variant="neutral"
+        onRemove={clearCustomerFilter}
+        removeAriaLabel={t('customers.workPlan.customerTodos.table.filters.customer.remove', 'Remove customer filter')}
+      >
+        {t('customers.workPlan.customerTodos.table.filters.customer', 'Customer: {name}', {
+          name: customerName ?? t('customers.workPlan.customerTodos.table.filters.customer.unknown', 'Selected customer'),
+        })}
+      </Tag>
+    </div>
+  ) : null
 
   return (
     <>
@@ -584,6 +639,7 @@ export function CustomerTodosTable(): React.JSX.Element {
           setPage(1)
         }}
         perspective={{ tableId: extensionPoints.hosts.todosTable.tableId }}
+        activeFilterChips={customerFilterChip}
         rowActions={(row) => {
           const customerLink = buildCustomerHref(row)
           const crmTask = isCrmTask(row)
