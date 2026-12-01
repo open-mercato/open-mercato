@@ -1,14 +1,15 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
+import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
 import {
   ECOMMERCE_STORE_SLUG_PATTERN,
   ecommercePriceSortFallbackSchema,
   ecommerceStoreSettingsSchema,
   ecommerceStoreStatusSchema,
+  type EcommercePriceDisplayMode,
   type EcommercePriceSortFallback,
   type EcommerceStoreSettings,
   type EcommerceStoreStatus,
@@ -18,6 +19,7 @@ import {
   ecommerceDomainMappingTag,
   ecommerceDomainTag,
   ecommerceResolutionCache,
+  ecommerceSalesChannelTag,
   ecommerceStoreTag,
   type CacheContainer,
 } from './cacheKeys'
@@ -52,6 +54,9 @@ export type StorefrontResolutionErrorCode =
   | 'store_misconfigured'
   | 'portal_session_scope_mismatch'
   | 'portal_session_invalid'
+  // Added 2026-10-26 (Release 5, D-R5-22): `resolveForBuyer`'s own refusal codes (§6.3).
+  | 'store_out_of_scope'
+  | 'buyer_out_of_scope'
 
 export type StorefrontResolutionStatus = 400 | 401 | 403 | 404 | 410 | 503
 
@@ -145,6 +150,7 @@ type StoreCandidate = {
   store: CandidateStore
   channel: ResolvedStoreChannel | null
   binding: CandidateBinding | null
+  missingSalesChannelId?: string | null
 }
 
 type CachedStoreCandidates = { candidates: StoreCandidate[] }
@@ -187,6 +193,12 @@ type StoreResolutionDatabase = {
     require_authentication: boolean
     deleted_at: Date | null
   }
+  sales_channels: {
+    id: string
+    tenant_id: string
+    organization_id: string
+    deleted_at: Date | null
+  }
 }
 
 type StoreResolutionRow = {
@@ -207,6 +219,7 @@ type StoreResolutionRow = {
   channel_assortment_scope: unknown
   channel_price_sort_fallback: string | null
   channel_require_authentication?: boolean | null
+  channel_live_sales_channel_id?: string | null
   binding_id?: string | null
   binding_path_prefix?: string | null
   binding_is_primary?: boolean | null
@@ -230,6 +243,7 @@ const STORE_COLUMNS = [
   'c.assortment_scope as channel_assortment_scope',
   'c.price_sort_fallback as channel_price_sort_fallback',
   'c.require_authentication as channel_require_authentication',
+  'sc.id as channel_live_sales_channel_id',
 ] as const
 
 const FORCE_HOST_HEADER = 'x-force-host'
@@ -401,8 +415,10 @@ function toCandidate(row: StoreResolutionRow): StoreCandidate {
     defaultCurrencyCode: row.store_default_currency_code,
     settings: parseSettings(row.store_settings, row.store_id),
   }
+  const salesChannelMissing =
+    !!row.channel_binding_id && !!row.channel_sales_channel_id && !row.channel_live_sales_channel_id
   const channel: ResolvedStoreChannel | null =
-    row.channel_binding_id && row.channel_sales_channel_id
+    row.channel_binding_id && row.channel_sales_channel_id && !salesChannelMissing
       ? {
           channelBindingId: row.channel_binding_id,
           salesChannelId: row.channel_sales_channel_id,
@@ -415,7 +431,7 @@ function toCandidate(row: StoreResolutionRow): StoreCandidate {
   const binding: CandidateBinding | null = row.binding_id
     ? { id: row.binding_id, pathPrefix: row.binding_path_prefix ?? null, isPrimary: row.binding_is_primary === true }
     : null
-  return { store, channel, binding }
+  return { store, channel, binding, missingSalesChannelId: salesChannelMissing ? row.channel_sales_channel_id : null }
 }
 
 async function queryDomainCandidates(
@@ -439,6 +455,13 @@ async function queryDomainCandidates(
         .onRef('c.organization_id', '=', 's.organization_id')
         .on('c.is_default', '=', true)
         .on('c.deleted_at', 'is', null),
+    )
+    .leftJoin('sales_channels as sc', (join) =>
+      join
+        .onRef('sc.id', '=', 'c.sales_channel_id')
+        .onRef('sc.tenant_id', '=', 'c.tenant_id')
+        .onRef('sc.organization_id', '=', 'c.organization_id')
+        .on('sc.deleted_at', 'is', null),
     )
     .select([
       ...STORE_COLUMNS,
@@ -469,11 +492,22 @@ async function querySlugCandidates(
         .on('c.is_default', '=', true)
         .on('c.deleted_at', 'is', null),
     )
+    .leftJoin('sales_channels as sc', (join) =>
+      join
+        .onRef('sc.id', '=', 'c.sales_channel_id')
+        .onRef('sc.tenant_id', '=', 'c.tenant_id')
+        .onRef('sc.organization_id', '=', 'c.organization_id')
+        .on('sc.deleted_at', 'is', null),
+    )
     .select([...STORE_COLUMNS])
     .where('s.slug', '=', slug)
     .where('s.deleted_at', 'is', null)
   if (tenantId) query = query.where('s.tenant_id', '=', tenantId)
   return query.limit(2).execute()
+}
+
+function salesChannelTags(rows: StoreResolutionRow[]): string[] {
+  return rows.flatMap((row) => (row.channel_sales_channel_id ? [ecommerceSalesChannelTag(row.channel_sales_channel_id)] : []))
 }
 
 async function loadDomainCandidates(
@@ -490,6 +524,7 @@ async function loadDomainCandidates(
     ecommerceDomainMappingTag(mapping.domainMappingId),
     ecommerceDomainTag(mapping.hostname),
     ...candidates.map((candidate) => ecommerceStoreTag(candidate.store.id)),
+    ...salesChannelTags(rows),
   ]
   await cache.set<CachedStoreCandidates>(
     key,
@@ -516,24 +551,39 @@ async function loadSlugCandidates(
       { candidates },
       {
         ttlMs: STORE_RESOLUTION_TTL_MS,
-        tags: candidates.map((candidate) => ecommerceStoreTag(candidate.store.id)),
+        tags: Array.from(
+          new Set([...candidates.map((candidate) => ecommerceStoreTag(candidate.store.id)), ...salesChannelTags(rows)]),
+        ),
       },
     )
   }
   return candidates
 }
 
-async function reportMisconfiguredStore(container: StoreContextContainer, store: CandidateStore): Promise<void> {
+async function reportMisconfiguredStore(
+  container: StoreContextContainer,
+  store: CandidateStore,
+  missingSalesChannelId: string | null,
+): Promise<void> {
   const cache = ecommerceResolutionCache(container)
   const key = ['misconfigured', 'channel-binding-missing', store.id]
   const alreadyReported = await cache.get<{ reportedAt: string }>(key)
   if (alreadyReported) return
   await cache.set(key, { reportedAt: new Date().toISOString() }, { ttlMs: STORE_MISCONFIGURED_THROTTLE_MS })
-  logger.warn('Store has no default channel binding; answering 503', {
-    storeId: store.id,
-    tenantId: store.tenantId,
-    organizationId: store.organizationId,
-  })
+  if (missingSalesChannelId) {
+    logger.warn('Store default channel binding references a sales channel that no longer exists; answering 503', {
+      storeId: store.id,
+      tenantId: store.tenantId,
+      organizationId: store.organizationId,
+      salesChannelId: missingSalesChannelId,
+    })
+  } else {
+    logger.warn('Store has no default channel binding; answering 503', {
+      storeId: store.id,
+      tenantId: store.tenantId,
+      organizationId: store.organizationId,
+    })
+  }
   try {
     await emitEcommerceEvent(
       'ecommerce.store.misconfigured',
@@ -570,7 +620,7 @@ async function finalizeCandidate(
   }
   if (store.status === 'archived') throw new StorefrontResolutionError(410, 'store_archived')
   if (!candidate.channel) {
-    await reportMisconfiguredStore(container, store)
+    await reportMisconfiguredStore(container, store, candidate.missingSalesChannelId ?? null)
     throw new StorefrontResolutionError(503, 'store_misconfigured')
   }
   const locale = resolveStoreLocale(store, localeCandidates)
@@ -666,4 +716,78 @@ export async function resolveStoreFromRequest(
     },
     localeCandidates,
   )
+}
+
+/**
+ * Trusted buyer-store lookup (SPEC-029 §6.3, D-R5-22): a store row scoped by id, tenant AND
+ * organization in one query — no row means "not in scope" (missing or belonging to a different
+ * tenant/organization), which `resolveForBuyer` turns into `store_out_of_scope`. Unlike
+ * `resolveStoreFromRequest`/`resolveStoreBySlug` this never caches (always fresh) and never checks
+ * `status` (D-R5-22: "serving gates stay at the storefront edge"). `channel` is `null` when the
+ * store has no usable default channel binding — no binding, or its sales channel is deleted or
+ * outside the store's tenant/organization — the same rule `resolve()` applies; `resolveForBuyer`
+ * refuses that with `store_misconfigured` (D-R5-SF3).
+ */
+export type StoreChannelForBuyer = {
+  currencyCode: string
+  priceDisplayModeDefault: EcommercePriceDisplayMode
+  channel: {
+    priceKindId: string | null
+    assortmentScope: AssortmentScope | null
+    requireAuthentication: boolean
+  } | null
+}
+
+export async function loadStoreChannelForBuyer(
+  container: StoreContextContainer,
+  input: { storeId: string; tenantId: string; organizationId: string },
+): Promise<StoreChannelForBuyer | null> {
+  const em = resolveEntityManager(container)
+  const row = await em
+    .getKysely<StoreResolutionDatabase>()
+    .selectFrom('ecommerce_stores as s')
+    .leftJoin('ecommerce_store_channel_bindings as c', (join) =>
+      join
+        .onRef('c.store_id', '=', 's.id')
+        .onRef('c.tenant_id', '=', 's.tenant_id')
+        .onRef('c.organization_id', '=', 's.organization_id')
+        .on('c.is_default', '=', true)
+        .on('c.deleted_at', 'is', null),
+    )
+    .leftJoin('sales_channels as sc', (join) =>
+      join
+        .onRef('sc.id', '=', 'c.sales_channel_id')
+        .onRef('sc.tenant_id', '=', 'c.tenant_id')
+        .onRef('sc.organization_id', '=', 'c.organization_id')
+        .on('sc.deleted_at', 'is', null),
+    )
+    .select([
+      's.default_currency_code as store_default_currency_code',
+      's.settings as store_settings',
+      'c.id as channel_binding_id',
+      'c.price_kind_id as channel_price_kind_id',
+      'c.assortment_scope as channel_assortment_scope',
+      'c.require_authentication as channel_require_authentication',
+      'sc.id as channel_live_sales_channel_id',
+    ])
+    .where('s.id', '=', input.storeId)
+    .where('s.tenant_id', '=', input.tenantId)
+    .where('s.organization_id', '=', input.organizationId)
+    .where('s.deleted_at', 'is', null)
+    .executeTakeFirst()
+  if (!row) return null
+  const settings = parseSettings(row.store_settings, input.storeId)
+  const channel =
+    row.channel_binding_id && row.channel_live_sales_channel_id
+      ? {
+          priceKindId: row.channel_price_kind_id ?? null,
+          assortmentScope: parseAssortmentScope(row.channel_assortment_scope),
+          requireAuthentication: row.channel_require_authentication === true,
+        }
+      : null
+  return {
+    currencyCode: row.store_default_currency_code,
+    priceDisplayModeDefault: settings.display.priceDisplayModeDefault,
+    channel,
+  }
 }

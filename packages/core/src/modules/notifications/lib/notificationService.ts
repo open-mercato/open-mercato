@@ -23,7 +23,7 @@ import {
   type NotificationTenantContext,
 } from './notificationFactory'
 import { toNotificationDto } from './notificationMapper'
-import { buildNotificationReadScopeWhere } from './notificationScope'
+import { buildNotificationReadScopeSql, buildNotificationReadScopeWhere } from './notificationScope'
 import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
@@ -268,9 +268,13 @@ export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInp
   restrictRecipientsToOrganization?: boolean
 }
 
+export type CreateBatchNotificationOptions = {
+  skipExistingGroup?: boolean
+}
+
 export interface NotificationService {
   create(input: CreateNotificationInput, ctx: NotificationServiceContext): Promise<Notification>
-  createBatch(input: CreateBatchNotificationInput, ctx: NotificationServiceContext): Promise<Notification[]>
+  createBatch(input: CreateBatchNotificationInput, ctx: NotificationServiceContext, options?: CreateBatchNotificationOptions): Promise<Notification[]>
   createForRole(input: CreateRoleNotificationInput, ctx: NotificationServiceContext): Promise<Notification[]>
   createForFeature(input: CreateFeatureNotificationServiceInput, ctx: NotificationServiceContext): Promise<Notification[]>
   markAsRead(notificationId: string, ctx: NotificationServiceContext): Promise<Notification>
@@ -436,8 +440,12 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       return notification
     },
 
-    async createBatch(input, ctx) {
+    async createBatch(input, ctx, options) {
+      if (options?.skipExistingGroup && !input.groupKey?.trim()) {
+        throw new Error('[internal] Notification group key is required for deduplicated batch delivery')
+      }
       const recipientUserIds = Array.from(new Set(input.recipientUserIds))
+      if (options?.skipExistingGroup) recipientUserIds.sort((left, right) => left.localeCompare(right))
       const { recipientUserIds: _recipientUserIds, ...content } = input
       const notifications: Notification[] = []
       const resolved = await resolveChannelsForRecipients(content, recipientUserIds, ctx)
@@ -446,12 +454,26 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       await writeEm.transactional(async (tx) => {
         await assertNotificationRecipientsInScope(tx, recipientUserIds, ctx)
         for (const { recipientUserId, channels } of resolved) {
+          if (options?.skipExistingGroup) {
+            const organizationId = normalizeOrgScope(ctx.organizationId)
+            const lockKey = `notifications:${ctx.tenantId}:${organizationId ?? 'global'}:${recipientUserId}:${content.type}:${content.groupKey}`
+            await sql`select pg_advisory_xact_lock(hashtext(${lockKey}))`.execute(getDb(tx))
+            const existing = await tx.findOne(Notification, {
+              recipientUserId,
+              tenantId: ctx.tenantId,
+              organizationId,
+              type: content.type,
+              groupKey: content.groupKey,
+            })
+            if (existing) continue
+          }
           const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
           notifications.push(notification)
         }
         await tx.flush()
       })
 
+      if (options?.skipExistingGroup && notifications.length === 0) return []
       await invalidateNotificationCache(container, ctx, 'created')
       await emitNotificationCreatedBatch(eventBus, notifications, ctx)
       await emitNotificationSseEvents(eventBus, notifications, ctx)
@@ -619,50 +641,31 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
     async markAllAsRead(ctx) {
       const em = rootEm.fork()
-      const db = getDb(em)
-      const applyScope = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
-        let chain = q
-          .where('recipient_user_id' as any, '=', ctx.userId as any)
-          .where('tenant_id' as any, '=', ctx.tenantId)
-          .where('status' as any, '=', 'unread')
-          // Only in-app-visible rows count toward the badge (see getUnreadCount),
-          // so "mark all as read" must scope to the SAME set — otherwise it flips
-          // push/email-only rows the user never saw and SSE-broadcasts a read for
-          // notifications that were never in the bell, inflating the returned
-          // count past what the badge showed.
-          .where(inAppVisibleSql() as any)
-        if (ctx.organizationId) {
-          chain = chain.where('organization_id' as any, '=', ctx.organizationId)
-        }
-        return chain
+      let update = getDb(em)
+        .updateTable('notifications')
+        .set({ status: 'read', read_at: sql`now()` })
+        .where('recipient_user_id', '=', ctx.userId)
+        .where('tenant_id', '=', ctx.tenantId)
+        .where('status', '=', 'unread')
+        .where(inAppVisibleSql())
+
+      const organizationScope = buildNotificationReadScopeSql(ctx)
+      if (organizationScope) {
+        update = update.where(organizationScope)
+      } else if (ctx.organizationId) {
+        update = update.where('organization_id', '=', ctx.organizationId)
       }
 
-      const targetRows = await applyScope(
-        db
-          .selectFrom('notifications' as any)
-          .select([
-            'id' as any,
-            'organization_id' as any,
-            'recipient_user_id' as any,
-          ]),
-      ).execute() as Array<{ id: string }>
-
-      if (!targetRows.length) {
-        return 0
-      }
-
-      const updateResult = await applyScope(
-        db.updateTable('notifications' as any).set({
-          status: 'read',
-          read_at: sql`now()`,
-        } as any) as any,
-      ).executeTakeFirst() as { numUpdatedRows?: bigint | number } | undefined
-      const result = Number(updateResult?.numUpdatedRows ?? targetRows.length)
+      // Use the rows this statement changed so concurrent requests do not emit duplicate events.
+      const updatedRows = await update.returning('id').execute() as Array<{ id: string }>
+      if (!updatedRows.length) return 0
 
       await invalidateNotificationCache(container, ctx, 'updated')
 
       const notifications = await findWithDecryption(em, Notification, {
-        id: { $in: targetRows.map((row) => row.id) },
+        id: { $in: updatedRows.map((row) => row.id) },
+        tenantId: ctx.tenantId,
+        recipientUserId: ctx.userId,
       }, undefined, {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId ?? null,
@@ -683,7 +686,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         })
       }
 
-      return result
+      return updatedRows.length
     },
 
     async dismiss(notificationId, ctx) {
@@ -782,6 +785,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {

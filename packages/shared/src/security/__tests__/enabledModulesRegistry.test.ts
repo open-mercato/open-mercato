@@ -4,6 +4,7 @@ import {
   filterGrantsByEnabledModules,
   getEnabledModuleIds,
   getOwningModuleId,
+  isModuleEnabled,
 } from '../enabledModulesRegistry'
 
 jest.mock('../../lib/modules/registry', () => ({
@@ -15,6 +16,13 @@ const mockGetModules = jest.mocked(getModules)
 describe('enabledModulesRegistry', () => {
   afterEach(() => {
     jest.resetAllMocks()
+  })
+
+  it('honors the explicit module list used by a CLI bootstrap', () => {
+    mockGetModules.mockReturnValue([{ id: 'customer_accounts' } as Module])
+
+    expect(isModuleEnabled('customer_accounts', [{ id: 'auth' }])).toBe(false)
+    expect(isModuleEnabled('customer_accounts', [{ id: 'customer_accounts' }])).toBe(true)
   })
 
   it('derives the owning module from the feature id prefix when the registry has no declarations', () => {
@@ -46,6 +54,31 @@ describe('enabledModulesRegistry', () => {
     ])
 
     expect(getEnabledModuleIds()).toEqual(['auth', 'customer_accounts'])
+  })
+
+  it('guards optional modules when the module is disabled or the registry is unavailable', () => {
+    mockGetModules.mockReturnValue([{ id: 'auth' } as Module])
+    expect(isModuleEnabled('auth')).toBe(true)
+    expect(isModuleEnabled('customers')).toBe(false)
+    mockGetModules.mockImplementation(() => { throw new Error('registry unavailable') })
+    expect(isModuleEnabled('auth')).toBe(false)
+  })
+
+  it('keeps nested wildcard grants in their enabled owning module', () => {
+    mockGetModules.mockReturnValue([{ id: 'security' } as Module])
+
+    expect(getOwningModuleId('security.mfa.*')).toBe('security')
+    expect(filterGrantsByEnabledModules(['security.mfa.*', 'search.index.*'])).toEqual(['security.mfa.*'])
+  })
+
+  it('uses declared namespace ownership for nested wildcard grants', () => {
+    mockGetModules.mockReturnValue([{
+      id: 'dashboards',
+      features: [{ id: 'analytics.reports.view', title: 'View reports', module: 'dashboards' }],
+    } as Module])
+
+    expect(getOwningModuleId('analytics.reports.*')).toBe('dashboards')
+    expect(filterGrantsByEnabledModules(['analytics.reports.*'])).toEqual(['analytics.reports.*'])
   })
 
   it('drops grants whose backing module is disabled', () => {

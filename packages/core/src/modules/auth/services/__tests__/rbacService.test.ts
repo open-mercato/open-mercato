@@ -5,6 +5,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { createMemoryStrategy } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
+import * as featurePolicy from '@open-mercato/shared/security/featurePolicy'
 import {
   applyAclFeatureOverrides,
   resetModuleContractOverridesForTests,
@@ -233,6 +234,168 @@ describe('RbacService', () => {
     })
   })
 
+  describe('delegated API-key ACL ceilings', () => {
+    let ownerFeatures: string[]
+    let ownerOrganizations: string[] | null
+    let ownerExists: boolean
+    let ownerRoleIds: string[]
+    let key: Partial<ApiKey>
+
+    beforeEach(() => {
+      ownerFeatures = ['customers.people.view']
+      ownerOrganizations = ['org-1']
+      ownerExists = true
+      ownerRoleIds = ['role-broad']
+      key = {
+        id: 'delegated-key', tenantId: 'tenant-1', organizationId: null,
+        rolesJson: ['role-broad'], sessionUserId: baseUser.id,
+      }
+      em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === ApiKey) return key
+        if (entity === User) return ownerExists && where.tenantId !== 'tenant-foreign' ? baseUser : null
+        if (entity === Organization) return { id: where.id, ancestorIds: [] }
+        if (entity === UserAcl && where.isSuperAdmin !== true) {
+          return { isSuperAdmin: false, featuresJson: ownerFeatures, organizationsJson: ownerOrganizations }
+        }
+        return null
+      })
+      em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+        ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+        : entity === RoleAcl ? [{
+        featuresJson: ['customers.*'], organizationsJson: null, isSuperAdmin: false,
+      }] : [])
+    })
+
+    it.each([null, 'sess_test'])('caps persistent and session keys on cold and warm caches (%s)', async (sessionTokenHash) => {
+      key.sessionTokenHash = sessionTokenHash
+      for (const organizationId of ['org-1', 'org-2']) {
+        const scope = { tenantId: 'tenant-1', organizationId }
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await expect(service.userHasAllFeatures(baseUser.id!, ['customers.people.view'], scope))
+            .resolves.toBe(organizationId === 'org-1')
+          await expect(service.userHasAllFeatures(baseUser.id!, ['customers.people.manage'], scope))
+            .resolves.toBe(false)
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.view'], scope))
+            .resolves.toBe(organizationId === 'org-1')
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.manage'], scope))
+            .resolves.toBe(false)
+        }
+      }
+    })
+
+    it('rechecks issued owner roles while applying the delegated ceiling', async () => {
+      const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ownerFeatures, scope)).resolves.toBe(true)
+      ownerRoleIds = ['role-added-after-issuance']
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ownerFeatures, scope)).resolves.toBe(false)
+      await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', scope))
+        .resolves.toMatchObject({ isSuperAdmin: false, features: [] })
+      const access = await service.resolveFeatureOrganizationAccess('api_key:delegated-key', ownerFeatures, { tenantId: 'tenant-1' })
+      expect(access.unrestricted).toBe(false)
+      expect(access.filterOrganizationIds([{ id: 'org-1' }])).toEqual([])
+    })
+
+    it('evicts the key ceiling when the owner ACL changes', async () => {
+      const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ownerFeatures, scope)).resolves.toBe(true)
+      ownerFeatures = []
+      ownerOrganizations = []
+      await service.invalidateUserCache(baseUser.id!)
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.view'], scope)).resolves.toBe(false)
+    })
+
+    it('tags inferred tenant scopes for resolved-tenant ACL invalidation', async () => {
+      const scope = { tenantId: null, organizationId: 'org-1' }
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ownerFeatures, scope)).resolves.toBe(true)
+      em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+        ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+        : entity === RoleAcl ? [{
+        featuresJson: [], organizationsJson: null, isSuperAdmin: false,
+      }] : [])
+      await service.invalidateTenantCache('tenant-1')
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.view'], scope)).resolves.toBe(false)
+    })
+
+    it('does not expose MCP features outside the owner organization allowlist', async () => {
+      await expect(service.loadAcl('api_key:delegated-key', {
+        tenantId: 'tenant-1', organizationId: 'org-2',
+      })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: ['org-1'] })
+    })
+
+    it.each([
+      [['customers.*'], ['customers.people.*'], ['customers.people.*']],
+      [['customers.people.view'], ['customers.*'], ['customers.people.view']],
+      [['*'], ['customers.people.view'], ['customers.people.view']],
+    ])('intersects wildcard grants without widening either principal (%j, %j)', async (keyFeatures, userFeatures, expected) => {
+      ownerFeatures = userFeatures
+      em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+        ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+        : entity === RoleAcl ? [{
+        featuresJson: keyFeatures, organizationsJson: null, isSuperAdmin: false,
+      }] : [])
+      const acl = await service.loadAcl('api_key:delegated-key', { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(acl.features).toEqual(expected)
+    })
+
+    it('caps a scoped super-admin role by the non-super owner ACL', async () => {
+      em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+        ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+        : entity === RoleAcl ? [{
+        featuresJson: [], organizationsJson: ['org-1'], isSuperAdmin: true,
+      }] : [])
+      const acl = await service.loadAcl('api_key:delegated-key', { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(acl).toEqual({ isSuperAdmin: false, features: ownerFeatures, organizations: ['org-1'] })
+    })
+
+    it('ignores legacy role-only cache entries', async () => {
+      await cache.set('rbac:api_key:delegated-key:tenant-1:org-1', {
+        isSuperAdmin: true, features: ['*'], organizations: null,
+      })
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.manage'], {
+        tenantId: 'tenant-1', organizationId: 'org-1',
+      })).resolves.toBe(false)
+    })
+
+    it('uses only the supplied EntityManager for the owner ceiling', async () => {
+      await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', {
+        tenantId: 'tenant-1', organizationId: 'org-1',
+      })).resolves.toEqual({ isSuperAdmin: false, features: ownerFeatures, organizations: ownerOrganizations })
+      expect(em.fork).not.toHaveBeenCalled()
+    })
+
+    it('intersects organization projections and invalidates them with the owner', async () => {
+      const candidates = [{ id: 'org-1' }, { id: 'org-2' }]
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const access = await service.resolveFeatureOrganizationAccess('api_key:delegated-key', ownerFeatures, { tenantId: 'tenant-1' })
+        expect(access.unrestricted).toBe(false)
+        expect(access.filterOrganizationIds(candidates)).toEqual(['org-1'])
+      }
+      ownerOrganizations = ['org-2']
+      await service.invalidateUserCache(baseUser.id!)
+      const access = await service.resolveFeatureOrganizationAccess('api_key:delegated-key', ownerFeatures, { tenantId: 'tenant-1' })
+      expect(access.filterOrganizationIds(candidates)).toEqual(['org-2'])
+      const denied = await service.resolveFeatureOrganizationAccess('api_key:delegated-key', ['customers.people.manage'], { tenantId: 'tenant-1' })
+      expect(denied.filterOrganizationIds(candidates)).toEqual([])
+    })
+
+    it('denies deleted or foreign-tenant owners', async () => {
+      ownerExists = false
+      await expect(service.loadAcl('api_key:delegated-key', { tenantId: 'tenant-1', organizationId: null }))
+        .resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+      ownerExists = true
+      await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', { tenantId: 'tenant-foreign', organizationId: null }))
+        .resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+    })
+
+    it('keeps unbound machine-key role grants independent of the creator ACL', async () => {
+      key.sessionUserId = null
+      key.createdBy = baseUser.id
+      await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.manage'], {
+        tenantId: 'tenant-1', organizationId: 'org-2',
+      })).resolves.toBe(true)
+    })
+  })
+
   describe('loadAcl', () => {
     it('returns empty ACL for unknown user', async () => {
       em.findOne.mockImplementation(async (entity: any) => {
@@ -349,7 +512,7 @@ describe('RbacService', () => {
       expect(acl.isSuperAdmin).toBe(true)
     })
 
-    it('does not apply a role-level super-admin grant outside its organization', async () => {
+    it('keeps a role-level super-admin grant local to its organization', async () => {
       const roleA: Partial<Role> = { id: 'role-a' }
       const roleB: Partial<Role> = { id: 'role-b' }
       const links: Array<Partial<UserRole>> = [{ role: roleA as any }, { role: roleB as any }]
@@ -366,6 +529,15 @@ describe('RbacService', () => {
         if (entity === UserRole && where?.user === baseUser.id) return links
         if (entity === RoleAcl && where?.tenantId === 'tenant-1') return racls
         return []
+      })
+
+      await expect(service.loadAcl(baseUser.id!, {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })).resolves.toEqual({
+        isSuperAdmin: false,
+        features: ['*'],
+        organizations: ['org-1', 'org-2'],
       })
 
       await expect(service.loadAcl(baseUser.id!, {
@@ -1033,7 +1205,7 @@ describe('RbacService', () => {
       expect(ok).toBe(false)
     })
 
-    it('keeps the super admin organization bypass while still enforcing enabled modules', async () => {
+    it('keeps elevated features within the direct ACL organization and enabled modules', async () => {
       jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
       jest.spyOn(enabledModulesRegistry, 'getEnabledModuleIds').mockReturnValue(['auth'])
 
@@ -1050,8 +1222,23 @@ describe('RbacService', () => {
         return null
       })
 
-      const ok = await service.userHasAllFeatures(baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-1' })
-      expect(ok).toBe(true)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-1' },
+      )).resolves.toBe(false)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-2' },
+      )).resolves.toBe(true)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['search.global'], { tenantId: null, organizationId: 'org-2' },
+      )).resolves.toBe(false)
+      await expect(service.loadAcl(baseUser.id!, {
+        tenantId: 'tenant-1', organizationId: 'org-2',
+      })).resolves.toEqual({ isSuperAdmin: false, features: ['*'], organizations: ['org-2'] })
+      const access = await service.resolveFeatureOrganizationAccess(
+        baseUser.id!, ['auth.users.list'], { tenantId: 'tenant-1' },
+      )
+      expect(access.unrestricted).toBe(false)
+      expect(access.filterOrganizationIds([{ id: 'org-1' }, { id: 'org-2' }])).toEqual(['org-2'])
     })
 
     it('checks wildcard "*" grants all', async () => {
@@ -1152,6 +1339,109 @@ describe('RbacService', () => {
 
       const ok = await service.userHasAllFeatures(baseUser.id!, ['entities.records.view'], { tenantId: null, organizationId: 'org-unknown' })
       expect(ok).toBe(true)
+    })
+  })
+
+  describe('explicitly empty organization visibility without an organization context', () => {
+    const noOrganization = { tenantId: 'tenant-1', organizationId: null }
+
+    function mockUserAcl(organizationsJson: string[] | null, isSuperAdmin = false) {
+      em.findOne.mockImplementation(async (entity: any, where: any) => {
+        if (entity === User && where?.id === baseUser.id) return baseUser
+        if (entity === UserAcl && where?.user === baseUser.id) {
+          const uacl: Partial<UserAcl> = { isSuperAdmin, featuresJson: ['entities.*'], organizationsJson }
+          return uacl
+        }
+        return null
+      })
+    }
+
+    it('denies a user ACL whose organization list is empty', async () => {
+      const resolveEffective = jest.spyOn(featurePolicy, 'resolveEffectiveFeatures').mockReturnValue(['entities.definitions.manage'])
+      mockUserAcl([])
+
+      await expect(service.userHasAllFeatures(baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.userHasAllFeaturesWithEntityManager(em as any, baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.getEffectiveFeatures(baseUser.id!, noOrganization)).resolves.toEqual([])
+      await expect(service.getGrantedFeatures(baseUser.id!, noOrganization)).resolves.toEqual([])
+      await expect(service.getGrantedFeaturesWithEntityManager(em as any, baseUser.id!, noOrganization)).resolves.toEqual([])
+      expect(resolveEffective).not.toHaveBeenCalled()
+    })
+
+    it('denies a user whose only role has an empty organization list', async () => {
+      const roleA: Partial<Role> = { id: 'role-a' }
+      const links: Array<Partial<UserRole>> = [{ role: roleA as any }]
+      const racls: Array<Partial<RoleAcl>> = [
+        { role: roleA as any, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: ['entities.*'], organizationsJson: [] },
+      ]
+      em.findOne.mockImplementation(async (entity: any, where: any) => {
+        if (entity === User && where?.id === baseUser.id) return baseUser
+        return null
+      })
+      em.find.mockImplementation(async (entity: any, where: any) => {
+        if (entity === UserRole && where?.user === baseUser.id) return links
+        if (entity === RoleAcl && where?.tenantId === 'tenant-1') return racls
+        return []
+      })
+
+      await expect(service.userHasAllFeatures(baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.userHasAllFeaturesWithEntityManager(em as any, baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.getGrantedFeaturesWithEntityManager(em as any, baseUser.id!, noOrganization)).resolves.toEqual([])
+    })
+
+    it('denies an API key bound to an organization its roles do not cover', async () => {
+      const apiKeyPrincipal = 'api_key:key-uncovered-organization'
+      em.findOne.mockImplementation(async (entity: any) => entity === ApiKey ? {
+        id: 'key-uncovered-organization',
+        tenantId: 'tenant-1',
+        organizationId: 'org-key',
+        rolesJson: ['role-a'],
+        deletedAt: null,
+      } : null)
+      em.find.mockImplementation(async (entity: any) => entity === RoleAcl ? [{
+        tenantId: 'tenant-1',
+        isSuperAdmin: false,
+        featuresJson: ['entities.*'],
+        organizationsJson: ['org-other'],
+      }] : [])
+
+      await expect(service.loadAcl(apiKeyPrincipal, noOrganization)).resolves.toEqual({
+        isSuperAdmin: false,
+        features: [],
+        organizations: [],
+      })
+      await expect(service.userHasAllFeatures(apiKeyPrincipal, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.userHasAllFeaturesWithEntityManager(em as any, apiKeyPrincipal, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
+      await expect(service.getEffectiveFeatures(apiKeyPrincipal, noOrganization)).resolves.toEqual([])
+      await expect(service.getGrantedFeatures(apiKeyPrincipal, noOrganization)).resolves.toEqual([])
+      await expect(service.getGrantedFeaturesWithEntityManager(em as any, apiKeyPrincipal, noOrganization)).resolves.toEqual([])
+    })
+
+    it.each<[string, string[] | null]>([
+      ['unrestricted (null)', null],
+      ['all organizations', ['__all__']],
+      ['a non-empty list', ['org-1']],
+    ])('keeps granting a user ACL with %s visibility', async (_label, organizationsJson) => {
+      jest.spyOn(featurePolicy, 'resolveEffectiveFeatures').mockReturnValue(['entities.definitions.manage'])
+      mockUserAcl(organizationsJson)
+
+      await expect(service.userHasAllFeatures(baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(true)
+      await expect(service.getGrantedFeatures(baseUser.id!, noOrganization)).resolves.toEqual(['entities.*'])
+      await expect(service.getEffectiveFeatures(baseUser.id!, noOrganization)).resolves.toEqual(['entities.definitions.manage'])
+    })
+
+    it('does not grant platform access from a super-admin user ACL with an empty organization list', async () => {
+      mockUserAcl([], true)
+
+      await expect(service.userHasAllFeatures(baseUser.id!, ['entities.definitions.manage'], noOrganization))
+        .resolves.toBe(false)
     })
   })
 

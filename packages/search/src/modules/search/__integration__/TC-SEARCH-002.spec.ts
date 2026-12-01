@@ -1,10 +1,13 @@
 import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCompanyFixture,
   deleteEntityIfExists,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
+
+export const integrationMeta = { dependsOnModules: ['customers'] }
 
 type JsonRecord = Record<string, unknown>
 
@@ -94,8 +97,11 @@ test.describe('TC-SEARCH-002: search endpoint merges duplicate strategy hits', (
     let mergedResult: SearchResultPayload | null = null
 
     try {
-      const authToken = await getAuthToken(request, 'superadmin')
+      const authToken = await getAuthToken(request, 'admin')
       token = authToken
+      const { organizationId, tenantId } = getTokenContext(authToken)
+      expect(organizationId).not.toBe('')
+      expect(tenantId).not.toBe('')
 
       const settingsResponse = await apiRequest(request, 'GET', '/api/search/settings', { token: authToken })
       expect(settingsResponse.ok()).toBeTruthy()
@@ -160,12 +166,12 @@ test.describe('TC-SEARCH-002: search endpoint merges duplicate strategy hits', (
 
       expect(ensuredMergedResult.entityId).toBe('customers:customer_company_profile')
 
-      expect(typeof ensuredMergedResult.url).toBe('string')
-      expect(ensuredMergedResult.url).toContain('/backend/customers/companies/')
+      const expectedCompanyUrl = `/backend/customers/companies-v2/${encodeURIComponent(requireValue(companyId, 'Expected the created company id'))}`
+      expect(ensuredMergedResult.url).toBe(expectedCompanyUrl)
 
       const links = getLinks(ensuredMergedResult)
       expect(
-        links.some((link) => typeof link.href === 'string' && link.href.includes('/backend/customers/companies/')),
+        links.some((link) => link.href === `${expectedCompanyUrl}/edit` && link.kind === 'secondary'),
       ).toBeTruthy()
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)

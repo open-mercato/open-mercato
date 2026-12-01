@@ -1,3 +1,6 @@
+import { resolveAttachmentPartition } from '../../../../lib/partitionScope'
+import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
+import { assertAttachmentStoragePartitionExists } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../../../../lib/access-runner'
 import { attachmentAccessErrorResponse } from '../../../../lib/access-errors'
 import { NextRequest, NextResponse } from 'next/server'
@@ -6,7 +9,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import {
   buildThumbnailCacheKey,
   readThumbnailCache,
@@ -37,7 +40,7 @@ export const metadata = {
   GET: { requireAuth: false },
 }
 
-export async function GET(
+async function readAttachmentImage(
   req: NextRequest,
   context: { params: Promise<{ id: string; slug?: string[] | undefined }> }
 ) {
@@ -73,7 +76,8 @@ export async function GET(
   if (!attachment) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  const partition = await em.findOne(AttachmentPartition, { code: attachment.partitionCode })
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment)
+  assertAttachmentStoragePartitionExists(Boolean(partition))
   if (!partition) {
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
@@ -147,6 +151,8 @@ export async function GET(
   }
 }
 
+export const GET = withAttachmentStorageErrors(readAttachmentImage)
+
 export const openApi: OpenApiRouteDoc = {
   tag: attachmentsTag,
   summary: 'Serve resized images',
@@ -162,6 +168,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Invalid parameters, missing ID, or non-image attachment', schema: attachmentErrorSchema },
         { status: 401, description: 'Unauthorized - authentication required for private partitions', schema: attachmentErrorSchema },
         { status: 403, description: 'Forbidden - insufficient permissions', schema: attachmentErrorSchema },

@@ -133,6 +133,21 @@ test('base builds preserve runtime modules emitted from other source roots', asy
   assert.equal(fs.existsSync(path.join(packageDir, 'dist/server/collaboration.js.map')), true)
 })
 
+test('clean builds preserve a previously obsolete module replaced during compilation', async (context) => {
+  const packageDir = createPackage(context)
+  writePreviousOutput(packageDir, 'replaced.js', 'src/old.ts')
+
+  await buildPackage(packageDir, {
+    clearDist: true,
+    beforeBuild() {
+      writePreviousOutput(packageDir, 'replaced.js', 'src/new.ts')
+    },
+  })
+
+  assert.equal(fs.existsSync(path.join(packageDir, 'dist/replaced.js')), true)
+  assert.match(fs.readFileSync(path.join(packageDir, 'dist/replaced.js.map'), 'utf8'), /new\.ts/)
+})
+
 test('base compilation preserves copied assets and outputs without valid ownership metadata', async (context) => {
   const packageDir = createPackage(context)
   fs.writeFileSync(path.join(packageDir, 'dist/settings.json'), '{"enabled":true}\n')

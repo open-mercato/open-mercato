@@ -243,7 +243,7 @@ describe('dbMigrate discharges query-index reindex declarations', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       'query_index.reindex',
       { entityType: 'customers:customer_dictionary_entry', allowAllTenants: true, force: false },
-      { persistent: true },
+      { persistent: true, tenantId: null, allowAllTenants: true },
     )
     expect(dispose).toHaveBeenCalledTimes(1)
     expect(warnSpy).not.toHaveBeenCalled()

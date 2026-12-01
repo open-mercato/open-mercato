@@ -1,8 +1,10 @@
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
@@ -39,26 +41,35 @@ function resolveOptionalOrganizationHierarchyService(
 export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({ authService: asClass(AuthService).scoped() })
+  // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
+  // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.
   container.register({
-    authPrincipalService: asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
+    passwordHasher: asFunction(function passwordHasherFactory() {
+      return getPasswordHasher()
+    }),
+  })
+  container.register({
+    authPrincipalService: asScopedService((container) => (asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
       return new DefaultAuthPrincipalService(
         cradle.em,
         resolveOptionalOrganizationHierarchyService(container),
       )
-    }).scoped().proxy(),
+    }).scoped().proxy()).resolve(container)),
   })
   // Resolve optional infrastructure lazily so Auth still works when Directory
   // is disabled and in lean CLI/test containers without a CacheStrategy.
   // Setting `OM_RBAC_DEFAULT_CACHE=on` opts into the in-process fallback;
   // an explicitly registered cache always wins.
   container.register({
-    rbacService: asFunction(function rbacServiceFactory(cradle: { em: EntityManager }) {
+    rbacService: asScopedService((container) => (asFunction(function rbacServiceFactory(cradle: { em: EntityManager }) {
       const configuredCache = resolveOptionalCache(container)
       return new RbacService(
         cradle.em,
         configuredCache ?? (isRbacDefaultCacheEnabled() ? createRbacFallbackCache() : undefined),
         resolveOptionalOrganizationHierarchyService(container),
       )
-    }).scoped().proxy(),
+    }).scoped().proxy()).resolve(container)),
   })
 }
+
+defineProcessDiRegistrar(register)

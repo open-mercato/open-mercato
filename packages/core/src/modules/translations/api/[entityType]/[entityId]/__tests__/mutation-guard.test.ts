@@ -1,13 +1,13 @@
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
-const entityType = 'catalog:product'
+const entityType = 'catalog:catalog_product'
 const entityId = '44444444-4444-4444-8444-444444444444'
 const rowId = '55555555-5555-4555-8555-555555555555'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
+const resolveTranslationTargetFieldsMock = jest.fn()
 
 const db = {
   selectFrom: jest.fn().mockReturnThis(),
@@ -19,6 +19,7 @@ const db = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -46,13 +47,15 @@ jest.mock('@open-mercato/core/modules/translations/api/context', () => ({
   resolveTranslationsActorId: jest.fn(() => userId),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
+jest.mock('@open-mercato/core/modules/translations/lib/target-access', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/translations/lib/target-access'),
+  resolveTranslationTargetFields: (...args: unknown[]) => resolveTranslationTargetFieldsMock(...args),
 }))
 
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
-import { PUT, DELETE } from '../route'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import { GET, PUT, DELETE } from '../route'
 
 const makePutRequest = () =>
   new Request(`http://localhost/api/translations/${entityType}/${entityId}`, {
@@ -72,6 +75,7 @@ const routeParams = { params: { entityType, entityId } }
 describe('translations entity write routes mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    resolveTranslationTargetFieldsMock.mockResolvedValue(new Set(['title']))
     db.selectFrom.mockReturnThis()
     db.select.mockReturnThis()
     db.selectAll.mockReturnThis()
@@ -84,17 +88,56 @@ describe('translations entity write routes mutation guard', () => {
       created_at: new Date('2026-04-11T08:00:00.000Z'),
       updated_at: new Date('2026-04-11T08:00:00.000Z'),
     })
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: { rowId }, logEntry: null })
+  })
+
+  it.each([
+    { method: 'GET', handle: GET, action: 'view' },
+    { method: 'PUT', handle: PUT, action: 'manage' },
+    { method: 'DELETE', handle: DELETE, action: 'manage' },
+  ])('checks target access before processing a $method request', async ({ method, handle, action }) => {
+    resolveTranslationTargetFieldsMock.mockRejectedValue(new CrudHttpError(403, { error: 'Forbidden' }))
+    const request = new Request('http://localhost/api/translations', { method })
+
+    expect((await handle(request, routeParams)).status).toBe(403)
+    expect(resolveTranslationTargetFieldsMock).toHaveBeenCalledWith(context, entityType, entityId, action)
+    expect(db.selectFrom).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects unregistered fields before calling the mutation guard or writing', async () => {
+    resolveTranslationTargetFieldsMock.mockResolvedValue(new Set(['description']))
+
+    const response = await PUT(makePutRequest(), routeParams)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'unregistered_translation_field' })
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('only returns registered fields from existing translation rows', async () => {
+    db.executeTakeFirst.mockResolvedValue({
+      entity_type: entityType,
+      entity_id: entityId,
+      translations: { en: { title: 'A title', subtitle: 'An unregistered subtitle' }, fr: {} },
+    })
+
+    const response = await GET(new Request('http://localhost/api/translations'), routeParams)
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.translations).toEqual({ en: { title: 'A title' }, fr: {} })
   })
 
   it('runs the mutation guard and after-success hook when saving translations (PUT)', async () => {
     const response = await PUT(makePutRequest(), routeParams)
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -106,8 +149,7 @@ describe('translations entity write routes mutation guard', () => {
       }),
     )
     expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -120,33 +162,55 @@ describe('translations entity write routes mutation guard', () => {
     )
   })
 
+  describe('operation-specific registry guards', () => {
+    afterEach(() => registerMutationGuards([]))
+
+    it.each(['create', 'update'] as const)('runs a %s-only guard when saving translations', async (operation) => {
+      const validate = jest.fn().mockResolvedValue({ ok: false, status: 423, message: 'Translation is locked' })
+      registerMutationGuards([{
+        moduleId: 'translations',
+        guards: [{ id: 'translations.test-lock', targetEntity: 'translations.translation', operations: [operation], validate }],
+      }])
+      if (operation === 'create') db.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      const response = await PUT(makePutRequest(), routeParams)
+
+      expect(response.status).toBe(423)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId, organizationId, resourceKind: 'translations.translation', resourceId: `${entityType}:${entityId}`, operation,
+      }))
+      expect(mutationGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'update' }))
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+    })
+  })
+
   it('skips the after-success hook when the guard does not request it (PUT)', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false, metadata: null })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false, metadata: null })
 
     const response = await PUT(makePutRequest(), routeParams)
 
     expect(response.status).toBe(200)
     expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('aborts the save before mutating when the guard blocks the write (PUT)', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
 
     const response = await PUT(makePutRequest(), routeParams)
 
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toEqual({ error: 'Conflict' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('runs the mutation guard and after-success hook when deleting translations (DELETE)', async () => {
     const response = await DELETE(makeDeleteRequest(), routeParams)
 
     expect(response.status).toBe(204)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -158,8 +222,7 @@ describe('translations entity write routes mutation guard', () => {
       }),
     )
     expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'translations.translation',
         resourceId: `${entityType}:${entityId}`,
@@ -169,13 +232,13 @@ describe('translations entity write routes mutation guard', () => {
   })
 
   it('aborts the delete before mutating when the guard blocks the write (DELETE)', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
 
     const response = await DELETE(makeDeleteRequest(), routeParams)
 
     expect(response.status).toBe(409)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
   it('surfaces the status and body of an interceptor rejection that carries one (PUT)', async () => {
     commandBusExecuteMock.mockRejectedValueOnce(

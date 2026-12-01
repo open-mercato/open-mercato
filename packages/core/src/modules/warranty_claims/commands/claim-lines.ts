@@ -48,8 +48,12 @@ import {
   requireScopedClaim,
   throwUndoRefusal,
   type WarrantyClaimScope,
+  exactMoneyInput,
+  withWarrantyExactAmounts,
+  withoutWarrantyExactKeys,
 } from './shared'
 import { assertPendingClaimQuantitiesWithinSold, validateClaimReferences } from './claims'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const claimCrudEvents: CrudEventsConfig = {
   module: 'warranty_claims',
@@ -165,11 +169,11 @@ const receivingParentUndoRule: LineUndoParentRule = {
 }
 
 function parseCommandInput<T>(schema: z.ZodType<T>, rawInput: unknown): T {
-  const result = schema.safeParse(rawInput ?? {})
+  const result = schema.safeParse(withoutWarrantyExactKeys(rawInput) ?? {})
   if (!result.success) {
     throw new CrudHttpError(400, { error: '[internal] invalid warranty claim line command input' })
   }
-  return result.data
+  return withWarrantyExactAmounts(result.data, rawInput)
 }
 
 function hasOwn(input: object, key: string): boolean {
@@ -212,9 +216,8 @@ function toDateOnly(value: string | null): Date | null {
 function amountString(value: number | string | null | undefined, fallback = '0'): string | null {
   if (value === null) return null
   if (value === undefined) return fallback
-  const parsed = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(parsed)) return fallback
-  return String(parsed)
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : fallback
 }
 
 function nullableAmountString(value: number | string | null | undefined): string | null {
@@ -351,10 +354,10 @@ function buildLineCreateData(
     disposition: input.disposition ?? null,
     vendorName: input.vendorName ?? null,
     lineStatus: 'pending',
-    creditAmount: nullableAmountString(input.creditAmount),
-    restockingFee: nullableAmountString(input.restockingFee),
-    coreChargeAmount: nullableAmountString(input.coreChargeAmount),
-    coreCreditAmount: nullableAmountString(input.coreCreditAmount),
+    creditAmount: nullableAmountString(exactMoneyInput(input, 'creditAmount')),
+    restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
+    coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
+    coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
     createdAt: new Date(),
     updatedAt: new Date(),
   }
@@ -389,10 +392,10 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
     assertLineStatusMove(line.lineStatus, input.lineStatus)
     line.lineStatus = input.lineStatus
   }
-  if (hasOwn(input, 'creditAmount')) line.creditAmount = nullableAmountString(input.creditAmount)
-  if (hasOwn(input, 'restockingFee')) line.restockingFee = nullableAmountString(input.restockingFee)
-  if (hasOwn(input, 'coreChargeAmount')) line.coreChargeAmount = nullableAmountString(input.coreChargeAmount)
-  if (hasOwn(input, 'coreCreditAmount')) line.coreCreditAmount = nullableAmountString(input.coreCreditAmount)
+  if (hasOwn(input, 'creditAmount')) line.creditAmount = nullableAmountString(exactMoneyInput(input, 'creditAmount'))
+  if (hasOwn(input, 'restockingFee')) line.restockingFee = nullableAmountString(exactMoneyInput(input, 'restockingFee'))
+  if (hasOwn(input, 'coreChargeAmount')) line.coreChargeAmount = nullableAmountString(exactMoneyInput(input, 'coreChargeAmount'))
+  if (hasOwn(input, 'coreCreditAmount')) line.coreCreditAmount = nullableAmountString(exactMoneyInput(input, 'coreCreditAmount'))
   if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitWarranty) {
     const computedWarranty = computeWarrantyDates(line.purchaseDate ?? null, line.warrantyMonths ?? null)
     line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
@@ -511,8 +514,8 @@ async function recomputeClaimRollups(em: EntityManager, claim: WarrantyClaim): P
     { tenantId: claim.tenantId, organizationId: claim.organizationId },
   )
   const totals = computeHeaderRollups(lines, { claimType: claim.claimType })
-  claim.totalClaimedAmount = String(totals.totalClaimedAmount)
-  claim.totalApprovedAmount = String(totals.totalApprovedAmount)
+  claim.totalClaimedAmount = totals.totalClaimedAmountExact
+  claim.totalApprovedAmount = totals.totalApprovedAmountExact
   claim.updatedAt = new Date()
 }
 
@@ -545,6 +548,38 @@ async function requireCurrentLineUndoState(
   )
   if (!line || !after.updatedAt || toIso(line.updatedAt) !== after.updatedAt) return refuseLineUndoConflict()
   return { claim, line }
+}
+
+async function validateLineRestore(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  state: LineUndoState,
+  before: LineSnapshot,
+): Promise<void> {
+  if (!before.orderLineId || before.deletedAt) return
+  const scope = { tenantId: state.claim.tenantId, organizationId: state.claim.organizationId }
+  try {
+    await validateClaimReferences(ctx, scope, {
+      customerId: state.claim.customerId,
+      lineOrderRefs: [{ orderLineId: before.orderLineId, orderId: state.claim.orderId ?? null }],
+    })
+    if (before.lineStatus === 'rejected') return
+    await assertPendingClaimQuantitiesWithinSold(em, scope, new Map([[before.orderLineId, [{
+      id: state.line.id,
+      orderLineId: before.orderLineId,
+      qtyClaimed: before.qtyClaimed,
+    }]]]), { currentClaimId: state.claim.id, excludedLineIds: new Set([state.line.id]) })
+  } catch (error) {
+    if (error instanceof CrudHttpError) {
+      if (error.body.error === 'warranty_claims.errors.qtyExceedsOrdered') {
+        return throwUndoRefusal('warranty_claims.errors.qtyExceedsOrdered', 'Claimed quantity exceeds the quantity sold on the linked order line.')
+      }
+      if (error.body.error === 'warranty_claims.errors.invalidReference') {
+        return throwUndoRefusal('warranty_claims.errors.invalidReference', 'The referenced order, order line, return, or replacement order could not be found.')
+      }
+    }
+    throw error
+  }
 }
 
 async function requireScopedLine(
@@ -679,6 +714,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
         assertParentMutable(claim)
         if (input.orderLineId) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{ orderLineId: input.orderLineId, orderId: claim.orderId ?? null }],
           })
         }
@@ -770,9 +806,10 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
       async () => {
         await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
         assertParentMutable(claim)
-        if (input.lineNo !== undefined) await assertClaimLineNumberAvailable(em, claim, input.lineNo, line.id)
-        if (effectiveOrderLineId && (claim.orderId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
+        if (input.lineNo !== undefined) await assertClaimLineNumberAvailable(em, claim, input.lineNo, line.id, true)
+        if (effectiveOrderLineId && (claim.orderId || claim.customerId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{
               orderLineId: effectiveOrderLineId,
               orderId: claim.orderId ?? null,
@@ -824,6 +861,7 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, mutableParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
+        await validateLineRestore(em, ctx, state, before)
       },
       () => restoreLineFromSnapshot(state.line, before),
       () => recomputeClaimRollups(em, state.claim),
@@ -884,6 +922,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, mutableParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
+        await validateLineRestore(em, ctx, state, before)
       },
       () => {
         restoreLineFromSnapshot(state.line, before)
@@ -990,6 +1029,7 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, receivingParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
+        await validateLineRestore(em, ctx, state, before)
       },
       () => restoreLineFromSnapshot(state.line, before),
       () => recomputeClaimRollups(em, state.claim),
@@ -1059,6 +1099,7 @@ const releaseClaimLineQuarantineCommand: CommandHandler<ClaimLineReleaseQuaranti
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, receivingParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
+        await validateLineRestore(em, ctx, state, before)
       },
       () => restoreLineFromSnapshot(state.line, before),
       () => recomputeClaimRollups(em, state.claim),
@@ -1101,7 +1142,7 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
             action: 'ai_assessment_recorded',
             lineId: line.id,
           },
-          actorUserId: ctx.auth?.sub ?? null,
+          actorUserId: ctx.auth?.isApiKey ? null : (ctx.auth?.sub ?? null),
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim_line.set_assessment' })
@@ -1127,6 +1168,7 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, mutableParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
+        await validateLineRestore(em, ctx, state, before)
       },
       () => restoreLineFromSnapshot(state.line, before),
       () => recomputeClaimRollups(em, state.claim),

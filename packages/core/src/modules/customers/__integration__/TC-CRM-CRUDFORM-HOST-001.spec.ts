@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { createPipelineFixture, createPipelineStageFixture } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { createCompanyFixture, createPipelineFixture, createPipelineStageFixture } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { assertNativePayload, authenticateCrm, captureCrmWrites, cleanupCrmRecord, cleanupCrmPipeline, cleanupCrmFixtures, readCrmOverview, readPriorities, selectPriority, type CrmKind } from './helpers/umesFixtures'
 
 export const integrationMeta = { requiredModules: ['customers', 'example'] }
@@ -26,14 +26,16 @@ test.describe('TC-CRM-CRUDFORM-HOST-001: Canonical CRM create hosts', () => {
           const toolbar = page.getByRole('main').getByRole('link', { name: 'New deal', exact: true }).locator('..')
           await expect(toolbar.getByRole('button', { name: 'New stage', exact: true })).toBeEnabled()
           const pipelineSelect = page.getByRole('main').getByText('Pipeline', { exact: true }).locator('..').getByRole('combobox')
-          await pipelineSelect.click()
-          await page.getByRole('option', { name: pipelineName, exact: true }).click()
+          await pipelineSelect.press('Enter')
+          const pipelineOption = page.getByRole('option', { name: pipelineName, exact: true })
+          await expect(pipelineOption).toBeVisible()
+          await pipelineOption.press('Enter')
           await expect(pipelineSelect).toHaveText(pipelineName)
           const quickAdd = page.getByRole('button', { name: `Quickly add a deal to ${stageName}`, exact: true })
           await expect(quickAdd).toBeEnabled()
           await quickAdd.click()
           await expect(page.getByRole('dialog', { name: 'Quick deal', exact: true })).toBeVisible()
-          await page.getByRole('dialog').getByRole('textbox', { name: 'e.g. Q3 Expansion — Lighting Package', exact: true }).fill(name)
+          await page.getByRole('dialog').getByRole('textbox', { name: 'Deal title *', exact: true }).fill(name)
         } else {
           await page.goto(`/backend/customers/${kind}/create`, { waitUntil: 'domcontentloaded' })
           await expect(page.getByRole('combobox', { name: 'Priority', exact: true })).toBeVisible()
@@ -80,4 +82,19 @@ test.describe('TC-CRM-CRUDFORM-HOST-001: Canonical CRM create hosts', () => {
       }
     })
   }
+
+  test('the company People tab opens a person create dialog with the Priority field', async ({ page, request }, testInfo) => {
+    const token = await authenticateCrm(page, request)
+    const companyId = await createCompanyFixture(request, token, `Host person dialog ${Date.now()}`)
+    try {
+      await page.goto(`/backend/customers/companies-v2/${companyId}?tab=people`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('tabpanel', { name: 'People', exact: true }).getByRole('button', { name: 'Create person', exact: true }).click()
+
+      const dialog = page.getByRole('dialog', { name: 'Add new person', exact: true })
+      await expect(dialog.getByRole('combobox', { name: 'Priority', exact: true })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('person-create-dialog.png'), fullPage: true })
+    } finally {
+      await cleanupCrmRecord(request, token, 'companies', companyId)
+    }
+  })
 })

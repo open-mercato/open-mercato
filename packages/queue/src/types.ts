@@ -54,7 +54,12 @@ export type QueueStrategyType = 'local' | 'async'
 /**
  * Options for local (file-based) queue strategy.
  */
-export type LocalQueueOptions = {
+export type LocalQueueOptions<T = unknown> = {
+  /**
+   * Derives a coalescing key from every payload this queue enqueues, so no call site has to
+   * remember to pass one. An explicit `EnqueueOptions.coalesce` overrides it.
+   */
+  coalesceBy?: CoalesceKeyResolver<T>
   /** Base directory for queue files. Defaults to QUEUE_BASE_DIR or '.mercato/queue' */
   baseDir?: string
   /** Number of concurrent job processors. Defaults to 1 */
@@ -88,7 +93,12 @@ export type RedisConnectionOptions = {
 /**
  * Options for async (BullMQ) queue strategy.
  */
-export type AsyncQueueOptions = {
+export type AsyncQueueOptions<T = unknown> = {
+  /**
+   * Derives a coalescing key from every payload this queue enqueues, so no call site has to
+   * remember to pass one. An explicit `EnqueueOptions.coalesce` overrides it.
+   */
+  coalesceBy?: CoalesceKeyResolver<T>
   /** Redis connection configuration */
   connection?: RedisConnectionOptions
   /** Number of concurrent job processors. Defaults to 1 */
@@ -142,9 +152,45 @@ export type AbandonedJobInfo = {
  * Conditional options type based on strategy.
  * Local strategy gets file options, async gets Redis options.
  */
-export type QueueOptions<S extends QueueStrategyType> = S extends 'async'
-  ? AsyncQueueOptions
-  : LocalQueueOptions
+export type QueueOptions<S extends QueueStrategyType, T = unknown> = S extends 'async'
+  ? AsyncQueueOptions<T>
+  : LocalQueueOptions<T>
+
+/**
+ * Collapses repeated enqueues of the same logical work into a single job.
+ *
+ * The guarantee, which holds however many enqueues arrive: **the last one always gets a run that
+ * sees it.** Enqueues that arrive while a job for the key is merely waiting add nothing — that job
+ * has not read anything yet, so it will observe their writes. Enqueues that arrive while a job for
+ * the key is *running* are parked, and exactly one follow-up run starts when it finishes, carrying
+ * the latest payload. At most one active plus one waiting job exists per key at any time.
+ *
+ * Ten triggers in a burst therefore produce at most two runs rather than ten, and none of them is
+ * lost. Keying it on the entity being recomputed is what makes that useful:
+ *
+ * ```typescript
+ * await queue.enqueue({ orderId }, { coalesce: { key: `order-totals:${orderId}` } })
+ * ```
+ *
+ * The word is deliberate. This is not "deduplication" in the drop-the-duplicate sense that SQS FIFO
+ * and Cloud Tasks mean, and that BullMQ's bare `deduplication: { id }` does: there, an enqueue
+ * landing mid-run is discarded, the running job finishes on input that predates it, and the
+ * recomputed state stays stale until some unrelated trigger happens along. That mode is not exposed
+ * here — the loss is silent, and the run it saves is a run this package already requires workers to
+ * tolerate (see the idempotency rule in the package's AGENTS.md). Should a caller ever genuinely
+ * want it, adding an opt-out field is additive.
+ */
+export type CoalesceOptions = {
+  /** Coalescing key, scoped to one queue. Key it on the entity the job acts on. */
+  key: string
+}
+
+/**
+ * Derives a coalescing key from a job's payload, set once when the queue is built.
+ *
+ * Return `null` or `undefined` to leave a payload uncoalesced.
+ */
+export type CoalesceKeyResolver<T = unknown> = (payload: T) => string | null | undefined
 
 /**
  * Optional job scheduling options.
@@ -154,6 +200,38 @@ export type EnqueueOptions = {
    * Delay job execution by this many milliseconds.
    */
   delayMs?: number
+  /** Deduplicates while this ID remains queued, active, or retained by the strategy. Reuse after an uncertain outcome. */
+  jobId?: string
+  /** Positive publication deadline in milliseconds. Expiry does not cancel a late backend write. */
+  timeoutMs?: number
+  /**
+   * Payload-free job type recorded on the job envelope (`metadata.jobType`) so the
+   * queue status dashboard can filter by it without reading business data. Defaults
+   * to the producer's own `payload.jobType` string when the payload carries one.
+   */
+  jobType?: string
+  /**
+   * Collapse this enqueue into outstanding work sharing the same key.
+   *
+   * Overrides the queue's own `coalesceBy`, if it has one. Best-effort per strategy: an
+   * implementation that does not honour coalescing MUST still enqueue the job. Degrading toward a
+   * duplicate run is acceptable; dropping one is not.
+   *
+   * **Combined with `delayMs`**, the two options interact, and the strategies differ:
+   *
+   * - **Local** takes the *earlier* of the two moments. A coalesced enqueue can pull a delayed twin
+   *   forward, but collapsing never pushes a run later than the schedule an enqueue was given. The
+   *   asymmetry is the one the whole feature rests on: an early run costs milliseconds, a deferred
+   *   one silently leaves state wrong for the length of the delay.
+   * - **Async** inherits BullMQ, which discards the colliding add outright, so the surviving job
+   *   keeps its own schedule — an immediate enqueue collapsed into a delayed twin *is* deferred
+   *   until that twin's delay elapses. Nothing is lost, and the parked-follow-up path is unaffected;
+   *   only the moment moves.
+   *
+   * So do not use `delayMs` to schedule work on a coalesced key — a burst's effective delay is not
+   * well-defined across strategies. Give delayed work its own key, or no key at all.
+   */
+  coalesce?: CoalesceOptions
 }
 
 // ============================================================================
@@ -184,6 +262,91 @@ export type QueueJobScope = {
   tenantId: string
   organizationId?: string | null
   jobTypes?: readonly string[]
+}
+
+// ============================================================================
+// Introspection Types (Queue Status Dashboard — payload-free unless noted)
+// ============================================================================
+
+/**
+ * Sanitized record of a recently failed job. Intentionally OMITS `job.data` /
+ * payload — this is the Tier 1 (broadly-accessible) status surface's contract.
+ */
+export type FailedJobSummary = {
+  id: string
+  queue: string
+  /** Payload-free job type (`metadata.jobType` / `payload.jobType`), when the producer supplied one. */
+  type?: string
+  /** Best-effort worker id, when derivable from the job's own metadata. */
+  workerId?: string
+  /**
+   * Stable, safe failure code (see `classifyFailureReason`). The raw failure text is
+   * NEVER part of this broadly-accessible contract — it can echo tenant data or
+   * credentials from the handler's exception and is only readable via
+   * `getRecentJobs` (Tier 2: tenant-filtered, redacted, audited).
+   */
+  errorCode?: string
+  attemptsMade?: number
+  /** Epoch ms. */
+  failedAt?: number
+}
+
+/** Bounded-sample processing-time metrics for one queue. Durations/timestamps only, no `data`. */
+export type QueueProcessingStats = {
+  /** How many completed jobs were actually sampled to compute this. */
+  sampleSize: number
+  /** Duration of the most recently completed job (finishedOn − processedOn), ms. */
+  lastProcessingMs?: number
+  /** Mean processing duration over the sample, ms. */
+  avgProcessingMs?: number
+  /** Tail latency over the sample, ms. */
+  p95ProcessingMs?: number
+  /** Mean queue latency over the sample (processedOn − timestamp), ms. */
+  avgWaitMs?: number
+  /** Epoch ms of the newest completed job in the sample. */
+  lastCompletedAt?: number
+  fidelity?: 'exact' | 'partial'
+}
+
+/**
+ * Sanitized record of an in-flight (active) or queued (waiting/delayed) job, with
+ * server-computed timing. Intentionally OMITS `job.data` / payload.
+ */
+export type InFlightJobSummary = {
+  id: string
+  queue: string
+  /** Payload-free job type (`metadata.jobType` / `payload.jobType`), when the producer supplied one. */
+  type?: string
+  workerId?: string
+  state: 'active' | 'waiting' | 'delayed'
+  /** Epoch ms the job was enqueued (job.timestamp). */
+  enqueuedAt?: number
+  /** Epoch ms the job started processing (job.processedOn) — active only. */
+  startedAt?: number
+  /** now − startedAt — how long an ACTIVE job has been processing, ms. */
+  runningMs?: number
+  /** now − enqueuedAt — how long a WAITING/DELAYED job has been queued, ms. */
+  ageMs?: number
+  attemptsMade?: number
+}
+
+/**
+ * A job INCLUDING its raw payload — Tier 2 (privileged) only. Redaction and
+ * tenant filtering are the CALLER's responsibility (`configs/lib/queue-job-inspector.ts`),
+ * never this package's — the queue itself stays a dumb transport.
+ */
+export type RecentJob = {
+  id: string
+  queue: string
+  state?: string
+  type?: string
+  attemptsMade?: number
+  timestamp?: number
+  processedOn?: number
+  finishedOn?: number
+  failedReason?: string
+  /** RAW payload. Callers MUST tenant-filter + redact before this leaves the server. */
+  data: unknown
 }
 
 // ============================================================================
@@ -248,7 +411,62 @@ export interface Queue<T = unknown> {
     active: number
     completed: number
     failed: number
+    /**
+     * Optional (#3105). Omitted by a strategy that cannot supply it — the local
+     * strategy keeps no delayed-job state, so this is async-only today.
+     */
+    delayed?: number
   }>
+
+  // ---------------------------------------------------------------------
+  // Optional introspection (Queue Status Dashboard, #3105) — all additive.
+  // Every method below is payload-free EXCEPT getRecentJobs, which is the
+  // privileged, separately-gated Tier 2 Job Inspector contract.
+  // ---------------------------------------------------------------------
+
+  /**
+   * Bounded, payload-free summary of recent failed jobs. A strategy that keeps
+   * no retained failed-job store (the local strategy) leaves this unimplemented;
+   * the snapshot builder then falls back to counts-only.
+   */
+  getFailedJobsSummary?(limit: number, offset?: number, opts?: { type?: string }): Promise<FailedJobSummary[]>
+
+  /**
+   * Processing-time metrics derived from a bounded, newest-first sample of
+   * recently completed jobs. Payload-free — only the job's own timestamp fields
+   * are read. The async strategy retains a small bounded window of completed
+   * jobs (payload reduced to ownership + type) so this sample exists.
+   */
+  getProcessingStats?(opts?: { type?: string; sampleSize?: number }): Promise<QueueProcessingStats>
+
+  /**
+   * A small, bounded, payload-free window of in-flight (active) or queued
+   * (waiting/delayed) jobs with server-computed timing, so stuck or slow jobs
+   * are visible without enumerating the queue. Oldest / next-to-run first.
+   * A `limit` of zero (or less) yields an empty window. A strategy that cannot
+   * serve the read within its bounds throws `QueueIntrospectionUnavailableError`.
+   */
+  getInFlightJobsSummary?(opts: {
+    state?: 'active' | 'waiting' | 'delayed'
+    type?: string
+    limit: number
+  }): Promise<InFlightJobSummary[]>
+
+  /**
+   * Tier 2 (privileged) ONLY. Returns full jobs INCLUDING raw payload — never
+   * call this from a broadly-accessible surface. Supports a bounded last-X
+   * window (newest first, merged across states when `state` is omitted), or a
+   * single job by `id` (the click-through path from a Tier 1 row). The returned
+   * `state` is the job's actual state, never the caller's query. A strategy that
+   * does not retain a requested state returns an empty list for it.
+   */
+  getRecentJobs?(opts: {
+    state?: 'waiting' | 'active' | 'completed' | 'failed' | 'delayed'
+    type?: string
+    id?: string
+    limit: number
+    offset?: number
+  }): Promise<RecentJob[]>
 }
 
 // ============================================================================
@@ -258,10 +476,10 @@ export interface Queue<T = unknown> {
 /**
  * Discriminated union for queue creation options.
  */
-export type CreateQueueConfig<S extends QueueStrategyType = QueueStrategyType> =
+export type CreateQueueConfig<S extends QueueStrategyType = QueueStrategyType, T = unknown> =
   S extends 'async'
-    ? { strategy: 'async' } & AsyncQueueOptions
-    : { strategy: 'local' } & LocalQueueOptions
+    ? { strategy: 'async' } & AsyncQueueOptions<T>
+    : { strategy: 'local' } & LocalQueueOptions<T>
 
 /**
  * Factory function signature for creating queues.
@@ -269,7 +487,7 @@ export type CreateQueueConfig<S extends QueueStrategyType = QueueStrategyType> =
 export type CreateQueueFn = <T = unknown>(
   name: string,
   strategy: QueueStrategyType,
-  options?: QueueOptions<QueueStrategyType>
+  options?: QueueOptions<QueueStrategyType, T>
 ) => Queue<T>
 
 // ============================================================================

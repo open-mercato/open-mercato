@@ -4,6 +4,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { deleteCatalogCategoryIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
+export const integrationMeta = { dependsOnModules: ['progress'] }
+
 const POLL_INTERVAL_MS = 200
 const POLL_TIMEOUT_MS = 30_000
 const QUEUE_NAME = 'catalog-category-bulk-create'

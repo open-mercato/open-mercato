@@ -5,6 +5,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
+import { omitNullLineNumerics } from '../../lib/lineSnapshotInput'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -324,6 +325,36 @@ describe('sales.orders.create — external amounts', () => {
 
     expect(rejection.status).toBe(400)
     expect(rejection.error).toContain('unitPriceNet')
+  })
+
+  it('keeps reading an explicit null taxAmount on an external line as zero', async () => {
+    const { ctx, persisted } = buildHarness()
+
+    await create().execute(
+      buildCreateInput({ totalsMode: 'external', ...SUPPLIED_TOTALS }, [
+        externalLineInput({ taxAmount: null }),
+      ]) as never,
+      ctx,
+    )
+
+    const [line] = persistedLines(persisted)
+    expect(num(line.taxAmount)).toBe(0)
+  })
+
+  it('treats a snapshot null dropped by omitNullLineNumerics as missing on an external line', async () => {
+    const { ctx } = buildHarness()
+
+    const rejection = await expectRejection(
+      create().execute(
+        buildCreateInput({ totalsMode: 'external', ...SUPPLIED_TOTALS }, [
+          omitNullLineNumerics(externalLineInput({ taxAmount: null })),
+        ]) as never,
+        ctx,
+      ),
+    )
+
+    expect(rejection.status).toBe(400)
+    expect(rejection.error).toContain('taxAmount')
   })
 
   it('rejects an external order that supplies no document totals', async () => {
@@ -1064,20 +1095,21 @@ describe('quotes stay computed', () => {
     expect(rejection.error).toContain('computed amounts')
   })
 
-  it('rejects a quote update that carries the document mode', async () => {
-    const { ctx } = buildHarness({ orders: [storedExternalOrder()] })
+  it('ignores the order-only document mode on an otherwise valid quote update', async () => {
+    const quote = storedExternalOrder({ totalsMode: undefined, comments: null })
+    const { ctx } = buildHarness({ orders: [quote] })
 
-    // `documentUpdateSchema` is shared with orders, so `totalsMode` reaches a
-    // quote command and has to be refused rather than parsed and dropped.
-    const rejection = await expectRejection(
-      commandRegistry.get('sales.quotes.update')!.execute(
-        { id: ORDER_ID, totalsMode: 'external' } as never,
-        ctx,
-      ),
+    await commandRegistry.get('sales.quotes.update')!.execute(
+      {
+        id: ORDER_ID,
+        comments: 'Compatibility update',
+        totalsMode: 'external',
+      } as never,
+      ctx,
     )
 
-    expect(rejection.status).toBe(400)
-    expect(rejection.error).toContain('computed amounts')
+    expect(quote.comments).toBe('Compatibility update')
+    expect(quote.totalsMode).toBeUndefined()
   })
 
   it('keeps a header-only quote update rejected as empty', async () => {

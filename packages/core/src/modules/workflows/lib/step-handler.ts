@@ -13,7 +13,6 @@ import { EntityManager } from '@mikro-orm/core'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
-  WorkflowDefinition,
   StepInstance,
   UserTask,
   WorkflowEvent,
@@ -50,10 +49,12 @@ import {
 } from './task-resolution'
 import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
+import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
+import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 
 const logger = createLogger('workflows')
 
@@ -197,7 +198,7 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
   try {
     const instance = await em.findOne(WorkflowInstance, { id: stepInstance.workflowInstanceId })
     if (!instance) return
-    const definition = await em.findOne(WorkflowDefinition, { id: instance.definitionId })
+    const definition = await findDefinitionForInstance(em, instance)
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)
     const milestoneKey = typeof stepDef?.milestone === 'string' ? stepDef.milestone : null
     if (!milestoneKey) return
@@ -883,6 +884,9 @@ async function emitTaskAssignedEvent(
         // customers module writes a `CustomerTodoLink` from this. Workflows
         // never reaches into another module's tables to do it itself.
         entityBindings: userTask.entityBindings ?? null,
+        // Additive: a host-owned task (issue #7179) deep-links to its host and
+        // never offers a quick action. Absent for every core-completed task.
+        ...(userTask.completion ? { completion: userTask.completion } : {}),
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
@@ -985,6 +989,7 @@ async function handleUserTaskStep(
   const instructions = resolveTaskText(userTaskConfig.instructions, interpolate)
   const decisions = resolveTaskDecisions(userTaskConfig.decisions, interpolate)
   const deadlineDuration = resolveTaskDeadlineDuration(userTaskConfig)
+  const completion = resolveTaskCompletion(userTaskConfig.completion, interpolate)
 
   // Create user task
   const now = new Date()
@@ -1053,6 +1058,7 @@ async function handleUserTaskStep(
     // Null for a task about nothing, which is what the vacuous-pass rule reads.
     entityTypes: bindings.length ? collectResolvedEntityTypes(bindings) : null,
     priority: userTaskConfig.priority ?? null,
+    completion,
     dueDate: deadlineDuration
       ? resolveUserTaskDeadline(stepDef.stepId, deadlineDuration)
       : null,
@@ -1088,6 +1094,7 @@ async function handleUserTaskStep(
     decisions: decisions.map((decision) => ({ id: decision.id })),
     formSchema: userTask.formSchema ?? null,
     editablePrefilled: userTaskConfig.editablePrefilled ?? null,
+    ...(completion ? { completion } : {}),
   })
 
   // Reminders and the deadline breach are scheduled HERE, once, with the
@@ -1204,7 +1211,7 @@ async function handleSubWorkflowStep(
       },
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-    })
+    }, container)
 
     // Log sub-workflow invocation event
     await logStepEvent(em, {
@@ -1679,34 +1686,6 @@ async function logStepEvent(
 }
 
 /**
- * Get nested value from object using dot notation
- *
- * @param obj - Source object
- * @param path - Dot-notation path (e.g., "user.email")
- * @returns Value at path or undefined
- */
-function getNestedValue(obj: any, path: string): any {
-  return path.split('.').reduce((current, key) => current?.[key], obj)
-}
-
-/**
- * Set nested value in object using dot notation
- *
- * @param obj - Target object
- * @param path - Dot-notation path (e.g., "user.email")
- * @param value - Value to set
- */
-function setNestedValue(obj: any, path: string, value: any): void {
-  const keys = path.split('.')
-  const lastKey = keys.pop()!
-  const target = keys.reduce((current, key) => {
-    if (!(key in current)) current[key] = {}
-    return current[key]
-  }, obj)
-  target[lastKey] = value
-}
-
-/**
  * Map data from source context using mapping configuration
  *
  * @param sourceContext - Source data object
@@ -1720,9 +1699,9 @@ function mapInputData(
   const result: Record<string, any> = {}
 
   for (const [targetKey, sourcePath] of Object.entries(mapping)) {
-    const value = getNestedValue(sourceContext, sourcePath)
+    const value = safeGetNestedValue(sourceContext, sourcePath)
     if (value !== undefined) {
-      setNestedValue(result, targetKey, value)
+      safeSetNestedValue(result, targetKey, value)
     }
   }
 
@@ -1744,9 +1723,9 @@ function mapOutputData(
   const result: Record<string, any> = {}
 
   for (const [targetKey, sourcePath] of Object.entries(mapping)) {
-    const value = getNestedValue(childContext, sourcePath)
+    const value = safeGetNestedValue(childContext, sourcePath)
     if (value !== undefined) {
-      setNestedValue(result, targetKey, value)
+      safeSetNestedValue(result, targetKey, value)
     }
   }
 

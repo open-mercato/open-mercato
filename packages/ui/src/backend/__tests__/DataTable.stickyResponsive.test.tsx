@@ -123,6 +123,8 @@ describe('DataTable sticky columns are viewport-gated', () => {
   it('paints pinned cells with the card surface and carries the header strip and row hover through', () => {
     const { container, queryClient } = renderStickyTable()
     try {
+      expect(tokensOf(container.querySelector('thead'))).toContain('bg-card')
+      expect(tokensOf(container.querySelector('thead'))).not.toContain('bg-background')
       const headerCells = Array.from(container.querySelectorAll('thead th'))
       const pinnedHeaders = [headerCells[0], headerCells[headerCells.length - 1]]
       const bodyRow = container.querySelector('tbody tr')
@@ -160,6 +162,8 @@ describe('DataTable sticky columns are viewport-gated', () => {
   it('keeps the page surface on pinned cells of an embedded table but still carries the tints', () => {
     const { container, queryClient } = renderStickyTable({ embedded: true })
     try {
+      expect(tokensOf(container.querySelector('thead'))).toContain('bg-background')
+      expect(tokensOf(container.querySelector('thead'))).not.toContain('bg-card')
       const actionsHeader = Array.from(container.querySelectorAll('thead th')).pop() ?? null
       const actionsBodyCell = container.querySelector('tbody tr td[data-actions-cell]')
 
@@ -170,6 +174,69 @@ describe('DataTable sticky columns are viewport-gated', () => {
         expect.arrayContaining(['md:bg-background', 'md:group-hover/row:from-muted/30']),
       )
       expect(tokensOf(actionsBodyCell)).not.toContain('md:bg-card')
+    } finally {
+      queryClient.clear()
+    }
+  })
+})
+
+// With bulk actions the row-selection checkbox column renders before the first
+// data column. Pinning only the first data column at `left-0` slid it over the
+// scrolling checkboxes, hiding them; the checkbox column must pin at the edge
+// and the first data column must pin just past it.
+describe('DataTable sticky first column with row selection', () => {
+  function renderSelectableTable({ stickyFirstColumn }: { stickyFirstColumn: boolean }) {
+    const columns: ColumnDef<Row>[] = [
+      { accessorKey: 'title', header: 'Title' },
+      { accessorKey: 'status', header: 'Status' },
+    ]
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+    const result = render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider locale="en" dict={{}}>
+          <DataTable
+            columns={columns}
+            data={[{ id: '1', title: 'Solar rollout', status: 'open' }]}
+            stickyFirstColumn={stickyFirstColumn}
+            bulkActions={[{ id: 'delete', label: 'Delete', onExecute: () => {} }]}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    )
+    return { ...result, queryClient }
+  }
+
+  it('pins the selection column at the edge and offsets the first data column past it', () => {
+    const { container, queryClient } = renderSelectableTable({ stickyFirstColumn: true })
+    try {
+      const headerCells = container.querySelectorAll('thead th')
+      const bodyCells = container.querySelectorAll('tbody tr td')
+
+      for (const cell of [headerCells[0], bodyCells[0]]) {
+        const tokens = tokensOf(cell)
+        expect(tokens).toEqual(expect.arrayContaining(['w-12', 'md:sticky', 'md:left-0', 'md:bg-card']))
+        expect(tokens).not.toContain('md:after:absolute')
+      }
+
+      for (const cell of [headerCells[1], bodyCells[1]]) {
+        const tokens = tokensOf(cell)
+        expect(tokens).toEqual(expect.arrayContaining(['md:sticky', 'md:left-12', 'md:after:absolute']))
+        expect(tokens).not.toContain('md:left-0')
+      }
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it('leaves the selection column unpinned when the first column is not sticky', () => {
+    const { container, queryClient } = renderSelectableTable({ stickyFirstColumn: false })
+    try {
+      const headerCells = container.querySelectorAll('thead th')
+      const bodyCells = container.querySelectorAll('tbody tr td')
+
+      for (const cell of [headerCells[0], bodyCells[0], headerCells[1], bodyCells[1]]) {
+        expect(tokensOf(cell)).not.toContain('md:sticky')
+      }
     } finally {
       queryClient.clear()
     }

@@ -1,8 +1,8 @@
 import * as esbuild from 'esbuild'
 import { glob } from 'glob'
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { createAtomicWritePlugin } from './lib/add-js-extension.mjs'
+import { atomicWriteFileSync, createAtomicWritePlugin } from './lib/add-js-extension.mjs'
 
 // `*.typecheck.*` files exist only so `tsc --noEmit` can assert a type contract;
 // nothing imports them, so they are excluded here for the same reason tests are —
@@ -40,6 +40,21 @@ function isOwnedSourceMap(sourceMapPath, outbase) {
   }
 }
 
+function outputIdentity(filePath) {
+  const stat = lstatSync(filePath, { bigint: true, throwIfNoEntry: false })
+  return stat?.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` : null
+}
+
+async function snapshotCompiledOutputs(outdir, outbase) {
+  const maps = await glob('**/*.map', { cwd: outdir, nodir: true, absolute: true, dot: true })
+  return maps.flatMap((mapPath) => {
+    const mapIdentity = outputIdentity(mapPath)
+    if (!mapIdentity || !isOwnedSourceMap(mapPath, outbase)) return []
+    const outputPath = mapPath.slice(0, -4)
+    return [{ mapPath, mapIdentity, outputPath, fileIdentity: outputIdentity(outputPath) }]
+  })
+}
+
 async function copyJsonFiles(packageDir, outdir, ignore) {
   const srcRoot = join(packageDir, 'src')
   const jsonFiles = await glob('src/**/*.json', {
@@ -49,8 +64,7 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
   })
   for (const jsonFile of jsonFiles) {
     const destPath = join(outdir, relative(srcRoot, jsonFile))
-    mkdirSync(dirname(destPath), { recursive: true })
-    copyFileSync(jsonFile, destPath)
+    atomicWriteFileSync(destPath, readFileSync(jsonFile))
   }
 }
 
@@ -100,8 +114,8 @@ export async function buildPackage(packageDir, userOptions = {}) {
   const resolvedOutdir = join(packageDir, outdir)
   const resolvedOutbase = join(packageDir, outbase)
 
-  let previousSourceMapPaths = clearDist
-    ? await glob('**/*.map', { cwd: resolvedOutdir, nodir: true, absolute: true, dot: true })
+  let previousOutputs = clearDist
+    ? await snapshotCompiledOutputs(resolvedOutdir, resolvedOutbase)
     : []
 
   if (typeof beforeBuild === 'function') {
@@ -137,13 +151,13 @@ export async function buildPackage(packageDir, userOptions = {}) {
           build.onEnd((result) => {
             if (result.errors.length || !result.outputFiles?.length) return
             const currentOutputPaths = new Set(result.outputFiles.map((file) => file.path))
-            for (const sourceMapPath of previousSourceMapPaths) {
-              if (currentOutputPaths.has(sourceMapPath) || !isOwnedSourceMap(sourceMapPath, resolvedOutbase)) continue
-              for (const outputPath of [sourceMapPath.slice(0, -4), sourceMapPath]) {
-                if (!currentOutputPaths.has(outputPath)) rmSync(outputPath, { force: true })
-              }
+            for (const { mapPath, mapIdentity, outputPath, fileIdentity } of previousOutputs) {
+              if (currentOutputPaths.has(mapPath) || outputIdentity(mapPath) !== mapIdentity) continue
+              if (currentOutputPaths.has(outputPath) || outputIdentity(outputPath) !== fileIdentity) continue
+              rmSync(outputPath, { force: true })
+              rmSync(mapPath, { force: true })
             }
-            previousSourceMapPaths = []
+            previousOutputs = []
           })
         },
       },

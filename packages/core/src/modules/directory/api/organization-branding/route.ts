@@ -7,17 +7,14 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { organizationUpdateSchema } from '@open-mercato/core/modules/directory/data/validators'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import '@open-mercato/core/modules/directory/commands/organizations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -82,15 +79,12 @@ async function resolveCurrentOrganization(req: Request) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  let organizationId: string | null
-  try {
-    organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return { response: NextResponse.json(error.body, { status: error.status }) }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return {
+      response: NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 }),
     }
-    throw error
   }
+  const organizationId = scope.selectedId
   const tenantId = scope.tenantId ?? auth.tenantId ?? null
   if (!organizationId || !tenantId) {
     return {
@@ -176,32 +170,26 @@ export async function PUT(req: Request) {
   const resolved = await resolveCurrentOrganization(req)
   if ('response' in resolved) return resolved.response
 
+  const invalidLogoResponse = (error?: z.ZodError) => NextResponse.json(
+    {
+      error: resolved.translate('directory.branding.errors.invalidLogoUrl', 'Enter a valid image URL.'),
+      ...(error ? { issues: error.issues } : {}),
+    },
+    { status: 422 },
+  )
+
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json(
-      { error: resolved.translate('directory.branding.errors.invalidLogoUrl', 'Enter a valid image URL.') },
-      { status: 422 },
-    )
+    return invalidLogoResponse()
   }
   if (!body || typeof body !== 'object' || !Object.prototype.hasOwnProperty.call(body, 'logoUrl')) {
-    return NextResponse.json(
-      { error: resolved.translate('directory.branding.errors.invalidLogoUrl', 'Enter a valid image URL.') },
-      { status: 422 },
-    )
+    return invalidLogoResponse()
   }
 
   const parsed = brandingUpdateSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json(
-      {
-        error: resolved.translate('directory.branding.errors.invalidLogoUrl', 'Enter a valid image URL.'),
-        issues: parsed.error.issues,
-      },
-      { status: 422 },
-    )
-  }
+  if (!parsed.success) return invalidLogoResponse(parsed.error)
 
   try {
     // Refuse a stale overwrite when two tabs edit the same organization branding.
@@ -215,24 +203,33 @@ export async function PUT(req: Request) {
 
     // Mutation-guard contract for custom write routes: validate before the write,
     // then run the after-success hook once the command persists.
-    const guardResult = await validateCrudMutationGuard(resolved.container, {
-      tenantId: resolved.tenantId,
-      organizationId: resolved.organizationId,
-      userId: resolved.auth.sub,
-      resourceKind: 'directory.organization',
-      resourceId: resolved.organizationId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: {
-        logoUrl: parsed.data.logoUrl ?? null,
-        ...(parsed.data.logoPreserveAspectRatio !== undefined
-          ? { logoPreserveAspectRatio: parsed.data.logoPreserveAspectRatio }
-          : {}),
+    const guardResult = await runRouteMutationGuards({
+      container: resolved.container,
+      req,
+      auth: {
+        tenantId: resolved.tenantId,
+        organizationId: resolved.organizationId,
+        userId: resolved.auth.sub,
+      },
+      input: {
+        resourceKind: 'directory.organization',
+        resourceId: resolved.organizationId,
+        operation: 'update',
+        mutationPayload: {
+          logoUrl: parsed.data.logoUrl ?? null,
+          ...(parsed.data.logoPreserveAspectRatio !== undefined
+            ? { logoPreserveAspectRatio: parsed.data.logoPreserveAspectRatio }
+            : {}),
+        },
       },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = brandingUpdateSchema.safeParse(guardResult.modifiedPayload)
+      if (!updated.success) return invalidLogoResponse(updated.error)
+      parsed.data = updated.data
     }
 
     const commandBus = resolved.container.resolve('commandBus') as CommandBus
@@ -258,19 +255,7 @@ export async function PUT(req: Request) {
       },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(resolved.container, {
-        tenantId: resolved.tenantId,
-        organizationId: resolved.organizationId,
-        userId: resolved.auth.sub,
-        resourceKind: 'directory.organization',
-        resourceId: resolved.organizationId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     await invalidateSidebarBrandingCache(resolved.container, resolved.organizationId, resolved.tenantId)
     return NextResponse.json(toResponsePayload(result, resolved.tenantId))
