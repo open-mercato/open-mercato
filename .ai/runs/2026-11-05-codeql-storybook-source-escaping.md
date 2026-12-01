@@ -17,6 +17,10 @@ The continuation merged main at `f0ecd16b93`. On Node 24.22.3 and Yarn 4.17.1, t
 
 Playwright reached the representative Button story on both builds. A Next.js router error blocked both previews before story rendering. Browser QA remains open pending a working Storybook preview.
 
+The local ordered gate passed six of eight commands, including the production app build. Typecheck failed on checkout integration test TC-CHKT-048. The test run finished with 53 of 55 workspace tasks successful and reported create-app context-budget failures for OMH-007, OMH-057, OMH-064 and OMH-243. The same failing checks reproduced on unmodified main.
+
+Review still needs the published head. The validation failures keep this run in progress.
+
 ## Implementation Plan
 ### Phase 1: Remediation
 1.1 Correct generated variant source and test literal round trips and hostile markup.
