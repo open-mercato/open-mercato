@@ -46,4 +46,4 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 
 ### Phase 2: Integration coverage
 
-- [ ] 2.1 Add the list search integration spec
+- [x] 2.1 Add the list search integration spec — 6700bfa966
