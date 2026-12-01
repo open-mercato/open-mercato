@@ -20,7 +20,11 @@ import { PROPOSAL_OPTION_ID_MAX, disposeProposalSchema } from '../data/validator
 import { deriveEnvelopeConfidence, listProposalOptionIds } from '../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../events'
 import { resumeWorkflowForProposal } from '../lib/disposition/resume'
-import { withProposalAuditCorrelation } from '../lib/disposition/proposalAuditCorrelation'
+import {
+  buildProposalAuditCorrelation,
+  withProposalAuditCorrelation,
+} from '../lib/disposition/proposalAuditCorrelation'
+import { WORKFLOW_INSTANCE_CORRELATION_KEY } from '../lib/identity/runActionCorrelation'
 import { invalidateAgentProposalCache } from '../lib/crudCache'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'dispose' })
@@ -106,8 +110,99 @@ async function closeReviewTask(
   }
 }
 
+/**
+ * The audit-log view of a proposal around a verdict. `payload` is captured only
+ * for an `edited` verdict, the one verdict that rewrites it, so the entry's
+ * before/after diff records what the operator changed.
+ */
+type ProposalAuditSnapshot = {
+  id: string
+  disposition: AgentProposalDisposition
+  dispositionBy: string | null
+  dispositionReason: string | null
+  selectedOptionId: string | null
+  confidence: number | null
+  runId: string | null
+  agentId: string | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  payload?: unknown
+}
+
+async function loadProposalAuditSnapshot(
+  ctx: CommandRuntimeContext,
+  rawInput: unknown,
+): Promise<ProposalAuditSnapshot | null> {
+  const parsed = disposeCommandInputSchema.safeParse(rawInput)
+  if (!parsed.success) return null
+  const input = parsed.data
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const proposal = await findOneWithDecryption(
+    em,
+    AgentProposal,
+    { id: input.proposalId, tenantId: input.tenantId, organizationId: input.organizationId, deletedAt: null },
+    undefined,
+    { tenantId: input.tenantId, organizationId: input.organizationId },
+  )
+  if (!proposal) return null
+  const snapshot: ProposalAuditSnapshot = {
+    id: proposal.id,
+    disposition: proposal.disposition,
+    dispositionBy: proposal.dispositionBy ?? null,
+    dispositionReason: proposal.dispositionReason ?? null,
+    selectedOptionId: proposal.selectedOptionId ?? null,
+    confidence: proposal.confidence ?? null,
+    runId: proposal.runId ?? null,
+    agentId: proposal.agentId ?? null,
+    workflowInstanceId: proposal.workflowInstanceId ?? null,
+    stepId: proposal.stepId ?? null,
+  }
+  if (input.disposition === 'edited') snapshot.payload = proposal.payload
+  return snapshot
+}
+
+function isProposalAuditSnapshot(value: unknown): value is ProposalAuditSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return typeof record.id === 'string' && typeof record.disposition === 'string'
+}
+
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
+  async prepare(rawInput, ctx) {
+    const before = await loadProposalAuditSnapshot(ctx, rawInput)
+    return before ? { before } : null
+  },
+  async captureAfter(rawInput, _result, ctx) {
+    return loadProposalAuditSnapshot(ctx, rawInput)
+  },
+  buildLog({ input, result, snapshots }) {
+    const before = snapshots.before
+    // Only a verdict that moved the proposal out of `pending` is a data change;
+    // the idempotent re-dispose of an already-terminal proposal writes nothing.
+    // `skipLog`, not `null`: the bus still persists the prepare/captureAfter
+    // snapshots when `buildLog` returns nothing.
+    if (!isProposalAuditSnapshot(before) || before.disposition !== 'pending') return { skipLog: true }
+    const correlation = buildProposalAuditCorrelation({
+      id: before.id,
+      runId: before.runId,
+      agentId: before.agentId,
+    })
+    if (before.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = before.workflowInstanceId
+    return {
+      replayable: false,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.userId ?? null,
+      resourceKind: RESOURCE_KIND,
+      resourceId: result.proposalId,
+      context: {
+        disposition: result.disposition,
+        dispositionBy: result.dispositionBy,
+        correlation,
+      },
+    }
+  },
   async execute(rawInput, ctx) {
     const input = disposeCommandInputSchema.parse(rawInput)
     const isAuto = input.disposition === 'auto_approved'
