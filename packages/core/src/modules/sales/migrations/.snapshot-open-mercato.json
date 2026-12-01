@@ -6431,6 +6431,17 @@
           "keyName": "sales_orders_status_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [
+            "external_reference"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "sales_orders_external_reference_hash_idx",
+          "primary": false,
+          "unique": false,
+          "type": "hash"
         }
       ],
       "checks": [],
@@ -9414,6 +9425,17 @@
           "keyName": "sales_quotes_status_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [
+            "external_reference"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "sales_quotes_external_reference_hash_idx",
+          "primary": false,
+          "unique": false,
+          "type": "hash"
         }
       ],
       "checks": [],

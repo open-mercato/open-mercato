@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { optionalModules: ['security'] }
+
 const initialPassword = ' Valid3!Profile '
 const backendUrl = /\/backend(?:\/.*)?$/
 const loginUrl = /\/login(?:\?.*)?$/
@@ -48,7 +50,7 @@ const profileTest = test.extend<{ account: { email: string; suffix: string; secu
         roleId = await createRoleFixture(request, adminToken, { name: `qa-profile-${suffix}`, tenantId })
         await setRoleAclFeatures(request, adminToken, {
           roleId,
-          features: ['security.profile.view'],
+          features: ['security.profile.view', 'security.profile.password'],
           organizations: [organizationId],
         })
       }
