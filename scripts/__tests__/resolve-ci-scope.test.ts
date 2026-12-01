@@ -612,6 +612,12 @@ test('every enterprise module maps to an area', () => {
   for (const moduleId of modules) assert.ok(areaOf(moduleId), `enterprise module ${moduleId} is in no ci-scope area`)
 })
 
+test('the enterprise area includes maintenance integration coverage', () => {
+  const result = resolve({ changedFiles: ['README.md'], labels: ['ci-area:enterprise'] })
+  assert.equal(result.skipIntegration, false)
+  assert.ok(result.modules.includes('maintenance'))
+})
+
 test('every area module is a real module directory', () => {
   const root = new URL('../../', import.meta.url)
   const known = new Set<string>()
