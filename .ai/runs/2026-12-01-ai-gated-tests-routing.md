@@ -12,7 +12,7 @@ Make the AI integration tests that need a provider key or a non-default app mode
 - Mode-dependent specs skip unless the app was booted with `OM_MCP_MUTATION_MODE=deny|approval` (TC-AI-MCP-MUTATION-013, TC-AI-MCP-APPROVAL-015). Their doc comment says CI enables them, but nothing in `.github/` does. These are the T-2 tests.
 - Discovery-level gating via `integrationMeta.requiredEnvVars` / `requiredAnyEnvVars` is documented in `.ai/qa/AGENTS.md` (e.g. catalog `ai-categorization/meta.ts` needs `OM_DECISION_*`).
 - No AGENTS.md or skill tells anyone which of these tests exist, how to run them, or which code changes should trigger them. When the ephemeral suite runs, they show up as skipped and nothing points that out.
-- No integration test exercises a real `mcp:serve-http` process (T-1). Existing MCP specs call `/api/ai_assistant/tools/execute` directly.
+- Correction (2026-12-01, during Phase 2): a real `mcp:serve-http` is already started by `ai_assistant/__integration__/helpers/mcpHttpServer.ts` (#10772) for TC-AI-ATTACHMENT-OWNER-MCP-001 / -TRANSFER-001, which cover session-token tool calls and the no-token refusal. Not covered by a real-server spec: `tools/list` filtering per principal, the 401s for a missing key and an unknown session header, and per-call refusal of a tool the server key lists but the session user lacks. TC-AI-MCP-SERVER-019 adds those on top of the existing helper. Commit 0e4c0b4e0d briefly replaced that helper; the next commit restores it unchanged.
 
 ## Scope
 

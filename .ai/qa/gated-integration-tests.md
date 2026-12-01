@@ -46,8 +46,8 @@ disagree, then fix the table.
 - `ai_assistant` TC-AI-ATTACHMENT-OWNER-008 and `warranty_claims` TC-WARRANTY-ATTACH-OWNER-002 use
   `__integration__/helpers/fakeLlmServer.ts`. The fake model works only for code the spec runs in
   its own process, not for the running app.
-- `ai_assistant` TC-AI-MCP-SERVER-019 starts a real `mcp:serve-http` itself and needs no key. It
-  skips only when that server cannot start.
+- `ai_assistant` TC-AI-MCP-SERVER-019 and TC-AI-ATTACHMENT-OWNER-MCP-001 start a real
+  `mcp:serve-http` through `__integration__/helpers/mcpHttpServer.ts` and need no key.
 
 ## Adding a gated spec
 
