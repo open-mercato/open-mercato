@@ -1,5 +1,32 @@
 # Upgrade Notes
 
+## Opt-in enterprise tenant RLS (#9424)
+
+Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
+remain unchanged with `OM_TENANT_RLS` absent or off. Before enabling it, follow the
+[operator rollout and rollback guide](packages/enterprise/README.md#tenant-rls-operations).
+The initial enforced table is `customer_entities`; other declared tables retain their
+existing application scoping. This is not automatic protection for every tenant table.
+
+Generate registries with enterprise modules enabled, provision distinct restricted runtime
+and reviewed maintenance logins, and run the existing migration workflow before starting
+protected traffic. Runtime connections must use PostgreSQL 16–18 with direct or session
+pooling; transaction pooling is unsupported. PUBLIC TEMP and schema CREATE grants can
+make an otherwise restricted login unsafe. Activation rejects unsafe grants, missing
+policies and unclassified tenant tables. Configuration changes require draining work,
+closing pools and restarting every app/worker process. Do not disable the adapter while
+FORCE policies remain installed: roll back the exact policy migration under maintenance
+authority first, after draining traffic. See the guide for the security tradeoff.
+
+The pool-40 before/after acceptance comparison passed isolation but measured a slowdown;
+review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
+
+## Re-seeding sales status dictionaries keeps tenant-set colors and icons
+
+`mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
+
+Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
@@ -182,7 +209,8 @@ request saves one full auth pass.
   dispatcher's result, not a fresh one. Resolve the new state from the database directly,
   or pass a new `Request`.
 - **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
-  before. App code: `shareDispatcherAuthResolution` from
+  before, when tenant RLS is off. With tenant RLS enabled, the dispatcher keeps the authenticated result
+  for the selected database scope. App code: `shareDispatcherAuthResolution` from
   `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
   dispatcher, so copy the one-line call from the template to get the saving.
 
@@ -1118,6 +1146,44 @@ recovered channel's status or error, emit stale reauth events, or schedule stale
 No API, schema, configuration, or client migration is required. Restart all workers
 when deploying. Poll-success concurrency protection is tracked separately in #8711;
 this fix does not replace it. Already ingested messages remain idempotent on replay.
+
+## Catalog services and sales service lines
+
+Catalog gains a Services surface (`/backend/catalog/services`, `/api/catalog/services`) guarded by
+the new `catalog.services.view` and `catalog.services.manage` features. New tenants receive them
+through the catalog role defaults (`employee` gets both; `admin` keeps `catalog.*`). **Existing
+tenants must run `yarn mercato auth sync-role-acls`** so their roles pick up the features; until
+then the Services page is hidden and the sales line dialog's Service lookup returns no results.
+The service work-requirements editor only lists staff and resources the user may read
+(`staff.view`, `resources.view`).
+
+Sales quote, order, invoice and credit memo lines accept an optional `serviceId` (credit memo
+lines also gain `kind`, default `product`). Apply the catalog and sales migrations. Writes now
+reject a line that carries a `serviceId` without `kind: 'service'`, or a `serviceId` together with
+a `productId`/`productVariantId` (400); `kind: 'service'` lines without a catalog `serviceId`
+behave as before, including when edited in the line dialog. A new or changed `serviceId` must reference
+a service in the caller's organization (quotes/orders: not archived; invoices/credit memos may keep a
+service archived since the order). Shipments reject order lines that reference a catalog service, and a line with
+shipped quantity can no longer change its kind or catalog references. Products navigation and
+page titles now read "Products" instead of "Products & services". Line upserts accept an explicit
+`null` to clear a line's unit, product, variant or catalog snapshot. Every quote/order line input
+shape shares one line schema, so the change reaches `OrderLineCreateInput`, `OrderLineUpdateInput`,
+`QuoteLineCreateInput`, `QuoteLineUpdateInput`, the `lines` items of `OrderCreateInput`,
+`OrderUpdateInput`, `QuoteCreateInput` and `QuoteUpdateInput`, and the `lines` entries of
+`OrderLineBulkUpsertInput` (with the matching
+`POST /api/sales/orders`, `POST /api/sales/quotes`, line and bulk line request bodies): `quantityUnit`,
+`productId` and `productVariantId` are now `string | null | undefined`, `catalogSnapshot` is
+`Record<string, unknown> | null | undefined`, and each gains `serviceId?: string | null`. The `lines`
+items of `InvoiceCreateInput`/`CreditMemoCreateInput` gain `serviceId` (credit memo lines also `kind`).
+Code that reads these fields as non-nullable needs a type update. Editing a line without a product recomputes
+its normalized quantity, unit and unit snapshot from the quantity and unit, replacing any values an API
+caller supplied when creating the line.
+When an update changes a line's product without naming a unit, the stored unit is kept if the new
+product can resolve it and otherwise falls back to the new product's default unit, or to no unit when
+the new product has none (previously this returned `uom.conversion_not_found` or
+`uom.default_unit_missing`). Warranty replacement orders skip claim lines
+whose catalog service has been archived and list them in the new additive `unavailableServiceLines`
+field of the replacement-order response.
 
 ## Starter reuse and optional AI
 

@@ -225,6 +225,12 @@ export const enabledModules: ModuleEntry[] = [
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
+  // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
+  // The package ships with the scaffold as an opt-in provider. Enabling it by
+  // default makes the scaffold ship the module's fact-sheet, which then needs an
+  // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
+  // so enabling is a maintainer call, not a one-line edit.
+  // { id: 'gus_regon', from: '@open-mercato/gus-regon' },
   { id: 'tillio', from: '@open-mercato/tillio' },
   { id: 'shipping_carriers', from: '@open-mercato/core' },
   // InPost shipping carrier provider for the shipping_carriers hub. It stays
@@ -280,8 +286,13 @@ const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTER
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
 const enterpriseAgentsEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_AGENTS, false)
 
+if (parseBooleanWithDefault(process.env.OM_TENANT_RLS, false) && !enterpriseModulesEnabled) {
+  throw new Error('[internal] OM_TENANT_RLS requires enterprise modules to be enabled before generation and startup')
+}
+
 if (enterpriseModulesEnabled) {
   enabledModules.push(
+    { id: 'tenant_boundaries', from: '@open-mercato/enterprise' },
     { id: 'record_locks', from: '@open-mercato/enterprise' },
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
