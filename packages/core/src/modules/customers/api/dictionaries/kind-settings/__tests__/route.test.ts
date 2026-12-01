@@ -11,13 +11,13 @@ const em = {
   flush: jest.fn(),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn(async () => true)
 
 const commandBus = { execute: commandBusExecuteMock }
 const containerResolve = (token: string) => {
+  if (token === 'crudMutationGuardService') return mutationGuard
   if (token === 'commandBus') return commandBus
   if (token === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
   return {}
@@ -46,11 +46,6 @@ jest.mock('../../context', () => {
   }
 })
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -71,8 +66,8 @@ describe('customer dictionary kind settings route', () => {
       ...payload,
     }))
     em.flush.mockResolvedValue(undefined)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         settingId: '44444444-4444-4444-8444-444444444444',
@@ -124,8 +119,7 @@ describe('customer dictionary kind settings route', () => {
 
     expect(metadata.PATCH.requireFeatures).toEqual(['customers.settings.manage'])
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      expect.objectContaining({ resolve: expect.any(Function) }),
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -135,8 +129,7 @@ describe('customer dictionary kind settings route', () => {
         operation: 'custom',
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      expect.objectContaining({ resolve: expect.any(Function) }),
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -172,7 +165,7 @@ describe('customer dictionary kind settings route', () => {
     const body = await response.json()
     expect(body.error).toBe('Validation failed')
     expect(Array.isArray(body.details)).toBe(true)
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 

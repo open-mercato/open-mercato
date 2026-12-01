@@ -1,7 +1,10 @@
 import { NextRequest } from 'next/server'
-import { resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution, TRUSTED_AUTH_CONTEXT_SYMBOL } from '@open-mercato/shared/lib/auth/server'
 import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
+import { getDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { currentTenantBoundaryScope, runWithTenantBoundary, type TenantBoundaryScope } from '@open-mercato/enterprise/lib/rls/runtime/scope'
 
 // Mock bootstrap to prevent it from running during tests
 jest.mock('@/bootstrap-api', () => ({
@@ -9,16 +12,32 @@ jest.mock('@/bootstrap-api', () => ({
   isBootstrapped: jest.fn(() => true),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope')
+  return {
+    ...actual,
+    resolveFeatureCheckContext: jest.fn((...args: unknown[]) => actual.resolveFeatureCheckContext(...args)),
+  }
+})
+
 // Import route handlers after bootstrap mock is set up
 import { GET, POST, PUT, PATCH, DELETE } from '@/app/api/[...slug]/route'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 // Mock the auth module
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  resolveAuthFromRequestDetailed: jest.fn()
+  attachTrustedAuthContext: jest.requireActual('@open-mercato/shared/lib/auth/server').attachTrustedAuthContext,
+  TRUSTED_AUTH_CONTEXT_SYMBOL: jest.requireActual('@open-mercato/shared/lib/auth/server').TRUSTED_AUTH_CONTEXT_SYMBOL,
+  resolveAuthFromRequestDetailed: jest.fn(),
+  shareDispatcherAuthResolution: jest.fn(),
 }))
 
 // Mock DI container to provide rbacService
 const mockRbac = {
+  resolveFeatureOrganizationAccess: jest.fn<
+    ReturnType<RbacService['resolveFeatureOrganizationAccess']>,
+    Parameters<RbacService['resolveFeatureOrganizationAccess']>
+  >(),
   userHasAllFeatures: jest.fn<
     ReturnType<RbacService['userHasAllFeatures']>,
     Parameters<RbacService['userHasAllFeatures']>
@@ -26,11 +45,20 @@ const mockRbac = {
   loadAcl: jest.fn<
     ReturnType<RbacService['loadAcl']>,
     Parameters<RbacService['loadAcl']>
-  >()
+  >(),
+  resolveFeatureOrganizationAccess: jest.fn<
+    ReturnType<RbacService['resolveFeatureOrganizationAccess']>,
+    Parameters<RbacService['resolveFeatureOrganizationAccess']>
+  >(),
 }
+const mockOrganizationLookup: { em: { find: jest.Mock } | null } = { em: null }
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: <T>(key: string): T | null => (key === 'rbacService' ? (mockRbac as unknown as T) : null)
+    resolve: <T>(key: string): T | null => {
+      if (key === 'rbacService') return mockRbac as unknown as T
+      if (key === 'em') return mockOrganizationLookup.em as unknown as T
+      return null
+    },
   }),
 }))
 
@@ -188,6 +216,7 @@ import { registerModules } from '@open-mercato/shared/lib/i18n/server'
 registerModules(getMockedModules() as any)
 
 const mockResolveAuthFromRequestDetailed = resolveAuthFromRequestDetailed as jest.MockedFunction<typeof resolveAuthFromRequestDetailed>
+const mockShareDispatcherAuthResolution = shareDispatcherAuthResolution as jest.MockedFunction<typeof shareDispatcherAuthResolution>
 
 function authenticatedAuth(roles: string[] | undefined, email = 'user@test.com') {
   return {
@@ -201,6 +230,84 @@ function authenticatedAuth(roles: string[] | undefined, email = 'user@test.com')
     status: 'authenticated' as const,
   }
 }
+
+describe('dispatcher database invocation ownership', () => {
+  const tenantA = '22222222-2222-4222-8222-222222222222'
+  const tenantB = '44444444-4444-4444-8444-444444444444'
+  const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+  const globals = globalThis as Record<symbol, unknown>
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    delete globals[runtimeKey]
+    registerDatabaseRuntimeAdapter({
+      id: 'dispatcher-test', version: '1', configurationKey: 'dispatcher-test',
+      configurePool: () => { throw new Error('[internal] No database pool in this test') },
+      run: runWithTenantBoundary,
+    })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    delete globals[runtimeKey]
+  })
+
+  it('isolates concurrent selected-tenant authorization and handlers and revokes their separate tokens', async () => {
+    const captured: TenantBoundaryScope[] = []
+    mockResolveAuthFromRequestDetailed.mockImplementation(async (request) => ({
+      status: 'authenticated',
+      auth: { sub: '11111111-1111-4111-8111-111111111111', tenantId: new URL(request.url).searchParams.get('selected'), actorTenantId: tenantA, orgId: null, isSuperAdmin: true },
+    }))
+    mockRbac.userHasAllFeatures.mockImplementation(async (_subject, _features, options) => {
+      expect(currentTenantBoundaryScope()?.context.tenantId).toBe(options?.tenantId)
+      return true
+    })
+    jest.spyOn(mockedRouteModule, 'GET').mockImplementation(async (...arguments_: unknown[]) => {
+      const scope = currentTenantBoundaryScope()
+      expect(scope?.context.kind).toBe('tenant')
+      captured.push(scope!)
+      const request = arguments_[0] as Request
+      expect(getDatabaseRequest()).toBe(request)
+      expect((request as unknown as Record<symbol, unknown>)[TRUSTED_AUTH_CONTEXT_SYMBOL]).toMatchObject({ status: 'authenticated' })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(currentTenantBoundaryScope()?.invocation.token).toBe(scope?.invocation.token)
+      return new Response(scope?.context.tenantId)
+    })
+    const results = await Promise.all([tenantA, tenantB].map(async (tenantId) => {
+      const request = new NextRequest(`http://localhost/api/example/test?selected=${tenantId}`, { headers: { 'x-tenant-id': 'untrusted' } })
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+      return response.text()
+    }))
+    expect(results).toEqual([tenantA, tenantB])
+    expect(new Set(captured.map((scope) => scope.invocation.token)).size).toBe(2)
+    expect(captured.every((scope) => !scope.invocation.isActive())).toBe(true)
+    expect(currentTenantBoundaryScope()).toBeUndefined()
+  })
+
+  it('does not derive a public-route tenant from request headers or query values', async () => {
+    mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'missing' })
+    jest.spyOn(publicRouteModule, 'GET').mockImplementation(async () => {
+      expect(currentTenantBoundaryScope()).toBeUndefined()
+      return new Response('public identity')
+    })
+    const request = new NextRequest(`http://localhost/api/example/public?tenantId=${tenantB}`, { headers: { 'x-tenant-id': tenantB } })
+    const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'public'] }) })
+    expect(await response.text()).toBe('public identity')
+  })
+
+  it('rejects a malformed selected identity before authorization or handler work', async () => {
+    mockResolveAuthFromRequestDetailed.mockResolvedValue({
+      status: 'authenticated', auth: { sub: 'user', tenantId: 'invalid-selection', orgId: null, isSuperAdmin: true },
+    })
+    const handler = jest.spyOn(mockedRouteModule, 'GET')
+    const response = await GET(new NextRequest('http://localhost/api/example/test'), { params: Promise.resolve({ slug: ['example', 'test'] }) })
+    expect(response.status).toBe(403)
+    expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+})
 
 describe('API Route Authorization', () => {
   let consoleWarnSpy: jest.SpyInstance
@@ -216,6 +323,7 @@ describe('API Route Authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'missing' })
+    mockOrganizationLookup.em = null
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockRbac.loadAcl.mockResolvedValue({
       isSuperAdmin: false,
@@ -264,6 +372,36 @@ describe('API Route Authorization', () => {
 
       expect(response.status).toBe(403)
       await expect(response.json()).resolves.toMatchObject({ error: 'Forbidden' })
+    })
+
+    it('denies a caller with no organization when feature narrowing approves no organization', async () => {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin'], 'admin@test.com'))
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValueOnce({
+        organizationId: null,
+        scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: 'tenant1' },
+        allowedOrganizationIds: [],
+      })
+
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+      expect(response.status).toBe(403)
+      expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
+    })
+
+    it('still checks features for a caller with no organization whose scope is unrestricted', async () => {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin'], 'admin@test.com'))
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValueOnce({
+        organizationId: null,
+        scope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: 'tenant1' },
+        allowedOrganizationIds: null,
+      })
+
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+      expect(response.status).toBe(200)
+      expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('user1', ['example.todos.view'], { tenantId: 'tenant1', organizationId: null })
     })
 
     it('should enforce top-level metadata for route files when method metadata is absent', async () => {
@@ -457,6 +595,32 @@ describe('API Route Authorization', () => {
     })
   })
 
+  describe('Dispatcher auth reuse (#2958)', () => {
+    it('shares its auth resolution on the request object the handler receives, before the handler runs', async () => {
+      const resolution = authenticatedAuth(['admin'], 'admin@test.com')
+      mockResolveAuthFromRequestDetailed.mockResolvedValue(resolution)
+      const originalGet = mockedRouteModule.GET
+      const handlerRequests: Request[] = []
+      mockedRouteModule.GET = async (...args: unknown[]) => {
+        handlerRequests.push(args[0] as Request)
+        expect(mockShareDispatcherAuthResolution).toHaveBeenCalledTimes(1)
+        return new Response('GET success')
+      }
+
+      try {
+        const request = new NextRequest('http://localhost:3001/api/example/test')
+        const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+        expect(response.status).toBe(200)
+        expect(handlerRequests).toHaveLength(1)
+        expect(mockShareDispatcherAuthResolution).toHaveBeenCalledWith(handlerRequests[0], resolution)
+        expect(handlerRequests[0]).toBe(request)
+      } finally {
+        mockedRouteModule.GET = originalGet
+      }
+    })
+  })
+
   describe('Non-existent routes', () => {
     it('should return 404 for non-existent routes', async () => {
       const request = new NextRequest('http://localhost:3001/api/nonexistent')
@@ -522,6 +686,59 @@ describe('API Route Authorization', () => {
       const setCookie = response.headers.get('set-cookie') || ''
       expect(setCookie).not.toContain('auth_token=;')
       expect(setCookie).not.toContain('session_token=;')
+    })
+  })
+
+  describe('Organization scope that resolves to no organization', () => {
+    const staleOrganizationId = '11111111-1111-4111-8111-111111111111'
+    const liveOrganizationId = '22222222-2222-4222-8222-222222222222'
+
+    function restrictActorTo(organizationIds: string[], existingOrganizationIds: string[]) {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue({
+        auth: { sub: 'user1', tenantId: 'tenant1', orgId: null, email: 'user@test.com', roles: ['admin'] },
+        status: 'authenticated' as const,
+      })
+      mockRbac.loadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['example.*'],
+        organizations: organizationIds,
+      })
+      mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+        unrestricted: true,
+        filterOrganizationIds: (organizations) => organizations.map((organization) => organization.id),
+      })
+      mockOrganizationLookup.em = {
+        find: jest.fn(async () => existingOrganizationIds.map((id) => ({ id, descendantIds: [], ancestorIds: [] }))),
+      }
+    }
+
+    it('denies a feature-gated route when every organization in the ACL list no longer resolves, even though the feature check itself passes', async () => {
+      restrictActorTo([staleOrganizationId], [])
+
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({ error: 'Forbidden' })
+      expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
+    })
+
+    it('denies writes for the same stale scope', async () => {
+      restrictActorTo([staleOrganizationId], [])
+
+      const request = new NextRequest('http://localhost:3001/api/example/test', { method: 'POST' })
+      const response = await POST(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+      expect(response.status).toBe(403)
+    })
+
+    it('still allows the route when at least one organization in the ACL list resolves', async () => {
+      restrictActorTo([staleOrganizationId, liveOrganizationId], [liveOrganizationId])
+
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+      expect(response.status).toBe(200)
     })
   })
 
