@@ -3,12 +3,12 @@
 Source doc: .ai/specs/enterprise/2026-11-24-enterprise-queue-providers.md
 Spec PR: #10510
 
-Open Mercato runs its existing Local and BullMQ strategies from default npm packages. An explicit npm strategy can route qualified queues to a separately installed driver while other queues use the selected stock baseline. Deliver all six first-party providers, reusable QA scripts, and screenshots for the OSS routes.
+Open Mercato runs its existing Local and BullMQ strategies from default npm packages. An explicit npm strategy can route qualified queues to a separately installed driver while other queues use the selected baseline. Deliver all six first-party providers, reusable QA scripts, and screenshots for the OSS routes.
 
 ## Implementation plan
 
-1. Characterize the stock API and on-disk and Redis formats. Move the Local and BullMQ implementations to separate npm packages and preserve the legacy namespace, options, behavior, and imports.
-2. Add stock settings, the generated app-owned registry, external driver validation, and routing across producers, workers, probes, and operators. Verify a packed independent OSS provider.
+1. Characterize the existing queue API and on-disk and Redis formats. Move the Local and BullMQ implementations to separate npm packages and preserve the legacy namespace, options, behavior, and imports.
+2. Add default provider settings, the generated app-owned registry, external driver validation, and routing across producers, workers, probes, and operators. Verify a packed independent OSS provider.
 3. Package and qualify RabbitMQ, SQS Standard, Azure Queue Storage, and Pub/Sub independently. Record hosted qualification separately from container or emulator results. Unqualified profiles remain unavailable for release.
 4. Re-run the OSS flows in Testcontainers and capture app screenshots. Publish the executable QA setup, rerun commands, support matrix, migration notes, and capability archive.
 
@@ -22,7 +22,7 @@ PR: #11289
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
-### Phase 1: Stock packages
+### Phase 1: Default provider packages
 
 - [x] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
 - [x] 1.2 Package Local and BullMQ and validate default and standalone consumers — `5a3a373235`
@@ -49,11 +49,11 @@ PR: #11289
 
 ## Verification record
 
-- Local and BullMQ retained-file and retained-Redis tests passed in both directions against `5bc43e26d9`. The OSS stock regression runner passed 83 Local and 31 BullMQ tests with a disposable Redis Testcontainer.
+- Local and BullMQ retained-file and retained-Redis tests passed in both directions against `5bc43e26d9`. The OSS provider regression runner passed 83 Local and 31 BullMQ tests with a disposable Redis Testcontainer.
 - Both npm tarballs passed in a fresh standalone installation from an isolated Verdaccio registry. Separate producer and worker processes used Local with `QUEUE_STRATEGY` unset and BullMQ with disposable Redis. The registry and its volumes were removed.
 - The independent packed OSS fixture passed between separate producer and worker processes with Enterprise disabled and enabled.
 - RabbitMQ 4.3.8 passed 17 tests. LocalStack 4.8.1 and Azurite 3.35.0 passed the shared delivery, lease, quarantine and redrive smoke. Pub/Sub passed two emulator scenarios.
-- RabbitMQ mixed with either stock baseline delivered direct and recovered jobs across independent processes. `node scripts/qa/queue-rabbitmq-mixed.mjs` passed mixed worker startup, status, routing, fingerprint matching, external clear refusal, and graceful shutdown with a generated standalone CLI fixture on RabbitMQ and Postgres. The RabbitMQ Next.js browser flow remains unverified.
+- RabbitMQ mixed with either baseline delivered direct and recovered jobs across independent processes. `node scripts/qa/queue-rabbitmq-mixed.mjs` passed mixed worker startup, status, routing, fingerprint matching, external clear refusal, and graceful shutdown with a generated standalone CLI fixture on RabbitMQ and Postgres. The RabbitMQ Next.js browser flow remains unverified.
 - The production app and a separate CLI worker passed the same browser flow with Local and BullMQ on disposable Postgres and Redis. The [PR verification comment](https://github.com/open-mercato/open-mercato/pull/11289#issuecomment-7283457765) contains all six screenshots and the rerun command.
 - All 56 workspace type checks passed. The affected CLI, queue, events, scheduler and search suites passed. The root unit-test gate stops on two `api-request-gate.test.ts` cases reproduced at `5bc43e26d9`.
 - Hosted SQS, Azure Queue Storage and Pub/Sub qualification still requires approved disposable resources and protected runner identities. The local evidence does not promote any managed profile.

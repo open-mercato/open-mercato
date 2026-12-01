@@ -383,7 +383,7 @@ test('both standalone roots route infrastructure provider registration to the sh
   assert.match(guide, /explicit lazy npm loaders/)
 })
 
-test('standalone provider guidance explains stock choices and opt-in queue drivers', () => {
+test('standalone provider guidance explains default providers and opt-in queue drivers', () => {
   const guide = readAgentic('guides/infrastructure-providers.md')
   assert.match(guide, /Local .*queue-provider-local.* is the default/)
   assert.match(guide, /`QUEUE_STRATEGY=async` for BullMQ .*queue-provider-bullmq/)

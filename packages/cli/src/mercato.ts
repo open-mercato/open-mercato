@@ -1191,7 +1191,7 @@ export async function run(argv = process.argv) {
         await ensureEnvLoaded()
         const selection = resolveQueueSelection()
         if (selection.mode === 'npm') {
-          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to a stock strategy.')
+          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const { Client } = await import('pg')

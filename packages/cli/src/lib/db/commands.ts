@@ -594,7 +594,7 @@ export async function dbGreenfield(resolver: PackageResolver, options: Greenfiel
   }
 
   if (resolveQueueSelection().mode === 'npm') {
-    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to a stock strategy.')
+    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
   }
 
   console.log('Cleaning up migrations and snapshots for greenfield setup...')
