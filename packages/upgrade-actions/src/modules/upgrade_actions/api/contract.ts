@@ -3,4 +3,4 @@ export {
   upgradeActionsListResponseSchema,
   executeUpgradeActionRequestSchema,
   executeUpgradeActionResponseSchema,
-} from '@open-mercato/core/modules/configs/lib/upgrade-actions-contract'
+} from '@open-mercato/shared/modules/upgrade-actions-http'
