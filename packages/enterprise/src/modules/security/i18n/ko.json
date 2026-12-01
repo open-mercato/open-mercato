@@ -343,6 +343,7 @@
   "security.notifications.signInNewDevice.action": "확인",
   "security.notifications.signInNewDevice.body": "{time}에 {os}의 {browser}에서 로그인",
   "security.notifications.signInNewDevice.title": "계정에 새로 로그인함",
+  "security.optionalRequires.scheduler": "로그인 활동에 대한 자동 보존 정리 및 알림 복구 일정",
   "security.profile.backToList": "보안 설정으로 돌아가기",
   "security.profile.mfa.backToList": "MFA 설정으로 돌아가기",
   "security.profile.mfa.description": "MFA 방법과 복구 코드를 관리하세요.",

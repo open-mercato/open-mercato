@@ -343,6 +343,7 @@
   "security.notifications.signInNewDevice.action": "Revisar",
   "security.notifications.signInNewDevice.body": "{browser} en {os} a las {time}",
   "security.notifications.signInNewDevice.title": "Nuevo inicio de sesión en tu cuenta",
+  "security.optionalRequires.scheduler": "Limpieza automática de retención y recuperación de notificaciones para la actividad de inicio de sesión",
   "security.profile.backToList": "Volver a la configuración de seguridad",
   "security.profile.mfa.backToList": "Volver a la configuración de MFA",
   "security.profile.mfa.description": "Gestiona tus métodos MFA y códigos de recuperación.",

@@ -343,6 +343,7 @@
   "security.notifications.signInNewDevice.action": "Sprawdź",
   "security.notifications.signInNewDevice.body": "{browser} w systemie {os} o {time}",
   "security.notifications.signInNewDevice.title": "Nowe logowanie na Twoje konto",
+  "security.optionalRequires.scheduler": "Automatyczne czyszczenie retencji i odzyskiwanie powiadomień dla aktywności logowania",
   "security.profile.backToList": "Powrót do ustawień bezpieczeństwa",
   "security.profile.mfa.backToList": "Powrót do ustawień MFA",
   "security.profile.mfa.description": "Zarządzaj metodami MFA i kodami odzyskiwania.",

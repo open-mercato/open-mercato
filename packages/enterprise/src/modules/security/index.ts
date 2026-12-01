@@ -7,6 +7,7 @@ export const metadata = {
   version: '0.1.0',
   enterprise: true,
   title: 'Security',
+  optionalRequires: ['scheduler'],
 } as const
 
 export { features } from './acl'

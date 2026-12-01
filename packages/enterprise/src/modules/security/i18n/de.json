@@ -343,6 +343,7 @@
   "security.notifications.signInNewDevice.action": "Überprüfen",
   "security.notifications.signInNewDevice.body": "{browser} unter {os} um {time}",
   "security.notifications.signInNewDevice.title": "Neue Anmeldung bei Ihrem Konto",
+  "security.optionalRequires.scheduler": "Automatische Aufbewahrungsbereinigung und Benachrichtigungswiederherstellung für Anmeldeaktivitäten",
   "security.profile.backToList": "Zurück zu den Sicherheitseinstellungen",
   "security.profile.mfa.backToList": "Zurück zu den MFA-Einstellungen",
   "security.profile.mfa.description": "Verwalte deine MFA-Methoden und Wiederherstellungscodes.",

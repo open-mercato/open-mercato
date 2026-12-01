@@ -343,6 +343,7 @@
   "security.notifications.signInNewDevice.action": "Review",
   "security.notifications.signInNewDevice.body": "{browser} on {os} at {time}",
   "security.notifications.signInNewDevice.title": "New sign-in to your account",
+  "security.optionalRequires.scheduler": "Automatic retention cleanup and notification recovery schedules for sign-in activity",
   "security.profile.backToList": "Back to security settings",
   "security.profile.mfa.backToList": "Back to MFA settings",
   "security.profile.mfa.description": "Manage your MFA methods and recovery codes.",
