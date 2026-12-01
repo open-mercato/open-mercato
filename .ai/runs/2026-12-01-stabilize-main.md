@@ -20,16 +20,17 @@ No merges into main, no history rewrites, no unrelated refactors, no QA/review w
 3.1 Publish evidence, normalize labels, mark ready, and apply automerge after green CI.
 
 ## Risks
-Main continues to move; this branch is a snapshot of main 4664687cf8. Never weaken assertions or guards to obtain green CI. Local environment limits and CI failures will be recorded explicitly. Runner selection occurs once before local validation.
+Main continues to move; this branch is a snapshot of main 4664687cf8. Never weaken assertions or guards to obtain green CI. Local environment limits and CI failures will be recorded explicitly. Runner: local. The long cockpit TMPDIR exceeds the Unix socket path limit used by tsx; the gate uses a short task-owned TMPDIR under /tmp. No repository change is needed for this local limitation.
 
 ## Progress
+PR: #11366
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Diagnosis and fixes
 
 - [ ] 1.1 Independently diagnose failed integration shards
-- [ ] 1.2 Implement minimal root-cause corrections and regression coverage
+- [x] 1.2 Implement minimal root-cause corrections and regression coverage — df3ec233d4
 
 ### Phase 2: Verification and review
 
