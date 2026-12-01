@@ -303,3 +303,4 @@ Existing helper unit tests establish that the dispatcher result is reused; the H
 
 - **2026-11-24** — Added real HTTP coverage for dispatcher auth reuse across permissions, MFA, session revocation and selected tenant/organization boundaries, addressing PR #10479’s integration review.
 - **2026-11-23** — #8990 (request-scoped memos, encryption-policy part): encryption-policy reads are shared across one owned request or worker job (`getRequestScopeSlot` in `lib/di/request-scope`), bounded by `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS` (default 5000, `0` = per-EntityManager as before); transactional reads keep their own memo.
+- **2026-12-01** — #8990 encryption-policy memo: the subscriber's `afterFlush` drops the policy memos only when the flush wrote an `encryption_maps` row, so write requests stop re-reading every policy after each flush (company update 38–39 → 26–27 map reads).

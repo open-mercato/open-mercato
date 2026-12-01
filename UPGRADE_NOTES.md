@@ -10,6 +10,12 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
 
+## Encryption policies stay cached across unrelated writes in a request (#8990)
+
+The encryption subscriber no longer drops the request's encryption-policy cache after every flush, only after a flush that writes an `encryption_maps` row. A request that writes records now reads each encryption policy once instead of once per flush; a company update makes about 12 fewer queries.
+
+Map writes through `upsertCanonicalEncryptionMap`, the encryption-map API, or `tenantEncryptionService.invalidateMap` behave as before. Custom code that changes `encryption_maps` with raw SQL and then encrypts or decrypts in the same request must call `forgetEncryptionPolicyMemo(em)` from `@open-mercato/shared/lib/encryption/policyMemo` (or `invalidateMap`) after the write, as the built-in writers do. No database migration or configuration change is required.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
