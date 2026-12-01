@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import DealDetailPage from '../page'
 
@@ -26,6 +26,9 @@ const inlineActivityComposerMock = jest.fn(
     </div>
   ),
 )
+const activitiesSectionMock = jest.fn(
+  (_props: { onDataRefresh?: () => void; refreshKey?: number }) => <div>activities</div>,
+)
 const plannedActivitiesSectionMock = jest.fn(
   ({ onSchedule }: { onSchedule?: () => void }) => (
     <div data-testid="planned-activities-section">
@@ -43,6 +46,7 @@ const dealDetailTabsPropsCapture: {
 let activeTabParam: string | null = 'activities'
 let detailRequestCount = 0
 let injectedTabWidgets: Array<Record<string, unknown>> = []
+const guardedMutationContextIds = new Set<string>()
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -115,10 +119,13 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
-    retryLastMutation: async () => true,
-  }),
+  useGuardedMutation: (options: { contextId: string }) => {
+    guardedMutationContextIds.add(options.contextId)
+    return {
+      runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+      retryLastMutation: async () => true,
+    }
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -141,7 +148,7 @@ jest.mock('#generated/entities.ids.generated', () => ({
 }), { virtual: true })
 
 jest.mock('../../../../../components/detail/DealDetailHeader', () => ({
-  DealDetailHeader: ({ deal }: { deal: { title: string } }) => <div>{deal.title}</div>,
+  DealDetailHeader: ({ deal, secondaryActions }: { deal: { title: string }; secondaryActions?: React.ReactNode }) => <div>{deal.title}{secondaryActions}</div>,
 }))
 
 jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
@@ -235,7 +242,7 @@ jest.mock('../../../../../components/detail/DealPeopleSection', () => ({
 }))
 
 jest.mock('../../../../../components/detail/PipelineStepper', () => ({
-  PipelineStepper: ({ footer }: { footer?: React.ReactNode }) => <div>pipeline{footer}</div>,
+  PipelineStepper: () => <div>pipeline</div>,
 }))
 
 jest.mock('../../../../../components/detail/DealClosureActionBar', () => ({
@@ -272,7 +279,7 @@ jest.mock('../../../../../components/detail/DealLostSummaryDialog', () => ({
 }))
 
 jest.mock('../../../../../components/detail/ActivitiesSection', () => ({
-  ActivitiesSection: () => <div>activities</div>,
+  ActivitiesSection: (props: { onDataRefresh?: () => void; refreshKey?: number }) => activitiesSectionMock(props),
 }))
 
 jest.mock('../../../../../components/detail/InlineActivityComposer', () => ({
@@ -408,9 +415,11 @@ describe('DealDetailPage', () => {
     })
     pushMock.mockReset()
     inlineActivityComposerMock.mockClear()
+    activitiesSectionMock.mockClear()
     plannedActivitiesSectionMock.mockClear()
     dealFormMock.mockClear()
     collapsibleZoneLayoutMock.mockClear()
+    guardedMutationContextIds.clear()
 
     updateCrudMock.mockResolvedValue(undefined)
     deleteCrudMock.mockResolvedValue(undefined)
@@ -548,7 +557,7 @@ describe('DealDetailPage', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('attachments-section')).toHaveTextContent(
-        'customer_deal:deal-1:Files:Upload and manage files linked to this deal.',
+        'customer_deal:deal-1:Files:',
       )
     })
   })
@@ -567,6 +576,23 @@ describe('DealDetailPage', () => {
       initialPipelineStageOptions: [
         { id: 'stage-1', label: 'Discovery', order: 1, color: '#2563eb', icon: 'search' },
       ],
+    }))
+  })
+
+  it('gives the embedded deal form the page mutation context id, so header saves and the form share one record-lock state (#9379)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    await waitFor(() => {
+      expect(dealFormMock).toHaveBeenCalled()
+    })
+
+    // The stage button, Won/Lost and delete run through the page's guarded mutation
+    // context. The record_locks widget keeps its baseline per form id, so the form must
+    // use that same id: with its own id it never hears about those saves and its next
+    // save looks like someone else's edit ("Conflict detected").
+    expect(guardedMutationContextIds).toContain('customer-deal:deal-1')
+    expect(dealFormMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      formId: 'customer-deal:deal-1',
     }))
   })
 
@@ -752,5 +778,23 @@ describe('DealDetailPage', () => {
       expect(screen.getByTestId('inline-activity-composer')).toHaveTextContent('company:company-1:schedule-enabled')
     })
     expect(screen.getByTestId('planned-activities-section')).toHaveTextContent('schedule-enabled')
+  })
+
+  it('refreshes the composer week strip with the timeline after an activity is deleted (#9487)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    await waitFor(() => expect(activitiesSectionMock).toHaveBeenCalled())
+    await waitFor(() => expect(inlineActivityComposerMock).toHaveBeenCalled())
+    const readComposerRefreshKey = () =>
+      (inlineActivityComposerMock.mock.calls.at(-1)?.[0] as { refreshKey?: number } | undefined)?.refreshKey
+    const refreshKeyBeforeDelete = readComposerRefreshKey()
+    expect(typeof refreshKeyBeforeDelete).toBe('number')
+
+    await act(async () => {
+      activitiesSectionMock.mock.calls.at(-1)?.[0].onDataRefresh?.()
+    })
+
+    await waitFor(() => expect(readComposerRefreshKey()).toBe((refreshKeyBeforeDelete ?? 0) + 1))
+    expect(activitiesSectionMock.mock.calls.at(-1)?.[0].refreshKey).toBe(readComposerRefreshKey())
   })
 })

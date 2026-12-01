@@ -299,6 +299,56 @@ function resetFixtures() {
 describe('cart.lines.add', () => {
   beforeEach(resetFixtures)
 
+  it.each(['1000000000000', '999999999999.99995', '1.00001', '9'.repeat(2049)])('rejects unsupported command quantity before pricing: %s', async (quantity) => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const resolveLinePrice = jest.fn()
+    await expect(handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity, addedByActorType: 'rep' },
+      makeCtx({ em, catalogBuyerPricingService: { resolveLinePrice } }),
+    )).rejects.toMatchObject({ status: 400, body: { code: 'cart_quantity_invalid' } })
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it.each(['999999999999.9999', '0.0001', '1.2345'])('preserves representable quantity %s', async (quantity) => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity, addedByActorType: 'rep' },
+      makeCtx({ em: makeEm() }),
+    )
+    expect(result).toMatchObject({ status: 'added', line: { quantity } })
+  })
+
+  it.each([
+    ['999999999999.9998', '0.0001', '999999999999.9999'],
+    ['999999999999.9991', '0.0001', '999999999999.9993'],
+    ['0.1', '0.2', '0.3'],
+  ])('preserves the supported result of adding %s and %s', async (initial, added, expected) => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const input = { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', addedByActorType: 'rep' as const }
+    await handler.execute({ ...input, quantity: initial }, makeCtx({ em: makeEm() }))
+    const result = await handler.execute({ ...input, quantity: added }, makeCtx({ em: makeEm() }))
+    expect(result).toMatchObject({ status: 'merged', line: { quantity: expected } })
+  })
+
+  it('preserves the supported zero order cap', async () => {
+    seededProducts = [makeProductFixture({ maxOrderQty: 0 })]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    await expect(handler.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: '1', addedByActorType: 'rep',
+    }, makeCtx({ em: makeEm() }))).resolves.toMatchObject({ status: 'added', line: { quantity: '0' }, warnings: ['quantity_capped'] })
+  })
+
+  it('retains the storage ceiling when the combined quantity exceeds it', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const input = { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', addedByActorType: 'rep' as const }
+    await handler.execute({ ...input, quantity: '999999999999.9999' }, makeCtx({ em: makeEm() }))
+    await expect(handler.execute({ ...input, quantity: '0.0001' }, makeCtx({ em: makeEm() })))
+      .resolves.toMatchObject({ status: 'merged', line: { quantity: '999999999999.9999' }, warnings: ['quantity_capped'] })
+  })
+
   it('creates a new line with a correct price snapshot', async () => {
     const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
     const em = makeEm()
@@ -461,7 +511,8 @@ describe('cart.lines.add', () => {
     }
   })
 
-  it('is rejected by visibility with a product_unavailable warning rather than a thrown error, and creates no line', async () => {
+  it.each([null, 0.00001])('rejects a restricted product before returning storage errors for cap %s', async (maxOrderQty) => {
+    seededProducts = [makeProductFixture({ maxOrderQty })]
     const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
     const em = makeEm()
     const loadScopedProducts = jest.fn(async () => new Map([['product-1', { id: 'product-1', categoryIds: [], tagIds: [], isActive: true }]]))
@@ -581,6 +632,23 @@ describe('cart.lines.update', () => {
     seededCartLines = [line]
     return line
   }
+
+  it.each(['1000000000000', '1.00001'])('rejects unsupported update quantity %s without changing the line', async (quantity) => {
+    await seedLine()
+    const em = makeEm()
+    const handler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    await expect(handler.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: 'line-1', quantity }, makeCtx({ em })))
+      .rejects.toMatchObject({ status: 400, body: { code: 'cart_quantity_invalid' } })
+    expect(seededCartLines[0].quantity).toBe('5')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('keeps the stored boundary update consistent with the existing Sales quantity', async () => {
+    await seedLine()
+    const handler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    const result = await handler.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: 'line-1', quantity: '999999999999.9997' }, makeCtx({ em: makeEm() }))
+    expect(result).toMatchObject({ status: 'updated', line: { quantity: '999999999999.9998' } })
+  })
 
   it('rejects an update on a promotion-origin line with a thrown conflict', async () => {
     await seedLine({ origin: 'promotion' })
@@ -794,6 +862,74 @@ describe('cart.lines.bulkAdd', () => {
   })
 
   beforeEach(resetFixtures)
+
+  it('prevalidates every bulk input before any entry is persisted', async () => {
+    const handler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+    const em = makeEm()
+    await expect(handler.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, addedByActorType: 'rep', lines: [
+      { productId: 'product-1', quantity: '1' },
+      { productId: 'product-1', quantity: '1000000000000' },
+    ] }, makeCtx({ em }))).rejects.toMatchObject({ status: 400, body: { code: 'cart_quantity_invalid' } })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it.each([
+    ['999999999999.9998', '999999999999.9999'],
+    ['999999999999.9991', '999999999999.9993'],
+  ])('preserves a bulk increment of boundary quantity %s', async (initial, expected) => {
+    const handler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+    const result = await handler.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, addedByActorType: 'rep', lines: [
+      { productId: 'product-1', quantity: initial },
+      { productId: 'product-1', quantity: '0.0001' },
+    ] }, makeCtx({ em: makeEm() }))
+    expect(result.results[1]).toMatchObject({ status: 'merged', line: { quantity: expected } })
+  })
+
+  it.each([0, 1])('uses the committed quantity after waiting for the lock with %i initial units', async (initialQuantity) => {
+    const addHandler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const bulkHandler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+    const input = { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', addedByActorType: 'rep' as const }
+    if (initialQuantity) {
+      await addHandler.execute({ ...input, quantity: initialQuantity }, makeCtx({ em: makeEm() }))
+    }
+    const em = makeEm()
+    em.execute.mockImplementationOnce(async () => {
+      seededCartLines = seededCartLines.map((line) => ({ ...line }))
+      await addHandler.execute({ ...input, quantity: 5 }, makeCtx({ em: makeEm() }))
+      return [{ locked: true }]
+    })
+
+    const result = await bulkHandler.execute(
+      { ...input, lines: [{ productId: input.productId, quantity: 2 }] },
+      makeCtx({ em }),
+    )
+
+    expect(result.results[0]).toMatchObject({ status: 'merged', line: { quantity: String(initialQuantity + 7) } })
+    expect(seededCartLines).toHaveLength(1)
+    expect(Number(seededCartLines[0].quantity)).toBe(initialQuantity + 7)
+    expect(seededCarts[0].totals.grandTotalGrossAmount).toBe((initialQuantity + 7) * 12)
+  })
+
+  it('allocates line numbers after a preceding writer commits', async () => {
+    seededProducts.push(makeProductFixture({ id: 'product-2' }))
+    const addHandler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const bulkHandler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, addedByActorType: 'rep' as const }
+    const em = makeEm()
+    em.execute.mockImplementationOnce(async () => {
+      await addHandler.execute({ ...scope, productId: 'product-2', quantity: 1 }, makeCtx({ em: makeEm() }))
+      return [{ locked: true }]
+    })
+
+    const result = await bulkHandler.execute(
+      { ...scope, lines: [{ productId: 'product-1', quantity: 2 }] },
+      makeCtx({ em }),
+    )
+
+    expect(result.results[0]).toMatchObject({ status: 'added', line: { lineNumber: 2 } })
+    expect(seededCartLines.map((line) => line.lineNumber)).toEqual([1, 2])
+  })
 
   it('rejects a variant from another product before quantity rules, pricing or persistence', async () => {
     seededProducts = [makeProductFixture({ minOrderQty: 10 })]
@@ -1419,13 +1555,13 @@ describe('cart promotions + totals recompute (Step 8.2, QA F12)', () => {
     expect(seededCarts[0].totals).toMatchObject({ discountTotalAmount: 0, grandTotalNetAmount: 10, grandTotalGrossAmount: 12 })
   })
 
-  function makeVisibleScopeCtx() {
+  function makeVisibleScopeCtx(options: Pick<Parameters<typeof makeCtx>[0], 'catalogBuyerPricingService'> = {}) {
     const loadScopedProducts = jest.fn(async () => new Map([['product-1', { id: 'product-1', categoryIds: ['cat-a'], tagIds: [], isActive: true }]]))
-    return makeCtx({ em: makeEm(), catalogScopedProductService: { loadScopedProducts } })
+    return makeCtx({ em: makeEm(), catalogScopedProductService: { loadScopedProducts }, ...options })
   }
 
-  it('cart.lines.update clears a stale product_unavailable flag on a line it accepted and counts it in Cart.totals', async () => {
-    seededCartLines = [makeBareLine({ quantity: '2', flagState: 'product_unavailable' })]
+  it('cart.lines.update reprices a newly visible line in the same tier before counting it in cart totals', async () => {
+    seededCartLines = [makeBareLine({ quantity: '2', unitPriceNet: '8', unitPriceGross: '9.6', flagState: 'product_unavailable' })]
     const handler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
 
     const result = await handler.execute(
@@ -1434,8 +1570,37 @@ describe('cart promotions + totals recompute (Step 8.2, QA F12)', () => {
     )
 
     expect(result.status).toBe('updated')
+    if (result.status !== 'updated') throw new Error('[internal] expected updated')
     expect(seededCartLines[0].flagState).toBeNull()
+    expect(result.line).toMatchObject({ quantity: '3', unitPriceNet: '10', unitPriceGross: '12', priceRowId: 'price-row-1' })
     expect(seededCarts[0].totals).toMatchObject({ grandTotalNetAmount: 30, grandTotalGrossAmount: 36 })
+    expect(result.priceChanges).toEqual([{
+      lineId: 'line-1',
+      productId: 'product-1',
+      oldUnitPriceNet: '8',
+      newUnitPriceNet: '10',
+      oldUnitPriceGross: '9.6',
+      newUnitPriceGross: '12',
+      reason: 'stale_snapshot',
+    }])
+    expect(seededCarts[0].lastPriceChangeAt).toBeInstanceOf(Date)
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.price.changed', expect.objectContaining({ cartId: CART_ID, changes: result.priceChanges }))
+  })
+
+  it('cart.lines.update leaves a newly visible line flagged when no current price can be resolved', async () => {
+    seededCartLines = [makeBareLine({ quantity: '2', flagState: 'product_unavailable' })]
+    const handler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    const resolveLinePrice = jest.fn(async () => makeResolvedLinePrice({ priceRow: null }))
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: 'line-1', quantity: 3, assortmentScope: [{ categoryIds: ['cat-a'] }] },
+      makeVisibleScopeCtx({ catalogBuyerPricingService: { resolveLinePrice } }),
+    )
+
+    expect(result).toEqual({ status: 'rejected', reason: 'product_not_priceable' })
+    expect(seededCartLines[0]).toMatchObject({ quantity: '2', flagState: 'product_unavailable' })
+    expect(seededCarts[0].lastPriceChangeAt).toBeUndefined()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
   })
 
   it('cart.lines.update keeps a product_unavailable flag when no assortment scope is enforced', async () => {
