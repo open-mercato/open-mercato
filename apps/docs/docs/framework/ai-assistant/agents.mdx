@@ -276,7 +276,7 @@ export const attributeExtractor: AiAgentDefinition = {
 
 The runtime delegates to Vercel AI SDK's `generateObject` / `streamObject` and returns the parsed result.
 
-A schema only proves the result is well-formed. Agent Orchestrator agents (`defineAgent`) can also check that it is true — quotes appear in the input, cited ids exist, cited records were read, plus domain rules written in code — see [Output integrity](./output-integrity).
+A schema only proves the result is well-formed. Agent Orchestrator agents (`defineAgent`) can also check it against its evidence and the run — quotes appear in the input, cited ids exist, cited records were read, plus domain rules written in code — see [Output integrity](./output-integrity).
 
 ## Agent tools
 

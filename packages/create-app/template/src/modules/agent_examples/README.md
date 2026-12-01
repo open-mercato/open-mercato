@@ -197,7 +197,9 @@ a startup error. The declaration lives in `lib/policyCheckIntegrity.ts`.
   auto-approval is held. Reasons must be codes (`^[a-z0-9_.:-]{1,64}$`), never
   free text. A checker that is not registered when the agent runs blocks the run
   (`checker_missing`); one that throws or returns a malformed result blocks it
-  too (`checker_error`). `registerIntegrityChecker` throws on a duplicate id, so
+  too (`checker_error`). The example throws when `config` is malformed or the
+  output has no `data.findings[*].confidence`, so reusing its checker id on an
+  incompatible schema fails closed instead of passing every output. `registerIntegrityChecker` throws on a duplicate id, so
   the example skips the call when the id is already registered.
 
 Every rule records an `AgentGuardrailCheck` (pass, or warn with the dropped and

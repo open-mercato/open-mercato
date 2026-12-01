@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { parseAgentIntegrityRules } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/guardrails/integrity/declaration'
 import { runOutputPipeline } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/guardrails/integrity/pipeline'
 import { GuardrailService } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/guardrails/guardrailService'
@@ -74,6 +75,17 @@ describe('policyFindingConfidenceChecker', () => {
       }),
     ).toThrow()
   })
+
+  it('throws on an output without confidence-scored findings so the rule fails closed', () => {
+    expect(() =>
+      policyFindingConfidenceChecker({
+        output: { kind: 'research', data: { findings: [{ policyId: 'policy-0' }] } },
+        input,
+        toolCalls: [],
+        citableSources: [],
+      }),
+    ).toThrow()
+  })
 })
 
 describe('registerPolicyFindingConfidenceChecker', () => {
@@ -133,6 +145,30 @@ describe('support.policy_check custom integrity rule', () => {
     const result = await runPipeline(envelope([0.9, 0.7]))
     const check = result.verdict.checks.find((entry) => entry.kind === 'custom_integrity')
     expect(check?.result).toBe('pass')
+  })
+
+  it('blocks the run with checker_error when another agent reuses the checker on an incompatible schema', async () => {
+    registerPolicyFindingConfidenceChecker()
+    if (!confidenceRule) throw new Error('[internal] support.policy_check declares no custom rule')
+    const unscoredResult = z.object({
+      kind: z.literal('research'),
+      data: z.object({ findings: z.array(z.object({ policyId: z.string() })) }),
+    })
+    const result = await runOutputPipeline({
+      entry: { schema: unscoredResult, integrity: [confidenceRule] },
+      rawObject: { kind: 'research', data: { findings: [{ policyId: 'policy-0' }] } },
+      input,
+      toolCalls: [],
+      guardrailService: new GuardrailService({} as never),
+      capability: 'support.unscored_check',
+      allowedTools: [],
+      attemptedTools: [],
+      guardrailSetVersion: 'i1-test',
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+    })
+    const check = result.verdict.checks.find((entry) => entry.kind === 'custom_integrity')
+    expect(check?.result).toBe('block')
+    expect(check?.evidence).toMatchObject({ detail: 'checker_error' })
   })
 
   it('blocks the run when the checker is not registered', async () => {

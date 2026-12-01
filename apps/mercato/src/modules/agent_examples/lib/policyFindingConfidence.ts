@@ -30,15 +30,16 @@ const findingsSchema = z.object({
  * decides what happens to it (`flag` keeps it and holds auto-approval).
  *
  * The checker receives private copies of the output and input, so it never
- * mutates the run. A malformed `config` throws, which the pipeline records as
- * `checker_error` and blocks the run: a misconfigured rule fails closed.
+ * mutates the run. A malformed `config`, or an output without
+ * `data.findings[*].confidence`, throws, which the pipeline records as
+ * `checker_error` and blocks the run: a misconfigured rule or a schema the
+ * checker does not understand fails closed instead of passing silently.
  */
 export const policyFindingConfidenceChecker: IntegrityCheckerFn = ({ output, config }) => {
   const { minConfidence } = checkerConfigSchema.parse(config ?? {})
-  const parsed = findingsSchema.safeParse(output)
-  if (!parsed.success) return { violations: [] }
+  const { data } = findingsSchema.parse(output)
   const violations: IntegrityCheckerViolation[] = []
-  parsed.data.data.findings.forEach((finding, index) => {
+  data.findings.forEach((finding, index) => {
     if (finding.confidence < minConfidence) {
       violations.push({ itemPath: `data.findings[${index}]`, reason: LOW_CONFIDENCE_REASON })
     }

@@ -1,11 +1,13 @@
 ---
 title: Output integrity
-description: Check that an agent's structured result is true, not just well-formed — quotes, references, consulted tools, abstain-or-review and custom rules written in code.
+description: Validate an agent's structured result against its evidence and run, not just its shape — quotes, references, consulted tools, abstain-or-review and custom rules written in code.
 ---
 
 # Output integrity
 
-A result schema says an agent's output is **well-formed**. Output-integrity rules check that it is **true**: a quote really appears in the input, a cited id really exists, a cited policy was really read. Rules run on the server after the schema passes and before anything is stored, returned or turned into a proposal.
+A result schema says an agent's output is **well-formed**. Output-integrity rules check that it is **consistent with its evidence and with the run**: a quote really appears in the input, a cited id really exists, a cited policy was really read. Rules run on the server after the schema passes and before anything is stored, returned or turned into a proposal.
+
+**What a passing rule does not prove.** Integrity rules validate evidence and consistency, not conclusions. A quote that appears in the input, a reference that exists, a policy that was read, or a confidence score the model reported above a threshold does not show that the finding follows from that evidence. A passing run means the output survived these checks, not that it is correct. Keep a human review step (proposals, `needsReview`, held auto-approval) where a wrong conclusion matters.
 
 Integrity rules are an Agent Orchestrator (enterprise) feature. You declare them on an agent with `defineAgent({ integrity: [...] })`, or in the `integrity` key of a file agent's `GOVERNANCE.json`. The working example is the `support.policy_check` agent in `apps/mercato/src/modules/agent_examples` (`lib/policyCheckIntegrity.ts`).
 
@@ -74,15 +76,20 @@ Turns signals from the run into a structured outcome instead of a failure. `notA
 A domain rule written in code, for checks the built-in kinds cannot express. The rule names a checker by id; your module registers the function under that id with `registerIntegrityChecker`.
 
 ```ts
+import { z } from 'zod'
 import {
   getIntegrityChecker,
   registerIntegrityChecker,
   type IntegrityCheckerFn,
 } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/integrityCheckers'
 
+const scoredFindings = z.object({
+  data: z.object({ findings: z.array(z.object({ confidence: z.number() }).passthrough()) }),
+})
+
 export const policyFindingConfidenceChecker: IntegrityCheckerFn = ({ output, config }) => {
   const minConfidence = typeof config?.minConfidence === 'number' ? config.minConfidence : 0.5
-  const findings = (output as { data: { findings: Array<{ confidence: number }> } }).data.findings
+  const { findings } = scoredFindings.parse(output).data
   return {
     violations: findings.flatMap((finding, index) =>
       finding.confidence < minConfidence
@@ -98,7 +105,7 @@ export function registerPolicyFindingConfidenceChecker(): void {
 }
 ```
 
-The full version, which validates `config` with zod, is `apps/mercato/src/modules/agent_examples/lib/policyFindingConfidence.ts`.
+Parse the output with `parse`, not `safeParse`: an output the checker does not understand must throw, so reusing the checker id on an agent with an incompatible schema blocks the run with `checker_error` instead of passing every output. The full version, which also validates `config` with zod, is `apps/mercato/src/modules/agent_examples/lib/policyFindingConfidence.ts`.
 
 **Checker id.** `<module>.<name>`, lowercase (`^[a-z][a-z0-9_]*\.[a-z0-9][a-z0-9_.-]*$`, at most 200 characters). Registering the same id twice throws, so guard the call as above.
 
