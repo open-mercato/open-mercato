@@ -48,7 +48,6 @@ test('deploy workflow builds apps/docs and deploys it with the locked wrangler',
     '- apps/docs/**',
     'workflow_dispatch:',
     'yarn workspaces focus open-mercato-docs',
-    'uses: cloudflare/wrangler-action@v4',
     'apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}',
     'accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
     'workingDirectory: apps/docs',
@@ -57,5 +56,10 @@ test('deploy workflow builds apps/docs and deploys it with the locked wrangler',
   ]) {
     assert.ok(workflow.includes(expected), `docs-deploy.yml must contain \`${expected}\``);
   }
+  assert.match(
+    workflow,
+    /uses: cloudflare\/wrangler-action@[0-9a-f]{40} # v4\./,
+    'the action that receives the Cloudflare token must be pinned to a v4 commit SHA',
+  );
   assert.ok(!workflow.includes('wranglerVersion'), 'the workflow must use the wrangler version from yarn.lock');
 });
