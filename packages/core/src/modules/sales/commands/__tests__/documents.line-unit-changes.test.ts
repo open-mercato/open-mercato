@@ -13,6 +13,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import { SalesOrder, SalesQuote, SalesShipment, SalesShipmentItem } from '../../data/entities'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
+import { catalogReferenceReader } from '@open-mercato/core/modules/catalog/services/catalogReferenceReader'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -193,6 +194,7 @@ function makeCtx(em: unknown) {
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
+    catalogReferenceReader: asValue(catalogReferenceReader),
   })
   return {
     container,

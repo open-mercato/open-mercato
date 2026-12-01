@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { Client } from 'pg'
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   createFixedTemplateInput,
   createLinkFixture,
@@ -13,6 +12,20 @@ import {
   sendMockGatewayWebhook,
   submitPayLink,
 } from './helpers/fixtures'
+
+type PgClient = InstanceType<typeof Client>
+
+async function withDatabase<T>(run: (client: PgClient) => Promise<T>): Promise<T> {
+  const connectionString = process.env.DATABASE_URL
+  if (!connectionString) throw new Error('[internal] DATABASE_URL is required for TC-CHKT-048')
+  const client = new Client({ connectionString })
+  await client.connect()
+  try {
+    return await run(client)
+  } finally {
+    await client.end()
+  }
+}
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
@@ -40,23 +53,23 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
 
-      const container = await createRequestContainer()
-      const em = (container.resolve('em') as EntityManager).fork()
-      const checkoutRecord = await em.getConnection().execute(
-        'SELECT organization_id, tenant_id, link_id FROM checkout_transactions WHERE id = ? AND link_id = ?',
-        [transactionId, linkId],
-      )
-      const checkout = checkoutRecord[0] as { organization_id: string; tenant_id: string; link_id: string } | undefined
-      expect(checkout).toBeTruthy()
-      const expiredRows = await em.getConnection().execute(
-        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
-      )
-      expect(expiredRows.rowCount).toBe(1)
-      await em.getConnection().execute(
-        'UPDATE checkout_links SET active_reservation_count = ?, is_locked = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
-      )
+      await withDatabase(async (client) => {
+        const checkoutRecord = await client.query<{ organization_id: string; tenant_id: string; link_id: string }>(
+          'SELECT organization_id, tenant_id, link_id FROM checkout_transactions WHERE id = $1 AND link_id = $2',
+          [transactionId, linkId],
+        )
+        const checkout = checkoutRecord.rows[0]
+        expect(checkout).toBeTruthy()
+        const expiredRows = await client.query(
+          'UPDATE checkout_transactions SET status = $1, payment_status = $2 WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
+        )
+        expect(expiredRows.rowCount).toBe(1)
+        await client.query(
+          'UPDATE checkout_links SET active_reservation_count = $1, is_locked = $2 WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
+        )
+      })
 
       const webhook = await sendMockGatewayWebhook(
         request,
