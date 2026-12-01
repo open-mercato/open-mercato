@@ -58,10 +58,10 @@ does not modify that PR; maintainers choose which one to merge.
 
 ### Phase 1: Fix and tests
 
-- [ ] 1.1 Add failing regression tests for creation under the lock
-- [ ] 1.2 Publish the queue files under the queue lock
+- [x] 1.1 Add failing regression tests for creation under the lock — 68eaf2a626
+- [x] 1.2 Publish the queue files under the queue lock — 68eaf2a626
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Repeat the concurrency tests in a loop
+- [x] 2.1 Repeat the concurrency tests in a loop — 68eaf2a626
 - [ ] 2.2 Run the validation gate
