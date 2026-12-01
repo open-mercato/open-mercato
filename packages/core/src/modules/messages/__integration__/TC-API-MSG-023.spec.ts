@@ -24,6 +24,8 @@ import {
   deleteMessageIfExists,
 } from './helpers';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-API-MSG-023: Undoing a recipient-only delete keeps a later global delete
  * Surfaces:
