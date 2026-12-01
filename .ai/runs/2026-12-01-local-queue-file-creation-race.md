@@ -52,7 +52,20 @@ does not modify that PR; maintainers choose which one to merge.
 - A holder suspended past the 15 s stale threshold between the existence check and the rename could overwrite
   the successor's file. Persisting already carries the same limit.
 
+## Validation results (2026-12-01, local runner, base `d3c2cc4681`)
+
+- Pass: `build:packages`, `generate`, `build:packages`, `i18n:check-sync`, `i18n:check-usage`, `build:app`.
+- `queue`: 209 passed, 4 skipped (Redis); typecheck and eslint on the changed files pass.
+- Stress harness (not committed), 200 iterations per scenario, slow writes: the base `local.ts` failed 183 and 182,
+  this branch failed 0 and 0. Targeted creation tests: 0 of 50 runs failed.
+- Not green, all outside this change:
+  - `typecheck` (50 of 51 tasks): `checkout` `TC-CHKT-048` spec, TS2339; `main` CI fails with the same error.
+  - `test` (53 of 55 tasks): 2 `enterprise` backup CLI tests (`pg_dump` is not installed locally) and 5
+    `create-mercato-app` context budget tests. Both sets fail the same way on the base commit.
+
 ## Progress
+
+PR: #11426
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -64,4 +77,4 @@ does not modify that PR; maintainers choose which one to merge.
 ### Phase 2: Verification
 
 - [x] 2.1 Repeat the concurrency tests in a loop — 68eaf2a626
-- [ ] 2.2 Run the validation gate
+- [x] 2.2 Run the validation gate — 68eaf2a626
