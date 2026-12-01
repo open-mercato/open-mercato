@@ -179,6 +179,24 @@ useAppEvent('example.todo.created', (event) => {
 })
 ```
 
+#### Delivery contract: at-most-once, refetch on reconnect
+
+Browser delivery is **at-most-once with gaps**. The bridge closes its stream while the tab is hidden, the server recycles every stream after about five minutes, and errors trigger a backoff before reconnecting. Events emitted while the stream is closed are **never replayed**. Once a stream reopens, the bridge dispatches `BRIDGE_RECONNECTED_EVENT_ID` (`om:bridge:reconnected`, exported from `@open-mercato/ui/backend/injection/useAppEvent`). Any view that keeps displayed data fresh must refetch on that event.
+
+`useLiveRefetch` covers both cases with one hook. It calls `refetch()` on a matching event that passes `filter`, and on every reconnect. The reconnect always refetches, because `filter` is not applied to it:
+
+```ts
+import { useLiveRefetch } from '@open-mercato/ui/backend/injection/useLiveRefetch'
+
+useLiveRefetch('example.todo.*', () => reload(), {
+  filter: (event) => event.payload.id === todoId,
+  deps: [todoId, reload],
+  coalesceMs: 1000, // optional: a burst plus a reconnect collapse into leading + trailing calls
+})
+```
+
+Portal pages use `usePortalLiveRefetch` from `@open-mercato/ui/portal/hooks/usePortalLiveRefetch` (same API without `coalesceMs`), which listens for `PORTAL_BRIDGE_RECONNECTED_EVENT_ID` (`om:portal-bridge:reconnected`).
+
 ### Extended Widget Event Handlers (Phase C)
 
 Widgets now support additional lifecycle handlers beyond the original save/delete/load events:
@@ -446,6 +464,7 @@ src/modules/<module>/
 
 - **CRUD forms**: `crud-form:<entityId>` (automatically derived from `entityId`/`entityIds` passed to `CrudForm`). Widgets can request `placement.kind: 'group'` to render as a side-card and `column: 2` to appear in the right column. Field injection spot: `crud-form:<entityId>:fields`.
 - **Data tables**: `data-table:<tableId>` (or pass `injectionSpotId` to `DataTable`). Header/footer child spots: `:header`, `:footer`. Deep extension spots: `:columns`, `:row-actions`, `:bulk-actions`, `:filters`, `:toolbar`, `:search-trailing`.
+  - Read `selectedRowIds` and `selectedCount` from the widget context to act on the same records as the table's bulk actions. Selection covers the current page. A record that leaves the view also leaves the selection. A refresh or reorder retains selected records with stable IDs that are still present. When the table has no selection, widgets receive the host's base context.
   - `:toolbar` renders inside the right-side actions row alongside Refresh / Filters / Columns / Export. Suitable for full-sized toolbar buttons.
   - `:search-trailing` renders inside the `FilterBar`, immediately to the right of the search input on the same row. **Reserve it for compact triggers** — AI assistants, saved-view shortcuts, focus toggles. Full-width or multi-action toolbars belong in `:toolbar` or `:header`. The slot is automatically suppressed when the host DataTable does not render a search input. Use `Button variant="outline"` (default size, h-9, `rounded-md`) with a single leading icon plus a short caption (e.g. `AI`) so the trigger matches the search input's `h-9` row height and the toolbar's standard rounded-rectangle button radius. Resolve the spot id with `DataTableInjectionSpots.searchTrailing(tableId)` from `@open-mercato/ui/backend/injection/spotIds`.
 - **Backend record context**: `backend:record:current` (mounted once per backend page with `{ path, query }` context).
