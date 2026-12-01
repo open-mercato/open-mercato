@@ -80,6 +80,7 @@ import {
   resolveStandaloneSourceMirrorBase,
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
+import { databaseDeclarationsPlugin } from './database-declarations'
 import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
@@ -102,6 +103,7 @@ export interface ModuleRegistryOptions {
 interface ModuleRegistryDiscovery {
   enabled: ModuleEntry[]
   modules: ModuleRegistryDiscoveryEntry[]
+  hasUpgradeActionsModule: boolean
   identities: ReturnType<typeof getEnabledModuleIdentities>
   getStructureChecksum: () => string
   getCrudFormSections: () => ReturnType<typeof prepareCrudFormSectionRegistries>
@@ -2230,6 +2232,7 @@ async function createModuleRegistryDiscovery(
   return {
     enabled,
     modules,
+    hasUpgradeActionsModule: enabled.some((entry) => entry.id === 'upgrade_actions'),
     identities,
     getStructureChecksum: () => structureChecksum ??= calculateStructureChecksum(Array.from(trackedRoots)),
     getCrudFormSections,
@@ -3717,6 +3720,27 @@ function resolveConventionFile(
   return { importName, importPath, fromApp: resolved.fromApp }
 }
 
+function resolveUpgradeActionsFile(
+  resolved: ResolvedFile | null,
+  modId: string,
+  importTargets: string[][],
+): string | null {
+  if (!resolved) return null
+  const importName = `UPGRADES_${toVar(modId)}`
+  const statement = buildImportStatement(`* as ${importName}`, sanitizeGeneratedModuleSpecifier(resolved.importPath))
+  for (const target of importTargets) target.push(statement)
+  return importName
+}
+
+function buildUpgradeActionsValue(importName: string): WriterFunction {
+  return namespaceFallback({
+    importName,
+    members: ['default', 'upgradeActions'],
+    fallback: emptyArray(),
+    castType: "import('@open-mercato/shared/modules/upgrade-actions').UpgradeActionDefinition[]",
+  })
+}
+
 type ModuleRegistryRenderOptions = ModuleRegistryOptions & {
   discovery: ModuleRegistryDiscovery
   skipCommands?: boolean
@@ -3761,9 +3785,13 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const enabled = discovery.enabled
   const extensions = loadGeneratorExtensions(resolver)
 
-  // Pre-pass: collect generator plugins from each enabled module's generators.ts
-  const pluginRegistry = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPlugin>()
-  const pluginState = new Map<string, { imports: string[]; configs: string[] }>()
+  // Pre-pass: register the built-in plugin and collect plugins from enabled modules.
+  const pluginRegistry = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPlugin>([
+    [databaseDeclarationsPlugin.id, databaseDeclarationsPlugin],
+  ])
+  const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
+    [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
+  ])
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
@@ -3973,6 +4001,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports, runtimeImports)
       if (encryption) encryptionImportName = encryption.importName
     }
+
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
+      : null
 
     // 11b. Integration manifest: integration.ts
     {
@@ -4190,6 +4222,9 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
           castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
         }),
       })
+    }
+    if (upgradeActionsImportName) {
+      setupAndBeyondEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationExports) {
       setupAndBeyondEntries.push({
@@ -4585,6 +4620,10 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (encryption) encryptionImportName = encryption.importName
     }
 
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
+      : null
+
     {
       const resolved = discovered.resolve('integration.ts')
       if (resolved) {
@@ -4792,6 +4831,9 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
+    }
     if (integrationImportName) {
       moduleEntries.push({
         name: 'integrations',
@@ -4931,13 +4973,27 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
   const devSupervisorWorkers: DevSupervisorWorkerDescriptor[] = []
   let schedulerStartStatus: DevSupervisorSchedulerStartStatus = 'missing-module'
   let requiresFullBootstrap = selectsRegistryOutput(options, 'supervisor') && (
-    enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
+    discovery.modules.some((module) => Boolean(module.resolve(databaseDeclarationsPlugin.conventionFile)))
+    || enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
     || appDeclaresProgrammaticDevSupervisorOverrides(resolver.getAppDir())
   )
 
   for (const discovered of discovery.modules) {
     const { modId, imps, appImportBase } = discovered
     commandLoaderEntries.push(...discovered.commandLoaderEntries)
+
+    const generatorSource = discovered.resolve('generators.ts')
+    if (generatorSource) {
+      assertGeneratorPluginUsesTypeOnlyImports(generatorSource.absolutePath)
+      try {
+        const pluginModule = await import(buildCacheBustedSourceImportUrl(generatorSource.absolutePath))
+        const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
+          pluginModule.generatorPlugins ?? pluginModule.default ?? []
+        requiresFullBootstrap ||= plugins.some((plugin) => Boolean(plugin.bootstrapRegistration))
+      } catch {
+        requiresFullBootstrap = true
+      }
+    }
 
     let cliImportName: string | null = null
     const translations: GeneratedObjectEntry[] = []
@@ -4981,6 +5037,10 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) encryptionImportName = encryption.importName
     }
+
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports])
+      : null
 
     // Integration manifest: integration.ts
     {
@@ -5166,6 +5226,9 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           castType: "Module['defaultEncryptionMaps']",
         }),
       })
+    }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationImportName) {
       moduleEntries.push({

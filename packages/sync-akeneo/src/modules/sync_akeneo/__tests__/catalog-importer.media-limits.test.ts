@@ -1,7 +1,9 @@
 import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { ScopedAttachmentUploadError } from '@open-mercato/core/modules/attachments/lib/scoped-upload-service'
+import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createAkeneoImporter } from '../lib/catalog-importer'
+import { createAkeneoClient } from '../lib/client'
 import { buildDefaultAkeneoMapping, type AkeneoDataMapping, type AkeneoProduct } from '../lib/shared'
 
 const mockContainerResolve = jest.fn()
@@ -72,7 +74,10 @@ type MediaBinary = {
   code: string | null
 }
 
-function createMediaWorld(download: (code: string) => Promise<MediaBinary>) {
+function createMediaWorld(
+  download: (code: string) => Promise<MediaBinary>,
+  cache?: ReturnType<typeof createRejectionCache>,
+) {
   const products: Array<{ id: string }> = []
   const variants: Array<{ id: string; product: string; sku: string; isDefault: boolean }> = []
   const mappings: Array<{ entityType: string; localId: string; externalId: string }> = []
@@ -157,7 +162,7 @@ function createMediaWorld(download: (code: string) => Promise<MediaBinary>) {
     if (key === 'dataEngine') return { flushOrmEntityChanges: jest.fn(async () => undefined) }
     if (key === 'externalIdMappingService') return externalIdMappingService
     if (key === 'attachmentScopedUploadService') return uploadService
-    if (key === 'cache') throw new Error('[internal] no cache in test')
+    if (key === 'cache') return cache ?? null
     throw new Error(`[internal] unexpected dependency: ${key}`)
   })
 
@@ -204,6 +209,42 @@ function createMediaWorld(download: (code: string) => Promise<MediaBinary>) {
     attachmentService,
     removed,
   }
+}
+
+function createRejectionCache() {
+  const entries = new Map<string, unknown>()
+  return {
+    get: jest.fn(async (key: string) => entries.get(key) ?? null),
+    set: jest.fn(async (key: string, value: unknown) => { entries.set(key, value) }),
+  }
+}
+
+function createMediaImportFixture(
+  serveMedia: (url: URL, headers: Headers) => Response,
+  apiUrl = 'https://tenant.cloud.akeneo.com',
+) {
+  const cache = createRejectionCache()
+  const world = createMediaWorld(async (code) => pngBinary(code, 4), cache)
+  const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/api/oauth/v1/token') return Response.json({ access_token: 'synthetic-token' })
+    return serveMedia(url, new Headers(init?.headers))
+  })
+  const importMedia = async (code: string, importScope = scope) => {
+    const client = createAkeneoClient({
+      apiUrl,
+      clientId: 'synthetic-client',
+      clientSecret: 'synthetic-secret',
+      username: 'synthetic-user',
+      password: 'synthetic-password',
+    }, {
+      fetchImpl,
+      lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    })
+    const importer = await createAkeneoImporter({ ...client, getAttribute: world.client.getAttribute }, importScope)
+    return importer.upsertProduct(buildProductWithMedia([code]), buildMediaMapping())
+  }
+  return { ...world, cache, importMedia }
 }
 
 function buildMediaMapping(): AkeneoDataMapping {
@@ -361,6 +402,150 @@ describe('akeneo importer media storage (issue #7233)', () => {
       }), scope)
     },
   )
+
+  it('skips an unchanged native media file across imports and validates a replacement with a new code', async () => {
+    const firstCode = `a/b/c/d/abcd${'0'.repeat(36)}_image.png`
+    const replacementCode = `a/b/c/d/abcd${'1'.repeat(36)}_image.png`
+    const download = jest.fn(() => new Response('synthetic media', { headers: { 'content-type': 'image/png' } }))
+    const world = createMediaImportFixture((url) => {
+      if (url.pathname.endsWith('/download')) return download()
+      const code = url.pathname.slice('/api/rest/v1/media-files/'.length)
+      return Response.json({ code, original_filename: 'image.png', mime_type: 'image/png', size: 15 })
+    })
+    world.uploadService.upload.mockRejectedValueOnce(new ScopedAttachmentUploadError('active_content', 400))
+
+    await world.importMedia(firstCode)
+    await world.importMedia(firstCode)
+
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(1)
+    expect(world.integrationLogService.write).toHaveBeenCalledTimes(1)
+    expect(world.uploaded).toEqual([])
+    expect(world.mappings.filter((mapping) => mapping.entityType === 'attachment')).toEqual([])
+
+    await world.importMedia(replacementCode)
+
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(2)
+    expect(world.uploaded).toHaveLength(1)
+  })
+
+  it('revalidates an oversized response by strong ETag and sends changed bytes through upload policy', async () => {
+    let etag = '"original"'
+    const headersSeen: Array<string | null> = []
+    const world = createMediaImportFixture((_url, headers) => {
+      const rejectedEtag = headers.get('if-none-match')
+      headersSeen.push(rejectedEtag)
+      if (rejectedEtag === etag) return new Response(null, { status: 304, headers: { etag } })
+      return new Response('synthetic media', {
+        headers: {
+          etag,
+          'content-type': 'image/png',
+          'content-length': String(etag === '"original"' ? resolveAttachmentMaxBytes() + 1 : 15),
+        },
+      })
+    })
+
+    await world.importMedia('/media/image.png')
+    await world.importMedia('/media/image.png')
+
+    expect(headersSeen).toEqual([null, '"original"'])
+    expect(world.uploadService.upload).not.toHaveBeenCalled()
+    expect(world.integrationLogService.write).toHaveBeenCalledTimes(1)
+
+    etag = '"replacement"'
+    await world.importMedia('/media/image.png')
+
+    expect(headersSeen).toEqual([null, '"original"', '"original"'])
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(1)
+    expect(world.uploaded).toHaveLength(1)
+  })
+
+  it.each([null, 'W/"original"'])('retries normally when the remote revision is unverified (%s)', async (etag) => {
+    const download = jest.fn((_url: URL, headers: Headers) => {
+      expect(headers.has('if-none-match')).toBe(false)
+      return new Response('synthetic media', { headers: etag ? { etag } : {} })
+    })
+    const world = createMediaImportFixture(download)
+    world.uploadService.upload.mockRejectedValueOnce(new ScopedAttachmentUploadError('dangerous_executable', 400))
+
+    await world.importMedia('/media/image.png')
+    await world.importMedia('/media/image.png')
+
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(world.cache.set).not.toHaveBeenCalled()
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(2)
+    expect(world.uploaded).toHaveLength(1)
+  })
+
+  it('retries unconditionally when a 304 cannot confirm the saved strong revision', async () => {
+    const headersSeen: Array<string | null> = []
+    const world = createMediaImportFixture((_url, headers) => {
+      const rejectedEtag = headers.get('if-none-match')
+      headersSeen.push(rejectedEtag)
+      if (rejectedEtag) return new Response(null, { status: 304, headers: { etag: 'W/"original"' } })
+      const contentLength = headersSeen.length === 1 ? resolveAttachmentMaxBytes() + 1 : 15
+      return new Response('synthetic media', { headers: { etag: '"original"', 'content-length': String(contentLength) } })
+    })
+
+    await world.importMedia('/media/image.png')
+    await world.importMedia('/media/image.png')
+
+    expect(headersSeen).toEqual([null, '"original"', null])
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(1)
+    expect(world.uploaded).toHaveLength(1)
+  })
+
+  it('cancels an unchanged media body and rechecks policy if its declared content type changes', async () => {
+    let contentType = 'text/html'
+    const bodyCancelled = jest.fn()
+    const world = createMediaImportFixture((_url, headers) => {
+      expect(headers.has('if-none-match')).toBe(false)
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('synthetic media'))
+          controller.close()
+        },
+        cancel: bodyCancelled,
+      }, { highWaterMark: 0 })
+      return new Response(body, { headers: { etag: '"original"', 'content-type': contentType } })
+    })
+    world.uploadService.upload.mockRejectedValueOnce(new ScopedAttachmentUploadError('active_content', 400))
+
+    await world.importMedia('/media/image.png')
+    await world.importMedia('/media/image.png')
+
+    expect(bodyCancelled).toHaveBeenCalledTimes(1)
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(1)
+    expect(world.integrationLogService.write).toHaveBeenCalledTimes(1)
+
+    contentType = 'text/plain'
+    await world.importMedia('/media/image.png')
+
+    expect(world.uploadService.upload).toHaveBeenCalledTimes(2)
+    expect(world.uploadService.upload.mock.calls[1]?.[0].declaredMimeType).toBe('text/plain')
+    expect(world.uploaded).toHaveLength(1)
+  })
+
+  it('keeps saved rejections separate across tenant and organization scopes', async () => {
+    const headersSeen: Array<string | null> = []
+    const world = createMediaImportFixture((_url, headers) => {
+      headersSeen.push(headers.get('if-none-match'))
+      return new Response('synthetic media', { headers: { etag: '"original"' } })
+    })
+    world.uploadService.upload.mockRejectedValue(new ScopedAttachmentUploadError('active_content', 400))
+
+    await world.importMedia('/media/image.png')
+    await world.importMedia('/media/image.png', { ...scope, organizationId: 'org-2' })
+    await world.importMedia('/media/image.png', { ...scope, tenantId: 'tenant-2' })
+
+    expect(headersSeen).toEqual([null, null, null])
+    expect(world.cache.set.mock.calls.map(([key]) => key.split(':').slice(0, 2))).toEqual([
+      ['tenant-1', 'org-1'],
+      ['tenant-1', 'org-2'],
+      ['tenant-2', 'org-1'],
+    ])
+  })
 
   it('releases no-longer-desired media through the attachment service and keeps media other records still use', async () => {
     const world = createMediaWorld(async (code) => pngBinary(code, 4))

@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import type { ReferenceResolverPrincipal } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { CitableSource, GuardrailCheck, IntegrityRule } from '../../../data/validators'
 
 /**
@@ -17,6 +18,8 @@ export type IntegrityToolCall = {
 export type IntegrityRuleScope = {
   tenantId: string
   organizationId: string | null
+  /** The identity the run's tools act as; forwarded to reference resolvers for per-record access checks. */
+  principal?: ReferenceResolverPrincipal
 }
 
 export type IntegrityRuleContext = {
