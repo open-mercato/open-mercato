@@ -387,11 +387,10 @@ describe('Queue - local strategy', () => {
     let creationPaused = false
     const realWriteFile = fs.promises.writeFile
     const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (target: any, content: any, options: any) => {
+      async (target, content, options) => {
         if (creationPaused || !path.basename(String(target)).startsWith('queue.json')) {
           return realWriteFile(target, content, options)
         }
-        // Reproduce a slow runner: the file exists but nothing is in it yet.
         const handle = await fs.promises.open(String(target), 'wx')
         await handle.close()
         creationPaused = true
@@ -402,7 +401,7 @@ describe('Queue - local strategy', () => {
     let blockedLockAttempts = 0
     const realMkdir = fs.promises.mkdir
     const mkdirSpy = jest.spyOn(fs.promises, 'mkdir').mockImplementation(
-      async (target: any, options: any) => {
+      async (target, options) => {
         try {
           return await realMkdir(target, options)
         } catch (error: unknown) {
@@ -427,7 +426,7 @@ describe('Queue - local strategy', () => {
 
       await expect(Promise.all([created, observedContender])).resolves.toHaveLength(2)
       expect(publishedWhilePaused).toBe(false)
-      expect(readJson(queuePath).map((job: any) => job.payload.writer).sort())
+      expect(readJson(queuePath).map((job: { payload: { writer: string } }) => job.payload.writer).sort())
         .toEqual(['contender', 'creator'])
       expect(fs.readdirSync(queueDir)
         .filter((fileName) => fileName.startsWith('queue.corrupted.') || fileName.endsWith('.tmp')))
@@ -448,7 +447,7 @@ describe('Queue - local strategy', () => {
     const writesWithoutLock: string[] = []
     const realWriteFile = fs.promises.writeFile
     const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (target: any, content: any, options: any) => {
+      async (target, content, options) => {
         const fileName = path.basename(String(target))
         if (/^(queue|state)\.json/.test(fileName) && !fs.existsSync(lockPath)) {
           writesWithoutLock.push(fileName)
