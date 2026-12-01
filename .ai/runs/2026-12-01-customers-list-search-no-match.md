@@ -10,7 +10,7 @@ Return an empty People or Companies search result without the per-row fallback w
 - `customers/api/people/route.ts` and `customers/api/companies/route.ts`: use the new helper.
 - Unit tests for the helper and both routes, plus one integration spec.
 
-The fallback is skipped only when all of these hold: the token lookup ran and found nothing; it also finds nothing across every organization the list covers; `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS` is off; the listed organizations have search tokens. In every other case the routes behave as before.
+The fallback is skipped only when all of these hold: the token lookup ran and found nothing; it also finds nothing across every organization the list covers; `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS` is off; the listed organizations have search tokens; the request involves no custom field. In every other case the routes behave as before.
 
 ## Non-goals
 
@@ -35,12 +35,15 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 - A parent organization with matches only in a descendant still runs the slow fallback, to keep results unchanged.
 - #9629 also edits `utils.ts`; whichever merges second resolves the conflict.
 - The issue is assigned to another maintainer (`haxiorz`). No open PR or claim signal beyond the assignee was found. This run does not change the issue's assignment or labels.
-- Validation gate on `4f150f466b` (local runner): build, generate, i18n checks and `build:app` pass. Three failures are outside this change:
+- Terms past the `search_text` token cap on records with missing or stale entity tokens could be matched only by the fallback through profile tokens (review finding, declined: covering it adds a lookup to every no-match search).
+- Validation gate on `4f150f466b`, re-checked on `2b3242f605` (local runner): build, generate, i18n checks and `build:app` pass. Three failures are outside this change:
   - `typecheck`: `checkout` spec `TC-CHKT-048` (TS2339), unchanged here; #11302 and #11366 edit it.
   - `create-mercato-app` tests: context-budget cases OMH-007, OMH-057, OMH-064 and the Markdown budget test fail the same way on a clean `origin/main` (`6fc2b92db3`).
   - `enterprise` test `engine-distributed-cli`: returns `RECOVERY_BINARY_DISCOVERY_FAILED` on a machine without PostgreSQL client tools.
 
 ## Progress
+
+PR: #11434
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -51,3 +54,5 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 ### Phase 2: Integration coverage
 
 - [x] 2.1 Add the list search integration spec — 6700bfa966
+- [x] Post-review fix: keep the text filter for custom field requests, skip id mapping in the list-wide pass, report probe failures — 28215f10c6
+- [x] Post-review fix: cover nested custom field rules and probe failure reporting — 2b3242f605
