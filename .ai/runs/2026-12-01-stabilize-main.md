@@ -21,7 +21,7 @@ No merges into main, no history rewrites, no unrelated refactors, no QA/review w
 
 ## Risks and compatibility
 
-The final delta contains only two integration fixtures and this plan. No production code, database schema, API contracts, permissions, dependencies or test timeouts change. Recovery reads remain authenticated and scoped to the fixture's customer and exact order number. Existing assertions and cleanup remain enabled.
+The final delta contains only integration fixtures and this plan. No production code, database schema, API contracts, permissions, dependencies or test timeouts change. Recovery reads remain authenticated and scoped to the fixture's customer and exact order number. Existing assertions and cleanup remain enabled.
 
 ## Evidence
 
@@ -32,8 +32,8 @@ The final delta contains only two integration fixtures and this plan. No product
 - Runner: local. All eight configured commands passed in order: `yarn build:packages`, `yarn generate`, `yarn build:packages`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn typecheck`, `yarn test` (55/55 package tasks), `yarn build:app`.
 - Full CI run [46691391019](https://github.com/open-mercato/open-mercato/actions/runs/46691391019) passed all 15 integration jobs and the remaining executed checks on the reviewed source head.
 - Independent task 6cb5a090 reviewed that exact source head and returned APPROVE with no blockers or majors. Its own ordered gate passed all eight commands; the parent inspected the report and unit/app-build logs. Two safe implementation nits remain as reviewed; the title nit was addressed.
-- Review evidence, validation results and label rationale are published on PR #11366. The PR is ready and carries the requested `automerge` label. The automated-verification exemption applies to this test/documentation-only delta; native GitHub review requirements remain enforced.
-- This final checkpoint changes only the plan. Its resulting head must pass fresh CI before the owner releases the claim; final-head evidence is maintained on the PR rather than causing another tracking-only commit.
+- Review evidence, validation results and label rationale are published on PR #11366. The PR returned to draft and `automerge` was removed when the final-head rerun exposed a further fixture race. The automated-verification exemption applies to this test/documentation-only delta; native GitHub review requirements remain enforced.
+- The plan-only checkpoint a4ac1f7cdf exposed a further race in run46704327130, shard6: the notes composer became disabled during a list refresh between fill and keyboard submission, so `press` completed without sending a POST. Use the observed submit button whose click waits for enabled state; retain inline-save hotkey, version-header and conflict assertions. The updated head must pass fresh full CI and the same independent reviewer before automerge is restored.
 
 ## Progress
 PR: #11366
@@ -47,9 +47,9 @@ PR: #11366
 
 ### Phase 2: Verification and review
 
-- [x] 2.1 Run configured local validation in order and the full PR CI suite — 4a66e2152d
-- [x] 2.2 Dispatch one final independent review and resolve actionable findings — 4a66e2152d (independent task 6cb5a090: APPROVE)
+- [ ] 2.1 Run configured local validation in order and the full PR CI suite — previously passed 4a66e2152d; rerun after final-head fixture race
+- [ ] 2.2 Dispatch one final independent review and resolve actionable findings — independent task 6cb5a090 approved 4a66e2152d; same reviewer must inspect note-submit follow-up
 
 ### Phase 3: Delivery
 
-- [x] 3.1 Publish evidence, normalize labels, mark ready, and apply automerge — 4a66e2152d
+- [ ] 3.1 Publish evidence, normalize labels, mark ready, and apply automerge — restore automerge after renewed green CI and review
