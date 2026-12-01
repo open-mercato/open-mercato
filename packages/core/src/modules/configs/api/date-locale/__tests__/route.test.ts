@@ -250,6 +250,39 @@ describe('configs date-locale route', () => {
     expect(setValueMock).not.toHaveBeenCalled()
   })
 
+  it.each([undefined, 'plain text', '{"timeZone":', 'timeZone=UTC', 'null'])(
+    'rejects a non-object request body (%s) without updating settings',
+    async (body) => {
+      const response = await PUT(new Request('http://localhost/api/configs/date-locale', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body,
+      }))
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual(expect.objectContaining({
+        fieldErrors: { form: expect.any(String) },
+      }))
+      expect(guardValidateMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('accepts an explicit empty object as a reset', async () => {
+    const response = await PUT(makePut({}))
+
+    expect(response.status).toBe(200)
+    expect(setValueMock).toHaveBeenCalledWith('configs', 'date_locale', {
+      locale: null,
+      dateFormat: null,
+      dateTimeFormat: null,
+      timeFormat: null,
+      timeZone: null,
+      firstDayOfWeek: null,
+    }, { tenantId })
+  })
+
   it('rejects unknown fields', async () => {
     const response = await PUT(makePut({ currency: 'EUR' }))
     expect(response.status).toBe(400)

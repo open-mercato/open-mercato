@@ -124,8 +124,8 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveRouteContext(req)
-    const raw = await readJsonSafe<unknown>(req, {})
-    const parsed = dateLocaleSettingsInputSchema.safeParse(raw ?? {})
+    const raw = await readJsonSafe<unknown>(req)
+    const parsed = dateLocaleSettingsInputSchema.safeParse(raw)
     if (!parsed.success) return invalidSettingsResponse(parsed.error.issues, context.translate)
     assertPatternsRender(parsed.data, context.translate)
 
