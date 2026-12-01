@@ -45,9 +45,9 @@ Every verdict on an agent proposal (approve, edit, reject, auto-approve) and eve
 
 ### Phase 1: Audit log for dispositions and corrections
 
-- [ ] 1.1 Add prepare/captureAfter/buildLog to the dispose command
-- [ ] 1.2 Add buildLog to the corrections.create command
-- [ ] 1.3 Unit tests for the new audit metadata
+- [x] 1.1 Add prepare/captureAfter/buildLog to the dispose command — e130ff4b7d
+- [x] 1.2 Add buildLog to the corrections.create command — a5e72cc340
+- [x] 1.3 Unit tests for the new audit metadata — 3798d115a9
 
 ### Phase 2: Validation
 
