@@ -710,6 +710,7 @@
   "agent_orchestrator.evalRubrics.placeholder": "Rubrik aus der Bibliothek wählen",
   "agent_orchestrator.evalRubrics.preview.choiceScore": "Punktzahl {score}",
   "agent_orchestrator.evalRubrics.preview.fail": "Nicht bestanden",
+  "agent_orchestrator.evalRubrics.preview.hidden": "Zum Anzeigen des Rubriktexts dieses Agenten ist die Berechtigung zum Anzeigen von Agenten erforderlich.",
   "agent_orchestrator.evalRubrics.preview.notListed": "Nicht in der Bibliothek dieses Agenten. Eine Platzhalter-Assertion löst sie bei der Auswertung für jeden Agenten auf.",
   "agent_orchestrator.evalRubrics.preview.pass": "Bestanden",
   "agent_orchestrator.evalRubrics.preview.scale": "Punktzahl von {min} bis {max}",

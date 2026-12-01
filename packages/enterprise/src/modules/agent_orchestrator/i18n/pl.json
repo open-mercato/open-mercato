@@ -710,6 +710,7 @@
   "agent_orchestrator.evalRubrics.placeholder": "Wybierz rubrykę z biblioteki",
   "agent_orchestrator.evalRubrics.preview.choiceScore": "wynik {score}",
   "agent_orchestrator.evalRubrics.preview.fail": "Niezaliczone",
+  "agent_orchestrator.evalRubrics.preview.hidden": "Wyświetlenie treści rubryki tego agenta wymaga uprawnienia do przeglądania agentów.",
   "agent_orchestrator.evalRubrics.preview.notListed": "Brak w bibliotece tego agenta. Asercja dla wszystkich agentów rozwiązuje ją osobno dla każdego agenta podczas ewaluacji.",
   "agent_orchestrator.evalRubrics.preview.pass": "Zaliczone",
   "agent_orchestrator.evalRubrics.preview.scale": "Wynik od {min} do {max}",

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 // TYPE-ONLY imports — erased at compile time, so the rubric library stays server-side.
 import type { JudgeRubric } from '../../../../lib/eval/judgeRubric'
@@ -77,6 +78,16 @@ export function RubricPreview({ entry }: { entry: RubricDescriptor }) {
             : t('agent_orchestrator.evalRubrics.source.builtin', 'Built-in')}
         </Badge>
       </div>
+      {rubric ? <RubricBody rubric={rubric} t={t} /> : (
+        <p>{t('agent_orchestrator.evalRubrics.preview.hidden', 'Viewing this agent’s rubric text requires permission to view agents.')}</p>
+      )}
+    </div>
+  )
+}
+
+function RubricBody({ rubric, t }: { rubric: JudgeRubric; t: Translate }) {
+  return (
+    <>
       <p className="whitespace-pre-line">{rubric.promptTemplate}</p>
       {rubric.evaluationSteps?.length ? (
         <div className="space-y-1">
@@ -99,7 +110,7 @@ export function RubricPreview({ entry }: { entry: RubricDescriptor }) {
           { samples: rubric.samples, temperature: rubric.temperature, threshold: rubric.threshold },
         )}
       </p>
-    </div>
+    </>
   )
 }
 
@@ -163,6 +174,56 @@ export function RubricLibraryField({
       ) : null}
     </div>
   )
+}
+
+function readRubricList(value: unknown): RubricDescriptor[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (entry): entry is RubricDescriptor =>
+      Boolean(entry) && typeof entry === 'object' && typeof (entry as { key?: unknown }).key === 'string' && (entry as { key: string }).key.length > 0,
+  )
+}
+
+/**
+ * The rubric library a `{ rubricRef }` resolves against for `agentId`: that
+ * agent's own rubrics, then the built-ins it does not shadow. Refetched when the
+ * target changes, so two agents sharing a key each preview their own rubric.
+ */
+export function useRubricLibrary(agentId: string | null): RubricDescriptor[] {
+  const [library, setLibrary] = React.useState<{ agentId: string | null; rubrics: RubricDescriptor[] }>({ agentId: null, rubrics: [] })
+  React.useEffect(() => {
+    let cancelled = false
+    const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
+    void apiCall<{ rubrics?: unknown }>(`/api/agent_orchestrator/eval-scorers${query}`, undefined, {
+      fallback: { rubrics: [] },
+    }).then((call) => {
+      if (cancelled || !call.ok) return
+      setLibrary({ agentId, rubrics: readRubricList(call.result?.rubrics) })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [agentId])
+  return library.agentId === agentId ? library.rubrics : []
+}
+
+/**
+ * `RubricLibraryField` bound to the assertion's current target. A wildcard (or
+ * not yet chosen) target previews against `fallbackAgentId` — the agent whose
+ * page the form was opened from.
+ */
+export function TargetedRubricLibraryField({
+  appliesTo,
+  fallbackAgentId,
+  ...props
+}: Omit<React.ComponentProps<typeof RubricLibraryField>, 'rubrics' | 'wildcard'> & {
+  appliesTo: unknown
+  fallbackAgentId: string | null
+}) {
+  const target = typeof appliesTo === 'string' ? appliesTo.trim() : ''
+  const wildcard = target === '*'
+  const rubrics = useRubricLibrary(target && !wildcard ? target : fallbackAgentId || null)
+  return <RubricLibraryField {...props} rubrics={rubrics} wildcard={wildcard} />
 }
 
 export default RubricLibraryField

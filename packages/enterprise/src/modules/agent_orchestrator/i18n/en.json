@@ -710,6 +710,7 @@
   "agent_orchestrator.evalRubrics.placeholder": "Choose a library rubric",
   "agent_orchestrator.evalRubrics.preview.choiceScore": "score {score}",
   "agent_orchestrator.evalRubrics.preview.fail": "Fail",
+  "agent_orchestrator.evalRubrics.preview.hidden": "Viewing this agent’s rubric text requires permission to view agents.",
   "agent_orchestrator.evalRubrics.preview.notListed": "Not in this agent’s library. A wildcard assertion resolves it for each agent when the eval runs.",
   "agent_orchestrator.evalRubrics.preview.pass": "Pass",
   "agent_orchestrator.evalRubrics.preview.scale": "Score from {min} to {max}",

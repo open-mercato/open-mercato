@@ -536,9 +536,9 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     await drawer.getByRole('combobox', { name: 'Scorer' }).click()
     await page.getByRole('option', { name: 'LLM judge', exact: true }).click()
 
-    const rubricField = drawer.getByLabel('Library rubric')
+    const rubricField = drawer.getByRole('combobox', { name: 'Library rubric' })
     await rubricField.fill('Groundedness')
-    await rubricField.press('Enter')
+    await page.getByRole('option', { name: /^Groundedness/ }).first().click()
 
     const preview = drawer.getByTestId('rubric-preview')
     await expect(preview).toBeVisible({ timeout: 15_000 })

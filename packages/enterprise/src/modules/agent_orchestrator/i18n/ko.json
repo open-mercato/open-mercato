@@ -710,6 +710,7 @@
   "agent_orchestrator.evalRubrics.placeholder": "라이브러리 루브릭 선택",
   "agent_orchestrator.evalRubrics.preview.choiceScore": "점수 {score}",
   "agent_orchestrator.evalRubrics.preview.fail": "실패",
+  "agent_orchestrator.evalRubrics.preview.hidden": "이 에이전트의 루브릭 내용을 보려면 에이전트 보기 권한이 필요합니다.",
   "agent_orchestrator.evalRubrics.preview.notListed": "이 에이전트의 라이브러리에 없습니다. 와일드카드 어설션은 평가 실행 시 에이전트별로 해석합니다.",
   "agent_orchestrator.evalRubrics.preview.pass": "통과",
   "agent_orchestrator.evalRubrics.preview.scale": "{min}부터 {max}까지 점수",

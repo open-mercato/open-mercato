@@ -23,9 +23,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 // score bodies, PII regexes) never enters the client bundle. Descriptors arrive at
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
-import type { RubricDescriptor } from '../../../../lib/eval/rubrics'
 import type { AssertionRow } from './EvaluationTab'
-import { RubricLibraryField } from './RubricLibraryField'
+import { TargetedRubricLibraryField } from './RubricLibraryField'
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
@@ -129,7 +128,6 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
   const [agents, setAgents] = React.useState<CrudFieldOption[]>([])
   const [descriptors, setDescriptors] = React.useState<ScorerDescriptor[]>([])
   const [toolNames, setToolNames] = React.useState<string[]>([])
-  const [rubrics, setRubrics] = React.useState<RubricDescriptor[]>([])
 
   React.useEffect(() => {
     if (!open) return
@@ -151,20 +149,16 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
-    setRubrics([])
-    const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
-    void apiCall<{ scorers?: ScorerDescriptor[]; rubrics?: RubricDescriptor[] }>(
-      `/api/agent_orchestrator/eval-scorers${query}`,
+    void apiCall<{ scorers?: ScorerDescriptor[] }>(
+      '/api/agent_orchestrator/eval-scorers',
       undefined,
-      { fallback: { scorers: [], rubrics: [] } },
+      { fallback: { scorers: [] } },
     ).then((call) => {
       if (cancelled || !call.ok) return
       setDescriptors(Array.isArray(call.result?.scorers) ? call.result.scorers : [])
-      const listed = Array.isArray(call.result?.rubrics) ? call.result.rubrics : []
-      setRubrics(listed.filter((entry) => typeof entry?.key === 'string' && entry.key && entry.rubric))
     })
     return () => { cancelled = true }
-  }, [open, agentId])
+  }, [open])
 
   React.useEffect(() => {
     if (!open) return
@@ -240,13 +234,13 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
               ...base,
               type: 'custom',
               component: ({ id: controlId, value, setValue, disabled, values }) => (
-                <RubricLibraryField
+                <TargetedRubricLibraryField
                   id={controlId}
                   value={value}
                   onChange={setValue}
                   disabled={disabled}
-                  rubrics={rubrics}
-                  wildcard={values?.appliesTo === '*'}
+                  appliesTo={values?.appliesTo}
+                  fallbackAgentId={agentId || null}
                 />
               ),
             }
@@ -288,7 +282,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
           }
         }),
       ),
-    [descriptors, t, toolNames, rubrics],
+    [descriptors, t, toolNames, agentId],
   )
 
   const fields = React.useMemo<CrudField[]>(

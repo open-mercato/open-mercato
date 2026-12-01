@@ -32,10 +32,11 @@ export type RubricSource = 'builtin' | 'agent'
 export type ResolvedRubric = { key: string; source: RubricSource; rubric: JudgeRubric }
 /**
  * One library entry as served to the assertion form: the key a `{ rubricRef }`
- * names, a display title, where it comes from, and the rubric itself so the
- * form can show its wording, steps and scoring read-only.
+ * names, a display title, where it comes from, and — when the caller may read
+ * it — the rubric itself so the form can show its wording, steps and scoring
+ * read-only.
  */
-export type RubricDescriptor = { key: string; title: string; titleKey?: string; source: RubricSource; rubric: JudgeRubric }
+export type RubricDescriptor = { key: string; title: string; titleKey?: string; source: RubricSource; rubric?: JudgeRubric }
 
 export type JudgeRubricResolution =
   | { ok: true; rubric: JudgeRubric; rubricRef: string | null }

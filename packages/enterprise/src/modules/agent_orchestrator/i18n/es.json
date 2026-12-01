@@ -710,6 +710,7 @@
   "agent_orchestrator.evalRubrics.placeholder": "Elige una rúbrica de la biblioteca",
   "agent_orchestrator.evalRubrics.preview.choiceScore": "puntuación {score}",
   "agent_orchestrator.evalRubrics.preview.fail": "Suspendido",
+  "agent_orchestrator.evalRubrics.preview.hidden": "Para ver el texto de la rúbrica de este agente se necesita permiso para ver agentes.",
   "agent_orchestrator.evalRubrics.preview.notListed": "No está en la biblioteca de este agente. Una aserción comodín la resuelve para cada agente al ejecutar la evaluación.",
   "agent_orchestrator.evalRubrics.preview.pass": "Aprobado",
   "agent_orchestrator.evalRubrics.preview.scale": "Puntuación de {min} a {max}",
