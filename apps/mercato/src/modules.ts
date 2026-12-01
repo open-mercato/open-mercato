@@ -123,6 +123,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'search', from: '@open-mercato/search' },
   { id: 'currencies', from: '@open-mercato/core' },
   { id: 'ledger', from: '@open-mercato/core' },
+  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -172,6 +173,7 @@ export const enabledModules: ModuleEntry[] = [
   // optional AI auto-reply subscriber.
   { id: 'channel_discord', from: '@open-mercato/channel-discord' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
+  { id: 'sync_shopify', from: '@open-mercato/sync-shopify' },
   { id: 'tillio', from: '@open-mercato/tillio' },
   { id: 'shipping_carriers', from: '@open-mercato/core' },
   { id: 'carrier_inpost', from: '@open-mercato/carrier-inpost' },
@@ -257,6 +259,7 @@ if (enterpriseModulesEnabled) {
   enabledModules.push(
     { id: 'record_locks', from: '@open-mercato/enterprise' },
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
+    { id: 'maintenance', from: '@open-mercato/enterprise' },
   )
 }
 

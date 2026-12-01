@@ -298,6 +298,7 @@ Existing helper unit tests establish that the dispatcher result is reused; the H
   - Added a `[2026-08 correction]` pointer under the Risks table for the superseded 2.1 row.
   - Spelled out the sub-item ids that were undefined before (`P2.2b`, `P2.4d`).
 - **2026-11-21** — #2967 row: process-wide query_index column map and DI-cached custom-field definitions and sort kinds; the event-wiring half shipped with #9628. `customEntityCache` deliberately stays per instance (#2939).
+- **2026-11-25** — #8994 MCP crypto half: derive tenant keys asynchronously with bounded process caching. MCP session lookup reuses the process `kmsService` and retries with a fresh KMS when the shared provider cannot decrypt the session. The lint-ratchet half of #8994 stays open.
 - **2026-11-23** — #2958 row: the API dispatcher now shares its `authenticated` resolution with the route handler through the trusted-auth hook (`shareDispatcherAuthResolution`), on by default with an `OM_DISPATCHER_TRUSTED_AUTH=off` kill switch.
 
 - **2026-11-24** — Added real HTTP coverage for dispatcher auth reuse across permissions, MFA, session revocation and selected tenant/organization boundaries, addressing PR #10479’s integration review.

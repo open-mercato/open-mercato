@@ -123,9 +123,11 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
+COPY packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY packages/web-research/package.json ./packages/web-research/
 COPY packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY packages/web-research-exa/package.json ./packages/web-research-exa/
@@ -254,9 +256,11 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
+COPY packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY packages/web-research/package.json ./packages/web-research/
 COPY packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY packages/web-research-exa/package.json ./packages/web-research-exa/
@@ -431,8 +435,10 @@ COPY --from=builder /app/packages/starter/package.json ./packages/starter/
 COPY --from=builder /app/packages/telemetry/package.json ./packages/telemetry/
 COPY --from=builder /app/packages/storage-s3/package.json ./packages/storage-s3/
 COPY --from=builder /app/packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY --from=builder /app/packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY --from=builder /app/packages/tillio/package.json ./packages/tillio/
 COPY --from=builder /app/packages/ui/package.json ./packages/ui/
+COPY --from=builder /app/packages/upgrade-actions/package.json ./packages/upgrade-actions/
 COPY --from=builder /app/packages/web-research/package.json ./packages/web-research/
 COPY --from=builder /app/packages/web-research-browser/package.json ./packages/web-research-browser/
 COPY --from=builder /app/packages/web-research-exa/package.json ./packages/web-research-exa/
