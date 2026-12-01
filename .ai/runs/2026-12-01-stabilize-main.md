@@ -20,7 +20,13 @@ No merges into main, no history rewrites, no unrelated refactors, no QA/review w
 3.1 Publish evidence, normalize labels, mark ready, and apply automerge after green CI.
 
 ## Risks
-Main continues to move; this branch is a snapshot of main 4664687cf8. Never weaken assertions or guards to obtain green CI. Local environment limits and CI failures will be recorded explicitly. Runner: local. The long cockpit TMPDIR exceeds the Unix socket path limit used by tsx; the gate uses a short task-owned TMPDIR under /tmp. No repository change is needed for this local limitation.
+Main advanced during diagnosis; merged main f0ecd16b93 after confirming #11320 human approval, preserving its equivalent fixes in all five conflicted specs. The remaining delta corrects an independently evidenced follow-up readback: the interactions list ignores `id`, so query supported `dealId` and find the created record by ID. Never weaken assertions or guards to obtain green CI. Local environment limits and CI failures will be recorded explicitly. Runner: local. The long cockpit TMPDIR exceeds the Unix socket path limit used by tsx; the gate uses a short task-owned TMPDIR under /tmp. No repository change is needed for this local limitation.
+
+## Evidence
+
+- Main run 46522778429: nine failures in shards 6, 7, 15. Child 19f4fa29 confirmed all roots with retry traces.
+- PR #11350 run 46507844323 passes eight original timeline/lock cases; follow-up trace proves unrelated earlier row read due to unsupported `id` filter while the requested interaction had correct deal linkage.
+- Local gate initially passed first six commands; unit tests failed solely because Info-ZIP was absent. Added task-local `/tmp/stabilize-11366-tools/extracted/usr/bin` to PATH for verification, without repository or OS dependency changes.
 
 ## Progress
 PR: #11366
@@ -29,7 +35,7 @@ PR: #11366
 
 ### Phase 1: Diagnosis and fixes
 
-- [ ] 1.1 Independently diagnose failed integration shards
+- [x] 1.1 Independently diagnose failed integration shards — read-only child 19f4fa29
 - [x] 1.2 Implement minimal root-cause corrections and regression coverage — df3ec233d4
 
 ### Phase 2: Verification and review
