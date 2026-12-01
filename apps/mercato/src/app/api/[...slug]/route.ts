@@ -1,4 +1,5 @@
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { attachRequestCostHeaders } from '@open-mercato/shared/lib/db/requestCost'
 import { isDatabaseRuntimeEnabled, isInvalidDatabaseExecutionContextError, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -478,7 +479,9 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
-  const response = await runInOwnedRequestScope(() => runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise)))
+  const response = await runInOwnedRequestScope(async () =>
+    attachRequestCostHeaders(await runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise))),
+  )
   if (req.method.toUpperCase() !== 'HEAD') return response
   void cancelHeadResponseBody(response)
   return new Response(null, {
