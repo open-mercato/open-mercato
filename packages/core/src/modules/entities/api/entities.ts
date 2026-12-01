@@ -132,21 +132,19 @@ export async function GET(req: Request) {
   return NextResponse.json({ items })
 }
 
+const entityWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   let body: any
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-  const parsed = upsertCustomEntitySchema.safeParse(body)
+  const parsed = entityWriteSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
-  const input = parsed.data
-  // Distinguish "caller did not send the field" (apply tenant default-restricted
-  // policy on create) from "caller explicitly chose false".
-  const accessRestrictedExplicit = body != null && typeof body === 'object'
-    && Object.prototype.hasOwnProperty.call(body, 'accessRestricted')
+  let input = parsed.data
 
   const container = await createRequestContainer()
   const { resolve } = container
@@ -190,8 +188,22 @@ export async function POST(req: Request) {
     mutationPayload: input as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  if (guard.modifiedPayload) {
+    const transformed = entityWriteSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
+    if (!transformed.success) {
+      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+    }
+    input = transformed.data
+  }
 
-  ent = await persistCustomEntityMetadata(em, container, where, ent, input, accessRestrictedExplicit)
+  ent = await persistCustomEntityMetadata(
+    em,
+    container,
+    where,
+    ent,
+    { ...input, accessRestricted: input.accessRestricted ?? false },
+    input.accessRestricted !== undefined,
+  )
   await em.flush()
   await guard.runAfterSuccess()
   await invalidateCustomEntityNavigation(container, auth.tenantId)
