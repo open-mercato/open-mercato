@@ -1,6 +1,7 @@
 import {
   catalogLineFor,
   fetchPickerCatalog,
+  formatCoreEnableCommand,
   modulesWithoutLineInstall,
   resolvePickerUrl,
   selectableModules,
@@ -183,7 +184,8 @@ export function closestCatalogName(request: string, modules: readonly CatalogMod
 }
 
 function requirementHint(requires: string): string {
-  if (/^[a-z][a-z0-9_]*$/.test(requires)) return `yarn mercato module enable @open-mercato/core --module ${requires}`
+  const enableCommand = formatCoreEnableCommand(requires)
+  if (enableCommand) return enableCommand
   return `install ${requires} first`
 }
 
@@ -212,14 +214,20 @@ function reportSelection(selection: CatalogSelection, context: CatalogContext, o
   const coreModules = context.all.filter((entry) => entry.source === 'core')
   const packages = context.all.filter((entry) => entry.source !== 'core')
   for (const request of selection.unknown) {
-    const core = coreModules.find((entry) => entry.id === request.trim().toLowerCase())
+    const normalizedRequest = request.trim().toLowerCase()
+    const core = coreModules.find((entry) => entry.id.trim().toLowerCase() === normalizedRequest)
     const inApp = findCatalogModules(request, context.inApp)
     if (inApp.length > 0) {
       for (const entry of inApp) options.log(alreadyInAppText(entry, line, context.lines, options.presetModuleIds === null))
     } else if (core && (options.presetModuleIds === null || options.presetModuleIds.includes(core.id))) {
       options.log(`${core.id} is built into Open Mercato core and the preset already enables it.`)
     } else if (core) {
-      options.warn(`${core.id} is built into Open Mercato core, not a package: ${core.install}`)
+      const enableCommand = formatCoreEnableCommand(core.id)
+      options.warn(
+        enableCommand
+          ? `${core.id} is built into Open Mercato core, not a package: ${enableCommand}`
+          : `${core.id} is built into Open Mercato core, not a package, but its module ID is invalid so no enable command was generated.`,
+      )
     } else if (findCatalogModules(request, context.withoutLineInstall).length > 0) {
       options.warn(withoutLineInstallText(request, findCatalogModules(request, context.withoutLineInstall), line))
     } else if (findCatalogModules(request, packages).length > 0) {
