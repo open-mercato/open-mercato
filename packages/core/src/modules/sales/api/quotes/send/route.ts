@@ -325,6 +325,7 @@ export async function POST(req: Request) {
         react: QuoteSentEmail({ url, copy }),
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
+        delivery: 'sync',
       })
     } catch (err) {
       logger.error('sales.quotes.send email failed', { err })
@@ -375,7 +376,7 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
-        { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
+        { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Not found', schema: z.object({ error: z.string() }) },

@@ -1042,6 +1042,7 @@ describe('send - commits send-state before email delivery (fix: #2336, supersede
       { id: quote.id, tenantId: quote.tenantId, organizationId: quote.organizationId },
       quote.tenantId, 'updated',
     )
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ delivery: 'sync' }))
     // ...but the acceptance token was already committed durably before the email, so the send-state is NOT rolled back.
     expect(mockEm.transactional).toHaveBeenCalled()
     expect(quote.status).toBe('sent')

@@ -58,6 +58,7 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
     userId: 'user-1',
     organizationId: null,
     pushToken: 'tok-123456789',
+    pushTokenUpdatedAt: null as Date | null,
     platform: 'ios',
     deletedAt: null,
     ...overrides,
@@ -70,6 +71,7 @@ function makeHarness(opts: {
   channel?: Record<string, unknown> | null
   sendResult?: SendResult
   adapterPresent?: boolean
+  receiptCapable?: boolean
 }) {
   const channel = opts.channel === undefined
     ? { providerKey: 'push_stub', credentialsRef: 'cred-1', userId: null }
@@ -78,7 +80,13 @@ function makeHarness(opts: {
 
   const sendMessage = jest.fn(async (): Promise<SendResult> => opts.sendResult ?? { externalMessageId: 'm1', status: 'sent', metadata: { stub: true } })
   const convertOutbound = jest.fn(async ({ body }: { body: string }) => ({ content: { text: body, bodyFormat: 'text' as const } }))
-  const adapter = { providerKey: 'push_stub', channelType: 'push', sendMessage, convertOutbound }
+  const adapter = {
+    providerKey: 'push_stub',
+    channelType: 'push',
+    sendMessage,
+    convertOutbound,
+    checkReceipts: opts.receiptCapable ? jest.fn(async () => []) : undefined,
+  }
   const registry = { get: jest.fn(() => (opts.adapterPresent === false ? undefined : adapter)) }
   const credentialsService = { resolve: jest.fn(async () => ({})) }
   const commandBus = { execute: jest.fn(async () => ({})) }
@@ -144,26 +152,25 @@ describe('processPushDeliveryJob', () => {
     expect(emitMock).toHaveBeenCalledWith('push_notifications.delivery.sent', expect.any(Object), expect.any(Object))
   })
 
-  it('records the token generation captured before the provider await for receipt cleanup', async () => {
-    // Receipt cleanup must not rebuild the expected generation from a receipt-time read: the send
-    // captures the token/version before awaiting the provider and writes sentAt after, so a
-    // re-registration in that window would otherwise look older than sentAt. Persist what was sent.
-    const sentVersion = new Date('2026-07-01T11:00:00.000Z')
+  it('records the generation actually sent when the device is refreshed during the provider call', async () => {
+    const sentAtVersion = new Date('2026-07-01T11:40:00.000Z')
     const delivery = makeDelivery()
-    const h = makeHarness({ delivery, device: makeDevice({ pushTokenUpdatedAt: sentVersion }) })
-    let versionAtSend: Date | null | undefined
-    h.sendMessage.mockImplementationOnce(async () => {
-      versionAtSend = sentVersion
-      return { externalMessageId: 'm1', status: 'sent', metadata: { stub: true } }
+    const device = { ...makeDevice(), pushTokenUpdatedAt: sentAtVersion }
+    const { em, resolve, sendMessage } = makeHarness({ delivery, device, receiptCapable: true })
+    sendMessage.mockImplementationOnce(async () => {
+      device.pushTokenUpdatedAt = new Date('2026-07-01T11:40:01.000Z')
+      return { externalMessageId: 'ticket-1', status: 'sent', metadata: { stub: true } }
     })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(em as never, job, resolve)
 
-    expect(versionAtSend).toEqual(sentVersion)
-    expect(delivery.providerResponse).toMatchObject({
+    expect(delivery.providerResponse).toEqual({
+      externalMessageId: 'ticket-1',
       stub: true,
-      pushTokenHash: createHash('sha256').update('tok-123456789').digest('hex'),
-      pushTokenUpdatedAt: sentVersion.toISOString(),
+      sentTokenGeneration: {
+        hash: createHash('sha256').update(device.pushToken).digest('hex'),
+        updatedAt: sentAtVersion.toISOString(),
+      },
     })
   })
 

@@ -74,11 +74,15 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       expect(update.status(), `quote update response: ${JSON.stringify(updateBody)}`).toBe(200)
       expect(updateBody?.contactEmail).toBe(customerEmail)
 
-      const detailUrl = `/api/sales/quotes?id=${quoteId}`
+      const detailUrl = `/api/sales/quotes?id=${quoteId}&page=1&pageSize=1`
       const beforeSend = await apiRequest(request, 'GET', detailUrl, { token })
       expect(beforeSend.status()).toBe(200)
       const beforeBody = await readJsonSafe<{ items: Array<{ updatedAt: string }> }>(beforeSend)
       expect(beforeBody?.items[0]?.updatedAt).toBeTruthy()
+      if (process.env.ENABLE_CRUD_API_CACHE === 'true') {
+        const warmed = await apiRequest(request, 'GET', detailUrl, { token })
+        expect(warmed.headers()['x-om-cache']).toBe('hit')
+      }
 
       const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
         token,
@@ -145,7 +149,7 @@ test('a warmed quote detail can be edited with the version returned after sendin
       token, data: { id: quoteId, metadata: { customerEmail: `quote-refresh-${quoteId}@example.test` } },
     })
     expect(prepare.status()).toBe(200)
-    const detailUrl = `/api/sales/quotes?id=${quoteId}`
+    const detailUrl = `/api/sales/quotes?id=${quoteId}&page=1&pageSize=1`
     const before = await apiRequest(request, 'GET', detailUrl, { token })
     expect(before.status()).toBe(200)
     const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
@@ -205,6 +209,7 @@ for (const emailFailed of [false, true]) {
       await page.getByRole('button', { name: 'Send quote', exact: true }).click()
       await expect(page.getByRole('dialog')).toBeHidden()
       await expect(page.getByText(emailFailed ? 'Quote marked as sent, but the email could not be delivered.' : 'Quote sent.', { exact: true })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath(`quote-send-${emailFailed ? 'delivery-failed' : 'success'}.png`), fullPage: true })
       const refreshed = await apiRequest(request, 'GET', `/api/sales/quotes?id=${quoteId}`, { token })
       const body = await readJsonSafe<{ items: Array<{ updatedAt: string; status: string }> }>(refreshed)
       expect(body?.items[0].status).toBe('sent')
@@ -214,7 +219,6 @@ for (const emailFailed of [false, true]) {
       expect((await nextSend).headers()['x-om-ext-optimistic-lock-expected-updated-at']).toBe(body?.items[0].updatedAt)
       await expect(page.getByRole('dialog')).toBeHidden()
       expect(sends).toBe(2)
-      await page.screenshot({ path: testInfo.outputPath(`quote-send-${emailFailed ? 'delivery-failed' : 'success'}.png`), fullPage: true })
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
     }

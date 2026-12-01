@@ -96,13 +96,14 @@ export async function loadExistingDevice(
   // organizationId is part of the device identity (a null value matches IS NULL, mirroring the
   // coalesce(...) bucket in the unique index), so a device is looked up per (tenant, org, user, device).
   scope: { tenantId: string; organizationId: string | null; userId: string; deviceId: string },
-  options?: { lockMode: LockMode },
+  options: { lockMode?: LockMode } = {},
 ): Promise<UserDevice | null> {
   // push_token is encrypted at rest; decrypt on read so snapshots/undo payloads keep the plaintext.
   const dscope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
-  const active = await findOneWithDecryption(em, UserDevice, { ...scope, deletedAt: null }, options, dscope)
+  const lock = options.lockMode ? { lockMode: options.lockMode } : undefined
+  const active = await findOneWithDecryption(em, UserDevice, { ...scope, deletedAt: null }, lock, dscope)
   if (active) return active
-  return findOneWithDecryption(em, UserDevice, scope, { ...options, orderBy: { createdAt: 'desc' } }, dscope)
+  return findOneWithDecryption(em, UserDevice, scope, { ...lock, orderBy: { createdAt: 'desc' } }, dscope)
 }
 
 // Postgres SQLSTATE for unique_violation. MikroORM doesn't re-export pg error codes, so name it here.

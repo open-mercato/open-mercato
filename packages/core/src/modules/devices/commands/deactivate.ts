@@ -21,7 +21,10 @@ import {
   type DeviceUndoPayload,
 } from './shared'
 
-const deactivateDeviceCommand: CommandHandler<DeactivateDeviceCommandInput, { id: string; deactivated?: boolean }> = {
+const deactivateDeviceCommand: CommandHandler<
+  DeactivateDeviceCommandInput,
+  { id: string; deactivated?: boolean }
+> = {
   id: 'devices.user_devices.deactivate',
   async prepare(rawInput, ctx) {
     const parsed = deactivateDeviceCommandSchema.parse(rawInput)
@@ -40,23 +43,39 @@ const deactivateDeviceCommand: CommandHandler<DeactivateDeviceCommandInput, { id
   async execute(rawInput, ctx) {
     const parsed = deactivateDeviceCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    // Scope the load to the caller's tenant (mirroring `prepare`) instead of loading by id alone — a
+    // bare id lookup would let a cross-tenant id resolve a row before the post-load tenant check runs.
     ensureTenantScope(ctx, parsed.tenantId)
+    // Resolve the token guard, the scope checks and the soft delete under one row lock. `register` and
+    // `update` write the same row, so a re-registration either commits its fresh token before this
+    // locked read (the guard then sees a different token and leaves the device active) or waits for
+    // this transaction and revives the device afterwards — the check and the deactivation can no longer
+    // be split by a rotation. Without `expectedPushToken` the command keeps its unconditional
+    // behaviour and still fails loudly on a missing device.
     const device = await em.transactional(async (transaction) => {
       const current = await findOneWithDecryption(
-        transaction, UserDevice,
+        transaction,
+        UserDevice,
         { id: parsed.id, tenantId: parsed.tenantId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!current && parsed.expectedPushToken) return null
       const device = assertFound(current, 'Device not found')
+      // Enforce the ORGANIZATION scope the caller handed us instead of leaving it unread. Without this the
+      // org context threaded through the push "unregister null-org" path — and any org-scoped admin
+      // dispatch — is silently ignored, so a caller scoped to org A could deactivate an org-B device in
+      // the same tenant. Guard on a non-null org: tenant-scoped devices (org = null) have nothing to
+      // constrain, and the system/worker path passes `selectedOrganizationId = device.organizationId`,
+      // which `ensureOrganizationScope` accepts.
       if (device.organizationId) ensureOrganizationScope(ctx, device.organizationId)
       if (parsed.expectedPushToken) {
-        if (device.userId !== parsed.userId || device.organizationId !== (parsed.organizationId ?? null)) {
+        if (device.userId !== parsed.userId || (device.organizationId ?? null) !== (parsed.organizationId ?? null)) {
           throw new CrudHttpError(403, { error: '[internal] Device scope mismatch' })
         }
         const tokenHash = createHash('sha256').update(device.pushToken ?? '').digest('hex')
-        if (tokenHash !== parsed.expectedPushToken.hash ||
-            (device.pushTokenUpdatedAt?.getTime() ?? null) !== (parsed.expectedPushToken.updatedAt?.getTime() ?? null)) return null
+        const tokenUpdatedAt = device.pushTokenUpdatedAt?.getTime() ?? null
+        const expectedUpdatedAt = parsed.expectedPushToken.updatedAt?.getTime() ?? null
+        if (tokenHash !== parsed.expectedPushToken.hash || tokenUpdatedAt !== expectedUpdatedAt) return null
       }
       await withAtomicFlush(transaction, [() => { device.deletedAt = new Date() }])
       return device
@@ -91,7 +110,7 @@ const deactivateDeviceCommand: CommandHandler<DeactivateDeviceCommandInput, { id
     return parsed.expectedPushToken ? { id: device.id, deactivated: true } : { id: device.id }
   },
   buildLog: async ({ snapshots, result }) => {
-    if (result.deactivated === false) return null
+    if (result.deactivated === false) return { skipLog: true }
     const before = (snapshots.before as DeviceSnapshot | undefined) ?? null
     if (!before) return null
     return {

@@ -6,9 +6,12 @@
  * - POST /api/workflows/definitions - Create workflow definition
  */
 
-import { randomUUID } from 'node:crypto'
+import { Buffer } from 'node:buffer'
+import { raw } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { WORKFLOW_LIST_MAX_OFFSET } from '../../data/pagination'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -19,6 +22,7 @@ import {
   createWorkflowDefinitionInputSchema,
   createWorkflowDefinitionInputCheckedSchema,
   type CreateWorkflowDefinitionApiInput,
+  workflowListPaginationSchema,
 } from '../../data/validators'
 import { serializeWorkflowDefinition, serializeCodeWorkflowDefinition } from './serialize'
 import {
@@ -26,20 +30,13 @@ import {
   workflowDefinitionMutationResponseSchema,
   workflowErrorSchema,
 } from '../openapi'
-import { invalidateTriggerCache } from '../../lib/event-trigger-service'
-import { normalizeDefinitionValidationIssues } from '../../lib/definition-error-body'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  mappingTargetIssuesForApi,
-  UNSAFE_MAPPING_TARGET_MESSAGE,
-  UNSAFE_MAPPING_TARGET_MESSAGE_KEY,
-} from '../../lib/mapping-target-validation'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseDefinitionMutation } from '../../lib/definition-mutation-validation'
 import { getAllCodeWorkflows } from '../../lib/code-registry'
-import {
-  authorizeWorkflowGrantChange,
-  normalizeGrantedFeatures,
-  syncWorkflowDefinitionPrincipal,
-} from '../../lib/definition-grant'
+import { CREATE_WORKFLOW_DEFINITION_COMMAND } from '../../commands/definitions'
 import { collectAgentInvokeGrantWarnings } from '../../lib/agent-invoke-grant-warnings'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -86,7 +83,7 @@ function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
 export async function GET(request: NextRequest) {
   try {
     const container = await createRequestContainer()
-    const em = container.resolve('em')
+    const em = container.resolve<EntityManager>('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -105,8 +102,14 @@ export async function GET(request: NextRequest) {
     const lifecycle = searchParams.get('lifecycle')
     const versionParam = searchParams.get('version')
     const version = versionParam !== null && /^\d+$/.test(versionParam) ? parseInt(versionParam, 10) : null
-    const limit = parseInt(searchParams.get('limit') || '50')
-    const offset = parseInt(searchParams.get('offset') || '0')
+    const pagination = workflowListPaginationSchema.safeParse({
+      limit: searchParams.get('limit') ?? 50,
+      offset: searchParams.get('offset') ?? undefined,
+    })
+    if (!pagination.success) {
+      return NextResponse.json({ error: pagination.error.message }, { status: 400 })
+    }
+    const { limit, offset } = pagination.data
 
     // Build where clause with tenant scoping
     const where: any = {
@@ -146,58 +149,55 @@ export async function GET(request: NextRequest) {
     // exclude them from the code-only list) without loading all DB rows.
     const enabledFilter = enabled !== null ? enabled === 'true' : null
     const searchLower = search ? search.toLowerCase() : null
-    const allCodeIds = getAllCodeWorkflows().map((cw) => cw.workflowId)
-    const shadowed = allCodeIds.length > 0
-      ? new Set(
-          (
-            await em.find(
-              WorkflowDefinition,
-              { ...where, workflowId: { $in: allCodeIds } },
-              { fields: ['workflowId'] as const },
-            )
-          ).map((d: WorkflowDefinition) => d.workflowId),
-        )
-      : new Set<string>()
+    const codeWorkflows = getAllCodeWorkflows().filter((cw) => {
+      // Code-based definitions are always kind=workflow / lifecycle=published.
+      if (kind && kind !== 'workflow') return false
+      if (lifecycle && lifecycle !== 'published') return false
+      if (version !== null && cw.version !== version) return false
+      if (searchLower) {
+        const matches =
+          cw.workflowId.toLowerCase().includes(searchLower) ||
+          cw.workflowName.toLowerCase().includes(searchLower)
+        if (!matches) return false
+      }
+      if (enabledFilter !== null && cw.enabled !== enabledFilter) return false
+      if (workflowId && cw.workflowId !== workflowId) return false
+      return true
+    })
+    const codeWorkflowIds = codeWorkflows.map(({ workflowId }) => workflowId)
+    const shadowedRows = codeWorkflowIds.length
+      ? await em.createQueryBuilder(WorkflowDefinition)
+          .select('workflowId', true)
+          .where({ ...where, workflowId: { $in: codeWorkflowIds } })
+          .execute('all')
+      : []
+    const shadowed = new Set(shadowedRows.map(({ workflowId }) => workflowId))
 
-    const codeOnly = getAllCodeWorkflows()
+    const codeOnly = codeWorkflows
       .filter((cw) => !shadowed.has(cw.workflowId))
-      .filter((cw) => {
-        // Code-based definitions are always kind=workflow / lifecycle=published.
-        if (kind && kind !== 'workflow') return false
-        if (lifecycle && lifecycle !== 'published') return false
-        if (version !== null && cw.version !== version) return false
-        if (searchLower) {
-          const matches =
-            cw.workflowId.toLowerCase().includes(searchLower) ||
-            cw.workflowName.toLowerCase().includes(searchLower)
-          if (!matches) return false
-        }
-        if (enabledFilter !== null && cw.enabled !== enabledFilter) return false
-        if (workflowId && cw.workflowId !== workflowId) return false
-        return true
-      })
       .map((cw) => serializeCodeWorkflowDefinition(cw, `code:${cw.workflowId}`))
 
     const dbCount = await em.count(WorkflowDefinition, where)
     const total = dbCount + codeOnly.length
 
-    // Fetch only the prefix of DB rows we might need to fill the requested
-    // page after merging with the (already-filtered) code-only list.
-    const dbWindowLimit = offset + limit
-    const dbWindow = dbWindowLimit > 0
+    const dbOffset = Math.max(0, offset - codeOnly.length)
+    const dbWindow = offset < total
       ? await em.find(WorkflowDefinition, where, {
-          orderBy: { workflowName: 'ASC' },
-          limit: dbWindowLimit,
+          orderBy: [
+            { [raw((alias) => `${alias}.workflow_name COLLATE "C"`)]: 'ASC' },
+            { id: 'ASC' },
+          ],
+          limit: limit + codeOnly.length,
+          offset: dbOffset,
         })
       : []
 
     const serializedDb = dbWindow.map(serializeWorkflowDefinition)
-
-    const merged = [...serializedDb, ...codeOnly].sort((a, b) =>
-      a.workflowName.localeCompare(b.workflowName),
+    const merged = [...serializedDb, ...codeOnly].sort((left, right) =>
+      Buffer.compare(Buffer.from(left.workflowName), Buffer.from(right.workflowName)),
     )
-
-    const paginated = merged.slice(offset, offset + limit)
+    const pageOffset = offset - dbOffset
+    const paginated = offset < total ? merged.slice(pageOffset, pageOffset + limit) : []
 
     return NextResponse.json({
       data: paginated,
@@ -205,7 +205,7 @@ export async function GET(request: NextRequest) {
         total,
         limit,
         offset,
-        hasMore: offset + limit < total,
+        hasMore: offset + limit < total && offset + limit <= WORKFLOW_LIST_MAX_OFFSET,
       },
     })
   } catch (error) {
@@ -225,7 +225,6 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const container = await createRequestContainer()
-    const em = container.resolve('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -254,104 +253,32 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
-
-    // Validate input
-    const validation = createWorkflowDefinitionInputCheckedSchema.safeParse(body)
-    if (!validation.success) {
-      return NextResponse.json(
-        {
-          error: 'Validation failed',
-          details: normalizeDefinitionValidationIssues(validation.error),
-        },
-        { status: 400 }
-      )
+    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, await request.json())
+    if (!tenantId || !organizationId) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
-
-    const input: CreateWorkflowDefinitionApiInput = validation.data
-    const { translate } = await resolveTranslations()
-    const mappingMessage = translate(UNSAFE_MAPPING_TARGET_MESSAGE_KEY, UNSAFE_MAPPING_TARGET_MESSAGE)
-    const mappingIssues = mappingTargetIssuesForApi(input.definition, ['definition'], mappingMessage)
-    if (mappingIssues.length > 0) {
-      return NextResponse.json(
-        { error: 'Validation failed', details: mappingIssues },
-        { status: 400 }
-      )
-    }
-
-    // New definitions default to strict interpolation (spec §3.6). The default
-    // lives on the create path only — a schema-level default would flip
-    // existing lenient definitions on their next full-body update.
-    const definitionData = input.definition.interpolation
-      ? input.definition
-      : { ...input.definition, interpolation: 'strict' as const }
-
-    // Create always mints version 1. A workflowId that already exists (any
-    // version) is a conflict — new versions are produced via the publish flow,
-    // not by re-creating. orderBy keeps the existence check deterministic now
-    // that multiple versions can coexist.
-    const existing = await em.findOne(WorkflowDefinition, {
-      workflowId: input.workflowId,
-      tenantId,
-    }, { orderBy: { version: 'DESC' } })
-
-    if (existing) {
-      return NextResponse.json(
-        {
-          error: `Workflow definition with ID "${input.workflowId}" already exists`,
-        },
-        { status: 409 }
-      )
-    }
-
-    const grantedFeatures = normalizeGrantedFeatures(input.grantedFeatures)
-    const grantFailure = await authorizeWorkflowGrantChange(rbacService, {
-      userId: auth.sub,
-      scope: { tenantId, organizationId },
-      requested: grantedFeatures,
-      current: [],
+    const guarded = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+      input: { resourceKind: 'workflows.definition', operation: 'create', mutationPayload: input },
     })
-    if (grantFailure) {
-      return NextResponse.json(grantFailure.body, { status: grantFailure.status })
+    if (!guarded.ok) return guarded.response
+
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
     }
-
-    // Create workflow definition.
-    //
-    // The PK is minted up front (MikroORM does not generate UUIDs client-side)
-    // so the execution principal — whose identity key is the definition id — can
-    // be provisioned BEFORE the row claiming the grant is persisted. A failed
-    // provisioning then leaves no definition pointing at a principal that does
-    // not exist.
-    //
-    // `createdBy` is recorded here for the first time. It was never set on this
-    // path, which silently disabled the definition-author fallback CALL_API and
-    // INVOKE_AGENT rely on for event-triggered runs.
-    const definition = em.create(WorkflowDefinition, {
-      id: randomUUID(),
-      workflowId: input.workflowId,
-      workflowName: input.workflowName,
-      description: input.description,
-      version: input.version,
-      definition: definitionData,
-      metadata: input.metadata,
-      enabled: input.enabled ?? true,
-      grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
-      tenantId,
-      organizationId,
-      createdBy: auth.sub,
-      updatedBy: auth.sub,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-
-    await syncWorkflowDefinitionPrincipal(container, definition)
-
-    await em.persist(definition).flush()
-
-    // Newly-created embedded triggers must be visible to the wildcard event
-    // subscriber immediately; invalidate the in-memory trigger cache so the
-    // next event reload picks up this definition.
-    if (tenantId) invalidateTriggerCache(tenantId, organizationId ?? undefined)
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: definition } = await commandBus.execute<CreateWorkflowDefinitionApiInput, WorkflowDefinition>(
+      CREATE_WORKFLOW_DEFINITION_COMMAND,
+      { input: { ...input, ...guarded.modifiedPayload }, ctx },
+    )
+    await guarded.runAfterSuccess()
 
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
@@ -368,6 +295,8 @@ export async function POST(request: NextRequest) {
     )
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     if (isWorkflowIdUniqueConstraintError(error)) {
       return NextResponse.json(
         { error: 'Workflow definition with this ID already exists' },
@@ -376,6 +305,7 @@ export async function POST(request: NextRequest) {
     }
 
     logger.error('Error creating workflow definition', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'workflows', code: 'definition_create_failed' })
     return NextResponse.json(
       { error: 'Failed to create workflow definition' },
       { status: 500 }
@@ -392,10 +322,15 @@ export const openApi = {
       query: createWorkflowDefinitionInputSchema.pick({ workflowId: true }).extend({
         enabled: z.boolean().optional(),
         search: z.string().optional(),
-        limit: z.number().int().positive().default(50).optional(),
-        offset: z.number().int().min(0).default(0).optional(),
+        limit: workflowListPaginationSchema.shape.limit.default(50).describe("Integer page size from 1 to 100."),
+        offset: workflowListPaginationSchema.shape.offset.describe("Integer result offset from 0 to 100000."),
       }),
       responses: [
+        {
+          status: 400,
+          description: 'Invalid pagination: page size must be an integer from 1 to 100 and offset an integer from 0 to 100000.',
+          schema: z.object({ error: z.string() }),
+        },
         {
           status: 200,
           description: 'List of workflow definitions with pagination',

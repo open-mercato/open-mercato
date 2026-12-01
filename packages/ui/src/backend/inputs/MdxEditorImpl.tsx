@@ -38,28 +38,10 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useTheme } from '../../theme'
 import { useContentSecurityPolicyNonce } from '../../theme/ContentSecurityPolicyProvider'
 
-const CODE_BLOCK_LANGUAGES: Record<string, string> = {
-  js: 'JavaScript',
-  jsx: 'JavaScript (React)',
-  ts: 'TypeScript',
-  tsx: 'TypeScript (React)',
-  json: 'JSON',
-  html: 'HTML',
-  css: 'CSS',
-  sql: 'SQL',
-  python: 'Python',
-  bash: 'Bash',
-  sh: 'Shell',
-  yaml: 'YAML',
-  markdown: 'Markdown',
-}
+import type { MarkdownFieldProps } from './MarkdownField'
+import { resolveMarkdownCodeBlockLanguages } from '../markdown/codeBlockLanguages'
 
-type MdxEditorImplProps = {
-  value?: string
-  onChange: (markdown: string) => void
-}
-
-export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplProps) {
+export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange, codeBlockLanguages }: MarkdownFieldProps) {
   const editorRef = React.useRef<MDXEditorMethods>(null)
   const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const latestRef = React.useRef<string>(value)
@@ -74,6 +56,37 @@ export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplPro
       editorRef.current?.setMarkdown(value ?? '')
     }
   }, [value])
+
+  React.useEffect(() => {
+    if (!ariaLabelledBy || !container) return
+
+    const applyLabelAttributes = () => {
+      const contentEditable = container.querySelector<HTMLElement>('[contenteditable="true"]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') !== id) {
+        contentEditable.setAttribute('id', id)
+      }
+      if (contentEditable.getAttribute('aria-labelledby') !== ariaLabelledBy) {
+        contentEditable.setAttribute('aria-labelledby', ariaLabelledBy)
+      }
+    }
+
+    applyLabelAttributes()
+    const observer = new MutationObserver(applyLabelAttributes)
+    observer.observe(container, { childList: true, subtree: true })
+
+    return () => {
+      observer.disconnect()
+      const contentEditable = container.querySelector<HTMLElement>('[contenteditable="true"]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') === id) {
+        contentEditable.removeAttribute('id')
+      }
+      if (contentEditable.getAttribute('aria-labelledby') === ariaLabelledBy) {
+        contentEditable.removeAttribute('aria-labelledby')
+      }
+    }
+  }, [ariaLabelledBy, container, id])
 
   return (
     <div
@@ -107,10 +120,7 @@ export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplPro
           codeBlockPlugin({ defaultCodeBlockLanguage: '' }),
           codeMirrorPlugin({
             codeMirrorExtensions,
-            codeBlockLanguages: {
-              '': t('ui.forms.richtext.plainText', 'Plain text'),
-              ...CODE_BLOCK_LANGUAGES,
-            },
+            codeBlockLanguages: resolveMarkdownCodeBlockLanguages(t, codeBlockLanguages),
           }),
           markdownShortcutPlugin(),
           diffSourcePlugin({ viewMode: 'rich-text', codeMirrorExtensions }),

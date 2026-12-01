@@ -113,7 +113,9 @@ jest.mock('@open-mercato/core/modules/sales/components/documents/AddressesSectio
 jest.mock('@open-mercato/core/modules/sales/components/documents/ItemsSection', () => ({ SalesDocumentItemsSection: () => null }))
 jest.mock('@open-mercato/core/modules/sales/components/documents/PaymentsSection', () => ({ SalesDocumentPaymentsSection: () => null }))
 jest.mock('@open-mercato/core/modules/sales/components/documents/AdjustmentsSection', () => ({ SalesDocumentAdjustmentsSection: () => null }))
-jest.mock('@open-mercato/core/modules/sales/components/documents/ShipmentsSection', () => ({ SalesShipmentsSection: () => null }))
+jest.mock('@open-mercato/core/modules/sales/components/documents/ShipmentsSection', () => ({
+  SalesShipmentsSection: () => <div data-testid="shipments-section" />,
+}))
 jest.mock('@open-mercato/core/modules/sales/components/documents/ReturnsSection', () => ({ SalesReturnsSection: () => null }))
 jest.mock('@open-mercato/core/modules/sales/components/documents/DocumentTotals', () => ({ DocumentTotals: () => null }))
 
@@ -196,7 +198,6 @@ describe.each(['order', 'quote'] as const)('sales %s detail page extension mount
   })
 })
 
-
 describe('quote send refresh', () => {
   it.each([false, true])('refreshes the saved quote and uses its new version on resend (emailFailed=%s)', async (emailFailed) => {
     const { apiCall } = await import('@open-mercato/ui/backend/utils/apiCall')
@@ -219,7 +220,7 @@ describe('quote send refresh', () => {
       emailFailed ? 'Quote marked as sent, but the email could not be delivered.' : 'Quote sent.',
       emailFailed ? 'error' : 'success',
     )
-    fireEvent.click(view.getByRole('button', { name: 'Send to customer' }))
+    fireEvent.click(await view.findByRole('button', { name: 'Send to customer' }))
     expect((await view.findByRole('spinbutton') as HTMLInputElement).value).toBe('30')
     fireEvent.click(view.getByRole('button', { name: 'Send quote', exact: true }))
     await waitFor(() => {
@@ -229,5 +230,49 @@ describe('quote send refresh', () => {
         'x-om-ext-optimistic-lock-expected-updated-at': sentDocument.updatedAt,
       }))
     })
+  })
+})
+
+it('spaces the shipment section and injected shipping cards in the order tab', async () => {
+  const received = jest.fn()
+  registerCoreInjectionWidgets([{
+    moduleId: 'test_extensions',
+    key: 'test.shipping',
+    widgetId: 'test.shipping',
+    source: 'app',
+    loader: async () => ({
+      metadata: { id: 'test.shipping', title: 'Shipping' },
+      Widget: ({ context, data }: {
+        context: SalesDocumentExtensionContext<typeof mockDocument>
+        data?: typeof mockDocument
+      }) => {
+        received({ context, data })
+        return <div data-testid="shipping-widget" />
+      },
+    }),
+  }])
+  registerCoreInjectionTables([{
+    moduleId: 'test_extensions',
+    table: { 'detail:sales.order:shipping': { widgetId: 'test.shipping' } },
+  }])
+
+  const { findByRole, findByTestId, getByTestId } = render(
+    <SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="order" />,
+  )
+  fireEvent.click(await findByRole('button', { name: 'Shipments' }))
+
+  const widget = await findByTestId('shipping-widget')
+  const shipments = getByTestId('shipments-section')
+  expect(shipments.parentElement).toBe(widget.parentElement)
+  expect(shipments.parentElement).toHaveClass('space-y-4')
+  expect(shipments.nextElementSibling).toBe(widget)
+  expect(received).toHaveBeenCalledWith({
+    context: expect.objectContaining({
+      kind: 'order',
+      documentId: mockDocument.id,
+      organizationId: mockDocument.organizationId,
+      tenantId: mockDocument.tenantId,
+    }),
+    data: mockDocument,
   })
 })
