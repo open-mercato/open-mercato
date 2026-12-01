@@ -513,6 +513,7 @@ async function verifyAndRepairIndexCoverage(
 }
 
 const rebuild: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rebuild',
   async run(rest) {
     const args = parseArgs(rest)
@@ -621,6 +622,7 @@ const rebuild: ModuleCli = {
 }
 
 const rebuildAll: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rebuild-all',
   async run(rest) {
     const args = parseArgs(rest)
@@ -726,6 +728,7 @@ const rebuildAll: ModuleCli = {
 }
 
 const reindex: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'reindex',
   async run(rest) {
     const args = parseArgs(rest)
@@ -1119,6 +1122,7 @@ const reindex: ModuleCli = {
 }
 
 const purge: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'purge',
   async run(rest) {
     const args = parseArgs(rest)
@@ -1142,7 +1146,7 @@ const purge: ModuleCli = {
         await bus.emitEvent(
           'query_index.purge',
           { entityType: entity, organizationId: orgId, tenantId },
-          { persistent: true },
+          { persistent: true, tenantId: tenantId ?? null, organizationId: orgId ?? null },
         )
         await recordIndexerLog(
           { em: em ?? undefined },
@@ -1165,7 +1169,7 @@ const purge: ModuleCli = {
         await bus.emitEvent(
           'query_index.purge',
           { entityType: id, organizationId: orgId, tenantId },
-          { persistent: true },
+          { persistent: true, tenantId: tenantId ?? null, organizationId: orgId ?? null },
         )
         await recordIndexerLog(
           { em: em ?? undefined },
