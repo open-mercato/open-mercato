@@ -95,6 +95,18 @@ function sameTranslations(
   return isDeepStrictEqual(current ?? null, expected ?? null)
 }
 
+async function emitTranslationChange(
+  eventId: 'translations.translation.updated' | 'translations.translation.deleted',
+  snapshot: TranslationSnapshot,
+): Promise<void> {
+  await emitTranslationsEvent(eventId, {
+    entityType: snapshot.entityType,
+    entityId: snapshot.entityId,
+    organizationId: snapshot.organizationId,
+    tenantId: snapshot.tenantId,
+  }, { persistent: true }).catch(() => undefined)
+}
+
 async function dropTranslatedListCache(
   ctx: CommandRuntimeContext,
   entityType: string | null | undefined,
@@ -205,7 +217,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
     const db = resolveDb(ctx)
 
     try {
-      await db.transaction().execute(async (trx) => {
+      const restored = await db.transaction().execute(async (trx) => {
         const current = await trx
           .selectFrom('entity_translations')
           .selectAll()
@@ -222,7 +234,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 
         if (!before || !before.translations) {
           await trx.deleteFrom('entity_translations').where('id', '=', current.id).execute()
-          return
+          return 'removed' as const
         }
 
         await trx
@@ -233,7 +245,12 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
           })
           .where('id', '=', current.id)
           .execute()
+        return 'restored' as const
       })
+      await emitTranslationChange(
+        restored === 'removed' ? 'translations.translation.deleted' : 'translations.translation.updated',
+        after,
+      )
     } finally {
       await dropTranslatedListCache(ctx, after.entityType, after.tenantId)
     }
@@ -292,14 +309,15 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
     const before = payload?.before
     if (!before || !before.translations) return
     try {
-      await restoreDeletedTranslation(before, ctx)
+      const inserted = await restoreDeletedTranslation(before, ctx)
+      if (inserted) await emitTranslationChange('translations.translation.updated', before)
     } finally {
       await dropTranslatedListCache(ctx, before.entityType, before.tenantId)
     }
   },
 }
 
-async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<void> {
+async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<boolean> {
     const db = resolveDb(ctx)
 
     const existing = await db
@@ -312,7 +330,7 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
       .executeTakeFirst()
 
     if (existing) {
-      if (sameTranslations(existing.translations, before.translations)) return
+      if (sameTranslations(existing.translations, before.translations)) return false
       return throwTranslationUndoConflict()
     }
 
@@ -330,6 +348,7 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
           updated_at: sql`now()`,
         })
         .execute()
+      return true
     } catch (err) {
       if (isUniqueViolation(err, 'entity_translations_scope_uq') || isUniqueViolation(err, 'entity_translations_pkey')) {
         return throwTranslationUndoConflict()
