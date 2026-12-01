@@ -11,6 +11,7 @@
 - Route mutation-capable AI tools through the mutation approval path before execution.
 - Bind MCP and session keys with `sessionUserId`; RBAC intersects their role grants with the owner's effective ACL. Unbound machine keys retain independent role grants.
 - In delegated-key tests, check organization isolation on business records. The UserAcl API clears an empty feature list; retain an unrelated feature when testing revocation.
+- After changing MCP mutation modes, pending actions, agent runtime or model resolution, run the gated specs: `.ai/qa/gated-integration-tests.md`.
 
 ## Ask First
 
@@ -50,8 +51,6 @@ Before editing this module — and especially before writing or reviewing a new 
 | Overrides/extensions — replace, disable, append, or delete tools/prompts/suggestions across modules | [`apps/docs/docs/framework/ai-assistant/overrides.mdx`](../../apps/docs/docs/framework/ai-assistant/overrides.mdx) | "How to Override or Extend Another Module's Agent or Tool" below |
 | Tenant prompt + policy overrides | [`apps/docs/docs/framework/ai-assistant/settings.mdx`](../../apps/docs/docs/framework/ai-assistant/settings.mdx) | — |
 | Operator-facing user guide | [`apps/docs/docs/user-guide/ai-assistant.mdx`](../../apps/docs/docs/user-guide/ai-assistant.mdx) | — |
-
-If a section in this AGENTS.md disagrees with one of those public docs, treat the public doc as authoritative and open a follow-up to update this file.
 
 ## Use This Module To...
 
@@ -138,7 +137,7 @@ Typed AI agents live in each module's root `ai-agents.ts`. The generator auto-di
 
 ### How to Add an AI Tool Pack
 
-Typed tools live under `<module>/ai-tools/` and register via `defineAiTool`. Tool packs are exposed to agents through the agent's `allowedTools` array.
+Typed packs live in `<module>/ai-tools/`. Get `defineApiBackedAiTool` from `@open-mercato/shared/lib/ai/api-backed-tool`.
 
 ```typescript
 import { defineAiTool } from '@open-mercato/ai-assistant'
@@ -578,7 +577,7 @@ Use 2 meta-tools instead of individual endpoint/schema tools. The AI writes Java
 | `search` | `spec` (OpenAPI paths + entity schemas) | When discovering endpoints, understanding schemas, or exploring the API surface |
 | `execute` | `api.request()`, `context` | When making API calls to read or write data |
 
-**Example workflow the agent follows**:
+**Example with Customers enabled**:
 1. Agent receives: "Find all customers in New York"
 2. Agent calls `search({ code: 'async () => Object.keys(spec.paths).filter(p => p.includes("customer"))' })`
 3. Agent calls `search({ code: 'async () => spec.paths["/api/customers/companies"]?.get' })` to see endpoint details

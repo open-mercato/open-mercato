@@ -9,6 +9,8 @@ import {
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
+export const integrationMeta = { dependsOnModules: ['feature_toggles', 'search'] }
+
 /**
  * TC-QIDX-5723: a declared platform-wide catalogue (`feature_toggles:feature_toggle`) is
  * indexed once, under the null scope, and stays findable and unduplicated from a tenant
