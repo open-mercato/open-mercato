@@ -1,8 +1,10 @@
 import crypto from 'node:crypto'
+import { writeKmsWarning } from './kms-warning-presentation'
 import { generateDek, hashForLookup } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
 import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
+import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { fetchWithTimeout, resolveTimeoutMs } from '../http/fetchWithTimeout'
 
 const logger = createLogger('shared').child({ component: 'kms' })
@@ -33,6 +35,18 @@ export interface KmsService {
   createTenantDek(tenantId: string): Promise<TenantDek | null>
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
+  /**
+   * A DEK this KMS already holds, without contacting the key store. Unlike `getTenantDek` it does
+   * not depend on `isHealthy()`, so a key fetched before a transient outage stays usable while the
+   * circuit breaker cools down.
+   */
+  getCachedTenantDek?(tenantId: string): TenantDek | null
+  /**
+   * Every key a decrypt may try for this tenant, current key first. With Vault and an env fallback
+   * key both configured this adds the derived key, which seals values written during a Vault
+   * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
+   */
+  getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
 }
 
 class FallbackKmsService implements KmsService {
@@ -62,7 +76,13 @@ class FallbackKmsService implements KmsService {
     }
   }
 
+  getCachedTenantDek(tenantId: string): TenantDek | null {
+    return this.primary.getCachedTenantDek?.(tenantId) ?? null
+  }
+
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
+    const cached = this.getCachedTenantDek(tenantId)
+    if (cached) return cached
     if (this.primary.isHealthy()) {
       const dek = await this.fromPrimary(() => this.primary.getTenantDek(tenantId))
       if (dek) return dek
@@ -86,6 +106,16 @@ class FallbackKmsService implements KmsService {
     return null
   }
 
+  async getTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const deks: TenantDek[] = []
+    const primaryDek = this.getCachedTenantDek(tenantId)
+      ?? (this.primary.isHealthy() ? await this.fromPrimary(() => this.primary.getTenantDek(tenantId)) : null)
+    if (primaryDek) deks.push(primaryDek)
+    const fallbackDek = this.fallback?.isHealthy() ? await this.fallback.getTenantDek(tenantId) : null
+    if (fallbackDek && !deks.some((dek) => dek.key === fallbackDek.key)) deks.push(fallbackDek)
+    return deks
+  }
+
   invalidateDek(tenantId: string): void {
     this.primary.invalidateDek?.(tenantId)
     this.fallback?.invalidateDek?.(tenantId)
@@ -99,6 +129,7 @@ type VaultClientOpts = {
   ttlMs?: number
   requestTimeoutMs?: number
   recoveryCooldownMs?: number
+  redactSensitiveLogs?: boolean
 }
 
 type VaultReadResponse = {
@@ -140,27 +171,60 @@ export class NoopKmsService implements KmsService {
   async createTenantDek(): Promise<TenantDek | null> { return null }
 }
 
+const DERIVED_KEY_ITERATIONS = 310_000
+const DERIVED_KEY_LENGTH = 32
+
+const derivedTenantKeys = createBoundedTtlMemo<string>({
+  ttlEnv: 'OM_KMS_DERIVED_KEY_CACHE_TTL_MS',
+  maxEntriesEnv: 'OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES',
+  defaultTtlMs: 15 * 60 * 1000,
+  defaultMaxEntries: 1_000,
+})
+const pendingTenantKeyDerivations = new Map<string, Promise<string>>()
+const derivedRootFingerprintKey = crypto.randomBytes(32)
+
+function fingerprintDerivedRoot(root: Buffer): string {
+  return crypto.createHmac('sha256', derivedRootFingerprintKey).update(root).digest('hex')
+}
+
+function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
+  const memoKey = `${rootFingerprint}:${tenantId}`
+  const derived = derivedTenantKeys.get(memoKey)
+  if (derived !== undefined) return Promise.resolve(derived)
+  const pending = pendingTenantKeyDerivations.get(memoKey)
+  if (pending) return pending
+  const derivation = new Promise<string>((resolve, reject) => {
+    crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
+      if (err) reject(err)
+      else resolve(key.toString('base64'))
+    })
+  })
+  pendingTenantKeyDerivations.set(memoKey, derivation)
+  derivation.then(
+    (key) => derivedTenantKeys.set(memoKey, key),
+    () => undefined,
+  ).finally(() => {
+    if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
+  })
+  return derivation
+}
+
 class DerivedKmsService implements KmsService {
   private root: Buffer
+  private readonly rootFingerprint: string
   constructor(secret: string) {
     // Derive a stable root key from the provided secret so derived tenant keys are deterministic
     this.root = crypto.createHash('sha256').update(secret).digest()
+    this.rootFingerprint = fingerprintDerivedRoot(this.root)
   }
 
   isHealthy(): boolean {
     return true
   }
 
-  private deriveKey(tenantId: string): string {
-    const iterations = 310_000
-    const keyLength = 32
-    const derived = crypto.pbkdf2Sync(this.root, tenantId, iterations, keyLength, 'sha512')
-    return derived.toString('base64')
-  }
-
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
     if (!tenantId) return null
-    return { tenantId, key: this.deriveKey(tenantId), fetchedAt: Date.now() }
+    return { tenantId, key: await deriveTenantKey(this.root, this.rootFingerprint, tenantId), fetchedAt: Date.now() }
   }
 
   async createTenantDek(tenantId: string): Promise<TenantDek | null> {
@@ -186,6 +250,7 @@ export class HashicorpVaultKmsService implements KmsService {
   // instance reports healthy again so the next call re-probes Vault.
   private lastTransientFailureAt: number | null = null
   private readonly debugEnabled: boolean
+  private readonly redactSensitiveLogs: boolean
   private static loggedInit = false
 
   constructor(opts: VaultClientOpts = {}) {
@@ -196,6 +261,7 @@ export class HashicorpVaultKmsService implements KmsService {
     this.requestTimeoutMs = resolveTimeoutMs(opts.requestTimeoutMs, resolveVaultRequestTimeoutMs())
     this.recoveryCooldownMs = resolveTimeoutMs(opts.recoveryCooldownMs, resolveVaultRecoveryCooldownMs())
     this.debugEnabled = isEncryptionDebugEnabled()
+    this.redactSensitiveLogs = opts.redactSensitiveLogs === true
     if (!this.vaultAddr || !this.vaultToken) {
       this.healthy = false
       this.misconfigured = true
@@ -250,6 +316,14 @@ export class HashicorpVaultKmsService implements KmsService {
     return entry
   }
 
+  getCachedTenantDek(tenantId: string): TenantDek | null {
+    return this.cacheHit(tenantId)
+  }
+
+  private logContext(details: Record<string, unknown>, code: string): Record<string, unknown> {
+    return this.redactSensitiveLogs ? { code } : details
+  }
+
   private async readVault(path: string): Promise<VaultReadResponse | null> {
     if (!this.vaultAddr || !this.vaultToken) {
       this.healthy = false
@@ -268,17 +342,17 @@ export class HashicorpVaultKmsService implements KmsService {
         // not-yet-created tenant DEK is the normal read-before-write path.
         if (res.status >= 500) this.markTransientFailure()
         else this.markHealthy()
-        logger.warn('Vault read failed', { path, status: res.status })
+        logger.warn('Vault read failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
         return null
       }
       this.markHealthy()
       if (this.debugEnabled) {
-        logger.info('Vault read ok', { path })
+        logger.info('Vault read ok', this.logContext({ path }, 'VAULT_READ_SUCCEEDED'))
       }
       return (await res.json()) as VaultReadResponse
     } catch (err) {
       this.markTransientFailure()
-      logger.warn('Vault read error', { path, err, timeoutMs: this.requestTimeoutMs })
+      logger.warn('Vault read error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
       return null
     }
   }
@@ -310,15 +384,15 @@ export class HashicorpVaultKmsService implements KmsService {
       // not an unhealthy Vault — Vault is reachable, so close the breaker.
       if (typeof opts?.cas === 'number' && res.status === 400) {
         this.markHealthy()
-        logger.warn('Vault write CAS conflict (concurrent DEK create)', { path, status: res.status })
+        logger.warn('Vault write CAS conflict (concurrent DEK create)', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
         return 'conflict'
       }
       this.markTransientFailure()
-      logger.warn('Vault write failed', { path, status: res.status })
+      logger.warn('Vault write failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
       return 'error'
     } catch (err) {
       this.markTransientFailure()
-      logger.warn('Vault write error', { path, err, timeoutMs: this.requestTimeoutMs })
+      logger.warn('Vault write error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
       return 'error'
     }
   }
@@ -341,7 +415,7 @@ export class HashicorpVaultKmsService implements KmsService {
     const res = await this.readVault(path)
     const key = res?.data?.data?.key
     if (!key) {
-      logger.warn('No tenant DEK found in Vault', { tenantId, path })
+      logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
       return null
     }
     const dek: TenantDek = { tenantId, key, fetchedAt: this.now() }
@@ -364,7 +438,7 @@ export class HashicorpVaultKmsService implements KmsService {
     const key = generateDek()
     const outcome = await this.writeVault(path, key, { cas: 0 })
     if (outcome === 'ok') {
-      logger.info('Stored tenant DEK in Vault', { tenantId, path })
+      logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
       return this.remember({ tenantId, key, fetchedAt: this.now() })
     }
     if (outcome === 'conflict') {
@@ -373,11 +447,11 @@ export class HashicorpVaultKmsService implements KmsService {
       const winner = await this.readVault(path)
       const winnerKey = winner?.data?.data?.key
       if (winnerKey) {
-        logger.info('Adopted concurrently-created tenant DEK', { tenantId, path })
+        logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
         return this.remember({ tenantId, key: winnerKey, fetchedAt: this.now() })
       }
     }
-    logger.warn('Failed to store tenant DEK in Vault', { tenantId, path })
+    logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
     return null
   }
 
@@ -401,18 +475,7 @@ export function buildDerivedKeyFallbackBannerLines(opts: DerivedSecret): string[
 function logDerivedKeyFallbackBanner(opts: DerivedSecret): void {
   if (process.env.NODE_ENV === 'test' || loggedDerivedKeyFallbackBanner) return
   loggedDerivedKeyFallbackBanner = true
-  const redBg = '\x1b[41m'
-  const white = '\x1b[97m'
-  const reset = '\x1b[0m'
-  const width = 110
-  const border = `${redBg}${white}${'━'.repeat(width)}${reset}`
-  const body = buildDerivedKeyFallbackBannerLines(opts)
-  const bannerLines = [
-    border,
-    ...body.map((line) => `${redBg}${white} ${line.padEnd(width - 2, ' ')} ${reset}`),
-    border,
-  ]
-  process.stderr.write(bannerLines.join('\n') + '\n')
+  writeKmsWarning(buildDerivedKeyFallbackBannerLines(opts))
   logger.warn('Using derived tenant encryption keys (Vault unavailable / no DEK)', {
     fallbackSource: opts.envName,
   })
@@ -438,6 +501,21 @@ export type TenantDataEncryptionMode = 'disabled' | 'active' | 'unavailable'
 export function resolveEncryptionMode(kms: Pick<KmsService, 'isHealthy'>): TenantDataEncryptionMode {
   if (!isTenantDataEncryptionEnabled()) return 'disabled'
   return kms.isHealthy() ? 'active' : 'unavailable'
+}
+
+export function createDerivedKeyKmsService(secret: string): KmsService {
+  const normalized = normalizeEnv(secret)
+  if (!normalized) throw new Error('[internal] ROTATION_KEY_UNAVAILABLE')
+  const provider = new DerivedKmsService(normalized)
+  const keys = new Map<string, TenantDek>()
+  const get = async (tenantId: string): Promise<TenantDek | null> => {
+    if (keys.has(tenantId)) return { ...keys.get(tenantId)! }
+    if (keys.size >= 10000) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+    const key = await provider.getTenantDek(tenantId)
+    if (key) keys.set(tenantId, key)
+    return key ? { ...key } : null
+  }
+  return { isHealthy: () => provider.isHealthy(), getTenantDek: get, createTenantDek: get, invalidateDek() {} }
 }
 
 export function createKmsService(): KmsService {

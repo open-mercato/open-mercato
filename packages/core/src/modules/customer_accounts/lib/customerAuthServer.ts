@@ -14,19 +14,18 @@ import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accoun
 import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
 import { validateUserState } from './customerAuth'
 import type { CustomerAuthContext } from './customerAuth'
-import type { CustomerUserSession } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'customer-auth-server' })
 
 export type { CustomerAuthContext }
 
-async function findActiveSession(input: {
+async function findSessionStillActive(input: {
   sessionId: string
   userId: string
   tenantId: string
   organizationId: string
-}): Promise<CustomerUserSession | null> {
+}) {
   try {
     const container = await createRequestContainer()
     const service = container.resolve('customerSessionService') as InstanceType<typeof CustomerSessionService>
@@ -73,20 +72,20 @@ export async function getCustomerAuthFromCookies(
       // JWTs are rejected as if unauthenticated.
       return null
     }
-    const session = await findActiveSession({
+    const session = await findSessionStillActive({
       sessionId: sid,
       userId,
       tenantId,
       organizationId,
     })
     if (!session) return null
-    const issuedAt = session.createdAt instanceof Date ? session.createdAt : payload.iat
 
     const userState = await validateUserState(
       userId,
       tenantId,
       organizationId,
-      issuedAt,
+      payload.iat,
+      session.createdAt,
     )
     if (!userState.valid || !userState.tenantId || !userState.organizationId) return null
 

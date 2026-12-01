@@ -15,7 +15,6 @@ import { getMessageObjectType } from '../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
-  canPostToChannelThread,
   hasOrganizationAccess,
   resolveMessageContext,
   resolveMessageReadAccess,
@@ -78,7 +77,7 @@ async function resolveGrantedFeatures(
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = ctx.container.resolve('em') as EntityManager
   const url = new URL(req.url)
   const skipMarkReadParam = url.searchParams.get('skipMarkRead')
@@ -370,7 +369,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 }
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
   const body = await req.json().catch(() => ({}))
@@ -412,17 +411,6 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       { error: errorMessage, fieldErrors: { senderChannelId: errorMessage } },
       { status: 422 },
     )
-  }
-
-  // A draft is filed on its parent's thread and skips the compose route's
-  // channel gate, so sending it publicly must pass the same gate (#6432).
-  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  if (
-    input.isDraft === false &&
-    finalVisibility === 'public' &&
-    !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
-  ) {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
   const guardResult = await runMessageMutationGuards(
@@ -518,7 +506,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
 
