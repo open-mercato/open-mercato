@@ -9054,7 +9054,7 @@ __metadata:
     class-variance-authority: "npm:^0.7.1"
     clsx: "npm:^2.1.1"
     cross-env: "npm:^10.1.0"
-    cross-spawn: "npm:^7.0.6"
+    cross-spawn: "npm:^7.1.0"
     dotenv: "npm:^17.4.2"
     eslint: "npm:^9.39.4"
     eslint-config-next: "npm:16.4.1"
@@ -9559,7 +9559,7 @@ __metadata:
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
     "@types/jest": "npm:^30.0.0"
-    cross-spawn: "npm:^7.0.6"
+    cross-spawn: "npm:^7.1.0"
     jest: "npm:^30.4.2"
     minisearch: "npm:7.2.0"
     pg: "npm:8.23.0"
@@ -19969,6 +19969,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"cross-spawn@npm:^7.1.0":
+  version: 7.1.0
+  resolution: "cross-spawn@npm:7.1.0"
+  dependencies:
+    path-key: "npm:^3.1.0"
+    shebang-command: "npm:^2.0.0"
+    which: "npm:^2.0.1"
+  checksum: 10/9a280f57b04820f42be1bc14092181e4e6395b2e5f980c97ca3ef45d149e35ddeaedc9ccca5febefc1730c51911ff231b03374852f9f022ed544448e240fc8c5
+  languageName: node
+  linkType: hard
+
 "crossws@npm:^0.4.4":
   version: 0.4.10
   resolution: "crossws@npm:0.4.10"
@@ -29934,7 +29945,7 @@ __metadata:
     class-variance-authority: "npm:^0.7.1"
     clsx: "npm:^2.1.1"
     cross-env: "npm:^10.1.0"
-    cross-spawn: "npm:^7.0.6"
+    cross-spawn: "npm:^7.1.0"
     date-fns: "npm:4.4.0"
     date-fns-tz: "npm:^3.2.0"
     dotenv: "npm:^17.4.2"
