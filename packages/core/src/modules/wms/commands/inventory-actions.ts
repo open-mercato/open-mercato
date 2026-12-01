@@ -340,13 +340,14 @@ async function buildMutationLog(input: MutationLogInput) {
   }
 }
 
+/** Locks the warehouse row: every caller here mutates inventory balances in the same transaction, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
 async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope?: Scope) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
     { id: warehouseId, deletedAt: null },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
@@ -998,6 +999,12 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
   id: 'wms.inventory.reserve',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
+  /**
+   * Takes a per (organization, source type, source id, variant) advisory lock before
+   * building the idempotency key, so two concurrent reserve calls for the same order+variant
+   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
+   * reservation to what committed reservations inside the lock still leave outstanding.
+   */
   async execute(rawInput, ctx) {
     const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -1006,11 +1013,6 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
-      // Two automation runs for the same order+variant can otherwise read the same
-      // remaining-demand snapshot before either commits and both reserve it in full,
-      // even when they end up picking different warehouses (so the idempotency key
-      // below does not catch it). Serialize per source+variant and re-derive demand
-      // from committed reservations once inside the lock.
       await trx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
