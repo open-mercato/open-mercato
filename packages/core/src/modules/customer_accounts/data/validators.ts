@@ -7,7 +7,7 @@ const displayNameField = z.string().min(1).max(255)
 
 export const signupSchema = z.object({
   email: emailField,
-  password: passwordField,
+  password: passwordField.optional(),
   displayName: displayNameField,
   tenantId: z.string().uuid().optional(),
   organizationId: z.string().uuid().optional(),
@@ -22,6 +22,7 @@ export const loginSchema = z.object({
 
 export const emailVerifySchema = z.object({
   token: z.string().min(1).max(512),
+  password: passwordField.optional(),
 })
 
 export const passwordResetRequestSchema = z.object({
@@ -68,7 +69,7 @@ export const createRoleSchema = z.object({
 
 export const updateRoleSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  description: z.string().max(1000).optional(),
+  description: z.string().max(1000).nullable().optional(),
   isDefault: z.boolean().optional(),
   customerAssignable: z.boolean().optional(),
 })

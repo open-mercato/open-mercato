@@ -51,7 +51,7 @@ describe('DataTable header aria-sort (#9550)', () => {
     const { queryClient, rerender } = renderTable([{ id: 'city', desc: true }], withColumnChooser)
     try {
       expect(headerCell('City').getAttribute('aria-sort')).toBe('descending')
-      expect(headerCell('Name').getAttribute('aria-sort')).toBe('none')
+      expect(headerCell('Name')).not.toHaveAttribute('aria-sort')
       expect(headerCell('Note').hasAttribute('aria-sort')).toBe(false)
       expect(headerCell('City').getAttribute('role') ?? 'columnheader').toBe('columnheader')
       rerender(
@@ -69,7 +69,7 @@ describe('DataTable header aria-sort (#9550)', () => {
         </QueryClientProvider>,
       )
       expect(headerCell('Name').getAttribute('aria-sort')).toBe('ascending')
-      expect(headerCell('City').getAttribute('aria-sort')).toBe('none')
+      expect(headerCell('City')).not.toHaveAttribute('aria-sort')
     } finally {
       queryClient.clear()
     }
