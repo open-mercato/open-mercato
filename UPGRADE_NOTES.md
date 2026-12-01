@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Re-seeding sales status dictionaries keeps tenant-set colors and icons
+
+`mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
+
+Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
