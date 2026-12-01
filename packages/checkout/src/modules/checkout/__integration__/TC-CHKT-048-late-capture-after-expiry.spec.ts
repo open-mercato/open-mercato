@@ -13,6 +13,8 @@ import {
   submitPayLink,
 } from './helpers/fixtures'
 
+const gatewayProviderKey = 'mock_processing'
+
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
     let token: string | null = null
@@ -22,6 +24,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       token = await getAuthToken(request)
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({ status: 'active', collectCustomerDetails: false }),
+        gatewayProviderKey,
         maxCompletions: 1,
       })
       linkId = link.id
@@ -38,6 +41,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransactionId = await findGatewayTransactionIdForCheckout(request, token, transactionId)
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
+      expect(gatewayTransaction.unifiedStatus).toBe('pending')
 
       const { organizationId, tenantId } = getTokenContext(token)
       await withClient(async (client) => {
@@ -60,6 +64,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
         gatewayTransaction.providerSessionId!,
         'captured',
         49.99,
+        { providerKey: gatewayProviderKey },
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
 
