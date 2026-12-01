@@ -91,7 +91,10 @@ every awkward thing in it followed from that split. Do not reintroduce either.
   inserts the `ProcessInstance` row (with `workflow_instance_id` still null) and the
   partial-unique `process_instances_idempotency_uq` rejects the loser — so one
   `(definition, key)` can never produce two `WorkflowInstance`s, however many callers
-  race. The worker then starts the one durable execution.
+  race. The worker then starts the one durable execution. Workflows availability
+  (`isWorkflowExecutorAvailable`, `lib/processes/workflowsAvailability.ts`) is checked
+  BEFORE the row is inserted: without it the command throws 503 `workflows_unavailable`
+  and creates no row, event or job. The worker re-checks it as a backstop.
 - **`encryption.ts` keys `defaultEncryptionMaps` by a PLAIN STRING `entityId` that nothing
   type-checks.** Rename an entity or a column without moving its map entry and `input`,
   `input_defaults`, `failure_reason` and `subject_title` silently persist in PLAINTEXT
