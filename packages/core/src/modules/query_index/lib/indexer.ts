@@ -18,7 +18,7 @@ import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
-import { attachAggregateSearchField, rebuildAggregateSearchField } from './document'
+import { attachAggregateSearchField, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
   createSearchTokenGateQueryEngine,
@@ -113,6 +113,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   for (const source of docSources) {
     for (const [k, v] of Object.entries(source)) doc[k] = v
   }
+  omitCustomerPhoneLookupField(doc, params.entityType)
 
   // Attach custom fields under flat keys 'cf:<key>'
   let cfQuery = db
@@ -435,7 +436,7 @@ export async function upsertIndexRow(
   const revived = existed && wasDeleted
   // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
   // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // asynchronously after this projection update so write latency stays bounded.
+  // after this projection update and await its completion within the accepted invocation.
   if (!args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
