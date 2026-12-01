@@ -62,5 +62,5 @@ Let an admin export and import an agent's eval set from the agent's Evaluation t
 
 ### Phase 3: Tests and docs
 
-- [ ] 3.1 Integration test for UI import and export
-- [ ] 3.2 Update spec and docs
+- [x] 3.1 Integration test for UI import and export — 934701a852
+- [x] 3.2 Update spec and docs — f6fbc674ad
