@@ -37,12 +37,19 @@ jest.mock('../api/public/rate-limit', () => ({
   enforcePublicRateLimit: (...args: unknown[]) => enforcePublicRateLimit(...args),
 }))
 
-jest.mock('../services/pdf-snapshot-service', () => ({
-  PdfSnapshotService: class PdfSnapshotService {},
-  PdfSnapshotServiceError: class PdfSnapshotServiceError extends Error {
+jest.mock('../services/pdf-snapshot-service', () => {
+  const marker = Symbol.for('@open-mercato/forms/PdfSnapshotServiceError')
+  class PdfSnapshotServiceError extends Error {
+    readonly [marker] = true
     code = 'NOT_FOUND'
-  },
-}))
+  }
+  return {
+    PdfSnapshotService: class PdfSnapshotService {},
+    PdfSnapshotServiceError,
+    isPdfSnapshotServiceError: (error: unknown) =>
+      typeof error === 'object' && error !== null && marker in error,
+  }
+})
 
 import { POST as uploadAttachment } from '../api/public/submissions/[id]/attachments/route'
 import { GET as downloadAttachment } from '../api/public/submissions/[id]/attachments/[attachmentId]/route'

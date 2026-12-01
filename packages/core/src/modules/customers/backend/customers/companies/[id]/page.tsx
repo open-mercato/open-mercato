@@ -14,7 +14,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/backend/detail'
@@ -54,6 +55,7 @@ import { createCustomerNotesAdapter } from '../../../../components/detail/notesA
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '../../../../lib/markdownPreference'
 import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { DetailTabsLayout } from '../../../../components/detail/DetailTabsLayout'
+import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
@@ -63,6 +65,7 @@ type CompanyOverview = {
     displayName: string
     description?: string | null
     ownerUserId?: string | null
+    createdByUserId?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -105,6 +108,7 @@ type SectionKey = 'notes' | 'activities' | 'deals' | 'people' | 'addresses' | 't
 export default function CustomerCompanyDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
   const notesAdapter = React.useMemo(() => createCustomerNotesAdapter(detailTranslator), [detailTranslator])
@@ -122,6 +126,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [activeTab, setActiveTab] = React.useState<SectionKey>(initialTab)
+  const { canViewPeople, isReady: isPeopleAccessReady } = usePeopleAccess()
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
   const currentCompanyId = data?.company?.id ?? null
@@ -238,14 +243,13 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     },
     annualRevenue: (value: string) => {
       if (!value) return null
-      const normalized = value.replace(/[, ]+/g, '')
-      const amount = Number(normalized)
-      if (Number.isNaN(amount) || amount < 0) {
+      const amount = parseLocaleNumber(value, locale)
+      if (amount === null || amount < 0) {
         return t('customers.companies.detail.inline.annualRevenueInvalid', 'Enter a non-negative number.')
       }
       return null
     },
-  }), [t])
+  }), [locale, t])
 
   const { widgets: injectedTabWidgets } = useInjectionWidgets('customers.company.detail:tabs', {
     context: injectionContext,
@@ -278,13 +282,18 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
       { id: 'notes' as const, label: t('customers.companies.detail.tabs.notes', 'Notes') },
       { id: 'activities' as const, label: t('customers.companies.detail.tabs.activities', 'Activities') },
       { id: 'deals' as const, label: t('customers.companies.detail.tabs.deals', 'Deals') },
-      { id: 'people' as const, label: t('customers.companies.detail.tabs.people', 'People') },
+      ...(canViewPeople ? [{ id: 'people' as const, label: t('customers.companies.detail.tabs.people', 'People') }] : []),
       { id: 'addresses' as const, label: t('customers.companies.detail.tabs.addresses', 'Addresses') },
       { id: 'tasks' as const, label: t('customers.companies.detail.tabs.tasks', 'Tasks') },
       ...injectedTabs.map((tab) => ({ id: tab.id as SectionKey, label: tab.label })),
     ],
-    [injectedTabs, t],
+    [canViewPeople, injectedTabs, t],
   )
+
+  React.useEffect(() => {
+    if (!isPeopleAccessReady || canViewPeople) return
+    setActiveTab((current) => (current === 'people' ? 'notes' : current))
+  }, [isPeopleAccessReady, canViewPeople])
 
   // Bumped per request and on effect cleanup so only the latest response lands.
   const loadRequestRef = React.useRef(0)
@@ -515,27 +524,30 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   )
 
   const handleAnnualRevenueChange = React.useCallback(
-    async ({ amount, currency }: { amount: number | null; currency: string | null }) => {
+    async ({
+      amount,
+      amountExact,
+      currency,
+    }: {
+      amount: number | null
+      amountExact?: string | null
+      currency: string | null
+    }) => {
+      const exactRevenue = amountExact ?? (amount === null ? null : String(amount))
       await saveCompany(
-        { annualRevenue: amount ?? null },
-        (prev) => {
-          if (!prev.profile) return prev
-          return {
-            ...prev,
-            profile: {
-              ...prev.profile,
-              annualRevenue: amount === null ? null : String(amount),
-            },
-          }
-        }
-      )
-      await submitCustomFields(
-        { cf_annual_revenue_currency: currency ?? null },
-        { showFlash: false },
+        {
+          annualRevenue: exactRevenue,
+          customFields: { annual_revenue_currency: currency ?? null },
+        },
+        (prev) => ({
+          ...prev,
+          profile: prev.profile ? { ...prev.profile, annualRevenue: exactRevenue } : prev.profile,
+          customFields: { ...prev.customFields, annual_revenue_currency: currency ?? null },
+        }),
       )
       flash(t('ui.forms.flash.saveSuccess', 'Saved successfully.'), 'success')
     },
-    [saveCompany, submitCustomFields, t],
+    [saveCompany, t],
   )
 
   const handleDelete = React.useCallback(async () => {
@@ -810,6 +822,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
           <CompanyHighlights
             company={company}
             profile={profile ?? null}
+            createdByUserId={company.createdByUserId}
             validators={validators}
             onDisplayNameSave={updateDisplayName}
             utilityActions={(
@@ -934,7 +947,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'people') {
+              if (activeTab === 'people' && canViewPeople) {
                 return (
                   <CompanyPeopleSection
                     companyId={companyId}

@@ -639,9 +639,9 @@ describe('api-routes.generated.ts', () => {
     expect(content).toMatch(/methods:\s*\[\s*"GET",\s*"POST",\s*"PUT",\s*"DELETE",?\s*\]/)
   })
 
-  it('keeps API handler imports lazy in route entries', () => {
+  it('keeps API handler imports lazy with the shared manifest loader type', () => {
     expect(content).toContain('@open-mercato/core/modules/orders/api')
-    expect(content).toContain('load: async () => import(')
+    expect(content).toContain("load: async (): ReturnType<ApiRouteManifestEntry['load']> => import(")
   })
 })
 
@@ -1083,6 +1083,24 @@ describe('dashboard-widgets.generated.ts', () => {
     expect(content).toContain('source: "package"')
     expect(content).toContain('source: "app"')
     expect(content).toContain('loader: () =>')
+  })
+
+  it.each([
+    "export const dashboardWidgetKey = 'dashboards:revenue:widget'; export default {}",
+    "const key = 'dashboards:revenue:widget'; export { key as dashboardWidgetKey }; export default {}",
+  ])('keeps a relocated dashboard key in both registries with an app override (%s)', async (source) => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    touchFile(pkgModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), source)
+    touchFile(appModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), 'export default {}')
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    for (const name of ['dashboard-widgets.generated.ts', 'modules.generated.ts']) {
+      const registry = readGenerated(name)
+      expect(registry).toContain('key: "dashboards:revenue:widget"')
+      expect(registry).not.toContain('key: "orders:revenue:widget"')
+      expect(registry).toContain('@/modules/orders/widgets/dashboard/revenue/widget')
+    }
   })
 })
 

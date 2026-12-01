@@ -42,6 +42,7 @@ import {
 } from '../../lib/personCompanyLinkTable'
 import { normalizeCompanyProfilePayload } from './payload'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('customers')
 
@@ -87,6 +88,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+const COMPANY_MONEY_FIELDS = ['annualRevenue'] as const
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -108,6 +111,7 @@ const crud = makeCrudRoute({
       'display_name',
       'description',
       'owner_user_id',
+      'created_by_user_id',
       'primary_email',
       'primary_phone',
       'status',
@@ -126,6 +130,8 @@ const crud = makeCrudRoute({
     ],
     sortFieldMap: {
       name: 'display_name',
+      displayName: 'display_name',
+      display_name: 'display_name',
       email: 'primary_email',
       primaryEmail: 'primary_email',
       status: 'status',
@@ -392,7 +398,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
-        const parsed = companyCreateSchema.parse(base)
+        const parsed = withExactAmounts(companyCreateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       response: ({ result }) => ({
@@ -406,10 +412,10 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate)
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
-        const parsed = companyUpdateSchema.parse(base)
+        const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       // Return the freshly-bumped updatedAt so inline-edit detail pages can refresh
@@ -482,9 +488,15 @@ const crud = makeCrudRoute({
         if (!item || typeof item !== 'object') return item
         const record = item as Record<string, unknown>
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
-        if (!profile) return item
+        if (!profile) {
+          return {
+            ...record,
+            created_by_user_id: record.created_by_user_id ?? null,
+          }
+        }
         return {
           ...record,
+          created_by_user_id: record.created_by_user_id ?? null,
           legal_name: profile.legalName ?? null,
           brand_name: profile.brandName ?? null,
           domain: profile.domain ?? null,
@@ -492,6 +504,7 @@ const crud = makeCrudRoute({
           industry: profile.industry ?? null,
           size_bucket: profile.sizeBucket ?? null,
           annual_revenue: profile.annualRevenue ?? null,
+          tax_id: profile.taxId ?? null,
         }
       })
     },
@@ -508,6 +521,12 @@ const companyListItemSchema = z.object({
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
+  created_by_user_id: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe('Read-only server-assigned creator attribution.'),
   primary_email: z.string().nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
@@ -521,6 +540,7 @@ const companyListItemSchema = z.object({
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
+  tax_id: z.string().nullable().optional(),
 })
 
 const companyCreateResponseSchema = z.object({
