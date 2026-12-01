@@ -4,6 +4,8 @@ import * as React from 'react'
 import { Users, Phone, Check, Mail, Calendar, X, StickyNote } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { validatePhoneNumber } from '@open-mercato/shared/lib/phone'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -32,6 +34,8 @@ import {
   LinkedEntitiesField,
 } from './schedule'
 import type { ActivityType, ScheduleActivityEditData } from './schedule'
+import { parseRecurrenceCount } from './schedule/recurrenceCount'
+import { isRecurrenceEndBeforeStart } from './schedule/recurrenceEndDate'
 import { PRIORITY_NUMBER, priorityFromNumber, type EditorPriority } from '../../lib/calendar/editorPayload'
 import { selectedEventType, useEventTypeCatalog } from '../calendar/editor/useEventTypeCatalog'
 
@@ -76,14 +80,6 @@ const TYPE_CHROME: Record<ActivityType, DialogChrome> = {
 const CALL_DIRECTIONS: Array<{ key: 'outbound' | 'inbound'; labelKey: string; labelFallback: string; dot: string }> = [
   { key: 'outbound', labelKey: 'customers.schedule.call.direction.outbound', labelFallback: 'Outbound', dot: 'bg-status-info-icon' },
   { key: 'inbound', labelKey: 'customers.schedule.call.direction.inbound', labelFallback: 'Inbound', dot: 'bg-status-success-icon' },
-]
-
-const CALL_OUTCOMES: Array<{ key: string; labelKey: string; labelFallback: string; dot: string }> = [
-  { key: 'connected', labelKey: 'customers.schedule.call.outcome.connected', labelFallback: 'Connected', dot: 'bg-status-success-icon' },
-  { key: 'voicemail', labelKey: 'customers.schedule.call.outcome.voicemail', labelFallback: 'Voicemail', dot: 'bg-status-warning-icon' },
-  { key: 'noanswer', labelKey: 'customers.schedule.call.outcome.noAnswer', labelFallback: 'No answer', dot: 'bg-muted-foreground' },
-  { key: 'busy', labelKey: 'customers.schedule.call.outcome.busy', labelFallback: 'Busy', dot: 'bg-status-warning-icon' },
-  { key: 'badnumber', labelKey: 'customers.schedule.call.outcome.badNumber', labelFallback: 'Bad number', dot: 'bg-status-error-icon' },
 ]
 
 // Task priority is the interaction's own nullable `priority` column (0-100), not a
@@ -142,6 +138,11 @@ export function ScheduleActivityDialog({
   defaultCountryIso2,
 }: ScheduleActivityDialogProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const isCurrentScope = React.useCallback(
+    () => getCurrentOrganizationScopeVersion() === scopeVersion,
+    [scopeVersion],
+  )
   const needsTypeCatalog = Boolean(editData?.interactionType && !TYPE_TABS.some(({ type }) => type === editData.interactionType))
   const catalog = useEventTypeCatalog(open && needsTypeCatalog)
   const definition = needsTypeCatalog ? selectedEventType(catalog.items, editData!.interactionType!) : null
@@ -176,7 +177,6 @@ export function ScheduleActivityDialog({
   const chrome = TYPE_CHROME[presentationType]
   const SaveIcon = chrome.saveIcon
   const [callDirection, setCallDirection] = React.useState<'outbound' | 'inbound'>('outbound')
-  const [callOutcome, setCallOutcome] = React.useState<string | null>(null)
   const [callPhoneNumber, setCallPhoneNumber] = React.useState('')
   const [callPhoneError, setCallPhoneError] = React.useState<string | null>(null)
   const [taskPriority, setTaskPriority] = React.useState<TaskPriorityValue>(null)
@@ -202,7 +202,6 @@ export function ScheduleActivityDialog({
     const raw = editData as (Record<string, unknown> & { customValues?: unknown; phoneNumber?: unknown; priority?: unknown }) | null | undefined
     const cv = (raw?.customValues && typeof raw.customValues === 'object' ? raw.customValues : null) as Record<string, unknown> | null
     setCallDirection(typeof cv?.callDirection === 'string' && cv.callDirection === 'inbound' ? 'inbound' : 'outbound')
-    setCallOutcome(typeof cv?.callOutcome === 'string' ? cv.callOutcome : null)
     // Seed phone number from either top-level `phoneNumber` (newer write path)
     // or legacy `customValues.callPhoneNumber` so previously-saved calls still
     // round-trip on edit (#1808).
@@ -224,7 +223,6 @@ export function ScheduleActivityDialog({
   React.useEffect(() => {
     if (!open || isEditing) return
     setCallDirection('outbound')
-    setCallOutcome(null)
     setCallPhoneNumber('')
     setCallPhoneError(null)
     setTaskPriority(null)
@@ -346,10 +344,11 @@ export function ScheduleActivityDialog({
     async <T,>(operation: () => Promise<T>, mutationPayload: Record<string, unknown>) =>
       runMutation({
         operation,
+        isCurrent: isCurrentScope,
         mutationPayload,
         context: mutationContext,
       }),
-    [mutationContext, runMutation],
+    [isCurrentScope, mutationContext, runMutation],
   )
 
   // Conflict detection -- debounced check when date/time/duration changes
@@ -372,10 +371,14 @@ export function ScheduleActivityDialog({
         if (!Number.isNaN(localStart.getTime())) {
           params.set('timezoneOffsetMinutes', String(-localStart.getTimezoneOffset()))
         }
-        const data = await readApiResultOrThrow<{
-          hasConflicts: boolean
-          conflicts: Array<{ id: string; title: string | null; startTime: string; endTime: string; type: string }>
+        const envelope = await readApiResultOrThrow<{
+          ok: boolean
+          result: {
+            hasConflicts: boolean
+            conflicts: Array<{ id: string; title: string | null; startTime: string; endTime: string; type: string }>
+          }
         }>(`/api/customers/interactions/conflicts?${params.toString()}`)
+        const data = envelope?.result
         if (data?.hasConflicts && Array.isArray(data.conflicts) && data.conflicts.length > 0) {
           const descriptions = data.conflicts
             .map((c) => `${c.startTime}–${c.endTime}: ${c.title ?? c.type}`)
@@ -400,15 +403,23 @@ export function ScheduleActivityDialog({
   // backlog item, so blocking its save on an empty date was wrong (#5941).
   const isDateMissing = isDateRequired(presentationType) && !trimmedDate
   const isTimeMissing = isTimeRequired(presentationType) && !state.allDay && !trimmedStartTime
+  const recurrenceCountValue = parseRecurrenceCount(state.recurrenceCount)
+  const recurrenceApplies = state.recurrenceEnabled && visibleFields.has('recurrence')
+  const isRecurrenceCountInvalid =
+    recurrenceApplies && state.recurrenceEndType === 'count' && recurrenceCountValue === null
+  const recurrenceEndsBeforeStart =
+    recurrenceApplies && isRecurrenceEndBeforeStart(state.recurrenceEndType, state.recurrenceEndDate, trimmedDate)
   const isSubmitDisabled =
     catalogPending ||
     state.saving ||
     !state.title.trim() ||
     isDateMissing ||
-    isTimeMissing
+    isTimeMissing ||
+    isRecurrenceCountInvalid ||
+    recurrenceEndsBeforeStart
 
   const handleSave = React.useCallback(async () => {
-    if (catalogPending) return
+    if (catalogPending || !isCurrentScope()) return
     if (!state.title.trim()) return
     if (isDateMissing) {
       flash(t('customers.activities.errors.dateRequired', 'Date is required'), 'error')
@@ -416,6 +427,14 @@ export function ScheduleActivityDialog({
     }
     if (isTimeMissing) {
       flash(t('customers.activities.errors.timeRequired', 'Time is required'), 'error')
+      return
+    }
+    if (isRecurrenceCountInvalid) {
+      flash(t('customers.schedule.recurrence.errors.countInvalid', 'Enter a whole number of 1 or more.'), 'error')
+      return
+    }
+    if (recurrenceEndsBeforeStart) {
+      flash(t('customers.schedule.recurrence.errors.endBeforeStart', 'The series cannot end before its first date.'), 'error')
       return
     }
     let phoneNumberForPayload: string | undefined
@@ -443,14 +462,13 @@ export function ScheduleActivityDialog({
         : null
 
       const recurrenceRule = state.recurrenceEnabled
-        ? buildRecurrenceRule(state.recurrenceDays, state.recurrenceEndType, state.recurrenceCount, state.recurrenceEndDate)
+        ? buildRecurrenceRule(state.recurrenceDays, state.recurrenceEndType, recurrenceCountValue, state.recurrenceEndDate)
         : null
 
       const isSaveEdit = Boolean(editData?.id)
       const customValues: Record<string, unknown> = {}
       if (presentationType === 'call') {
         customValues.callDirection = callDirection
-        if (callOutcome) customValues.callOutcome = callOutcome
         if (phoneNumberForPayload) customValues.callPhoneNumber = phoneNumberForPayload
       }
       // On edit, pin the payload to the activity's own linked entity when the
@@ -459,15 +477,29 @@ export function ScheduleActivityDialog({
       // the activity's record on multi-entity pages like the deal detail view. This
       // dialog has no entity picker, so an edit must never silently re-link (#6050).
       const payloadEntityId = isSaveEdit && editData?.entityId ? editData.entityId : entityId
-      const hiddenFieldValue = keepsCustomType && isSaveEdit ? undefined : null
-      const preservesSchedule = keepsCustomType && isSaveEdit && !visibleFields.has('date')
+      const interactionType = keepsCustomType ? editData!.interactionType : state.activityType
+      const isNote = presentationType === 'note'
+      const preservesNoteDetails = isSaveEdit && isNote && interactionType === editData?.interactionType
+      const hiddenFieldValue = isSaveEdit && (keepsCustomType || preservesNoteDetails) ? undefined : null
+      const preservesSchedule = isSaveEdit && (keepsCustomType || preservesNoteDetails) && !visibleFields.has('date')
+      const preservesNoteVisibility = preservesNoteDetails && state.visibility === (editData?.visibility ?? 'team')
+      const body = state.description.trim() || null
+      const bodyChanged = !isSaveEdit || state.description !== (editData?.body ?? '')
+      const linkedEntities = state.linkedEntities.map(({ id, type, label }) => ({ id, type, label }))
+      const existingLinks = editData?.linkedEntities ?? []
+      const preservesNoteLinks = preservesNoteDetails && linkedEntities.length === existingLinks.length
+        && linkedEntities.every((link, index) => {
+          const existing = existingLinks[index]
+          return link.id === existing.id && link.type === existing.type && link.label === existing.label
+        })
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
         entityId: payloadEntityId,
-        dealId,
-        interactionType: keepsCustomType ? editData!.interactionType : state.activityType,
+        dealId: preservesNoteDetails ? undefined : dealId,
+        interactionType,
         title: state.title.trim(),
-        body: state.description.trim() || null,
+        body: !isNote || bodyChanged ? body : undefined,
+        bodyFormat: isNote && bodyChanged ? (body === null ? null : state.markdownEnabled ? 'markdown' : 'text') : undefined,
         // The dialog has no status control, so an edit must leave the stored status
         // (and its `occurredAt`) alone instead of re-opening a completed activity (#6481).
         ...(isSaveEdit ? {} : { status: 'planned' }),
@@ -491,11 +523,9 @@ export function ScheduleActivityDialog({
             : null
           : hiddenFieldValue,
         guestPermissions: visibleFields.has('participants') ? (state.participants.length > 0 ? state.guestPermissions : null) : hiddenFieldValue,
-        linkedEntities: state.linkedEntities.length > 0
-          ? state.linkedEntities.map((e) => ({ id: e.id, type: e.type, label: e.label }))
-          : null,
+        linkedEntities: preservesNoteLinks ? undefined : linkedEntities.length > 0 ? linkedEntities : null,
         reminderMinutes: visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
-        visibility: visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
+        visibility: preservesNoteVisibility ? undefined : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
         ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
       }
       await runGuardedMutation(
@@ -518,11 +548,13 @@ export function ScheduleActivityDialog({
           interactionType: payload.interactionType,
         },
       )
+      if (!isCurrentScope()) return
       flash(t('customers.schedule.saved', 'Activity scheduled'), 'success')
       onClose()
       // Delay data reload so the dialog can unmount cleanly and Radix restores body scroll
-      requestAnimationFrame(() => { onActivityCreated?.() })
+      requestAnimationFrame(() => { if (isCurrentScope()) onActivityCreated?.() })
     } catch (err) {
+      if (!isCurrentScope()) return
       // An optimistic-lock 409 was already surfaced as the persistent conflict
       // bar by `runGuardedMutation` (useGuardedMutation → surfaceRecordConflict).
       // Do NOT additionally flash the raw `record_modified` code here — that
@@ -546,7 +578,7 @@ export function ScheduleActivityDialog({
     } finally {
       state.setSaving(false)
     }
-  }, [callDirection, callOutcome, callPhoneInvalidMessage, callPhoneNumber, catalogPending, keepsCustomType, isDateMissing, isTimeMissing, presentationType, state.activityType, state.allDay, state.date, state.description, dealId, state.duration, editData, entityId, state.guestPermissions, state.linkedEntities, state.location, onActivityCreated, onClose, state.participants, state.recurrenceCount, state.recurrenceDays, state.recurrenceEnabled, state.recurrenceEndDate, state.recurrenceEndType, state.reminderMinutes, runGuardedMutation, seededTaskPriority, state.startTime, t, taskPriority, state.title, translateErrorMessage, trimmedCallPhone, trimmedDate, trimmedStartTime, state.visibility, visibleFields]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [callDirection, callPhoneInvalidMessage, callPhoneNumber, catalogPending, isCurrentScope, keepsCustomType, isDateMissing, isRecurrenceCountInvalid, recurrenceEndsBeforeStart, isTimeMissing, presentationType, state.activityType, state.allDay, state.date, state.description, dealId, state.duration, editData, entityId, state.guestPermissions, state.linkedEntities, state.location, state.markdownEnabled, onActivityCreated, onClose, state.participants, recurrenceCountValue, state.recurrenceDays, state.recurrenceEnabled, state.recurrenceEndDate, state.recurrenceEndType, state.reminderMinutes, runGuardedMutation, seededTaskPriority, state.startTime, t, taskPriority, state.title, translateErrorMessage, trimmedCallPhone, trimmedDate, trimmedStartTime, state.visibility, visibleFields]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleKeyDown = useDialogKeyHandler({ onConfirm: handleSave })
 
@@ -574,7 +606,7 @@ export function ScheduleActivityDialog({
             {entityName ? (
               <p className="mt-0.5 text-xs text-muted-foreground/80">
                 {t('customers.schedule.context', 'On timeline: {{name}}', { name: entityName })}
-                {companyName ? ` · ${companyName}` : ''}
+                {companyName ? `, ${companyName}` : ''}
               </p>
             ) : null}
           </div>
@@ -638,10 +670,12 @@ export function ScheduleActivityDialog({
         <div className="flex flex-col gap-1.5">
           <label className="text-overline font-semibold text-muted-foreground tracking-wider">
             {getFieldLabel(presentationType, 'title', t, 'customers.schedule.titleLabel', 'Title')}
+            <span aria-hidden="true" className="ml-1 text-status-error-text">*</span>
           </label>
           <input
             type="text"
             value={state.title}
+            aria-required="true"
             onChange={(e) => state.setTitle(e.target.value)}
             placeholder={
               presentationType === 'email'
@@ -678,7 +712,7 @@ export function ScheduleActivityDialog({
           setRecurrenceEndDate={state.setRecurrenceEndDate}
         />
 
-        {/* Call: Direction + Outcome chips */}
+        {/* Call: Direction chips */}
         {presentationType === 'call' && (
           <div className="flex flex-col gap-3">
             <div>
@@ -694,33 +728,6 @@ export function ScheduleActivityDialog({
                       type="button"
                       aria-pressed={isActive}
                       onClick={() => setCallDirection(opt.key)}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium transition-colors',
-                        isActive
-                          ? 'border-transparent bg-foreground text-background'
-                          : 'border-border bg-card text-muted-foreground hover:border-foreground/40',
-                      )}
-                    >
-                      <span className={cn('inline-block size-1.5 rounded-full', opt.dot)} aria-hidden />
-                      {t(opt.labelKey, opt.labelFallback)}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-            <div>
-              <label className="text-overline font-semibold uppercase text-muted-foreground tracking-wider">
-                {t('customers.schedule.call.outcomeLabel', 'Outcome')}
-              </label>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {CALL_OUTCOMES.map((opt) => {
-                  const isActive = callOutcome === opt.key
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      aria-pressed={isActive}
-                      onClick={() => setCallOutcome(isActive ? null : opt.key)}
                       className={cn(
                         'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium transition-colors',
                         isActive
@@ -879,13 +886,13 @@ export type { ScheduleActivityEditData }
 function buildRecurrenceRule(
   days: boolean[],
   endType: 'never' | 'count' | 'date',
-  count: number,
+  count: number | null,
   endDate: string,
 ): string {
   const dayNames = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
   const selectedDays = days.map((active, i) => (active ? dayNames[i] : null)).filter(Boolean)
   let rule = `FREQ=WEEKLY;BYDAY=${selectedDays.join(',')}`
-  if (endType === 'count') rule += `;COUNT=${count}`
+  if (endType === 'count' && count !== null) rule += `;COUNT=${count}`
   if (endType === 'date' && endDate) rule += `;UNTIL=${endDate.replace(/-/g, '')}T235959Z`
   return rule
 }

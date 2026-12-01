@@ -10,6 +10,7 @@ import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActi
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -28,11 +29,11 @@ import {
   DOMAIN_BINDINGS_API_URL,
   DOMAIN_BINDINGS_PAGE_SIZE,
   DOMAIN_MAPPINGS_API_URL,
-  DOMAIN_SETTINGS_HREF,
   describeDomainFailureReason,
   describeDomainStatus,
   findPreviousPrimary,
   formatBindingAddress,
+  getDomainSettingsHref,
   type DomainBindingListResponse,
   type DomainBindingRecord,
   type DomainMappingListResponse,
@@ -60,6 +61,7 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
     contextId: 'ecommerce-store-domains',
   })
   const { canManageDomains } = useStoreAccess()
+  const domainSettingsHref = getDomainSettingsHref(useModuleEnabled('customer_accounts'))
   const [dialog, setDialog] = React.useState<DialogState>({ mode: 'closed' })
 
   const bindingsKey = React.useMemo(() => ['ecommerce', 'stores', 'domain-bindings', store.id], [store.id])
@@ -229,9 +231,11 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
                     'ecommerce.backend.store.domains.removed.description',
                     'The domain this binding points at was deleted in domain management, so the store no longer answers here. Edit the binding to pick another domain, or remove it.',
                   )}{' '}
-                  <Link className="underline" href={DOMAIN_SETTINGS_HREF}>
-                    {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
-                  </Link>
+                  {domainSettingsHref ? (
+                    <Link className="underline" href={domainSettingsHref}>
+                      {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
+                    </Link>
+                  ) : null}
                 </p>
               </div>
             )
@@ -308,7 +312,7 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
           ),
       },
     ],
-    [dateFormatter, t],
+    [dateFormatter, domainSettingsHref, t],
   )
 
   const buildRowActions = React.useCallback(
@@ -370,9 +374,11 @@ export function StoreDomainsTab({ store, reload }: StoreDomainsTabProps) {
             'ecommerce.backend.store.domains.description',
             'The domains this store is served on. Domain status is managed in domain management and shown here read-only. Only an active domain serves.',
           )}{' '}
-          <Link className="underline" href={DOMAIN_SETTINGS_HREF}>
-            {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
-          </Link>
+          {domainSettingsHref ? (
+            <Link className="underline" href={domainSettingsHref}>
+              {t('ecommerce.backend.store.domains.manageLink', 'Open domain management')}
+            </Link>
+          ) : null}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
