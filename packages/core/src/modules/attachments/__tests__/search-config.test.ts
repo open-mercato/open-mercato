@@ -74,7 +74,7 @@ function sectionRecord(overrides: Row = {}): Row {
     page_start: 14,
     page_end: 15,
     text_sha256: 'a'.repeat(16),
-    anchor_key: 'b'.repeat(16),
+    anchor_key: 'b'.repeat(32),
     ...overrides,
   }
 }
@@ -211,7 +211,7 @@ describe('attachments document section search config', () => {
 
     it('links a hit to the cited section page', async () => {
       await expect(resolveUrl(sectionRecord())).resolves.toBe(
-        `/backend/storage/attachments/${ATTACHMENT_ID}/sections/${'b'.repeat(16)}`,
+        `/backend/storage/attachments/${ATTACHMENT_ID}/sections/${'b'.repeat(32)}`,
       )
     })
 
