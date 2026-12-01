@@ -30,7 +30,8 @@ const querySchema = z.object({ agentDefinitionId: z.string().min(1).max(100).opt
 /**
  * `rubrics` lists the judge rubrics a `{ rubricRef }` config can name: the
  * agent's own (`source: 'agent'`) when `agentDefinitionId` is given, then the
- * built-ins it does not shadow. Code-defined, so no tenant data is involved.
+ * built-ins it does not shadow, each with its full rubric. Defined in code or
+ * agent files, so no tenant data is involved.
  */
 export async function GET(req: Request) {
   if (!cachedScorers) cachedScorers = describeScorers()
@@ -54,8 +55,10 @@ export const openApi: OpenApiRouteDoc = {
         'scorer becomes configurable without a UI change. `kind` maps to the assertion `type` column: only ' +
         '`deterministic` scorers may back a `gate`-severity assertion. Deprecated aliases are included and ' +
         'flagged with `deprecated: true` plus `deprecatedInFavourOf`. `rubrics` is the judge rubric library as ' +
-        '{ key, title, titleKey?, source: builtin|agent }: the keys an llm_judge `{ rubricRef }` config may name ' +
-        '(agent rubrics shadow built-ins of the same key). Gated by agent_orchestrator.eval.manage.',
+        '{ key, title, titleKey?, source: builtin|agent, rubric }: the keys an llm_judge `{ rubricRef }` config may name ' +
+        '(agent rubrics shadow built-ins of the same key). `rubric` is the full judge rubric (promptTemplate, ' +
+        'evaluationSteps, scoring, sampling and threshold settings) so the library can be browsed. ' +
+        'Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'Scorer descriptors and the judge rubric library' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
