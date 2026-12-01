@@ -27,10 +27,10 @@ import { createEmptyTree, makeRuleTree } from '@open-mercato/shared/lib/query/ad
 import { deserializeAdvancedFilter, deserializeTree, flatToTree, mapDictionaryColorToTone, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import {
   DictionaryValue,
-  renderDictionaryColor,
-  renderDictionaryIcon,
+  dictionaryValueAppearance,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
@@ -315,11 +315,12 @@ export default function CustomersPeoplePage() {
   )
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const [ownerFilterOptions, setOwnerFilterOptions] = React.useState<AdvancedFilterOption[]>([])
   React.useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
-    void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, signal: controller.signal })
+    void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, signal: controller.signal })
       .then((items) => {
         if (!cancelled) setOwnerFilterOptions(mapAssignableStaffToFilterOptions(items))
       })
@@ -330,7 +331,7 @@ export default function CustomersPeoplePage() {
       cancelled = true
       controller.abort()
     }
-  }, [activeOrgId, scopeVersion])
+  }, [activeOrgId, scopeVersion, staffEnabled])
   const resolvedOwnerFilterOptions = React.useMemo(
     () => ensureCurrentUserFilterOption(
       ownerFilterOptions,
@@ -340,9 +341,9 @@ export default function CustomersPeoplePage() {
     [currentUserId, ownerFilterOptions, t],
   )
   const loadOwnerFilterOptions = React.useCallback(async (query?: string): Promise<AdvancedFilterOption[]> => {
-    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
     return mapAssignableStaffToFilterOptions(items)
-  }, [activeOrgId])
+  }, [activeOrgId, staffEnabled])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -418,7 +419,9 @@ export default function CustomersPeoplePage() {
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
-          const message = err instanceof Error ? err.message : t('customers.people.list.error.load')
+          const message = err instanceof Error && !(err instanceof TypeError)
+            ? err.message
+            : t('customers.people.list.error.load')
           flash(message, 'error')
         }
       } finally {
@@ -563,10 +566,7 @@ export default function CustomersPeoplePage() {
         value={rawValue}
         map={dictionaryMaps[kind]}
         fallback={rawValue ? <span>{rawValue}</span> : noValue}
-        className="text-sm"
-        iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
-        iconClassName="h-4 w-4"
-        colorClassName="h-3 w-3 rounded-full"
+        appearance={dictionaryValueAppearance(kind)}
       />
     )
 
@@ -669,22 +669,12 @@ export default function CustomersPeoplePage() {
           row.original.nextInteractionAt
             ? (
               <div className="flex items-start gap-2 text-sm">
-                {row.original.nextInteractionIcon ? (
-                  <span className="mt-0.5 inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card">
-                    {renderDictionaryIcon(row.original.nextInteractionIcon, 'h-4 w-4')}
-                  </span>
-                ) : null}
                 <div className="flex flex-col">
                   <span>{formatDate(row.original.nextInteractionAt, t('customers.people.list.noValue'))}</span>
                   {row.original.nextInteractionName ? (
                     <span className="text-xs text-muted-foreground">{row.original.nextInteractionName}</span>
                   ) : null}
                 </div>
-                {row.original.nextInteractionColor ? (
-                  <span className="mt-1">
-                    {renderDictionaryColor(row.original.nextInteractionColor, 'h-3 w-3 rounded-full border border-border')}
-                  </span>
-                ) : null}
               </div>
             )
             : <span className="text-muted-foreground text-sm">{t('customers.people.list.noValue')}</span>,

@@ -48,10 +48,10 @@ function fixture(records, options = {}) {
     queries.push(sql)
     if (sql.includes('FROM pg_class')) {
       const base = { schema: 'public', name: options.table ?? 'fixture', kind: 'r', rls: false }
-      return { rows: [{ ...base, column: 'value', type: 'text', ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid' }] : [])] }
+      return { rows: [{ ...base, column: 'value', type: 'text', builtin_type: true, ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid', builtin_type: true }] : [])] }
     }
     if (sql.startsWith('SELECT EXISTS')) return { rows: [{ populated: records.length > 0 }] }
-    if (sql.startsWith('SELECT DISTINCT')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
+    if (sql.includes('SELECT DISTINCT tenant_id')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
     if (sql.startsWith('FETCH')) { const rows = fetched ? [] : records.map(record => ({ record: structuredClone(record) })); fetched = true; return { rows } }
     return { rows: [] }
   } }
@@ -80,6 +80,41 @@ test('wrong keys, missing keys and unavailable KMS all reject with transaction r
     input.kms.getTenantDek = getTenantDek
     await assert.rejects(inspectEncryptionCompatibility(input))
     assert.equal(input.queries.at(-1), 'ROLLBACK')
+  }
+})
+
+test('scalar tables discard non-candidate rows before JSON projection and retain tenant scope discovery', async () => {
+  const input = fixture([{ tenant_id: tenant, value: sealed }])
+  assert.equal(await inspectEncryptionCompatibility(input), 'verified')
+  assert.ok(input.queries.some(sql => sql.includes('SELECT DISTINCT tenant_id')))
+  assert.ok(input.queries.some(sql => sql.includes('CASE WHEN possible_envelope') && sql.includes(`strpos("value"::text, '==:v') > 0`)))
+  for (const metadata of [{ type: 'jsonb' }, { builtin_type: false }]) {
+    const other = fixture([{ value: 'public' }], { metadata })
+    await inspectEncryptionCompatibility(other)
+    assert.ok(other.queries.every(sql => !sql.includes('strpos(')))
+  }
+})
+
+test('canceled statements and sample budget limits retain redacted failure reasons', async () => {
+  const input = fixture([{ tenant_id: tenant, value: sealed }])
+  const query = input.client.query
+  input.client.query = async (sql) => {
+    if (sql.startsWith('FETCH')) throw Object.assign(new Error('private database detail'), { code: '57014' })
+    return query(sql)
+  }
+  const options = { projectDir: os.tmpdir(), env: {} }
+  const verifyRefusal = (runProbe, expected) => assert.rejects(assertEncryptionCompatible({
+    ...options, runProbe,
+  }), error => expected.test(error.message) && !/private database detail|restore/i.test(error.message))
+  await verifyRefusal(() => inspectEncryptionCompatibility(input), /timed out or its database query was canceled/)
+  assert.equal(input.queries.at(-1), 'ROLLBACK')
+  assert.ok(input.queries.every(sql => !sql.startsWith('CLOSE')))
+  for (const limits of [{ maxRows: 0 }, { maxBytes: 0 }]) {
+    await verifyRefusal(() => inspectEncryptionCompatibility({ ...fixture([{ tenant_id: tenant, value: sealed }]), ...limits }),
+      /exceeded its sample row or byte limit/)
+  }
+  for (const [status, message] of [['timed-out', /timed out/], ['limit-exceeded', /exceeded its sample/]]) {
+    await verifyRefusal(async () => status, message)
   }
 })
 
@@ -236,6 +271,7 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
   const { ensureEnvFiles } = await import('../env-setup.mjs')
   const { parseEnv } = await import('node:util')
   const cases = [
+    { root: 'TENANT_DATA_ENCRYPTION=off\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION', 'off'] },
     { root: 'TENANT_DATA_ENCRYPTION_KEY=root-fixture-key\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'root-fixture-key'] },
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },
     { env: { TENANT_DATA_ENCRYPTION_KEY: 'ambient-fixture-key' }, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'ambient-fixture-key'] },
@@ -277,15 +313,17 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
 test('supplied encryption strings round-trip through root/app dotenv without changing quotes, slashes or hash characters', async () => {
   const { ensureEnvFiles } = await import('../env-setup.mjs')
   const { parseEnv } = await import('node:util')
-  for (const secret of ['fixture"key', String.raw`fixture\key`, 'fixture#key', 'fixture$key']) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-key-roundtrip-'))
-    try {
-      const app = path.join(dir, 'apps', 'mercato'); fs.mkdirSync(app, { recursive: true })
-      fs.writeFileSync(path.join(app, '.env.example'), 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=public-fixture-key\nTENANT_DATA_ENCRYPTION_KEY=\n')
-      ensureEnvFiles(dir, { env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_KEY: secret }, log() {}, warn() {} })
-      assert.equal(parseEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8')).TENANT_DATA_ENCRYPTION_KEY, secret)
-      assert.equal(parseEnv(fs.readFileSync(path.join(app, '.env'), 'utf8')).TENANT_DATA_ENCRYPTION_KEY, secret)
-    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  for (const key of ['TENANT_DATA_ENCRYPTION_KEY', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY']) {
+    for (const secret of ['fixture"key', String.raw`fixture\key`, 'fixture#key', 'fixture$key', 'fixture$&key']) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-key-roundtrip-'))
+      try {
+        const app = path.join(dir, 'apps', 'mercato'); fs.mkdirSync(app, { recursive: true })
+        fs.writeFileSync(path.join(app, '.env.example'), 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=public-fixture-key\nTENANT_DATA_ENCRYPTION_KEY=\n')
+        ensureEnvFiles(dir, { env: {}, extraDefaults: { [key]: secret }, log() {}, warn() {} })
+        assert.equal(parseEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8'))[key], secret)
+        assert.equal(parseEnv(fs.readFileSync(path.join(app, '.env'), 'utf8'))[key], secret)
+      } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+    }
   }
 })
 
