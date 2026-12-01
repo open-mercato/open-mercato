@@ -254,6 +254,47 @@ async function findExistingMovementByIdempotencyKey(
   )
 }
 
+/**
+ * A cycle count accepted before the request-keyed idempotency rollout stored a
+ * `movement|…` key built from the computed delta, which the current `cycle_count|…`
+ * lookup never matches. Falling through to a fresh delta computation in that case can
+ * double-apply the adjustment once other movements have shifted on-hand. This matches
+ * on the actual reference/bucket columns instead of the key string, scoped to legacy
+ * keys only, so it cannot shadow the request+quantity identity of post-rollout counts.
+ */
+async function findLegacyCycleCountMovementByReference(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    referenceId: string
+    warehouseId: string
+    locationId: string
+    catalogVariantId: string
+    lotId?: string | null
+    serialNumber?: string | null
+  },
+): Promise<InventoryMovement | null> {
+  return findOneWithDecryption(
+    em,
+    InventoryMovement,
+    {
+      organizationId: scope.organizationId,
+      referenceType: 'manual',
+      referenceId: input.referenceId,
+      type: 'cycle_count',
+      warehouse: input.warehouseId,
+      locationTo: input.locationId,
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      serialNumber: input.serialNumber ?? null,
+      idempotencyKey: { $like: 'movement|%' },
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+}
+
 async function findExistingActiveReservationByIdempotencyKey(
   em: EntityManager,
   scope: Scope,
@@ -1973,24 +2014,30 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
-      const currentOnHand = toNumber(balance.quantityOnHand)
-      const delta = input.countedQuantity - currentOnHand
-      if (delta === 0) {
+      const legacyMovement = await findLegacyCycleCountMovementByReference(trx, scope, {
+        referenceId: input.referenceId,
+        warehouseId: input.warehouseId,
+        locationId: input.locationId,
+        catalogVariantId: input.catalogVariantId,
+        lotId: input.lotId,
+        serialNumber: input.serialNumber,
+      })
+      if (legacyMovement) {
         return {
-          adjustmentDelta: '0',
-          movementId: null as string | null,
+          adjustmentDelta: toNumericString(toNumber(legacyMovement.quantity)),
+          movementId: legacyMovement.id as string | null,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-          movementEntity: null as InventoryMovement | null,
+          movementEntity: legacyMovement as InventoryMovement | null,
           balanceEntity: balance,
           balanceAction: ('updated' as const),
+          idempotentReplay: true,
         }
       }
-      if (!input.autoAdjust) {
-        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
-      }
+      const currentOnHand = toNumber(balance.quantityOnHand)
+      const delta = input.countedQuantity - currentOnHand
       const performedAt = input.performedAt ?? new Date()
       const receivedAt = await resolveReceivedAtForBalance(trx, balance, scope, performedAt)
       const movementInput: MovementMutationInput = {
@@ -2009,6 +2056,31 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         reason: input.reason,
         metadata: input.metadata ?? null,
         idempotencyKey,
+      }
+      if (delta === 0) {
+        // Persist a receipt even though there is nothing to adjust, so a retry whose
+        // response was lost replays this exact request instead of recomputing a fresh
+        // delta against on-hand that other movements may have shifted since.
+        const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
+        if (!idempotentReplay) {
+          // The id is DB-generated (gen_random_uuid()); flush before reading it.
+          await trx.flush()
+        }
+        return {
+          adjustmentDelta: '0',
+          movementId: movement.id as string | null,
+          warehouseId: input.warehouseId,
+          catalogVariantId: input.catalogVariantId,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          movementEntity: movement as InventoryMovement | null,
+          balanceEntity: balance,
+          balanceAction: ('updated' as const),
+          idempotentReplay,
+        }
+      }
+      if (!input.autoAdjust) {
+        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
       }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {

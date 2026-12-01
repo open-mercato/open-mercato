@@ -61,6 +61,11 @@ test.describe('TC-WMS-11344: Cycle count replays by request, not by the computed
         name: `TC-WMS-11344 B ${suffix}`,
         sku: `TCW11344B-${suffix}`,
       })
+      const thirdVariantId = await createVariantFixture(request, adminToken, {
+        productId,
+        name: `TC-WMS-11344 C ${suffix}`,
+        sku: `TCW11344C-${suffix}`,
+      })
       warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
@@ -152,6 +157,23 @@ test.describe('TC-WMS-11344: Cycle count replays by request, not by the computed
       const retryMovements = await countMovements(secondVariantId, retryReference)
       expect(retryMovements).toHaveLength(1)
       expect(retryMovements[0]?.id).toBe(original.movementId)
+
+      const zeroDeltaReference = randomUUID()
+      await adjust(thirdVariantId, 9)
+      const zeroCount = await count(thirdVariantId, 9, zeroDeltaReference)
+      expect(zeroCount.adjustmentDelta).toBe('0')
+      expect(zeroCount.movementId).toBeTruthy()
+      expect(await onHand(thirdVariantId)).toBe(9)
+
+      await adjust(thirdVariantId, 4)
+      expect(await onHand(thirdVariantId)).toBe(13)
+
+      const zeroRetry = await count(thirdVariantId, 9, zeroDeltaReference)
+      expect(zeroRetry).toMatchObject({ adjustmentDelta: '0', movementId: zeroCount.movementId })
+      expect(await onHand(thirdVariantId)).toBe(13)
+      const zeroMovements = await countMovements(thirdVariantId, zeroDeltaReference)
+      expect(zeroMovements).toHaveLength(1)
+      expect(zeroMovements[0]?.id).toBe(zeroCount.movementId)
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)

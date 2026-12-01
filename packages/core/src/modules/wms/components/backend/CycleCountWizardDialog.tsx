@@ -34,6 +34,7 @@ import {
   buildInventoryMutationReferenceId,
   computeCycleCountVariance,
   formatSignedQuantity,
+  parseInventoryQuantity,
 } from '../../lib/inventoryMutationUi'
 import {
   BalanceLookupError,
@@ -916,7 +917,11 @@ export function CycleCountWizardDialog({
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
 
-      await runMutation({
+      const postResult = await runMutation<{
+        ok?: boolean
+        adjustmentDelta?: string
+        movementId?: string | null
+      }>({
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
@@ -953,7 +958,12 @@ export function CycleCountWizardDialog({
       })
       setReferenceId(buildInventoryMutationReferenceId())
 
-      const deltaLabel = formatSignedQuantity(variance)
+      // The posted request can replay an earlier count (see the idempotency key in
+      // inventory-actions.ts), in which case the server's adjustmentDelta reflects
+      // that earlier count rather than this preview's variance.
+      const postedDelta =
+        postResult.adjustmentDelta != null ? parseInventoryQuantity(postResult.adjustmentDelta) : variance
+      const deltaLabel = formatSignedQuantity(postedDelta)
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,
