@@ -3,6 +3,12 @@ import { pathToFileURL } from 'node:url'
 import { summarize, round } from './lib/stats.mjs'
 import { trustStoredCaddyRoot } from './lib/tls-trust.mjs'
 
+export function publishableUrl(value) {
+  const url = new URL(value)
+  const port = url.port ? `:${url.port}` : ''
+  return `${url.protocol}//<sut>${port}${url.pathname}`
+}
+
 export async function calibrate(baseUrl, { samples = 30, timeoutMs = 10000 } = {}) {
   const durations = []
   let failures = 0
@@ -20,7 +26,7 @@ export async function calibrate(baseUrl, { samples = 30, timeoutMs = 10000 } = {
   }
   const stats = summarize(durations)
   return {
-    url: `${baseUrl}/api/healthz`,
+    url: publishableUrl(`${baseUrl}/api/healthz`),
     samples,
     failures,
     p50: round(stats.p50, 2),

@@ -135,7 +135,8 @@ spec's API table, e.g. `people.list:list`), `phase`, `step` (the load step index
 
 ## Run folder: `perf/results/<YYYY-MM-DD>-<tier>-<scenario>-<label>/`
 
-- `run.json` and `report.md` are committed.
+- `run.json` and `report.md` are committed. The repository is public, so they must not name the target host:
+  `rtt.url` and `rttAfter.url` record it as `<sut>` (scheme, port and path stay).
 - `raw/` (k6 summary, logs, pg snapshots, Prometheus exports) is gitignored.
 
 `run.json` fields: `runId`, `scenario`, `profile`, `tier`, `gitSha`, `imageDigest`, `modules[]`,
