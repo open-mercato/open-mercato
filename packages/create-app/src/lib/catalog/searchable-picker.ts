@@ -265,9 +265,9 @@ export function renderSearchablePickerFrame(
     if (start > 0) {
       lines.push(`     ${pc.dim(`↑ ${start} more above`)}`)
     }
-    for (let i = start; i < end; i += 1) {
-      const item = matches[i] as IndexedCatalogModule
-      const focused = state.focusIndex === i
+    for (let matchIndex = start; matchIndex < end; matchIndex += 1) {
+      const item = matches[matchIndex] as IndexedCatalogModule
+      const focused = state.focusIndex === matchIndex
       const checked = selectedSet.has(catalogModuleKey(item.entry))
       const pointer = focused ? pc.cyan('>') : ' '
       const checkbox = checked ? pc.green('[x]') : '[ ]'
