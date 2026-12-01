@@ -161,6 +161,18 @@ function mockClaimResponses(
   })
 }
 
+function failTimelineRequests(failures = Number.POSITIVE_INFINITY) {
+  const respond = apiCallMock.getMockImplementation()
+  let remaining = failures
+  apiCallMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+    if (url.startsWith('/api/warranty_claims/portal/events') && !options?.method && remaining > 0) {
+      remaining -= 1
+      return { ok: false, status: 500, result: null }
+    }
+    return respond?.(url, options)
+  })
+}
+
 function dispatchPortalEvent(id: string, claimId: string) {
   fireEvent(window, new CustomEvent(PORTAL_EVENT_DOM_NAME, {
     detail: {
@@ -505,6 +517,79 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
       'resolved:complete',
     ])
     expect(view.queryByText('This claim was rejected.')).toBeNull()
+  })
+
+  function closedAfterRejectionClaim() {
+    const baseLine = buildClaim().lines[0]
+    return buildClaim({
+      status: 'closed',
+      rejectionReasonCode: 'out-of-warranty',
+      resolutionSummary: 'Contact support to appeal.',
+      closedAt: '2026-06-20T10:00:00.000Z',
+      lines: [
+        { ...baseLine, id: 'line-1', productName: 'Pending item', lineStatus: 'pending' },
+        { ...baseLine, id: 'line-2', lineNo: 2, productName: 'Approved item', lineStatus: 'approved' },
+      ],
+    })
+  }
+
+  const closedAfterRejectionEvents = [
+    statusChange('event-2', 'in_review', 'rejected', '2026-06-18T10:00:00.000Z'),
+    statusChange('event-3', 'rejected', 'closed', '2026-06-20T10:00:00.000Z'),
+  ]
+
+  function expectNeutralClosedClaim(view: ReturnType<typeof renderWithProviders>) {
+    expect(trackerStepIds(view.container)).toEqual(['received:complete', 'closed:closed'])
+    expect(trackerStep(view.container, 'closed').textContent).toContain('Jun 20')
+    expect(view.container.querySelector('[data-claim-banner-tone]')?.getAttribute('data-claim-banner-tone')).toBe('info')
+    expect(view.getByText('Contact support to appeal.')).toBeTruthy()
+    expect(view.queryByText('This claim was rejected.')).toBeNull()
+    expect(view.queryByText('Reason: Out of warranty')).toBeNull()
+    expect(view.queryByText('Ship items back')).toBeNull()
+    expect(view.queryByText('Resolved')).toBeNull()
+    const badges = Array.from(view.container.querySelectorAll('[data-claim-line-status]'))
+      .map((badge) => `${badge.getAttribute('data-claim-line-status')}:${badge.textContent}`)
+    expect(badges).toEqual(['closed:Closed', 'approved:Approved'])
+  }
+
+  it('shows a neutral closed tracker when the timeline of a closed claim cannot be loaded', async () => {
+    mockClaimResponses(closedAfterRejectionClaim(), null, undefined, closedAfterRejectionEvents)
+    failTimelineRequests()
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+
+    expect(await view.findByText('This claim is closed.')).toBeTruthy()
+    expectNeutralClosedClaim(view)
+  })
+
+  it('shows a neutral closed tracker when the loaded timeline does not say how the claim was closed', async () => {
+    mockClaimResponses(closedAfterRejectionClaim(), null, undefined, [closedAfterRejectionEvents[0]])
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+
+    expect(await view.findByText('This claim is closed.')).toBeTruthy()
+    expectNeutralClosedClaim(view)
+  })
+
+  it('replaces the neutral closed tracker with the rejection once the timeline loads', async () => {
+    mockClaimResponses(closedAfterRejectionClaim(), null, undefined, closedAfterRejectionEvents)
+    failTimelineRequests(1)
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+
+    expect(await view.findByText('This claim is closed.')).toBeTruthy()
+
+    act(() => dispatchPortalReconnect())
+
+    expect(await view.findByText('This claim was rejected.')).toBeTruthy()
+    expect(trackerStepIds(view.container)).toEqual(['received:complete', 'review:complete', 'decision:ended'])
+    expect(view.queryByText('This claim is closed.')).toBeNull()
   })
 
   it('deletes a persisted portal attachment after confirmation', async () => {

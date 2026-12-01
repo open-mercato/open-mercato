@@ -598,6 +598,7 @@
   "warranty_claims.portal.detail.submittedAt": "Eingereicht",
   "warranty_claims.portal.detail.submitting": "Wird eingereicht ...",
   "warranty_claims.portal.detail.terminal.cancelled": "Dieser Claim wurde storniert; es wird keine weitere Aktion erwartet.",
+  "warranty_claims.portal.detail.terminal.closed": "Dieser Claim ist geschlossen.",
   "warranty_claims.portal.detail.terminal.rejected": "Dieser Claim wurde abgelehnt.",
   "warranty_claims.portal.detail.timeline": "Verlauf",
   "warranty_claims.portal.detail.timelineEmpty.description": "Für Kunden sichtbare Updates und Kommentare erscheinen hier.",

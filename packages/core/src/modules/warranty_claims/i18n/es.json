@@ -598,6 +598,7 @@
   "warranty_claims.portal.detail.submittedAt": "Enviado",
   "warranty_claims.portal.detail.submitting": "Enviando...",
   "warranty_claims.portal.detail.terminal.cancelled": "Este reclamo fue cancelado y no se espera ninguna otra acción.",
+  "warranty_claims.portal.detail.terminal.closed": "Este reclamo está cerrado.",
   "warranty_claims.portal.detail.terminal.rejected": "Este reclamo fue rechazado.",
   "warranty_claims.portal.detail.timeline": "Cronología",
   "warranty_claims.portal.detail.timelineEmpty.description": "Las actualizaciones y comentarios visibles para el cliente aparecerán aquí.",

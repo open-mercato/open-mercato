@@ -598,6 +598,7 @@
   "warranty_claims.portal.detail.submittedAt": "제출됨",
   "warranty_claims.portal.detail.submitting": "제출 중...",
   "warranty_claims.portal.detail.terminal.cancelled": "이 클레임은 취소되었으며 추가 조치가 필요하지 않습니다.",
+  "warranty_claims.portal.detail.terminal.closed": "이 클레임은 종료되었습니다.",
   "warranty_claims.portal.detail.terminal.rejected": "이 클레임은 거부되었습니다.",
   "warranty_claims.portal.detail.timeline": "타임라인",
   "warranty_claims.portal.detail.timelineEmpty.description": "고객 공개 업데이트와 댓글이 여기에 표시됩니다.",
