@@ -101,9 +101,33 @@ test.describe('TC-AGENT-EVAL-SET-003: eval-set import and export on the Evaluati
       const dialog = page.getByRole('dialog')
       const textbox = dialog.getByRole('textbox')
 
-      await textbox.fill(evalSetText(`qa_other_agent_${suffix}`, caseKey, assertionKey))
-      await dialog.getByTestId('eval-set-import-submit').click()
+      await page.evaluate(() => {
+        const readFile = File.prototype.text
+        File.prototype.text = function () {
+          File.prototype.text = readFile
+          return new Promise<string>((resolve, reject) => {
+            window.addEventListener('qa-release-eval-set-read', () => {
+              void readFile.call(this).then(resolve, reject)
+            }, { once: true })
+          })
+        }
+      })
+      await textbox.fill(evalSetText(`qa_pasted_agent_${suffix}`, caseKey, assertionKey))
+      const submit = dialog.getByTestId('eval-set-import-submit')
+      await expect(submit).toBeEnabled()
+      await dialog.locator('input[type="file"]').setInputFiles({
+        name: 'other-agent.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(evalSetText(`qa_other_agent_${suffix}`, caseKey, assertionKey)),
+      })
+      await expect(submit).toBeDisabled()
+      await textbox.press('ControlOrMeta+Enter')
+      await expect(dialog.getByTestId('eval-set-import-error')).toBeHidden()
+      await page.evaluate(() => window.dispatchEvent(new Event('qa-release-eval-set-read')))
+      await expect(dialog.getByTestId('eval-set-import-file-name')).toHaveText('other-agent.json')
+      await submit.click()
       await expect(dialog.getByTestId('eval-set-import-error')).toContainText(`qa_other_agent_${suffix}`)
+      await dialog.getByRole('button', { name: /remove file/i }).click()
 
       await textbox.fill(evalSetText(agentId, caseKey, assertionKey, 'qa_no_such_scorer'))
       await textbox.press('ControlOrMeta+Enter')

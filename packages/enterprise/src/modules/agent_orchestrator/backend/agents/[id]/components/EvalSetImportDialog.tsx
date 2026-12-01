@@ -46,6 +46,8 @@ type PickedFile = { name: string; text: string }
  */
 export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }: EvalSetImportDialogProps) {
   const t = useT()
+  const activeFileRead = React.useRef<Promise<string> | null>(null)
+  const [reading, setReading] = React.useState(false)
   const [picked, setPicked] = React.useState<PickedFile | null>(null)
   const [pasted, setPasted] = React.useState('')
   const [approve, setApprove] = React.useState(false)
@@ -60,6 +62,8 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
 
   React.useEffect(() => {
     if (open) return
+    activeFileRead.current = null
+    setReading(false)
     setPicked(null)
     setPasted('')
     setApprove(false)
@@ -69,7 +73,7 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
   }, [open])
 
   const text = picked ? picked.text : pasted
-  const canSubmit = !busy && text.trim().length > 0
+  const canSubmit = !busy && !reading && text.trim().length > 0
 
   const onFilesSelected = React.useCallback(
     (files: File[]) => {
@@ -77,16 +81,29 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
       if (!file) return
       setIssues([])
       setErrorMessage(null)
-      void file.text().then(
-        (content) => setPicked({ name: file.name, text: content }),
-        () => setErrorMessage(t('agent_orchestrator.evalSets.import.readError')),
-      )
+      const read = file.text()
+      activeFileRead.current = read
+      setReading(true)
+      void read.then(
+        (content) => {
+          if (activeFileRead.current !== read) return
+          setPicked({ name: file.name, text: content })
+        },
+        () => {
+          if (activeFileRead.current !== read) return
+          setErrorMessage(t('agent_orchestrator.evalSets.import.readError'))
+        },
+      ).finally(() => {
+        if (activeFileRead.current !== read) return
+        activeFileRead.current = null
+        setReading(false)
+      })
     },
     [t],
   )
 
   const submit = React.useCallback(async () => {
-    if (!canSubmit) return
+    if (!canSubmit || activeFileRead.current) return
     setIssues([])
     const format = evalSetImportFormatFromName(picked?.name)
     const fileAgentId = peekEvalSetAgentId(text, format)
