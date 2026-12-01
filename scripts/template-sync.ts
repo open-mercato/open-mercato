@@ -1,7 +1,7 @@
 /**
  * Template sync checker/fixer for create-app scaffold parity.
  *
- * Keeps `packages/create-app/template/src/{app,components,i18n,lib,modules}` and selected
+ * Keeps `packages/create-app/template/src/{app,components,i18n,lib,modules,providers}` and selected
  * root src files aligned with app source for shared layout/routes/module scaffolding
  * and locale dictionaries.
  *
@@ -29,7 +29,7 @@ const APP_SRC_ROOT = path.join(ROOT, 'apps', 'mercato', 'src')
 const TEMPLATE_SRC_ROOT = path.join(ROOT, 'packages', 'create-app', 'template', 'src')
 const APP_PACKAGE_FILE = path.join(ROOT, 'apps', 'mercato', 'package.json')
 const TEMPLATE_PACKAGE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', 'package.json.template')
-export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules'] as const
+export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules', 'providers'] as const
 const SYNC_ROOT_FILES = ['bootstrap.ts', 'modules.ts', 'official-modules.generated.ts'] as const
 const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
   {
@@ -177,6 +177,11 @@ const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
     rel: 'scripts/watch-scope.mjs',
   },
   {
+    sourceFile: path.join(ROOT, 'apps', 'mercato', 'scripts', 'build-next.mjs'),
+    templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'build-next.mjs'),
+    rel: 'scripts/build-next.mjs',
+  },
+  {
     sourceFile: path.join(ROOT, 'apps', 'mercato', 'scripts', 'dev.mjs'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-runtime.mjs'),
     rel: 'scripts/dev-runtime.mjs',
@@ -239,6 +244,7 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
   '@open-mercato/gateway-autopay',
   '@open-mercato/gateway-stripe',
   '@open-mercato/gateway-tpay',
+  '@open-mercato/gus-regon',
   '@open-mercato/sync-akeneo',
 ] as const
 // Modules whose source ships in every scaffold but must stay runtime-disabled there.
@@ -249,7 +255,7 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
 // apps/mercato for the maintainers' own seeding flow and out of the template until shipping
 // it to every scaffolded app is a deliberate maintainer call (it needs an evaluation-catalog
 // case before module-facts-build.test.ts will accept it).
-const TEMPLATE_DISABLED_MODULE_IDS = ['design_system', 'example', 'seeds'] as const
+const TEMPLATE_DISABLED_MODULE_IDS = ['design_system', 'example', 'seeds', 'sync_shopify'] as const
 const ENABLED_MODULES_DECLARATION = 'export const enabledModules: ModuleEntry[] = ['
 const EXAMPLE_CUSTOMERS_SYNC_GUARD = "if (enabledModules.some((entry) => entry.id === 'example')) {"
 
@@ -363,6 +369,15 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // so enabling is a maintainer call, not a one-line edit.
   // { id: 'gateway_tpay', from: '@open-mercato/gateway-tpay' },`,
   },
+  gus_regon: {
+    source: `  { id: 'gus_regon', from: '@open-mercato/gus-regon' },`,
+    template: `  // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
+  // The package ships with the scaffold as an opt-in provider. Enabling it by
+  // default makes the scaffold ship the module's fact-sheet, which then needs an
+  // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
+  // so enabling is a maintainer call, not a one-line edit.
+  // { id: 'gus_regon', from: '@open-mercato/gus-regon' },`,
+  },
   channel_discord: {
     source: `  // Discord bot channel (SPEC 2026-06-19) — two-way Discord via REST + a
   // provider-owned Gateway worker + a signed Interactions endpoint, plus an
@@ -371,6 +386,27 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
     template: `  // Optional Discord bot channel (SPEC 2026-06-19). To enable it, first run
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },`,
+  },
+  // template-sync didn't know the ledger module was deliberately kept
+  // commented out in the template (see the comment in
+  // packages/create-app/template/src/modules.ts), so `template-sync --check`
+  // reported it as drift and `template:sync:fix` would have silently
+  // re-enabled it there.
+  ledger: {
+    source: `  { id: 'ledger', from: '@open-mercato/core' },`,
+    template: `  // General Ledger core engine — ships with the scaffold but stays disabled
+  // here until its module fact-sheet gains catalog coverage (run the
+  // om-refresh-standalone-harness skill to add it, then enable this line).
+  // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
+  // deliberate divergence, not drift.
+  // { id: 'ledger', from: '@open-mercato/core' },`,
+  },
+  sales_invoices_gl_posting: {
+    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
+    template: `  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
+  // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
+  // (scripts/template-sync.ts) as a deliberate divergence, not drift.
+  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
   },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,
@@ -476,6 +512,21 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
   // { id: 'cart', from: '@open-mercato/core' },`,
+  },
+  assisted_selling: {
+    source: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
+  // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart.
+  { id: 'assisted_selling', from: '@open-mercato/core' },`,
+    template: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
+  // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart. Stays commented out with cart
+  // above until the module-sets \`commerce\` preset enables the suite together with its
+  // standalone-harness coverage: no case in
+  // packages/create-app/agentic/shared/ai/harness/cases.json lists
+  // .ai/guides/modules/assisted_selling/index.md in context.required, so enabling it here
+  // trips packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
+  // scaffold ships is required by at least one catalog case'). Run the
+  // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
+  // { id: 'assisted_selling', from: '@open-mercato/core' },`,
   },
 }
 
