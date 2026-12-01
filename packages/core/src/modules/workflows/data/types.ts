@@ -79,6 +79,11 @@ export type UserTaskResponse = {
   canRelease?: boolean
   canReassign?: boolean
   actBlockedReason?: TaskActionBlockReason | null
+  /**
+   * The host completion guard behind `actBlockedReason: 'completion-guard'`
+   * (`lib/task-completion-guards.ts`). `messageKey` is the host's own sentence.
+   */
+  completionGuard?: { guardId: string; code: string; messageKey: string | null } | null
 }
 
 /**
@@ -93,11 +98,14 @@ export type TaskActionBlockReason =
   | 'not-in-your-queue'
   | 'unowned'
   | 'unavailable'
+  | 'completion-guard'
 
 export type UserTaskEntityBinding = {
   entityType: string
   entityId: string
   label?: string | Record<string, string> | null
+  /** Server-resolved record detail path; absent on payloads that predate it. */
+  href?: string | null
 }
 
 export type UserTaskDecision = {

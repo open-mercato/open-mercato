@@ -4,6 +4,7 @@ import { validateConditionExpressionForApi } from '@open-mercato/core/modules/bu
 import { parseDuration } from '../lib/duration'
 import { excludeNonNormalTransitions } from '../lib/route-kinds'
 import { WORKFLOW_RUN_OUTCOMES } from '../lib/run-outcome'
+import { WORKFLOW_BUSINESS_KEY_MAX_LENGTH, WORKFLOW_BUSINESS_KEY_REUSE_POLICIES } from '../lib/business-key'
 import {
   WORKFLOW_START_FIXTURES_MAX_CHARS,
   WORKFLOW_START_FIXTURES_MAX_COUNT,
@@ -1451,6 +1452,11 @@ export type StepInstanceFilter = z.infer<typeof stepInstanceFilterSchema>
 // UserTask Schemas
 // ============================================================================
 
+export const userTaskIdParamSchema = z.string().refine((value) => {
+  const uuidText = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value
+  return /^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i.test(uuidText)
+})
+
 export const createUserTaskSchema = z.object({
   workflowInstanceId: uuid,
   stepInstanceId: uuid,
@@ -1603,6 +1609,13 @@ export const startWorkflowInputSchema = z.object({
    * `dryRun`, and independent of it: a real run can be stepped through too.
    */
   stepThrough: z.boolean().optional(),
+  /**
+   * Idempotency key (#7182): a start carrying a key another instance of the
+   * same workflow already holds returns that instance instead of a new one.
+   * Rejected together with `dryRun`.
+   */
+  businessKey: z.string().trim().min(1).max(WORKFLOW_BUSINESS_KEY_MAX_LENGTH).optional(),
+  reusePolicy: z.enum(WORKFLOW_BUSINESS_KEY_REUSE_POLICIES).optional(),
 })
 
 export type StartWorkflowApiInput = z.infer<typeof startWorkflowInputSchema>
