@@ -2,6 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { E } from '#generated/entities.ids.generated'
+import { InventoryBalance } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -56,7 +57,8 @@ function createWarehouseStore(initial: WarehouseRecord[] = []) {
   const records = new Map(initial.map((record) => [record.id, { ...record }]))
 
   const em = {
-    findOne: jest.fn(async (_entity: unknown, filters: Record<string, unknown>) => {
+    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>) => {
+      if (entity === InventoryBalance) return null
       for (const record of records.values()) {
         if (filters.id && record.id !== filters.id) continue
         if (filters.deletedAt === null && record.deletedAt !== null) continue
@@ -115,7 +117,7 @@ function createCtx(
   dataEngine = createDataEngine(),
 ) {
   return {
-    auth: { tenantId: TENANT, orgId: ORG },
+    auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
     container: {
       resolve: (name: string) => {
@@ -125,6 +127,7 @@ function createCtx(
         if (name === 'dataEngine') {
           return dataEngine
         }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`unexpected resolve: ${name}`)
       },
     },

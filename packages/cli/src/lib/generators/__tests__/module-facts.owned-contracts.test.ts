@@ -31,7 +31,7 @@ describe('module-facts owned contracts + provenance (Spec 1)', () => {
     writeFixture(
       moduleRoot,
       'index.ts',
-      "export const metadata = { name: 'facts', title: 'Facts', version: '1.2.3', requires: ['auth', 'catalog'], ejectable: true }\n",
+      "export const metadata = { name: 'facts', title: 'Facts', version: '1.2.3', requires: ['auth', 'catalog'], optionalRequires: ['customers'], ejectable: true }\n",
     )
     writeFixture(
       moduleRoot,
@@ -75,6 +75,7 @@ describe('module-facts owned contracts + provenance (Spec 1)', () => {
       "export const setup = {\n"
         + "  defaultRoleFeatures: { admin: ['facts.manage'], employee: ['facts.view'] },\n"
         + "  async onTenantCreated() {},\n"
+        + "  async onOrganizationCreated() {},\n"
         + "  seedDefaults: async () => {},\n"
         + "}\n",
     )
@@ -212,7 +213,7 @@ describe('module-facts owned contracts + provenance (Spec 1)', () => {
   it('extracts module-metadata owned contract with only safe scalar fields', () => {
     const fact = ownedById(facts, 'module-metadata', 'facts')
     expect(fact).toBeDefined()
-    expect(fact?.metadata).toEqual({ name: 'facts', version: '1.2.3', requires: ['auth', 'catalog'], ejectable: true })
+    expect(fact?.metadata).toEqual({ name: 'facts', version: '1.2.3', requires: ['auth', 'catalog'], optionalRequires: ['customers'], ejectable: true })
     expect(fact?.source.sourcePath).toBe('node_modules/@open-mercato/example/src/modules/facts/index.ts')
   })
 
@@ -273,7 +274,10 @@ describe('module-facts owned contracts + provenance (Spec 1)', () => {
 
   it('extracts setup hooks and role identifiers only', () => {
     const setup = ownedById(facts, 'setup', 'facts:setup')
-    expect(setup?.metadata).toEqual({ hooks: ['onTenantCreated', 'seedDefaults'], roles: ['admin', 'employee'] })
+    expect(setup?.metadata).toEqual({
+      hooks: ['onOrganizationCreated', 'onTenantCreated', 'seedDefaults'],
+      roles: ['admin', 'employee'],
+    })
   })
 
   it('extracts encryption entity ids with declared field names', () => {

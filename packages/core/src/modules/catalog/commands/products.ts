@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { createLogger } from "@open-mercato/shared/lib/logger";
 import { getTelemetryRuntime } from "@open-mercato/shared/lib/telemetry/runtime";
@@ -16,7 +17,7 @@ import {
   emitCrudUndoSideEffects,
 } from "@open-mercato/shared/lib/commands/helpers";
 import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
-import { UniqueConstraintViolationException } from "@mikro-orm/core";
+import { LockMode, UniqueConstraintViolationException } from "@mikro-orm/core";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
 import type {
@@ -47,6 +48,7 @@ import {
   CatalogProductTagAssignment,
 } from "../data/entities";
 import { SalesTaxRate } from "@open-mercato/core/modules/sales/data/entities";
+import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
 import {
   productCreateSchema,
   productUpdateSchema,
@@ -89,6 +91,7 @@ import {
   type ProductDeleteChildrenSnapshot,
   type ProductDeleteOwner,
 } from "./productDeleteChildren";
+import { emitRelatedPriceChanges } from "./priceSideEffects";
 import { canonicalizeUnitCode } from "../lib/unitCodes";
 import {
   capturePriceHistoryEntries,
@@ -402,12 +405,14 @@ async function resolveScopedTaxRate(
   if (!taxRateId) {
     return { taxRateId: null, taxRate: normalizedRate };
   }
-  const record = await findOneWithDecryption(em, SalesTaxRate, {
-    id: taxRateId,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  });
+  const record = isSalesModuleAvailable(em, SalesTaxRate)
+    ? await findOneWithDecryption(em, SalesTaxRate, {
+        id: taxRateId,
+        organizationId,
+        tenantId,
+        deletedAt: null,
+      })
+    : null;
   if (!record) {
     const { translate } = await resolveTranslations();
     throw new CrudHttpError(400, {
@@ -758,35 +763,74 @@ async function loadOfferSnapshots(
   return offerRecords.map((offer) => serializeOffer(offer));
 }
 
+function normalizeOfferSnapshot(snap: OfferSnapshot): OfferSnapshot {
+  return {
+    id: snap.id,
+    channelId: snap.channelId,
+    title: snap.title,
+    description: snap.description ?? null,
+    defaultMediaId: snap.defaultMediaId ?? null,
+    defaultMediaUrl: snap.defaultMediaUrl ?? null,
+    metadata: snap.metadata ?? null,
+    isActive: snap.isActive,
+  };
+}
+
+function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean {
+  return isDeepStrictEqual(
+    normalizeOfferSnapshot(left),
+    normalizeOfferSnapshot(right),
+  );
+}
+
 async function restoreOffersFromSnapshot(
   em: EntityManager,
   product: CatalogProduct,
   snapshot: OfferSnapshot[] | null | undefined,
+  baseline: OfferSnapshot[] | null | undefined,
 ): Promise<void> {
-  const existing = await em.find(CatalogOffer, { product });
-  const keepIds = new Set<string>();
+  const existing = await em.find(
+    CatalogOffer,
+    { product },
+    {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      refresh: true,
+      orderBy: { id: "asc" },
+    },
+  );
   const list = Array.isArray(snapshot) ? snapshot : [];
+  const hasBaseline = Array.isArray(baseline);
+  const baselineById = new Map(
+    (hasBaseline ? baseline : []).map((snap) => [snap.id, snap]),
+  );
+  const listIds = new Set(list.map((snap) => snap.id));
+  const isUnchangedSince = (
+    offer: CatalogOffer | undefined,
+    expected: OfferSnapshot,
+  ) => !!offer && offerSnapshotsEqual(serializeOffer(offer), expected);
+  const remaining: CatalogOffer[] = [];
   for (const offer of existing) {
-    if (!list.some((snap) => snap.id === offer.id)) {
+    const expected = baselineById.get(offer.id);
+    if (expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected)) {
       em.remove(offer);
     } else {
-      keepIds.add(offer.id);
+      remaining.push(offer);
     }
   }
-  for (const snap of list) {
-    let target = existing.find((entry) => entry.id === snap.id);
-    if (!target) {
-      target = em.create(CatalogOffer, {
-        id: snap.id,
-        product,
-        organizationId: product.organizationId,
-        tenantId: product.tenantId,
-        channelId: snap.channelId,
-        title: snap.title,
-        isActive: snap.isActive,
-      });
-      em.persist(target);
-    }
+  if (remaining.length < existing.length) await em.flush();
+  const findRemaining = (id: string) =>
+    remaining.find((entry) => entry.id === id);
+  const restorable = list.filter((snap) => {
+    const expected = baselineById.get(snap.id);
+    if (!expected) return !hasBaseline || !findRemaining(snap.id);
+    if (offerSnapshotsEqual(snap, expected)) return false;
+    return isUnchangedSince(findRemaining(snap.id), expected);
+  });
+  const channelTaken = (snap: OfferSnapshot, target?: CatalogOffer) =>
+    remaining.some(
+      (entry) => entry !== target && entry.channelId === snap.channelId,
+    );
+  const applySnapshot = (target: CatalogOffer, snap: OfferSnapshot) => {
     target.channelId = snap.channelId;
     target.title = snap.title;
     target.description = snap.description ?? null;
@@ -794,13 +838,56 @@ async function restoreOffersFromSnapshot(
     target.defaultMediaUrl = snap.defaultMediaUrl ?? null;
     target.metadata = snap.metadata ? cloneJson(snap.metadata) : null;
     target.isActive = snap.isActive;
-    keepIds.add(target.id);
-  }
-  const toRemove = existing.filter((offer) => !keepIds.has(offer.id));
-  if (toRemove.length) {
-    for (const offer of toRemove) {
-      em.remove(offer);
+  };
+  const missing = restorable.filter((snap) => !findRemaining(snap.id));
+  const scope = {
+    tenantId: product.tenantId,
+    organizationId: product.organizationId,
+  };
+  const presentElsewhere = missing.length
+    ? await findWithDecryption(
+        em,
+        CatalogOffer,
+        { ...scope, id: { $in: missing.map((snap) => snap.id) } },
+        {},
+        scope,
+      )
+    : [];
+  const presentIds = new Set(presentElsewhere.map((offer) => offer.id));
+  const toCreate = missing.filter((snap) => !presentIds.has(snap.id));
+  let pending = restorable.filter((snap) => !!findRemaining(snap.id));
+  let progressed = true;
+  while (pending.length && progressed) {
+    progressed = false;
+    const blocked: OfferSnapshot[] = [];
+    for (const snap of pending) {
+      const target = findRemaining(snap.id);
+      if (!target) continue;
+      if (channelTaken(snap, target)) {
+        blocked.push(snap);
+        continue;
+      }
+      const moved = target.channelId !== snap.channelId;
+      applySnapshot(target, snap);
+      if (moved) await em.flush();
+      progressed = true;
     }
+    pending = blocked;
+  }
+  for (const snap of toCreate) {
+    if (channelTaken(snap)) continue;
+    const target = em.create(CatalogOffer, {
+      id: snap.id,
+      product,
+      organizationId: product.organizationId,
+      tenantId: product.tenantId,
+      channelId: snap.channelId,
+      title: snap.title,
+      isActive: snap.isActive,
+    });
+    applySnapshot(target, snap);
+    em.persist(target);
+    remaining.push(target);
   }
 }
 
@@ -878,7 +965,10 @@ async function syncOffers(
   }
 }
 
-async function syncCategoryAssignments(
+// Exported for catalog.category_suggestions.accept (commands/categorySuggestions.ts),
+// which writes the category-only D5 merge through the same assignment-writing
+// core used by product create/update/undo. Pure extraction: no behavior change.
+export async function syncCategoryAssignments(
   em: EntityManager,
   product: CatalogProduct,
   categoryIds: string[] | undefined,
@@ -1033,7 +1123,13 @@ async function collectProductVariantCleanup(
   variants: CatalogProductVariant[];
   cleanupEntries: VariantCleanupSnapshot[];
 }> {
-  const variants = await em.find(CatalogProductVariant, { product });
+  const variants = await findWithDecryption(
+    em,
+    CatalogProductVariant,
+    { product, tenantId: product.tenantId, organizationId: product.organizationId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: "asc" } },
+    { tenantId: product.tenantId, organizationId: product.organizationId },
+  );
   if (!variants.length) return { variants: [], cleanupEntries: [] };
   const cleanupEntries: VariantCleanupSnapshot[] = await Promise.all(
     variants.map(async (variant) => {
@@ -1054,39 +1150,21 @@ async function collectProductVariantCleanup(
   return { variants, cleanupEntries };
 }
 
-async function removeProductVariants(
-  em: EntityManager,
-  variants: CatalogProductVariant[],
-): Promise<void> {
-  if (!variants.length) return;
-  const variantIds = variants.map((variant) => variant.id);
-  if (variantIds.length) {
-    await em.nativeDelete(CatalogProductPrice, {
-      variant: { $in: variantIds },
-    });
-  }
-  for (const variant of variants) {
-    em.remove(variant);
-  }
-}
-
 async function loadProductPricesForHistory(
   em: EntityManager,
-  product: CatalogProduct,
-  variants: CatalogProductVariant[],
+  where: FilterQuery<CatalogProductPrice>,
+  scope: { tenantId: string; organizationId: string },
 ): Promise<PriceHistoryPriceInput[]> {
-  const scope = {
-    tenantId: product.tenantId,
-    organizationId: product.organizationId,
-  };
-  const variantIds = variants.map((variant) => variant.id);
-  const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: product.id }];
-  if (variantIds.length) ownership.push({ variant: { $in: variantIds } });
   const prices = await findWithDecryption(
-    em.fork(),
+    em.fork({ keepTransactionContext: true }),
     CatalogProductPrice,
-    { ...scope, $or: ownership },
-    { populate: ["priceKind", "variant"] },
+    where,
+    {
+      populate: ["priceKind", "variant"],
+      strategy: "select-in",
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      orderBy: { id: "asc" },
+    },
     scope,
   );
   return prices.map((price) => priceHistoryInputFromRecord(price));
@@ -1723,7 +1801,7 @@ const createProductCommand: CommandHandler<
         em,
         [
           () => em.flush(),
-          () => restoreOffersFromSnapshot(em, record, after.offers),
+          () => restoreOffersFromSnapshot(em, record, after.offers, []),
           () => syncCategoryAssignments(em, record, after.categoryIds),
           () => syncProductTags(em, record, after.tags),
         ],
@@ -2258,7 +2336,7 @@ const updateProductCommand: CommandHandler<
       em,
       [
         () => em.flush(),
-        () => restoreOffersFromSnapshot(em, record, before.offers),
+        () => restoreOffersFromSnapshot(em, record, before.offers, payload?.after?.offers),
         () => syncCategoryAssignments(em, record, before.categoryIds),
         () => syncProductTags(em, record, before.tags),
       ],
@@ -2293,16 +2371,17 @@ const deleteProductCommand: CommandHandler<
 > = {
   id: "catalog.products.delete",
   outputSchema: productIdOutputSchema,
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadProductSnapshot(em, id, commandScopeWhere(ctx));
     if (!snapshot) return {};
     ensureTenantScope(ctx, snapshot.tenantId);
     ensureOrganizationScope(ctx, snapshot.organizationId);
     const snapshots: ProductDeleteSnapshots = {
       before: snapshot,
-      children: await captureProductDeleteChildren(em.fork(), snapshot),
+      children: await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot),
     };
     return snapshots;
   },
@@ -2329,21 +2408,42 @@ const deleteProductCommand: CommandHandler<
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    const { variants, cleanupEntries } = await collectProductVariantCleanup(
-      em,
-      record,
-    );
-    const deletedPrices = await loadProductPricesForHistory(
-      em,
-      record,
-      variants,
-    );
+    let cleanupEntries: VariantCleanupSnapshot[] = [];
+    let deletedPrices: PriceHistoryPriceInput[] = [];
     await withAtomicFlush(
       em,
       [
-        () => removeProductVariants(em, variants),
         async () => {
-          await em.nativeDelete(CatalogProductPrice, { product: record.id });
+          const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
+          const locked = await findOneWithDecryption(
+            em,
+            CatalogProduct,
+            { id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            scope,
+          );
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw new CrudHttpError(404, {
+              error: translate("catalog.products.errors.notFound", "Catalog product not found"),
+            });
+          }
+          const cleanup = await collectProductVariantCleanup(em, locked);
+          cleanupEntries = cleanup.cleanupEntries;
+          const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: id }];
+          if (cleanup.variants.length) {
+            ownership.push({ variant: { $in: cleanup.variants.map((variant) => variant.id) } });
+          }
+          const priceWhere = { ...scope, $or: ownership };
+          deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
+          await ctx.beforeTransactionalWrite?.(em, input);
+          if (deletedPrices.length) {
+            await em.nativeDelete(CatalogProductPrice, {
+              ...priceWhere,
+              id: { $in: deletedPrices.map((price) => price.id) },
+            });
+          }
+          for (const variant of cleanup.variants) em.remove(variant);
         },
         async () => {
           const templateToRemove = await resolveOptionSchemaTemplateForRemoval(
@@ -2359,10 +2459,16 @@ const deleteProductCommand: CommandHandler<
           em.remove(record);
         },
       ],
-      { transaction: true },
+      { transaction: true, label: "catalog.products.delete" },
     );
     await capturePriceHistoryEntries(em, deletedPrices, "delete", {
       cache: resolveOmnibusCache(ctx.container),
+    });
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: deletedPrices,
+      action: "deleted",
     });
     await emitProductVariantCleanupSideEffects({
       dataEngine,
@@ -2478,7 +2584,7 @@ const deleteProductCommand: CommandHandler<
         em,
         [
           () => em.flush(),
-          () => restoreOffersFromSnapshot(em, record, before.offers),
+          () => restoreOffersFromSnapshot(em, record, before.offers, []),
           () => syncCategoryAssignments(em, record, before.categoryIds),
           () => syncProductTags(em, record, before.tags),
           ...buildProductDeleteChildrenRestorePhases(em, owner, childrenPlan),
@@ -2498,6 +2604,17 @@ const deleteProductCommand: CommandHandler<
       cache: resolveOmnibusCache(ctx.container),
     });
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    await emitRelatedPriceChanges({
+      ctx,
+      dataEngine,
+      prices: (childrenPlan?.prices ?? []).map(({ id }) => ({
+        id,
+        tenantId: owner.tenantId,
+        organizationId: owner.organizationId,
+      })),
+      action: "created",
+      undo: true,
+    });
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({
         dataEngine,

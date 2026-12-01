@@ -7,7 +7,9 @@ jest.mock('../../lib/credential-refresh', () => ({
   refreshCredentialsIfNeeded: jest.fn(async ({ credentials }) => ({ credentials })),
 }))
 
+import { createContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { registerLoggerExtension } from '@open-mercato/shared/lib/logger'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { ChannelImportHistoryJobPayload } from '../../commands/queue-import-history'
@@ -93,6 +95,28 @@ describe('channel-import-history worker metadata', () => {
 })
 
 describe('channel-import-history worker', () => {
+  it('warns once and finishes a stale job when progress is disabled', async () => {
+    const container = createContainer()
+    const emit = jest.fn()
+    const dispose = registerLoggerExtension({ emit })
+    try {
+      await handler(buildJob(), {
+        jobId: 'job-1',
+        attemptNumber: 1,
+        queueName: metadata.queue,
+        resolve: container.resolve.bind(container),
+      })
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+        level: 'warn',
+        fields: expect.objectContaining({ channelId: CHANNEL, progressJobId: 'progress-1' }),
+      }))
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+    }
+  })
+
   it('fails the progress job when the channel is missing', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
     const { ctx, progressService } = buildCtx({})
@@ -147,6 +171,7 @@ describe('channel-import-history worker', () => {
     await handler(buildJob(), ctx as never)
 
     expect(importHistory).toHaveBeenCalledTimes(2)
+    expect(importHistory.mock.calls[0][0].conversationId).toBe('me@example.com')
     expect(importHistory.mock.calls[1][0].cursor).toBe('page2')
     expect(commandBus.execute).toHaveBeenCalledTimes(3)
     expect(progressService.completeJob).toHaveBeenCalledWith(
@@ -157,6 +182,20 @@ describe('channel-import-history worker', () => {
       expect.any(Object),
     )
     expect(progressService.failJob).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the channel id when the channel has no external identifier', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({
+      ...buildChannel(),
+      externalIdentifier: null,
+    })
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [],
+      hasMore: false,
+    })
+    const { ctx } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(importHistory.mock.calls[0][0].conversationId).toBe(CHANNEL)
   })
 
   it('uses totalCandidates from the first page as ProgressJob.totalCount', async () => {
