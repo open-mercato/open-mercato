@@ -51,7 +51,7 @@ interface GatewayAdapter {
 
 `syncTransactionStatus` loads the transaction with `LockMode.PESSIMISTIC_WRITE` inside `em.fork().transactional(...)` and emits events after commit. Concurrent webhooks for one transaction (Stripe delivers in parallel; the async worker runs 5 jobs at a time) are therefore decided one after another on the committed state (manual capture/refund/cancel operations keep their existing unlocked completion read); without it, two deliveries that both read `pending`/`captured` could overwrite each other (a capture overwriting the refund, a partial refund overwriting `refunded`).
 
-The late capture event is then refused by the state machine (`refunded` is terminal and `partially_refunded → captured` is not a transition). Terminal statuses (`cancelled`, `failed`, `expired`, `refunded`) never bridge. `getPaymentStatus` (the poller) is unchanged.
+The late capture event is then refused by the state machine (`refunded` is terminal and `partially_refunded → captured` is not a transition). Cancelled, expired, and refunded transactions never bridge. Webhook sync treats a failed transaction as eligible for capture reconciliation only when its saved provider status maps to `pending`, which covers legacy Stripe declines. `getPaymentStatus` (the poller) is unchanged.
 
 Rejected alternative: failing the delivery so it is retried later. That works only for inline processing, where Stripe retries non-2xx responses for days. With `QUEUE_STRATEGY=async` the route has already answered `202`, and the queue gives up after 3 attempts within seconds, so the refund would still be lost.
 

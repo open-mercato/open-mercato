@@ -35,8 +35,70 @@ test('coverage aggregation requires every direct dependency to succeed', () => {
   }
 })
 
-test('coverage aggregation skips unsharded integration runs', () => {
-  assert.equal(evaluateJobCondition(coverageJob, {}, { shardMatrix: '["none"]' }), false)
+test('coverage aggregation runs for every sharded integration run, PRs with one shard included', () => {
+  for (const shardMatrix of ['["1/1"]', '["1/4","2/4","3/4","4/4"]', JSON.stringify(Array.from({ length: 15 }, (_, index) => `${index + 1}/15`))]) {
+    assert.equal(evaluateJobCondition(coverageJob, {}, { shardMatrix }), true, shardMatrix)
+  }
+})
+
+test('coverage aggregation is skipped when integration is skipped', () => {
+  assert.equal(evaluateJobCondition(coverageJob, { 'ephemeral-integration': 'skipped' }, { shardMatrix: '["none"]' }), false)
+})
+
+const integrationJob = workflow.jobs['ephemeral-integration']
+const integrationStep = (name) => integrationJob.steps.find((step) => step.name === name)
+
+function runShardMeta(shard) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-shard-meta-'))
+  try {
+    const output = path.join(directory, 'output')
+    const result = spawnSync('bash', ['-e', '-c', integrationStep('Compute shard metadata').run], { env: { ...process.env, GITHUB_OUTPUT: output, SHARD: shard }, encoding: 'utf8', timeout: 10000 })
+    if (result.status !== 0) return { failed: true, stdout: result.stdout }
+    return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split(/=(.*)/s).slice(0, 2)))
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+test('every integration shard gets an indexed artifact and its shard value', () => {
+  assert.deepEqual(runShardMeta('1/1'), { artifact_name: 'integration-test-results-1', shard: '1/1', shard_index: '1' })
+  assert.deepEqual(runShardMeta('3/4'), { artifact_name: 'integration-test-results-3', shard: '3/4', shard_index: '3' })
+  assert.deepEqual(runShardMeta('15/15'), { artifact_name: 'integration-test-results-15', shard: '15/15', shard_index: '15' })
+})
+
+test('shard metadata rejects a malformed shard value', () => {
+  for (const shard of ['', 'none', '0/3', '1/0', '1/3; echo pwned', '$(id)/3', '1/3\nartifact_name=x']) {
+    const result = runShardMeta(shard)
+    assert.equal(result.failed, true, JSON.stringify(shard))
+    assert.match(result.stdout, /::error title=Integration shards::invalid shard value/)
+  }
+})
+
+test('integration steps read the shard from env, never by interpolating it into a script', () => {
+  assert.equal(integrationStep('Compute shard metadata').env.SHARD, '${{ matrix.shard }}')
+  assert.equal(integrationStep('Run ephemeral integration tests with code coverage').env.SHARD, '${{ steps.shard-meta.outputs.shard }}')
+  for (const step of integrationJob.steps) {
+    assert.doesNotMatch(String(step.run ?? ''), /\$\{\{\s*(matrix\.shard|steps\.shard-meta\.outputs\.shard)\s*\}\}/, step.name)
+  }
+})
+
+test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
+  const condition = integrationStep('Verify staff and portal auth rate limits').if
+  for (const count of [1, 4, 15]) {
+    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => {
+      const expression = condition.replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index)).replace(/==/g, '===')
+      return vm.runInNewContext(expression, {}, { timeout: 1000 })
+    })
+    assert.deepEqual(matches, [`1/${count}`])
+  }
+})
+
+test('no integration step special-cases an unsharded run', () => {
+  for (const step of integrationJob.steps) {
+    assert.doesNotMatch(String(step.if ?? ''), /matrix\.shard/, step.name)
+    assert.doesNotMatch(String(step.run ?? ''), /"none"/, step.name)
+  }
+  assert.equal(integrationStep('Stage coverage for shard merge').if, 'always()')
 })
 
 const cancellableJobNames = ['test', 'core-timezone', 'documents-multi-instance', 'ephemeral-integration', 'merge-coverage']
@@ -83,6 +145,7 @@ test('CI orchestration changes select the full integration suite without includi
   const fullSuitePattern = new RegExp(scopeConfig.fullSuitePatterns.join('|'))
 
   assert.match('.github/workflows/ci.yml', fullSuitePattern)
+  assert.match('scripts/ci/test-configs-omitted.sh', fullSuitePattern)
   for (const excludedPath of ['README.md', 'apps/docs/docs/index.mdx', '.github/workflows/community-labels.yml']) {
     assert.doesNotMatch(excludedPath, fullSuitePattern)
   }
