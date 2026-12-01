@@ -15,13 +15,12 @@ The user explicitly requested cost 12 and rate limiting instead of the proposed 
 `verifyApiKey` delegates to one process-local verifier, including when reached from `findApiKeyBySecret`. All current application, HTTP MCP, in-process MCP, agent OAuth and credential-management consumers use that service.
 
 - Validate the stored bcrypt hash shape before admission.
-- Admit at most one comparison at a time, before calling bcrypt. There is no waiting queue.
-- On completion, including a thrown comparison error, reserve recovery for the larger of 250 ms or three times the observed verification duration, measured with monotonic `performance.now()`.
-- Rejected attempts do not change the recovery deadline. Changing suffixes, prefixes, hashes or clearing the existing request cache cannot reset this shared work budget.
-- Do not retain credentials, hashes, fingerprints, or comparison results in limiter state. Its state is one active flag and one deadline.
+- Separate public OAuth verification (`oauth` lane, partitioned by normalized `client_id`, with non-UUID inputs collapsed to one bucket) from application/MCP API-key verification (`api_key` lane, partitioned by stored `keyHash`) so public dummy verifications cannot occupy the API-key/MCP gate or starve unrelated tenants.
+- Partition each lane across a fixed constant-size bucket table (1,024 slots indexed by a per-process randomly keyed HMAC, retaining only active flags and monotonic deadlines — zero credentials, hashes, fingerprints, or comparison results). Each bucket admits at most one active comparison at a time (no waiting queue) and reserves per-bucket recovery for the larger of 250 ms or three times the observed verification duration, measured with monotonic `performance.now()`.
+- Bound each lane's aggregate concurrency and work debt (GCRA-style adaptive recovery budget: `api_key` allows up to 4 concurrent / burst distinct keys; `oauth` allows up to 2 concurrent / burst distinct clients). Rejected attempts never extend bucket or lane deadlines.
 - Separate throttling from an invalid credential. Throw `ApiKeyVerificationRateLimitError` with retry guidance; do not return a false comparison or cache an authentication miss.
 
-The recovery budget bounds sustained comparison duty cycle to at most approximately one quarter of observed wall time after the initial admitted comparison. It adapts to slower hosts and higher-cost legacy hashes instead of assuming one bcrypt cost consumes a fixed number of milliseconds. This is not a hard deadline that can interrupt an already running hash.
+The per-bucket gate ensures hammering a single key prefix (or one OAuth `client_id`) admits at most one comparison per recovery window without draining the lane burst budget for unrelated clients. The per-lane work-debt budget bounds sustained multi-key or multi-client floods to approximately one quarter of observed wall time per lane after the small initial burst. It adapts to slower hosts and higher-cost legacy hashes instead of assuming one bcrypt cost consumes a fixed number of milliseconds. This is not a hard deadline that can interrupt an already running hash.
 
 The pre-existing request-authentication cache remains compatible. It is an independent optimization, not the protection against this attack. The CPU protection works with that cache disabled or repeatedly cleared; positive and negative bcrypt comparison caching is not added.
 
@@ -63,6 +62,7 @@ No key rotation, hash rewrite, schema migration or wire credential change is req
 
 ## Changelog
 
+- 2026-12-01: partitioned verification admission into isolated `api_key` and `oauth` lanes with fixed-size per-partition buckets and bounded per-lane concurrency/work-debt budgets so public OAuth dummy checks or single-key brute-force attacks cannot starve unrelated API-key or MCP clients.
 - 2026-11-06: user-authorized cost-12 carry-forward with cache-independent work admission and explicit retryable overload semantics.
 
 ## References

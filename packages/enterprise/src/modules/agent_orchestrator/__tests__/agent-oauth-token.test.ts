@@ -4,6 +4,8 @@ jest.mock('node:perf_hooks', () => ({ performance: { now: () => mockVerification
 import type { AwilixContainer } from 'awilix'
 import { hash } from 'bcryptjs'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { AgentDelegationGrant, AgentPrincipal } from '../data/entities'
 import {
   issueAgentToken,
@@ -358,5 +360,35 @@ describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
     })
     // The agent-audience token must NOT verify against the staff audience.
     expect(verifyJwt(result!.accessToken, { audience: 'staff' })).toBeNull()
+  })
+
+  it('isolates unknown-client OAuth dummy verification floods from unrelated API-key authentication', async () => {
+    const em = createFakeEm()
+    const apiKeySecret = 'omk_iso12345.deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    const apiKeyRow = em.__seed(ApiKey, {
+      name: 'unrelated-tenant-api-key',
+      createdBy: HUMAN,
+      organizationId: ORG_B,
+      tenantId: TENANT_B,
+      keyHash: await hash(apiKeySecret, 12),
+      keyPrefix: apiKeySecret.slice(0, 12),
+      deletedAt: null,
+      expiresAt: null,
+    })
+
+    // Saturate the public OAuth lane with unknown client ids (triggers dummy bcrypt compares).
+    const oauthOutcomes = await Promise.all(Array.from({ length: 10 }, (_, index) => (
+      issueAgentToken(createContainer(em), {
+        clientId: `99999999-9999-4999-8999-${String(index).padStart(12, '0')}`,
+        clientSecret: CLIENT_SECRET,
+      }).then(() => 'null').catch((error: unknown) => (
+        error instanceof ApiKeyVerificationRateLimitError ? 'rate_limited' : 'other'
+      ))
+    )))
+    expect(oauthOutcomes.filter((outcome) => outcome === 'rate_limited').length).toBeGreaterThanOrEqual(8)
+
+    // Unrelated valid API-key verification uses the isolated api_key lane and succeeds immediately.
+    const verifiedKey = await findApiKeyBySecret(em as unknown as Parameters<typeof findApiKeyBySecret>[0], apiKeySecret)
+    expect(verifiedKey).toBe(apiKeyRow)
   })
 })

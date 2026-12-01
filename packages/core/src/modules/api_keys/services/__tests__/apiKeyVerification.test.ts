@@ -10,14 +10,22 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 const storedHash = '$2b$12$' + 'a'.repeat(53)
+const otherTenantHash = '$2b$12$' + 'b'.repeat(53)
+const mcpServerHash = '$2b$12$' + 'c'.repeat(53)
+const oauthDummyHash = '$2b$12$' + 'd'.repeat(53)
 const prefix = 'omk_12345678'
+const otherPrefix = 'omk_87654321'
+const mcpPrefix = 'omk_mcp12345'
 let verify: typeof import('../apiKeyVerification').verifyApiKeyHash
+let createVerifier: typeof import('../apiKeyVerification').createApiKeyVerifier
 
 beforeEach(async () => {
   jest.resetModules()
   mockNow = 0
   mockCompare.mockReset().mockResolvedValue(false)
-  verify = (await import('../apiKeyVerification')).verifyApiKeyHash
+  const mod = await import('../apiKeyVerification')
+  verify = mod.verifyApiKeyHash
+  createVerifier = mod.createApiKeyVerifier
 })
 
 it('rejects changing wrong suffixes before bcrypt and does not extend recovery on rejection', async () => {
@@ -35,13 +43,161 @@ it('rejects changing wrong suffixes before bcrypt and does not extend recovery o
   expect(mockCompare).toHaveBeenCalledTimes(2)
 })
 
-it('shares the work limit across different prefixes and stored hashes', async () => {
+it('bounds lane work across different prefixes and stored hashes after a small multi-client burst', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 7) })
+  let admitted = 0
+  let throttled = 0
   for (let attempt = 0; attempt < 1000; attempt++) {
     const keyHash = '$2b$12$' + String(attempt).padStart(53, 'a')
-    if (attempt === 0) await verify(`omk_${attempt}.wrong`, keyHash)
-    else await expect(verify(`omk_${attempt}.wrong`, keyHash)).rejects.toMatchObject({ name: 'ApiKeyVerificationRateLimitError' })
+    try {
+      await deterministicVerify(`omk_${attempt}.wrong`, keyHash)
+      admitted += 1
+    } catch (error) {
+      expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+      throttled += 1
+    }
   }
-  expect(mockCompare).toHaveBeenCalledTimes(1)
+  expect(admitted).toBe(4)
+  expect(throttled).toBe(996)
+  expect(mockCompare).toHaveBeenCalledTimes(4)
+})
+
+it('bounds sustained multi-hash floods to the lane duty-cycle budget', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 9) })
+  mockCompare.mockImplementation(async () => { mockNow += 100; return false })
+  let attempt = 0
+  while (mockNow < 10_000) {
+    const keyHash = '$2b$12$' + String(attempt++).padStart(53, 'a')
+    await deterministicVerify(`omk_${attempt}.wrong`, keyHash).catch((error: Error) => {
+      expect(error.name).toBe('ApiKeyVerificationRateLimitError')
+    })
+    mockNow += 1
+  }
+  expect(mockCompare.mock.calls.length).toBeLessThanOrEqual(27)
+})
+
+it('isolates concurrent distinct clients so one attacked key does not starve unrelated keys', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 1) })
+  let finishVictim: (valid: boolean) => void = () => undefined
+  mockCompare.mockImplementation((secret: string) => {
+    if (secret.startsWith(prefix)) {
+      return new Promise<boolean>((resolve) => { finishVictim = resolve })
+    }
+    return Promise.resolve(true)
+  })
+
+  const activeAttack = deterministicVerify(`${prefix}.attack-0`, storedHash)
+  const attackBurst = await Promise.all(Array.from({ length: 50 }, (_, index) => (
+    deterministicVerify(`${prefix}.attack-${index + 1}`, storedHash).catch((error: Error) => error.name)
+  )))
+  expect(attackBurst.every((name) => name === 'ApiKeyVerificationRateLimitError')).toBe(true)
+
+  // Unrelated tenant API key and MCP key both succeed concurrently while the attacked key is still in flight.
+  await expect(deterministicVerify(`${otherPrefix}.valid`, otherTenantHash)).resolves.toBe(true)
+  await expect(deterministicVerify(`${mcpPrefix}.valid`, mcpServerHash)).resolves.toBe(true)
+
+  finishVictim(false)
+  await expect(activeAttack).resolves.toBe(false)
+  expect(mockCompare).toHaveBeenCalledTimes(3)
+})
+
+it('isolates public OAuth dummy verification floods from unrelated API-key and MCP authentication', async () => {
+  const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+  const { authenticateMcpRequest } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/auth')
+  const { resetSharedApiKeyAuthCacheForTests } = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
+
+  const tenantRecord = {
+    id: 'key-tenant-b', name: 'tenant-b', keyHash: otherTenantHash, expiresAt: null,
+    rolesJson: [], tenantId: null, organizationId: null, createdBy: null,
+  }
+  const mcpRecord = {
+    id: 'key-mcp', name: 'mcp', keyHash: mcpServerHash, expiresAt: null,
+    rolesJson: [], tenantId: null, organizationId: null, createdBy: null,
+  }
+  const entityManager = {
+    find: jest.fn(async (_entity: unknown, where: { keyPrefix?: string }) => {
+      if (where.keyPrefix === otherPrefix) return [tenantRecord]
+      if (where.keyPrefix === mcpPrefix) return [mcpRecord]
+      return []
+    }),
+  }
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, features: ['ai_assistant.mcp'], organizations: null }),
+  }
+  const container = {
+    resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : entityManager)),
+  }
+  mockCreateRequestContainer.mockResolvedValue(container)
+
+  const pendingOAuthResolvers: Array<(valid: boolean) => void> = []
+  mockCompare.mockImplementation((_secret: string, hash: string) => {
+    if (hash === oauthDummyHash) {
+      return new Promise<boolean>((resolve) => { pendingOAuthResolvers.push(resolve) })
+    }
+    return Promise.resolve(true)
+  })
+
+  // Saturate the entire public OAuth lane with concurrent unknown-client dummy verifications.
+  const oauthFlood = Array.from({ length: 50 }, (_, index) => (
+    verify(`omk_unknown.${index}`, oauthDummyHash, {
+      lane: 'oauth',
+      partitionKey: `99999999-9999-4999-8999-${String(index).padStart(12, '0')}`,
+    }).then(() => 'admitted').catch((error: Error) => error.name)
+  ))
+  await Promise.resolve()
+  expect(pendingOAuthResolvers).toHaveLength(2)
+
+  // Unrelated valid API-key and MCP authentications proceed without 429 while OAuth is completely saturated.
+  resetSharedApiKeyAuthCacheForTests()
+  const appResult = await resolveAuthFromRequestDetailed(new Request('https://example.test/api/test', {
+    headers: { 'x-api-key': `${otherPrefix}.valid` },
+  }))
+  expect(appResult).toMatchObject({ status: 'authenticated', auth: { keyId: 'key-tenant-b' } })
+
+  const mcpResult = await authenticateMcpRequest(
+    `${mcpPrefix}.valid`,
+    container as unknown as Parameters<typeof authenticateMcpRequest>[1],
+  )
+  expect(mcpResult).toMatchObject({ success: true })
+
+  for (const resolve of pendingOAuthResolvers) resolve(false)
+  const oauthOutcomes = await Promise.all(oauthFlood)
+  expect(oauthOutcomes.filter((outcome) => outcome === 'admitted')).toHaveLength(2)
+  expect(oauthOutcomes.filter((outcome) => outcome === 'ApiKeyVerificationRateLimitError')).toHaveLength(48)
+})
+
+it('bounds unknown OAuth floods while letting a distinct OAuth client authenticate concurrently', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 3) })
+  let finishUnknown: (valid: boolean) => void = () => undefined
+  mockCompare.mockImplementation((secret: string) => {
+    if (secret.startsWith('omk_bad')) {
+      return new Promise<boolean>((resolve) => { finishUnknown = resolve })
+    }
+    return Promise.resolve(true)
+  })
+
+  const unknownClientId = '99999999-9999-4999-8999-000000000001'
+  const validClientId = '11111111-1111-4111-8111-000000000002'
+
+  const unknownPending = deterministicVerify('omk_bad.0', oauthDummyHash, {
+    lane: 'oauth',
+    partitionKey: unknownClientId,
+  })
+  const repeatedUnknown = await Promise.all(Array.from({ length: 20 }, (_, index) => (
+    deterministicVerify(`omk_bad.${index + 1}`, oauthDummyHash, {
+      lane: 'oauth',
+      partitionKey: unknownClientId,
+    }).catch((error: Error) => error.name)
+  )))
+  expect(repeatedUnknown.every((name) => name === 'ApiKeyVerificationRateLimitError')).toBe(true)
+
+  await expect(deterministicVerify('omk_good.valid', otherTenantHash, {
+    lane: 'oauth',
+    partitionKey: validClientId,
+  })).resolves.toBe(true)
+
+  finishUnknown(false)
+  await expect(unknownPending).resolves.toBe(false)
 })
 
 it('allows one active comparison and rejects excess work without waiting in a queue', async () => {
@@ -123,7 +279,12 @@ it('bounds work through the actual application and MCP authentication consumers 
   const { authenticateMcpRequest } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/auth')
   const { resetSharedApiKeyAuthCacheForTests } = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
   const entityManager = { find: jest.fn().mockResolvedValue([{ keyHash: storedHash, expiresAt: null }]) }
-  const container = { resolve: jest.fn().mockReturnValue(entityManager) }
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, features: ['ai_assistant.mcp'], organizations: null }),
+  }
+  const container = {
+    resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : entityManager)),
+  }
   mockCreateRequestContainer.mockResolvedValue(container)
   for (let attempt = 0; attempt < 100; attempt++) {
     resetSharedApiKeyAuthCacheForTests()

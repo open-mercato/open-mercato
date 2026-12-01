@@ -185,6 +185,7 @@ it('revokes a regular API key after deletion across independently warmed authent
 
   try {
     for (const worker of [deletingWorker, otherWorker]) {
+      mockVerificationTime += 1000
       cache.mockReturnValue(worker)
       await expect(getAuthFromRequest(request)).resolves.toMatchObject({ keyId: record.id })
     }

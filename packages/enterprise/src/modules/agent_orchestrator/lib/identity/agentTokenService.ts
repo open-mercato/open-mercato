@@ -107,8 +107,13 @@ async function verifyClientCredentials(
   clientId: string,
   clientSecret: string,
 ): Promise<AgentPrincipal | null> {
-  if (!clientIdSchema.safeParse(clientId).success) {
-    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH)
+  const isUuidClientId = clientIdSchema.safeParse(clientId).success
+  const verifyOptions = {
+    lane: 'oauth' as const,
+    partitionKey: isUuidClientId ? clientId.trim().toLowerCase() : 'invalid-client-id',
+  }
+  if (!isUuidClientId) {
+    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH, verifyOptions)
     return null
   }
   const principal = await em.findOne(AgentPrincipal, {
@@ -118,7 +123,7 @@ async function verifyClientCredentials(
     deletedAt: null,
   })
   if (!principal) {
-    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH)
+    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH, verifyOptions)
     return null
   }
 
@@ -130,9 +135,9 @@ async function verifyClientCredentials(
     deletedAt: null,
   })
   if (candidate && (!candidate.expiresAt || candidate.expiresAt.getTime() >= Date.now())) {
-    if (await verifyApiKey(clientSecret, candidate.keyHash)) return principal
+    if (await verifyApiKey(clientSecret, candidate.keyHash, verifyOptions)) return principal
   } else {
-    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH)
+    await verifyApiKey(clientSecret, TIMING_EQUALIZER_CLIENT_SECRET_HASH, verifyOptions)
   }
   return null
 }
