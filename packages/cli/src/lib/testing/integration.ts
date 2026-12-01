@@ -230,6 +230,16 @@ export function ephemeralPostgresInitSql(): string {
   return EPHEMERAL_POSTGRES_INIT_SQL
 }
 
+export function buildEphemeralInitializationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    OM_PASSWORD_MIN_LENGTH: '6',
+    OM_PASSWORD_REQUIRE_DIGIT: 'false',
+    OM_PASSWORD_REQUIRE_UPPERCASE: 'false',
+    OM_PASSWORD_REQUIRE_SPECIAL: 'false',
+  }
+}
+
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
@@ -2622,6 +2632,8 @@ function buildReusableEnvironment(
     // adapters run end-to-end. Unlike `push_stub` (which replaces the whole adapter),
     // this replaces only each SDK client. Mirrors the fresh-environment env below.
     OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+    // Network-free Shopify Admin API fake for sync_shopify import integration tests.
+    OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
     // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
     // integration test can wait out. Poll immediately instead.
     OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
@@ -4253,6 +4265,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // registered only under this flag. Applies to the app server, the Playwright process, and any
       // drain/worker child that inherits this environment.
       OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+      // Network-free Shopify Admin API fake for sync_shopify import integration tests.
+      OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
       // Expo's receipt reaper ignores rows younger than 15 minutes by default (it polls a real
       // provider's async receipts). No integration test can wait that out — poll immediately.
       OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
@@ -4275,6 +4289,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // var at the workflow level, masking the gap). Keep in sync with the
       // Playwright-process env block above.
       MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+      // The communication_channels hub fails closed under NODE_ENV=production
+      // instead of deriving the OAuth state-cookie key from JWT_SECRET
+      // (lib/oauth-state.ts), so without a dedicated key every provider's
+      // happy-path `/oauth/<provider>/initiate` 500s in this runtime. Test-only
+      // value; real deployments set OM_HUB_OAUTH_STATE_KEY or KMS_MASTER_KEY.
+      OM_HUB_OAUTH_STATE_KEY: process.env.OM_HUB_OAUTH_STATE_KEY ?? 'om-ephemeral-integration-oauth-state-key',
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
@@ -4375,7 +4395,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
       console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
       await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], commandEnvironment, {
+        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
           silent: !options.verbose,
         }, appDirectory))
 
