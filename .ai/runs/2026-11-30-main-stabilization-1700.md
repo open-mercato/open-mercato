@@ -48,7 +48,7 @@ PR: #11320
 
 ### Phase 2: Repair and verify
 
-- [x] 2.1 Repair reproducible current-snapshot CI failures with focused regression coverage. — 71e057d9b6, 465c2ec95a, 0337900b24, 0209b47bc2
+- [x] 2.1 Repair reproducible current-snapshot CI failures with focused regression coverage. — 71e057d9b6, 465c2ec95a, 0337900b24, 0209b47bc2, 48e74b282d
 - [ ] 2.2 Run the configured local validation gate and all current-head PR workflows, fixing failures until green.
 
 ### Phase 3: Review and finalize
@@ -89,3 +89,6 @@ PR: #11320
 
 - Native full-suite run `46563934139` at `43b29ed5a6` passed unit/timezone/build and 12 integration shards, with shards 6, 7 and 15 failing. Trace evidence exposed four stale test assumptions: the saved activity title gains a duration suffix; note timestamps use equivalent SQL/ISO representations; timeline fixture passwords fall below the current 12-character minimum; deal stages now render direct buttons in the pipeline progress list. `0337900b24` and `0209b47bc2` repair only the affected tests, retaining permissions, organization isolation, selected-time persistence, same-user saves and conflicting-user retry assertions. No production policy or mutation guard changed.
 - Parent focused entity/schedule/timeline checks passed 98 cases and pipeline stepper checks passed 12. Parent and independent reviewer each passed configured steps 1–7 on the preceding production-equivalent head; step 8 was interrupted by a cockpit restart and is being repeated. All current-head hosted checks and the explicit independent final verdict remain required.
+
+- Both parent and independent reviewer completed all eight configured commands on `321c831dda`; the reviewer issued an explicit approve verdict with no actionable findings and 110 focused cases. GitHub rejected the author App's formal self-approval; independent evidence is recorded in review `6125710787`, while branch protection still requires another GitHub approval.
+- The hosted `321c` unit job exposed a timing-dependent company retry test despite both local gates passing. `48e74b282d` waits for the actual first failure and its animation-frame error focus before focusing the input and pressing Enter; the previous enabled-button condition could resolve before submission completed. Focused 22 cases passed, then passed five consecutive repeats (110 cases). Production behavior and the double-submit assertions remain unchanged. The same final reviewer is checking this single-file delta; current integration shards continue so their evidence is not cancelled by another push.
