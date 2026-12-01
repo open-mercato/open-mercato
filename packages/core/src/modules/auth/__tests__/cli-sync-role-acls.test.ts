@@ -36,6 +36,7 @@ let existingCustomerAcls: CustomerRoleAclStub[] = []
  * rather than returning null. Reaching one of these at all is the failure.
  */
 let portalEntitiesUnregistered = false
+let failingRoleTenantId: string | null = null
 
 const findOne = jest.fn(async (Entity: any, where: any) => {
   if (portalEntitiesUnregistered && (Entity?.name === 'CustomerRole' || Entity?.name === 'CustomerRoleAcl')) {
@@ -43,6 +44,9 @@ const findOne = jest.fn(async (Entity: any, where: any) => {
   }
   if (Entity?.name === 'Role') {
     const tid = where?.tenantId ?? null
+    if (failingRoleTenantId && tid === failingRoleTenantId) {
+      throw new Error(`role lookup failed for ${tid}`)
+    }
     const roles = rolesByTenant[tid ?? '__null__'] ?? []
     return roles.find((r) => r.name === where?.name) ?? null
   }
@@ -82,6 +86,15 @@ const persistAndFlush = jest.fn(async (entity: any) => {
   persist(entity)
   await flush()
 })
+const clear = jest.fn()
+const getMetadata = () => ({
+  find: (Entity: any) => {
+    if (portalEntitiesUnregistered && (Entity?.name === 'CustomerRole' || Entity?.name === 'CustomerRoleAcl')) {
+      return undefined
+    }
+    return { class: Entity }
+  },
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
@@ -92,8 +105,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       persist,
       persistAndFlush,
       flush,
+      clear,
+      getMetadata,
     }),
   }),
+}))
+
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -121,7 +141,13 @@ describe('auth CLI sync-role-acls', () => {
     customerRolesByTenant = {}
     existingCustomerAcls = []
     portalEntitiesUnregistered = false
+    failingRoleTenantId = null
+    process.exitCode = undefined
     registerCliModules(testModules)
+  })
+
+  afterEach(() => {
+    process.exitCode = undefined
   })
 
   it('creates RoleAcl rows for built-in + custom roles on --tenant <id>', async () => {
@@ -274,6 +300,59 @@ describe('auth CLI sync-role-acls', () => {
     )
     const adminAcl = persistedAcls.find((a) => a.role?.name === 'admin')
     expect(adminAcl?.featuresJson).toEqual(expect.arrayContaining(['auth.*', 'customers.*']))
+    expect(process.exitCode).toBeUndefined()
+  })
+
+  it('keeps syncing the remaining tenants when one tenant fails and exits non-zero', async () => {
+    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    seedRoles('t-bad')
+    seedRoles('t-good')
+    failingRoleTenantId = 't-bad'
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      await cmd.run([])
+
+      expect(persistedAcls.find((a) => a.role?.name === 'admin' && a.tenantId === 't-good')).toBeDefined()
+      expect(persistedAcls.find((a) => a.tenantId === 't-bad')).toBeUndefined()
+      expect(logSpy).toHaveBeenCalledWith('✅ Synced role ACLs for tenant t-good')
+      expect(logSpy).not.toHaveBeenCalledWith('✅ Synced role ACLs for tenant t-bad')
+      expect(errorSpy).toHaveBeenCalledWith(
+        '❌ Failed to sync role ACLs for tenant t-bad: role lookup failed for t-bad',
+      )
+      expect(errorSpy).toHaveBeenCalledWith('❌ Role ACL sync failed for 1 of 2 tenant(s):')
+      expect(errorSpy).toHaveBeenCalledWith('   ↳ t-bad: role lookup failed for t-bad')
+      expect(clear).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'auth',
+        code: 'auth.sync_role_acls_tenant_failed',
+        attributes: { tenantId: 't-bad' },
+      })
+      expect(process.exitCode).toBe(1)
+    } finally {
+      logSpy.mockRestore()
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('leaves the exit code untouched when every tenant syncs', async () => {
+    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    seedRoles('t-1')
+    seedRoles('t-2')
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      await cmd.run([])
+
+      expect(errorSpy).not.toHaveBeenCalled()
+      expect(clear).not.toHaveBeenCalled()
+      expect(reportError).not.toHaveBeenCalled()
+      expect(process.exitCode).toBeUndefined()
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('errors and writes nothing when --tenant points at a non-existent tenant', async () => {

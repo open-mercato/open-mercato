@@ -72,7 +72,7 @@ import {
 } from '../../../components/work-inbox/EntityContextPanel'
 import {
   WORK_INBOX_OVERDUE_TONE,
-  describeTaskActionBlock,
+  describeTaskActionBlockWithGuard,
   describeWorkInboxPriority,
   describeWorkInboxStatus,
 } from '../../../lib/work-inbox/presentation'
@@ -456,7 +456,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   const canReassign = task.canReassign ?? false
   const blockDescriptor = canComplete
     ? null
-    : describeTaskActionBlock(task.actBlockedReason ?? 'not-workable')
+    : describeTaskActionBlockWithGuard(task.actBlockedReason ?? 'not-workable', task.completionGuard)
   // Issue #7179: a host module's own flow owns completion, so the generic form
   // and Complete/decision buttons are never offered — the notice links there.
   // `canComplete` stays the server's answer about the CALLER; this is about the
@@ -464,6 +464,24 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   const hostCompletion = readTaskCompletion(task.completion)
   const showHostCompletion = hostCompletion !== null && isCompletable
   const offerCoreCompletion = canComplete && hostCompletion === null
+  /*
+   * A host completion guard vetoes FINISHING the task, not handing it on: the
+   * server still answers `canReassign: true` under a veto, so the control stays.
+   */
+  const showReassign = canReassign && (canComplete || task.actBlockedReason === 'completion-guard')
+  const reassignControl = showReassign ? (
+    <div className="flex justify-end">
+      <Button
+        type="button"
+        variant="outline"
+        data-testid="task-reassign"
+        disabled={submitting}
+        onClick={() => setReassignOpen(true)}
+      >
+        {t('workflows.tasks.actions.reassign')}
+      </Button>
+    </div>
+  ) : null
 
   if (isMobile) {
     return (
@@ -483,6 +501,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 onReassign={() => setReassignOpen(true)}
               />
             ) : null}
+            {reassignControl}
             {/*
               Same spot as the desktop column: a host task without an `href`
               is completed in the UI a host mounts here, so a viewport without
@@ -634,19 +653,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 legitimately hand a row to somebody else, and the endpoint gates
                 on visibility rather than ownership precisely so it can.
               */}
-              {canComplete && canReassign ? (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    data-testid="task-reassign"
-                    disabled={submitting}
-                    onClick={() => setReassignOpen(true)}
-                  >
-                    {t('workflows.tasks.actions.reassign')}
-                  </Button>
-                </div>
-              ) : null}
+              {reassignControl}
 
               {offerCoreCompletion ? (
                 <form onSubmit={handleSubmit} className="space-y-6">
