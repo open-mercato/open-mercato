@@ -18,6 +18,7 @@ import readline from 'node:readline/promises'
 import { stdin as input, stdout as output } from 'node:process'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
@@ -641,11 +642,20 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('TENANT_DATA_ENCRYPTION is disabled; aborting.')
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const protection = resolve<RotationProtectionService | undefined>('rotationProtectionService', { allowUnregistered: true })
     const protectedSystemEntities = protection ? await getSystemScopedEntityIds() : undefined
-    return protectKeyRotation(
+    return runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.rotate-encryption-key',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => protectKeyRotation(
       { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, ...(protectedSystemEntities ? { systemScopedEntityIds: [...protectedSystemEntities] } : {}) },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
@@ -690,7 +700,9 @@ const rotateEncryptionKey: ModuleCli = {
       return false
     })
     const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId, rotationNotice)
+    await maintenance.assertLive()
     const customDocuments = await rotateCustomEntityDocuments(em, {
+      beforeBatch: () => maintenance.assertLive(),
       encryptionService,
       oldKms,
       resumeCursor: providers?.resumeCursor,
@@ -895,6 +907,7 @@ const rotateEncryptionKey: ModuleCli = {
       const { entityId, meta, fields, tenantId } = mapMeta
       const scopes = await resolveScopes(tenantId, map.organizationId ? String(map.organizationId) : null)
       for (const scope of scopes) {
+        await maintenance.assertLive()
         const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
         const updated = await processScope(operationId, entityId, meta, fields, scope)
         if (updated > 0) {
@@ -929,7 +942,7 @@ const rotateEncryptionKey: ModuleCli = {
       )
     }
       },
-    )
+    ))
   },
 }
 
@@ -965,7 +978,8 @@ const decryptDatabase: ModuleCli = {
       failCli('--deactivate-maps requires all application and worker writers stopped. Confirm offline maintenance with --confirm-offline-maintenance <tenantUuid>; restart every replica before resuming writes.')
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const conn: any = em?.getConnection?.()
     if (!conn || typeof conn.execute !== 'function') {
@@ -976,6 +990,15 @@ const decryptDatabase: ModuleCli = {
       failCli('TENANT_DATA_ENCRYPTION is disabled; aborting. Data may already be decrypted.')
     }
 
+    await runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.decrypt-database',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => {
     const metaByEntityId = buildEntityMetaRegistry(em)
 
     const mapWhere: any = { tenantId: tenantIdArg, deletedAt: null, isActive: true }
@@ -1164,6 +1187,7 @@ const decryptDatabase: ModuleCli = {
         let scopeMalformedCount = 0
 
         while (true) {
+          await maintenance.assertLive()
           let selectSql = `SELECT ${selectList} FROM ${qualifiedTable} WHERE tenant_id = ? AND organization_id IS NOT DISTINCT FROM ?`
           const selectParams: unknown[] = [scope.tenantId, scope.organizationId]
           if (lastId !== null) {
@@ -1302,6 +1326,7 @@ const decryptDatabase: ModuleCli = {
       if (retiring.length) {
         const policySignature = (policies: EncryptionMap[]) => JSON.stringify(policies.map((map) => [map.id, map.entityId, map.tenantId, map.organizationId, map.fieldsJson]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
         const selectedPolicySignature = policySignature(allMaps)
+        await maintenance.hold?.setReopenBarrier?.(null)
         await (em as EntityManager).transactional(async (transaction) => {
           const executeProtected = (query: string, parameters: unknown[] = []) =>
             transaction.getConnection().execute(query, parameters, 'all', transaction.getTransactionContext())
@@ -1346,6 +1371,7 @@ const decryptDatabase: ModuleCli = {
           if (ids.some((id) => typeof id !== 'string' || !id)) failCli('[internal] Cannot retire an encryption map without its identifier.')
           await executeProtected(`UPDATE encryption_maps SET is_active = false, deleted_at = now() WHERE tenant_id = ? AND id IN (${ids.map(() => '?').join(', ')}) AND deleted_at IS NULL`, [tenantIdArg, ...ids])
         })
+        await maintenance.hold?.setReopenBarrier?.(new Date().toISOString())
         console.warn('⚠ Restart all application replicas before resuming writes — in-process map caches may still be active.')
       }
       if (organizationIdArg && resolvedMaps.some(({ map }) => !map.organizationId)) {
@@ -1368,6 +1394,8 @@ const decryptDatabase: ModuleCli = {
       console.log(`   4. Run: mercato entities decrypt-database --tenant ${tenantIdArg} --check  to confirm no encrypted values remain`)
       console.log(`   NOTE: if the run was long and concurrent inserts occurred, run again before step 4 — it is idempotent.`)
     }
+      },
+    )
   },
 }
 
@@ -1413,7 +1441,8 @@ const backfillSystemEncryption: ModuleCli = {
       return
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const conn: any = em?.getConnection?.()
     if (!conn || typeof conn.execute !== 'function') {
@@ -1430,6 +1459,15 @@ const backfillSystemEncryption: ModuleCli = {
       return
     }
 
+    await runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.backfill-system-encryption',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => {
     const metaByEntityId = buildEntityMetaRegistry(em)
     const prefix = dryRun ? '[dry-run] ' : ''
     let totalRowsScanned = 0
@@ -1482,6 +1520,7 @@ const backfillSystemEncryption: ModuleCli = {
       let entityRowsUnchanged = 0
 
       for (;;) {
+        await maintenance.assertLive()
         const selectSql = cursor === null
           ? `select ${selectList} from ${qualifiedTable} order by "${pkColumn}" asc limit ?`
           : `select ${selectList} from ${qualifiedTable} where "${pkColumn}" > ? order by "${pkColumn}" asc limit ?`
@@ -1577,6 +1616,8 @@ const backfillSystemEncryption: ModuleCli = {
     if (!dryRun && totalRowsUpdated > 0) {
       console.log('\n✅ Backfill complete. Re-run with --dry-run to confirm no plaintext rows remain.')
     }
+      },
+    )
   },
 }
 

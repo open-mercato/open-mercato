@@ -11,8 +11,8 @@
  */
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
-import type { AiApiOperationRequest } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
