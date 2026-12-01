@@ -90,7 +90,8 @@ function denyUnlessDocumentsView(input: AttachmentAccessInput) {
 function createAccessContainer() {
   const rbacService = {
     loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: [ORG_A] })),
-    getEffectiveFeatures: jest.fn(async (subject: string) => (subject === USER_ALLOWED ? ['documents.view'] : [])),
+    getEffectiveFeatures: jest.fn(async (subject: string) =>
+      subject === USER_ALLOWED || subject === 'api_key:key-allowed' ? ['documents.view'] : []),
   }
   return { container: createContainer().register({ rbacService: asValue(rbacService) }), rbacService }
 }
@@ -254,6 +255,20 @@ describe('attachments.document_section reference resolver', () => {
       const pinnedWrong = await resolver.resolve([{ id: restricted, version: HASH_1 }], scope)
       expect(pinnedRight.get(restricted)).toEqual({ status: 'not_found' })
       expect(pinnedWrong.get(restricted)).toEqual({ status: 'not_found' })
+    })
+
+    it('evaluates a principal acting through an API key as that key', async () => {
+      const resolver = resolverWithAccess()
+      const asAllowedKey = await resolver.resolve(
+        [{ id: restricted }],
+        { ...SCOPE_A, principal: { userId: USER_DENIED, apiKeyId: 'key-allowed' } },
+      )
+      const asDeniedKey = await resolver.resolve(
+        [{ id: restricted }],
+        { ...SCOPE_A, principal: { userId: USER_ALLOWED, apiKeyId: 'key-denied' } },
+      )
+      expect(asAllowedKey.get(restricted)).toEqual({ status: 'exists', version: HASH_2 })
+      expect(asDeniedKey.get(restricted)).toEqual({ status: 'not_found' })
     })
 
     it('refuses protected attachments without a principal or without a user', async () => {

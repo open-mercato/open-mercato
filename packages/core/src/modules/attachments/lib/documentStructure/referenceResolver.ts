@@ -49,6 +49,8 @@ function resolveAccess(scope: ReferenceResolverScope, deps: DocumentSectionRefer
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     userId: scope.principal.userId,
+    apiKeyId: scope.principal.apiKeyId ?? null,
+    apiKeyUserId: scope.principal.apiKeyId ? scope.principal.userId : null,
   })
   return { auth: userAuth ?? serviceAuth, context: userAuth ? deps.accessContext?.() ?? null : null }
 }

@@ -31,6 +31,11 @@ export type ReferenceResolverScope = {
 export type ReferenceResolverPrincipal = {
   /** A user id, or `null` when the run acts as no user. */
   userId: string | null
+  /**
+   * Set when the run's tools act through an API key (for example a per-run
+   * session key); the tools then read as that key, on behalf of `userId`.
+   */
+  apiKeyId?: string | null
 }
 
 export type ReferenceLookup = { id: string; version?: string | null }
