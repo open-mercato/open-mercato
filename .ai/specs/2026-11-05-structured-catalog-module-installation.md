@@ -1,237 +1,135 @@
 # Structured Catalog Module Installation
 
-- **Status:** Proposal — design only; runtime implementation is pending.
-- **Date:** 2026-11-05
-- **Scope:** OSS — create-app module picker and coordinated catalog publication.
-- **Requested reviewer:** @wojciechszyjka
+- **Status:** Draft proposal. Runtime implementation is pending.
+- **Date:** 2026-11-05. Revisited 2026-12-01.
+- **Scope:** OSS, create-mercato-app and coordinated catalog publication.
+- **Requested architectural reviewer:** @wojciechszyjka
 
 ## TLDR
 
-Replace remote installation-command strings with per-line installation metadata. The scaffolder validates package/module identity and exact versions, then generates its own commands and saved plan. Preserve the existing manual installation flow and CLI installer.
-
-## Resolved assumptions (autonomous defaults)
-
-| Question | Chosen direction | Reason |
-| --- | --- | --- |
-| Proposal or implementation? | Deliver the proposal and implementation plan only. | The user requested a refactor proposal assigned to Wojciech Szyjka. |
-| Automatic installation? | Preserve plan-only scaffolding. | Executing packages during scaffolding is a separate behavior change. |
-| Replace the catalog schema immediately? | Add structured fields to v1 and retain a bounded legacy adapter. | Older scaffolders and alternate catalog URLs must continue to work. |
-| Add new installer capabilities? | Reuse existing npm add/installed-package enable operations. | GitHub sources, ejection, and execution of saved plans are separate capabilities. |
+Keep the existing catalog feed, eligibility rules, dependency resolution, and manual scaffolding plan. Add a searchable terminal picker over the eligible rows. Introduce typed installation recipes only where they can reproduce the instructions accepted today, reusing the existing local command renderer.
 
 ## Problem Statement
 
-The picker currently accepts `installByLine[line]` or the latest-line `install` command from `picker.json`. The safety filter in commit `cc82ba769734ce6445976ca7247bf5781140a4a7` restricts command prefixes and shell characters. The proposed refactor makes typed installation data authoritative and owns command construction locally.
+The terminal picker prints a numbered list and asks for a comma-separated selection. Finding a module in a long list means scanning it by eye. Shared module IDs make it important to retain the selected package as the list narrows.
+
+After [PR #8777](https://github.com/open-mercato/open-mercato/pull/8777), create-app already parses legacy command strings into typed steps, checks those steps against the catalog entry, and renders local instructions. The remaining design work is to accept typed inputs without narrowing the combinations the published catalog uses. Disabled-core advice still takes a separate path in `reportSelection`, outside the renderer.
+
+## Overview
+
+| Existing owner | Contract this proposal preserves |
+| --- | --- |
+| [Catalog loader and eligibility](../../packages/create-app/src/lib/catalog/fetch-catalog.ts) | Same `picker.json` URL and `OM_MODULES_PICKER_URL` override, schema v1, retries and timeouts, supported release-line selection, catalog row order, non-core and verified-line filters, and per-line command validation. |
+| [Catalog step](../../packages/create-app/src/lib/catalog/catalog-step.ts) | Same preset exclusion, notices, license and source metadata, package disambiguation, route warnings, and offline behavior. The searchable prompt receives the exact same eligible rows. |
+| [Dependency resolver](../../packages/create-app/src/lib/catalog/selection.ts) | Same package + module identity, transitive `requires` ordering, preset satisfaction, ambiguity and missing-requirement diagnostics, and manual plan contents. |
+| [Scaffolder output](../../packages/create-app/src/index.ts) and [preset inventory](../../packages/create-app/scripts/preset-inventory.mjs) | Same success and next-step lines, output indentation, plan path, and separate `Inactive optional capabilities` report derived from `optionalRequires`. |
+| [CLI installer](../../packages/cli/src/lib/module-install.ts) | Same add and enable operations, module validation, third-party opt-in and generation behavior. |
 
 ## Proposed Solution
 
-Add `installationByLine` descriptors referencing the entry's existing package (`from`) and module (`id`). Validate before display sanitization, normalize legacy strings into the same typed representation, and render commands from that representation. Document compatibility, consent, test coverage, and coordinated rollout before implementation.
+### Searchable terminal picker
 
-## Overview and Current Evidence
+As a scaffolder user, I can filter eligible catalog modules by title, module ID or npm package, select several entries, and clear the filter without losing my picks. As a user reviewing the result, I can see the same required rows, warnings, optional-capability advice, and manual commands I would get today from equivalent selections.
 
-The existing [module-picker specification](2026-06-09-create-app-module-picker.md) remains the source for selection, presets, dependency resolution, and network behavior. This proposal changes the installation-data boundary only; merging this document does not change runtime behavior.
+[Open the interactive terminal comparison](../prototypes/discovery/cli-module-picker/revision-001/index.html). Its two prompts use the same fixture rows. The proposed prompt adds search, keyboard toggles and a selection count. The current prompt accepts numbers and demonstrates the same plan for comparison.
 
-| Current call site | Observed behavior | Proposed change |
-| --- | --- | --- |
-| [`fetch-catalog.ts`](../../packages/create-app/src/lib/catalog/fetch-catalog.ts) | Fetches `picker.json`; parses schema v1; sanitizes strings before entry validation; `installCommandFor` returns remote command text after a prefix/metacharacter filter. | Validate installation inputs before presentation sanitization and normalize them into a closed descriptor. |
-| [`selection.ts`](../../packages/create-app/src/lib/catalog/selection.ts) | Resolves package/module identity and dependencies, deduplicates `entry.install` strings, writes module records and `commands` to a schema-v1 plan. | Preserve selection semantics; derive command strings from validated descriptors. |
-| [`catalog-step.ts`](../../packages/create-app/src/lib/catalog/catalog-step.ts) and [`index.ts`](../../packages/create-app/src/index.ts) | Save `.mercato/catalog-selection.json` and print manual next steps. | Preserve plan-only behavior, warnings, and ordering. |
-| `catalog-step.ts` `reportSelection`, disabled-core advice | An explicit request for a core module disabled in the preset interpolates `core.install` directly, outside the selectable-module command filter. | Generate core-enable advice locally too; retain core picker exclusion. |
-| [`module-install.ts`](../../packages/cli/src/lib/module-install.ts) | `addOfficialModule` installs via Yarn; both add/enable validate the installed module, register it, and generate artifacts when registration changes. Both enforce third-party opt-in. | Reuse these operations through the existing CLI; no second installer. |
-| [`module-search-index.ts`](../../packages/cli/src/lib/module-search-index.ts) | Separately derives search/info installation instructions from `modules.json` and built-in metadata. | No output-contract or search refactor in this proposal. |
+- Keep the existing terminal heading, indentation, row order, source and license text, warnings, and package names for shared IDs. Search matches case-insensitively across the complete eligible list. A blank query restores all eligible rows in source order. The filter keeps each row's original identity and number even if only one of several same-ID rows is visible.
+- Keep selections by package + module across query changes. Up and Down move among matches, Space toggles a focused row, and Enter confirms the current picks, including none. A focused search input accepts spaces in its query. Clearing an empty result restores the list and keeps selection. Preserve Ctrl+C cancellation and the numbered prompt for terminals without the capabilities the searchable prompt needs.
+- Resolve picks against the complete original eligible list, even if a required module is hidden by the active query. Existing `required by another pick` annotations, missing and ambiguous requirement warnings, route warnings, and dependency-first command order still come from the current resolver. A missing requirement retains the current warning and whatever manual plan the current resolver produces.
+- Keep the preset's optional capabilities in its own report, with the original two-space indentation and manual enable advice. They never enter search results or get auto-selected as catalog requirements. Keep core toggles outside this proposal.
+- After confirmation, preserve `Success! Created …`, the existing next steps and the catalog plan output, including warning/comment/command indentation and `.mercato/catalog-selection.json`. Blank selection produces no catalog plan. `--modules`, `--no-module-picker`, noninteractive and imported-app behavior stay on their existing paths.
 
-The [triggering hardening commit](https://github.com/open-mercato/open-mercato/commit/cc82ba769734ce6445976ca7247bf5781140a4a7) rejects obvious unsafe strings. It does not make an installation instruction a validated package/module/version tuple. No exploit or automatic remote-command execution is claimed here: the current scaffolder prints a plan.
+### Structured recipes and disabled-core advice
+
+Keep one parser-to-renderer path. An additive recipe field supplies the same ordered step representation the existing parser builds. The legacy command continues to determine eligibility during adoption. Use a typed recipe for an already eligible entry only after validating it and proving that it renders exactly the same line-specific instruction. A missing, invalid or mismatched recipe uses the current validated instruction and records a publisher-facing parity failure. Advising how to enable disabled core modules should use the locally known core package and validated module ID. Core advice stays outside the picker and its saved plan.
 
 ## Architecture
 
-The planned boundary is:
-
 ```text
-existing catalog entry (id, from, locator, verifiedOn)
-  + proposed installationByLine[line]
-        -> local validation / bounded legacy adapter
-        -> normalized installation target
-        -> existing selection and dependency ordering
-        -> local command renderer
-        -> existing terminal output + additive saved-plan fields
+existing catalog fetch and eligibility → full ordered eligible rows
+                                          ├─ existing numbered prompt
+                                          └─ searchable terminal prompt
+                                                    ↓
+                                      existing resolver and plan output
+
+verified legacy steps ────────────────────→ existing step renderer
+optional typed steps → validate and compare ─┘
 ```
 
-Implement the normalization and renderer as small pure utilities under `packages/create-app/src/lib/catalog/`, with direct callers in `fetch-catalog.ts` and `selection.ts`. Keep the renderer private to create-app initially; sharing it with CLI search is not required to remove this boundary. Do not add a dependency on CLI internals to the scaffolder or change package exports for hypothetical future execution.
-
-No installation process is added. If a separate feature later executes a plan, it must revalidate the structured target and call the installer or pass a locally chosen executable and argument array through the existing process helpers. Saved `commands` must never be an execution input. Node distinguishes shell command execution from argument-based process APIs; Windows command-script handling still needs care. See [Node child-process documentation](https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback) and the existing [`spawn.ts`](../../packages/cli/src/lib/spawn.ts). An argument array is not a substitute for package-selector validation.
+The two workstreams can ship independently after review. Search depends on the existing prompt inputs and resolver, so it can ship against a legacy-only catalog. Keep rendering and structured normalization private to create-app. Reuse its internal step types, validation and renderer before considering a shared package or new dependency.
 
 ## Data Models
 
-### Catalog additions
+Add an optional `installationByLine` map to each schema-v1 entry. A recipe holds a bounded ordered list of steps. Refer to the entry's existing `from`, `id`, `locator` and `verifiedOn` for context. The step vocabulary must cover the existing allowlist:
 
-Keep `picker.json` `schemaVersion: 1`, identity, compatibility, license, and display fields unchanged. Add optional `installationByLine` to each module:
+| Step | Typed values |
+| --- | --- |
+| Module add | Exact npm package and version, optional module ID. Derive and validate third-party opt-in under the existing package-scope rule. |
+| Module enable | npm package and explicit module ID. |
+| Package add | One or more exact npm package/version pairs. |
+| Environment flag | Validated enable-flag key. Value, target file, and spelling come from the fixed renderer. |
+| Generate | No arguments. Use the fixed generation instruction. |
 
-```json
-{
-  "id": "gateway_stripe",
-  "from": "@open-mercato/gateway-stripe",
-  "locator": "npm:@open-mercato/gateway-stripe",
-  "verifiedOn": ["0.9"],
-  "installationByLine": {
-    "0.9": { "kind": "npm", "version": "0.9.0" }
-  }
-}
-```
-
-This is a partial entry; the existing required v1 fields, including legacy `install`, remain present during the bridge. Reuse `from` and `id` rather than introducing a second package or module identity.
-
-The proposed descriptor is a strict discriminated union:
-
-```ts
-type CatalogInstallation =
-  | { kind: 'npm'; version: string }
-  | { kind: 'installed' }
-```
-
-`npm` means an exact verified npm version. `installed` means enable this module from an already available package, without a package-manager install. A line requires both an entry in `installationByLine` and membership in `verifiedOn`. There is no latest-line fallback for structured data: the publisher writes every supported line explicitly.
-
-For `installed`, the planner must establish package availability from the scaffold's actual emitted dependency declarations or installed package metadata. Preset module registration and catalog `inPresets` alone do not prove package availability. If availability is unknown or absent, omit the instruction with a diagnostic; never invent an unpinned `add`. Already-enabled modules retain the existing preset suppression. This descriptor does not expose core modules through the picker, whose current core exclusion remains unchanged.
-
-### Normalized target and saved plan
-
-An internal target contains the validated package name, module ID, descriptor, and locally derived `requiresThirdPartyConsent` boolean. Keep dependency identity keyed by package plus module, as today. Render one instruction per selected module in existing dependency order and deduplicate only identical normalized targets. Two modules sharing a package retain separate `--module` instructions; conflicting exact versions of the same package within one plan are rejected with a diagnostic naming both requirements.
-
-Retain `.mercato/catalog-selection.json` schema v1, `modules[].install`, and `commands` as locally generated display projections. Add optional `modules[].installation` containing the resolved descriptor. Existing `from`, `id`, `line`, origin, license, and selection reason remain. The plan records the selected descriptor, so a later catalog update cannot silently change its displayed version. This proposal adds no plan reader or executor and does not rewrite old plan files.
-
-No database entities, migrations, PII, or credential storage are introduced.
+A two-case npm/installed model would omit current recipes. The [checked-in published catalog snapshot](../../packages/create-app/src/lib/catalog/__fixtures__/picker-live-2026-11-05.json) includes a package add followed by an enable flag and generation, and enterprise recipes that only enable flags and generate. Cover compound instructions and multi-package recipes in the same model. Keep the existing schema-v1 plan fields, including `modules[].install`, `commands` and selection reason. A typed copy in the saved plan can wait until it has a consumer.
 
 ## API Contracts and Validation
 
-### Local generation
-
-For a valid `npm` descriptor, generate this fixed grammar:
-
-```sh
-yarn mercato module add <from>@<version> --module <id>
-```
-
-For a valid and locally available `installed` descriptor:
-
-```sh
-yarn mercato module enable <from> --module <id>
-```
-
-Apply the same local-generation rule to disabled-core advice from `reportSelection`: after confirming the scaffold includes the core package and validating the requested module ID, render `yarn mercato module enable @open-mercato/core --module <id>` using the local core-package constant. Never interpolate `core.install` there. Core modules remain outside the selectable catalog list and the saved package-installation plan.
-
-Append `--allow-third-party` only according to the local package-scope policy already enforced by the CLI: packages outside `@open-mercato/` require it. Never accept a catalog field such as `allowThirdParty`, `args`, `command`, `executable`, `shell`, `cwd`, or `env`. A catalog `source: 'official'` label does not exempt an outside-scope package from consent.
-
-Keep the explicit source/license display and show a third-party notice for every affected selected module, including transitive requirements, beside the generated instruction. Choosing a module plans an installation; the user deliberately runs the displayed command with its consent flag afterward. This preserves existing CLI opt-in semantics without allowing a remote string to supply arbitrary flags. No new trust prompt, CLI flag, or automatic approval is introduced.
-
-### Validation rules
-
-Validate raw installation values before the existing `printable` display transformation. Reject rather than repair whitespace, control characters, or terminal escapes in package/module/version/legacy-command input. Only titles, descriptions, and other presentation text use display sanitization.
-
-- Use strict Zod schemas at this boundary and infer types. Do not add a production dependency solely for validation; confirm a supported existing Zod import/dependency is available, or request the dependency change before implementation.
-- `from` must be a lowercase npm registry package name: optional `@scope/` plus a name, each component matching `[a-z0-9][a-z0-9._-]*`, with the npm package-name length limit. Reject whitespace, leading hyphens, percent encoding, path segments, and all selectors/protocols embedded in `from`.
-- `id` must match the repository's module convention, `[a-z][a-z0-9_]*`. Installed-package metadata validation remains authoritative when the user runs the command.
-- `version` must be an exact canonical semantic version, including supported prereleases. Reject ranges, tags, aliases, build metadata unsupported by the current install path, leading-zero numeric components, URLs, `file:`, `workspace:`, `npm:`, Git sources, and leading-option syntax. Use existing compatible parsing utilities where available; the existing installer grammar remains the upper bound. The catalog must pin a version accepted by that installer.
-- Require `locator` to equal `npm:` followed by the validated `from` for this npm/installed contract. Unsupported source kinds receive a diagnostic; do not derive executable behavior from arbitrary locator text.
-- Reject unknown keys inside a structured descriptor, invalid discriminants, or an inappropriate `version` on `installed`. Ignore unrelated future top-level catalog metadata as v1 does today.
-- Never use catalogue `source`, `tier`, or `verifiedOn` as a substitute for the local consent rule or installed-package eligibility checks.
-
-The [npm package metadata documentation](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#dependencies) models package identity and version selection as data and documents broader source selectors. This proposal intentionally admits only exact registry versions at the picker boundary; manually invoked CLI capabilities remain unchanged.
-
-### Legacy adapter
-
-When `installationByLine` is absent, select `installByLine[line]`, or `install` only on `lines[0]`, following the existing compatibility fallback. An explicitly present invalid per-line legacy command is rejected, not replaced with `install`. A present structured map is authoritative: an invalid or missing target-line descriptor never falls back to legacy strings.
-
-Parse the selected legacy string with a small, whole-input grammar, not a shell parser or string evaluation. Admit only `yarn mercato module add <npm-name>@<exact-version>` or `yarn mercato module enable <npm-name>`, optionally followed by a single `--module <id>` and a single `--allow-third-party`, in either flag order. The package must equal `from`; a provided module must equal `id`. An omitted module is filled from the entry's validated `id`, so multi-module packages remain explicit. Normalize a recognized consent flag away and recompute it locally. Reject duplicate flags, quoting, escapes, operators, unexpected tokens, `--eject`, and unsupported selectors.
-
-Then render a new command from the normalized target. Never copy a legacy command to output or the plan verbatim. For structured entries, ignore legacy command content entirely; old clients continue using that content during dual publication. Diagnose whether an entry has missing line data, invalid identity, unsupported legacy syntax, an unavailable installed package, or conflicting versions. Invalid entries do not block ordinary scaffolding; an explicit `--modules` request receives an actionable warning and no instruction for the invalid selection, consistent with the current picker. Dependent selections with an unresolvable catalog requirement must not receive an incomplete installation plan; explain the missing requirement.
+- For each eligible entry, validate a structured recipe only for the selected, verified line. Apply the existing grammar limits and entry-level package, consent and enterprise-flag checks to raw typed input. Reject unknown step kinds or keys and raw executable text. The local renderer supplies the command form and ordering.
+- Compare the full rendered recipe with the existing validated command before using it. Preserve packages, selectors, module IDs, flags and order. The current legacy parser therefore remains the compatibility authority during dual publication, even for custom-catalog edge cases. Keep per-line legacy lookup and latest-line fallback exactly as implemented.
+- Keep the existing parser and renderer as the limit of accepted forms during rollout. Strict identity or raw-input changes that would alter which entries qualify need separate compatibility review and a publisher audit. No structured recipe can introduce an eligible row or turn an ineligible entry into a plan.
+- Generate disabled-core advice from the known core package and the same module-ID validator used by the command renderer. If the ID is invalid, show a diagnostic without an instruction. Continued use of `--modules` remains manual and plan-only.
+- No install or command execution is introduced. Existing CLI operations and saved plan paths remain stable. New installation actions and custom installer behavior require separate review.
 
 ## UI/UX and Failure Scenarios
 
-This change affects terminal output only. Preserve default picker opt-in/opt-out behavior, noninteractive flags, existing license/origin and collision warnings, core-requirement reporting, timeout/retry/offline degradation, and selection-file location. No new HTTP application API or browser UI path is added. New diagnostics follow the existing CLI/scaffolder translation conventions; do not introduce hardcoded backend UI strings.
-
 | Trigger | Required result |
 | --- | --- |
-| Catalog unavailable or unsupported top-level schema | Existing notice; scaffold with the chosen preset. |
-| Missing structured line or malformed structured descriptor | Omit entry and diagnose; no legacy fallback and no unverified version substitution. |
-| Valid structured data plus hostile legacy command | Generate solely from structured data; the legacy text is never printed as an instruction. |
-| Legacy package/module differs from entry identity | Reject entry; do not install a different package or module. |
-| Same module ID exists in two packages | Preserve existing disambiguation; never select by ID alone when ambiguous. |
-| Required package is third-party | Show the local consent notice and derived flag for that requirement too. |
-| Installed-only package missing locally | Explain that no valid install instruction is available; no guessed version. |
-| Later manual install or generation fails | Preserve existing installer errors and recovery instructions; no scaffolder rollback is needed. |
+| Search has no matches | Show the empty result and a way to clear the filter. Retain all picks and allow confirmation. |
+| Search narrows a shared module ID to one package | Keep the package name visible and retain the correct package identity on confirm. |
+| Required dependency is hidden, already in the preset, or unavailable | Resolve against the full eligible list and preset. Preserve current ordering, selected reason and warnings. |
+| Preset declares an inactive optional capability | Print existing optional enable advice in the preset output. Keep it outside the catalog plan. |
+| Catalog is unavailable or line is unsupported | Preserve the existing notice and continue with the chosen preset. |
+| Structured recipe is absent, invalid or differs from its legacy projection | Keep the existing eligible rows and their current locally rendered instructions. Report the mismatch through publisher validation. |
+| User confirms without picks | Keep the normal scaffold result and omit the catalog plan and manual catalog commands. |
 
 ## Migration & Backward Compatibility
 
-Treat catalog JSON, saved plans, exported types/helpers, and CLI grammar as compatibility surfaces even where this picker format is not explicitly enumerated in `BACKWARD_COMPATIBILITY.md`. Existing CLI commands and flags are STABLE under its §13.
-
-1. **Land consumer support first.** Add optional descriptor fields, the strict legacy adapter, local rendering, and tests. Keep exported helper names/signatures or compatible wrappers; keep required `install` output fields as generated projections. A wrapper for `installCommandFor` may return a generated string while delegating to normalization. Do not remove a public export.
-2. **Coordinate the publisher separately.** Catalog maintainers add descriptors for each verified line from the same package/version records used to generate legacy fields. Keep `schemaVersion: 1`, `install`, and `installByLine` for older clients. Publisher tests verify both representations select the same identity and version. The publisher source/deployment is outside this checkout and has not been inspected; locating its implementation and confirming ownership are prerequisites for that follow-up change, not assumptions of completed work.
-3. **Retain the bridge for at least one minor release.** Document legacy-field/helper deprecation with `@deprecated` where applicable and in `UPGRADE_NOTES.md` when the implementation ships. A legacy-only custom catalog (`OM_MODULES_PICKER_URL`) remains supported for the documented safe subset. Previously accepted noncanonical commands outside that subset are an intentional validation tightening; document examples and migration to descriptors before rollout. A later removal or schema v2 requires its own explicit compatibility decision.
-
-| Consumer / producer | Expected behavior during rollout |
-| --- | --- |
-| Old consumer + dual-published catalog | Continues using retained v1 command fields. |
-| New consumer + old/custom catalog | Parses the bounded legacy grammar and generates its own instruction. |
-| New consumer + dual-published catalog | Uses structured data only for that entry. |
-| Existing saved schema-v1 plans | Remain untouched; there is no automatic replay. |
-
-Rollback the publisher's additive field to restore new consumers' legacy path. Do not roll clients back to pre-hardening versions. Already generated plans stay as snapshots. Manual installation can modify dependencies, lockfiles, and module registrations; normal version-control/installer recovery applies, and package lifecycle effects are not generally reversible. This proposal neither performs those operations nor promises to undo them.
+1. Keep schema v1, existing endpoints, saved plans, exported helpers, CLI flags and output layout stable under [Backward Compatibility](../../BACKWARD_COMPATIBILITY.md). Search adds presentation only. The existing numbered prompt remains the compatibility path.
+2. Ship consumer support with legacy behavior as the eligibility authority. Old and custom catalogs can continue publishing only `install` and `installByLine`. Users see identical locally rendered manual instructions for equivalent selections.
+3. Identify the catalog publisher and owner before dual publication. The publisher builds typed recipes and emits both representations, then runs per-entry, per-line parity checks with old- and new-consumer fixtures. Its repository and deployment have yet to be verified.
+4. Rolling back structured publication restores legacy-only input. Retain the bridge for at least one minor release from dual publication. Any later change to legacy fields, eligibility or the saved format requires its own migration and compatibility decision.
 
 ## Risks & Impact Review
 
-| Scenario | Severity / area | Mitigation | Residual risk |
+| Risk | Severity / area | Mitigation | Residual risk |
 | --- | --- | --- | --- |
-| Attacker injects options, shell text, or a source selector through metadata | High / installation instructions | Closed descriptors, raw validation, exact npm versions, locally fixed grammar, no execution. | A named package can still contain malicious code or install scripts; catalog trust and package provenance remain necessary. |
-| Catalog mislabels a third-party package as official | High / trust | Derive consent from package scope locally; preserve installed metadata checks. | Scope does not itself prove package safety. |
-| Legacy-only catalogs depend on permissive strings | Medium / compatibility | Bounded adapter, diagnostics, documented tightening, dual publication and minor-release bridge. | Some unsafe/noncanonical legacy entries become unavailable until corrected. |
-| Structured and legacy recipes drift | Medium / mixed client versions | Publisher parity tests and coordinated release; new clients use structured authority. | Older clients still consume legacy fields during the bridge. |
-| Wrong per-line pin or conflicting dependency versions | High / compatibility | Explicit per-line descriptors, verified-line gating, conflict rejection, no automatic latest fallback. | Catalog verification can still be inaccurate. |
-
-No production dependency, automation policy, external submodule pointer, database, or application API change is part of this design PR. Future implementation must assess dependency availability and obtain any required approval before adding one.
+| Search changes identity or dependency resolution as rows disappear | High / selection | Key picks by package + module. Resolve with the full eligible list and test filtered and unfiltered plans for equality. | Duplicate-ID and ambiguous requirement fixtures remain essential. |
+| Typed recipes lose currently accepted compound instructions | High / compatibility | Reuse the full step vocabulary and require exact output parity against published and custom fixtures. | The publisher needs parity checks before every rollout. |
+| Typed inputs expand accepted actions | High / trust | Share the existing allowlist and renderer, and require a matching validated legacy command. | Package trust and manual consent remain the user's responsibility. |
+| Optional advice is mistaken for required dependencies | Medium / usability | Keep the preset output and planner rows separate, with explicit dependency reasons. | Long terminal output still needs readable narrow-terminal wrapping. |
+| Search breaks cursor interaction on a limited terminal | Medium / usability | Keep the numbered prompt fallback and assert cancellation and empty selection in the CLI harness. | Terminal capability detection needs verification on supported platforms. |
 
 ## Acceptance Criteria and Test Coverage
 
-The implementing change must ship these tests with its code; this proposal does not claim they ran:
+- **Catalog boundary:** Keep fixture-based HTTP, line selection, retry, offline and explicit URL override tests. Compare eligible ordered identities, excluded rows and printed commands across legacy-only, parity-matched typed recipes and invalid/mismatched typed recipes. Cover all current step forms, bounded input validation and present-invalid legacy line behavior.
+- **CLI journey:** Extend the [existing scaffolder harness](../../packages/create-app/src/lib/catalog/catalog-cli.test.ts) with a PTY-driven searchable prompt exercised against a local fixture. Cover changing and clearing a query, zero results, spaces, keyboard multi-select, same-ID package disambiguation, stable picks, empty selection, Ctrl+C and the numbered fallback. Compare both prompts' output and saved plans for the same picks, including the two-, three- and four-space indentation where the existing output uses it.
+- **Dependencies and plan:** Preserve tests for transitive requirements hidden by search, missing/ambiguous requirements, satisfied preset peers, unavailable and installed catalog rows, version-specific instructions and route warnings. Assert the existing plan path and schema, no package or module installation, and optional capability output/marker parity using the existing preset inventory tests.
+- **Core advice and CLI parity:** Add fixture tests for locally generated disabled-core advice and an invalid core ID. Verify generated add/enable arguments against the existing installer tests. Run create-app tests and the standalone smoke checks for the implementing change.
+- **Publisher:** Check old-client fixtures, exact rendered parity and verified-line coverage before dual publication. Use committed catalogs and loopback fixtures so consumer validation needs no live catalog, credentials or demo data.
 
-| Coverage | Required cases |
-| --- | --- |
-| Boundary unit tests in create-app catalog tests | Scoped/unscoped names; exact releases/prereleases; multi-module identity; missing/invalid line; malformed descriptor; protocol/range/tag/alias/option/Unicode/control-character inputs; identity/locator mismatch; no mutation of raw values before validation. |
-| Legacy compatibility unit tests | Both valid flag orders; omitted module; local consent derivation; duplicate/unknown flags; quotes/operators/escapes/trailing tokens; wrong package/module; old latest-line fallback; present invalid data never downgrades to legacy or latest. Retain the hardening commit's hostile-command cases. |
-| Disabled-core advice regression | Request a valid core ID disabled in the preset with a hostile `core.install` field; assert only the locally generated core-enable instruction is printed. Invalid IDs produce no instruction, and core entries remain excluded from the picker and package plan. |
-| Selection/plan tests | Stable dependency order; identical-target deduplication; package+module disambiguation; two modules in one package; conflicting pins; unresolved dependencies block dependent instructions; preset suppression; available/missing installed package; source/license/collision warnings; additive plan fields and generated command projections. |
-| Existing CLI end-to-end harness in [`catalog-cli.test.ts`](../../packages/create-app/src/lib/catalog/catalog-cli.test.ts) | Serve fixture catalogs from a test-local HTTP server; run real scaffolder with `--modules` and picker choices; assert stdout and saved plan; assert dependency/module files have only preset changes and no installation process ran; cleanup temporary apps/server in `finally`. Cover legacy-only and dual-published catalogs. |
-| Installer regression tests | Preserve third-party refusal/opt-in and normal add/enable behavior in [`module-install.test.ts`](../../packages/cli/src/lib/__tests__/module-install.test.ts); prove generated argv parses correctly with existing [`module-install-args.test.ts`](../../packages/cli/src/lib/__tests__/module-install-args.test.ts). Never run catalog strings as processes. |
-| Monorepo and standalone smoke checks | Run the existing create-app package tests and Verdaccio-based scaffold validation with controlled fixtures. No live catalog dependency, seeded tenant data, or credentials. |
-| Publisher contract tests in its repository | Each descriptor pins the same verified package/version/module as its legacy projection; old-consumer fixture remains compatible. |
-
-All affected external JSON paths are `GET picker.json` (or `OM_MODULES_PICKER_URL`) and the local saved-plan write. There are no affected application API endpoints or browser UI paths, so Playwright business-module scenarios are not added. The CLI integration harness is the real boundary test. Runtime implementation must run the configured ordered validation gate and package checks; migration application is not required by this refactor.
-
-## Phasing
-
-Deliver one capability: a typed installation boundary for the picker. The following are coordinated rollout phases of that capability, not separate installer features.
+The affected paths are `GET picker.json` through the existing fetcher, the terminal prompt and notices, and the local plan file. Production CLI behavior will be verified through its own harness. Browser verification here covers the prototype only.
 
 ## Implementation Plan
 
-### Phase 1: Consumer support with legacy compatibility
+1. **Prompt presentation:** Build the searchable prompt over the existing eligible list, preserve the numbered fallback and use the same resolver and printer. Add CLI parity tests in the same change.
+2. **Structured recipes:** Reuse the typed steps already in the parser, add the validated recipe reader and exact parity gate, and locally render disabled-core advice. Add contract fixtures and compatibility tests.
+3. **Publisher follow-up:** Confirm ownership, implement dual publishing and run parity checks with legacy and new scaffolders. Record the bridge's release window.
 
-- **1.1 Define and validate descriptors.** Add optional catalog fields and strict schemas/types, normalize structured and safe legacy input, and cover raw-input/line/identity failure cases. Existing legacy fixtures continue to work through the adapter.
-- **1.2 Integrate local rendering and plan projection.** Update real fetch/selection/output call sites, preserve helper compatibility, local consent notices, dependency behavior, and saved-plan fields. Add CLI integration fixtures and regression tests for both formats in the same change.
-- **1.3 Verify and document the bridge.** Run the configured gate, create-app tests, monorepo/standalone checks; record diagnostics, intentional legacy restrictions, helper deprecations, and `UPGRADE_NOTES.md` guidance. No publisher deployment is required for the consumer to work with valid old data.
+## Final Compliance Report
 
-### Phase 2: Coordinated dual publication
-
-- **2.1 Update the catalog publisher.** Locate its source and owner, add per-line descriptors and old/new projection parity tests, then publish additively after consumer support is available. Keep legacy fields for at least one minor release. Record release evidence and the earliest eligible deprecation-removal release; do not remove the adapter in this phase.
-
-## Final Compliance Report — 2026-11-05
-
-| Rule source | Status | Evidence |
-| --- | --- | --- |
-| Root `AGENTS.md`, `.ai/specs/AGENTS.md`, `CONTRIBUTING.md` | Compliant as a proposal | Date-first OSS spec, explicit pending status, index and related-spec links, test plan, no runtime changes. |
-| `packages/create-app/AGENTS.md` | Design covers required checks | Plan-only behavior and template dependencies preserved; monorepo/standalone verification required for implementation. |
-| `packages/cli/AGENTS.md`, `BACKWARD_COMPATIBILITY.md` | Design covers compatibility | Existing installer and commands retained; additive fields and deprecation bridge; no migrations. |
-| `.ai/qa/AGENTS.md` | Design covers isolation | Fixture HTTP catalogs and temporary app cleanup; no seeded data or live-service requirement. |
-| UI, tenant/entity, encryption, optimistic-locking rules | Not applicable | No browser components, entities, database queries, or credentials are introduced. |
-
-The proposal's contracts, failure cases, rollout, and tests describe the same boundary. Maintainer acceptance is required before implementation. Publisher ownership must be confirmed before Phase 2; Phase 1 can proceed against valid legacy catalogs. This report is a document review, not evidence of a shipped refactor.
+The updated draft covers the existing catalog and CLI contracts, carries forward the installed module and dependency rules, and specifies a fixture-based compatibility gate. The interactive prototype documents the terminal proposal. Maintainer approval, the production implementation and publisher verification remain future work.
 
 ## Changelog
 
-- **2026-11-05:** Proposed per-line structured installation metadata, local rendering, bounded legacy compatibility, local third-party consent policy, and coordinated rollout/test coverage. Implementation remains pending.
+- **2026-11-05:** Proposed per-line structured installation data, local rendering and a compatibility bridge.
+- **2026-12-01:** Aligned the spec with #8777, preserved compound recipes and catalog eligibility, and added the searchable terminal prototype with required and optional dependency handling.

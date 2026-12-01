@@ -7,7 +7,7 @@
 - **Affected package:** `packages/create-app` (`create-mercato-app`)
 - **Tracking issue:** #3304 (spec PR #2871)
 - **Related:**
-  - [Structured Catalog Module Installation](2026-11-05-structured-catalog-module-installation.md) — proposed typed installation metadata and local command rendering; implementation pending.
+  - [Structured Catalog Module Installation](2026-11-05-structured-catalog-module-installation.md) — follow-up proposal for terminal search and compatible typed installation recipes; implementation pending.
   - [Open Mercato Modules](https://modules.openmercato.com): the module catalog that publishes `picker.json`
   - `.ai/specs/2026-05-19-official-modules-generated-location-decision.md`
   - `packages/create-app/AGENTS.md`

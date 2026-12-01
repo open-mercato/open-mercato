@@ -55,3 +55,9 @@ PR: #8775
 
 - [x] 2.1 Run documentation checks and the specification review, including independent scope-cohesion review; resolve actionable findings. — ef385a25d
 - [x] 2.2 Finalize PR metadata, evidence, and assignment to Wojciech Szyjka; release the run claim and clean up the worktree.
+
+## 2026-12-01 re-review
+
+Main now includes #8777, which parses and renders the existing catalog instruction forms locally. The revised proposal covers searchable terminal selection and optional typed recipes with exact legacy output parity. It preserves catalog eligibility, compound recipes, transitive required dependencies and the separate preset advisory for optional capabilities. The deliverable remains a draft specification.
+
+[Prototype and browser evidence](../prototypes/discovery/cli-module-picker/revision-001/README.md) compare both prompts against current CLI transcript excerpts. The focused catalog tests passed after merging main.
