@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 
@@ -84,7 +85,18 @@ const clearableUuidSchema = z.preprocess(emptyStringToNull, uuid().nullable().op
 // this schema — rule thresholds, benefit discount values, cart/line amounts — is a
 // non-negative magnitude; a resolved effect's own sign (a discount subtracts) is applied
 // downstream in `lib/effect-resolvers.ts`, never carried in the input itself.
-const decimalStringSchema = z.string().regex(/^\d+(\.\d+)?$/, 'Must be a non-negative decimal string')
+const normalizeDecimalSeparator = (value: unknown): unknown => {
+  if (typeof value !== 'string' || !/^\d+,\d+$/.test(value)) return value
+  return value.replace(',', '.')
+}
+
+const decimalStringSchema = z.preprocess(
+  normalizeDecimalSeparator,
+  z
+    .string()
+    .regex(/^\d+(\.\d+)?$/, 'Must be a non-negative decimal string')
+    .refine(isDecimalInput, 'Must be a non-negative decimal string'),
+)
 
 const clearableDecimalStringSchema = z.preprocess(emptyStringToNull, decimalStringSchema.nullable().optional())
 
@@ -782,6 +794,33 @@ export const promotionUpdateSchema = z
 
 export type PromotionUpdateInput = z.infer<typeof promotionUpdateSchema>
 
+function mergeTouchedFields<K extends string>(
+  keys: readonly K[],
+  stored: { [P in K]?: unknown },
+  patch: { [P in K]?: unknown },
+): Record<K, unknown> | null {
+  if (!keys.some((key) => patch[key] !== undefined)) return null
+  return Object.fromEntries(
+    keys.map((key) => [key, patch[key] !== undefined ? patch[key] : stored[key] ?? null]),
+  ) as Record<K, unknown>
+}
+
+const promotionBudgetAndWindowFields = ['startsAt', 'endsAt', 'maxBudget', 'budgetCurrency'] as const
+
+type PromotionBudgetAndWindowState = Parameters<typeof promotionBudgetAndWindowRefine>[0]
+
+const promotionBudgetAndWindowStateSchema = z
+  .custom<PromotionBudgetAndWindowState>()
+  .superRefine(promotionBudgetAndWindowRefine)
+
+export function validatePromotionUpdateAgainstStored(
+  stored: PromotionBudgetAndWindowState,
+  patch: PromotionUpdateInput,
+): void {
+  const merged = mergeTouchedFields(promotionBudgetAndWindowFields, stored, patch)
+  if (merged) promotionBudgetAndWindowStateSchema.parse(merged)
+}
+
 export const promotionDeleteSchema = z.object({
   id: uuid(),
 })
@@ -857,6 +896,17 @@ export const promotionCodeUpdateSchema = z
 
 export type PromotionCodeUpdateInput = z.infer<typeof promotionCodeUpdateSchema>
 
+const codeShapeFields = ['type', 'code', 'amount', 'usage', 'usageAmount'] as const
+
+type CodeShapeState = Parameters<typeof codeShapeRefine>[0]
+
+const codeShapeStateSchema = z.custom<CodeShapeState>().superRefine(codeShapeRefine)
+
+export function validateCodeUpdateAgainstStored(stored: CodeShapeState, patch: PromotionCodeUpdateInput): void {
+  const merged = mergeTouchedFields(codeShapeFields, stored, patch)
+  if (merged) codeShapeStateSchema.parse(merged)
+}
+
 export const promotionCodeDeleteSchema = z.object({
   id: uuid(),
 })
@@ -928,11 +978,25 @@ export const codeUseInputSchema = z.object({
   codeId: uuid(),
   codeString: z.string().trim().min(1).max(100),
   cartId: uuid(),
+  // Additive (Release 5 C5/SPEC-055 amendment) — see `lib/types.ts`'s `UseCodeInput`.
+  orderId: z.string().trim().min(1).max(200).nullable().optional(),
   customerId: requiredNullableCustomerIdSchema,
   type: promotionCodeTypeSchema,
 })
 
 export type CodeUseInput = z.infer<typeof codeUseInputSchema>
+
+// Release 5 C5/SPEC-055 amendment, additive: the `promotions.code.use.revert` command
+// payload (§Public TypeScript Contract `RevertCodeUseInput`). At least one of
+// `cartId`/`orderId` is required — enforced by `PromotionCodeService.revertCodeUse`
+// itself, not here, the same split as every other "needs at least one of" rule in this
+// module (plain structural validation at the zod boundary, business rule in the service).
+export const revertCodeUseInputSchema = z.object({
+  cartId: uuid().optional(),
+  orderId: z.string().trim().min(1).max(200).optional(),
+})
+
+export type RevertCodeUseCommandInput = z.infer<typeof revertCodeUseInputSchema>
 
 // ---------------------------------------------------------------------------
 // PromotionUsage

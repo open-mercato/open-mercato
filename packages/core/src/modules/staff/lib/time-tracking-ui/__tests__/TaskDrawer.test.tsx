@@ -2,12 +2,14 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { APP_EVENT_DOM_NAME } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { useEventBridge } from '@open-mercato/ui/backend/injection/eventBridge'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { TaskDrawer } from '../TaskDrawer'
+import { TASK_DRAWER_MUTATION_CONTEXT_ID, TaskDrawer } from '../TaskDrawer'
 import { buildEntryClocks } from '../taskDrawerData'
 import { todayIsoDate } from '../taskDrawerData'
 
@@ -29,6 +31,7 @@ const VERSION_ONE = '2026-08-12T10:00:00.000Z'
 const VERSION_TWO = '2026-08-12T11:00:00.000Z'
 
 const mockConfirm = jest.fn(async () => true)
+const mockScrollIntoView = jest.fn()
 
 function interpolate(template: string, params?: Record<string, string | number>): string {
   if (!params) return template
@@ -75,9 +78,14 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   }),
 }))
 
+const mockMutationContexts: Array<Record<string, unknown>> = []
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    runMutation: async ({ operation, context }: { operation: () => Promise<unknown>; context: Record<string, unknown> }) => {
+      mockMutationContexts.push(context)
+      return operation()
+    },
     retryLastMutation: jest.fn(async () => true),
   }),
 }))
@@ -87,11 +95,20 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
  * swapped for a native `<select>` that keeps the trigger's label and test id.
  * The assertions are about what a committed choice writes, not about the popup.
  */
+let mockUseRealSelect = false
+
 jest.mock('@open-mercato/ui/primitives/select', () => {
   const ReactModule = jest.requireActual('react') as typeof React
   type SlotProps = { children?: React.ReactNode } & Record<string, unknown>
   const Slot = (slot: string) => {
-    const Component = ({ children }: SlotProps) => ReactModule.createElement(ReactModule.Fragment, null, children)
+    const Component = (props: SlotProps) => {
+      if (mockUseRealSelect) {
+        const actual = jest.requireActual<typeof import('@open-mercato/ui/primitives/select')>('@open-mercato/ui/primitives/select')
+        const name = `Select${slot[0].toUpperCase()}${slot.slice(1)}` as keyof typeof actual
+        return ReactModule.createElement(actual[name] as React.ElementType, props)
+      }
+      return ReactModule.createElement(ReactModule.Fragment, null, props.children)
+    }
     ;(Component as unknown as { __slot: string }).__slot = slot
     return Component
   }
@@ -110,6 +127,10 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
     disabled?: boolean
     children?: React.ReactNode
   }) => {
+    if (mockUseRealSelect) {
+      const actual = jest.requireActual<typeof import('@open-mercato/ui/primitives/select')>('@open-mercato/ui/primitives/select')
+      return ReactModule.createElement(actual.Select, { value, onValueChange, disabled }, children)
+    }
     const nodes = ReactModule.Children.toArray(children) as React.ReactElement[]
     const trigger = nodes.find((node) => (node.type as { __slot?: string })?.__slot === 'trigger')
     const content = nodes.find((node) => (node.type as { __slot?: string })?.__slot === 'content')
@@ -173,6 +194,7 @@ let commentRows: Row[]
 let entryRows: Row[]
 let runningRows: Row[]
 let tagRows: Row[]
+let attachmentRows: Row[]
 
 function ok<T>(result: T) {
   return { ok: true, status: 200, result, response: {} as Response, cacheStatus: null }
@@ -181,6 +203,7 @@ function ok<T>(result: T) {
 function installApiRouter() {
   mockApiCall.mockImplementation(async (input: RequestInfo | URL) => {
     const url = String(input)
+    if (url.includes('/api/attachments?')) return ok({ items: attachmentRows }) as never
     if (url.includes('/comments')) return ok({ items: commentRows, total: commentRows.length }) as never
     if (url.includes('/task-statuses')) return ok({ items: statusRows, total: statusRows.length }) as never
     if (url.includes('/timesheets/tasks?')) {
@@ -206,11 +229,13 @@ function installApiRouter() {
 
 function renderDrawer(props: Partial<React.ComponentProps<typeof TaskDrawer>> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
-  return render(
+  const element = (nextProps: Partial<React.ComponentProps<typeof TaskDrawer>>) => (
     <QueryClientProvider client={queryClient}>
-      <TaskDrawer taskId={TASK_ID} open onOpenChange={jest.fn()} projectName="Nordvik" {...props} />
-    </QueryClientProvider>,
+      <TaskDrawer taskId={TASK_ID} open onOpenChange={jest.fn()} projectName="Nordvik" {...nextProps} />
+    </QueryClientProvider>
   )
+  const view = render(element(props))
+  return { ...view, rerenderDrawer: (nextProps: Partial<React.ComponentProps<typeof TaskDrawer>>) => view.rerender(element({ ...props, ...nextProps })) }
 }
 
 function writeCalls(pattern: string) {
@@ -218,7 +243,11 @@ function writeCalls(pattern: string) {
 }
 
 beforeEach(() => {
+  mockUseRealSelect = false
+  Element.prototype.scrollIntoView = mockScrollIntoView
+  mockScrollIntoView.mockClear()
   jest.clearAllMocks()
+  mockMutationContexts.length = 0
   taskRow = {
     id: TASK_ID,
     title: 'Migracja koszyka B2B',
@@ -252,6 +281,7 @@ beforeEach(() => {
     },
   ]
   commentRows = []
+  attachmentRows = []
   entryRows = [
     {
       id: 'entry-1',
@@ -282,7 +312,7 @@ beforeEach(() => {
   installApiRouter()
   mockUseBackendChrome.mockReturnValue({
     payload: {
-      grantedFeatures: ['staff.timesheets.tasks.manage', 'staff.timesheets.rates.view'],
+      grantedFeatures: ['staff.view', 'staff.timesheets.tasks.manage', 'staff.timesheets.rates.view'],
     },
     isLoading: false,
     isReady: true,
@@ -291,6 +321,28 @@ beforeEach(() => {
 })
 
 describe('TaskDrawer', () => {
+  it('reopens an assigned employee task with authorized names and no staff directory request', async () => {
+    mockUseBackendChrome.mockReturnValue({
+      payload: { grantedFeatures: ['staff.timesheets.tasks.view', 'staff.timesheets.tasks.manage'] },
+      isLoading: false, isReady: true, refresh: async () => {},
+    } as never)
+    taskRow = { ...taskRow, assignee_staff_member_id: SELF_ID, _staff: { assigneeName: 'Assigned employee' } }
+    childRows = childRows.map((row) => ({ ...row, _staff: { assigneeName: 'Assigned employee' } }))
+    const first = renderDrawer()
+    await waitFor(() => expect(screen.getByTestId('task-drawer-assignee-select')).toHaveTextContent('Assigned employee'))
+    first.unmount()
+    renderDrawer()
+    await waitFor(() => expect(screen.getByTestId('task-drawer-assignee-select')).toHaveTextContent('Assigned employee'))
+    expect(mockApiCall.mock.calls.filter(([url]) => String(url).includes('/team-members?'))).toEqual([])
+  })
+
+  it('retains the manager directory names and lookup on reopen', async () => {
+    taskRow = { ...taskRow, assignee_staff_member_id: SELF_ID, _staff: { assigneeName: 'Task snapshot name' } }
+    renderDrawer()
+    await waitFor(() => expect(screen.getByTestId('task-drawer-assignee-select')).toHaveTextContent('Anna Nowak'))
+    expect(mockApiCall.mock.calls.some(([url]) => String(url).includes('/team-members?'))).toBe(true)
+  })
+
   it('logs time from the single field with today / me / billable defaults', async () => {
     renderDrawer()
     const field = await screen.findByLabelText('Time to log')
@@ -597,7 +649,509 @@ describe('TaskDrawer', () => {
     await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/comments`).length).toBe(1))
     const [, init] = writeCalls(`/tasks/${TASK_ID}/comments`)[0]
     expect(init?.method).toBe('POST')
-    expect(JSON.parse(String(init?.body))).toEqual({ body: 'Rabaty liczymy od netto.' })
+    expect(JSON.parse(String(init?.body))).toEqual({ body: 'Rabaty liczymy od netto.', visibility: 'internal' })
+  })
+
+  it('offers Claim only when the server says the caller can claim the task', async () => {
+    renderDrawer()
+    await screen.findByTestId('task-drawer-comment-input')
+
+    expect(screen.queryByTestId('task-drawer-claim')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('task-drawer-release')).not.toBeInTheDocument()
+  })
+
+  it('claims through the claim endpoint when the server allows it', async () => {
+    taskRow = { ...taskRow, _staffAssignment: { canClaim: true, canRelease: false } }
+    renderDrawer()
+
+    fireEvent.click(await screen.findByTestId('task-drawer-claim'))
+
+    await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/claim`).length).toBe(1))
+    expect(writeCalls(`/tasks/${TASK_ID}/claim`)[0][1]?.method).toBe('POST')
+    expect(mockWithScopedHeaders).not.toHaveBeenCalled()
+  })
+
+  it('tells the loser of a claim race inside the drawer that someone else took the task', async () => {
+    taskRow = { ...taskRow, _staffAssignment: { canClaim: true, canRelease: false } }
+    mockApiCallOrThrow.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/tasks/${TASK_ID}/claim`)) {
+        taskRow = {
+          ...taskRow,
+          assignee_staff_member_id: OTHER_TASK_ID,
+          updated_at: VERSION_TWO,
+          _staffAssignment: { canClaim: false, canRelease: false },
+        }
+        throw Object.assign(new Error('Someone else already took this task.'), {
+          status: 409,
+          code: 'task_already_claimed',
+        })
+      }
+      return ok({ ok: true }) as never
+    })
+    renderDrawer()
+
+    fireEvent.click(await screen.findByTestId('task-drawer-claim'))
+
+    expect(await screen.findByTestId('task-drawer-notice')).toHaveTextContent('Someone else already took this task.')
+    await waitFor(() => expect(screen.getByTestId('task-drawer-notice')).toHaveFocus())
+    expect(mockScrollIntoView.mock.instances.at(-1)).toBe(screen.getByTestId('task-drawer-notice'))
+    await waitFor(() => expect(screen.queryByTestId('task-drawer-claim')).not.toBeInTheDocument())
+  })
+
+  it('shows a conflicting save inside the drawer instead of only behind it', async () => {
+    mockApiCallOrThrow.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/tasks/${TASK_ID}/status`)) {
+        throw Object.assign(new Error('Conflict'), {
+          status: 409,
+          body: { code: 'optimistic_lock_conflict', currentUpdatedAt: VERSION_TWO, expectedUpdatedAt: VERSION_ONE },
+        })
+      }
+      return ok({ ok: true }) as never
+    })
+    renderDrawer()
+
+    fireEvent.change(await screen.findByTestId('task-drawer-status-select'), { target: { value: DONE_ID } })
+
+    expect(await screen.findByTestId('task-drawer-notice')).toHaveTextContent('Someone else changed this task.')
+    await waitFor(() => expect(screen.getByTestId('task-drawer-notice')).toHaveFocus())
+    expect(mockScrollIntoView.mock.instances.at(-1)).toBe(screen.getByTestId('task-drawer-notice'))
+  })
+
+  it.each(['status', 'assignee'])('retains rejection focus after the real %s Select exits, preserving cancellation and retry focus', async (field) => {
+    mockUseRealSelect = true
+    const computedStyle = window.getComputedStyle.bind(window)
+    const styleSpy = jest.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
+      const style = computedStyle(element)
+      if (element.getAttribute('role') !== 'listbox') return style
+      return new Proxy(style, {
+        get: (target, property) => property === 'animationName'
+          ? element.getAttribute('data-state') === 'open' ? 'selectOpen' : 'selectClose'
+          : Reflect.get(target, property),
+      })
+    })
+    const previousEscape = CSS.escape
+    CSS.escape = (value) => value
+    mockApiCallOrThrow.mockRejectedValue(Object.assign(new Error('Conflict'), {
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: VERSION_TWO, expectedUpdatedAt: VERSION_ONE },
+    }))
+    const view = renderDrawer()
+    try {
+      const trigger = await screen.findByTestId(`task-drawer-${field}-select`)
+      const optionName = field === 'status' ? 'Zrobione' : 'Anna Nowak'
+      const finishExit = async (menu: HTMLElement) => {
+        expect(menu).toHaveAttribute('data-state', 'closed')
+        const animationEnd = new Event('animationend', { bubbles: true })
+        Object.defineProperty(animationEnd, 'animationName', { value: 'selectClose' })
+        fireEvent(menu, animationEnd)
+        await waitFor(() => expect(menu).not.toBeInTheDocument())
+        await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+      }
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      const menu = await screen.findByRole('listbox')
+      fireEvent.keyDown(screen.getByRole('option', { name: optionName }), { key: 'Enter' })
+      const notice = await screen.findByTestId('task-drawer-notice')
+      await waitFor(() => expect(notice).toHaveFocus())
+      await finishExit(menu)
+      expect(notice).toHaveFocus()
+      expect(notice).toHaveTextContent('Someone else changed this task.')
+      expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      const cancelledMenu = await screen.findByRole('listbox')
+      fireEvent.keyDown(cancelledMenu, { key: 'Escape' })
+      await finishExit(cancelledMenu)
+      expect(trigger).toHaveFocus()
+      expect(notice).toBeInTheDocument()
+
+      mockApiCallOrThrow.mockResolvedValue(ok({ updatedAt: VERSION_TWO }) as never)
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      const retryMenu = await screen.findByRole('listbox')
+      fireEvent.keyDown(screen.getByRole('option', { name: optionName }), { key: 'Enter' })
+      await waitFor(() => expect(notice).not.toBeInTheDocument())
+      await finishExit(retryMenu)
+      expect(trigger).toHaveFocus()
+      expect(mockApiCallOrThrow).toHaveBeenCalledTimes(2)
+    } finally {
+      view.unmount()
+      await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+      styleSpy.mockRestore()
+      CSS.escape = previousEscape
+    }
+  })
+
+  it('does not replay an old rejection when the drawer closes and reopens', async () => {
+    mockApiCallOrThrow.mockRejectedValue(new Error('Permission refused.'))
+    const { rerenderDrawer } = renderDrawer()
+    fireEvent.change(await screen.findByTestId('task-drawer-status-select'), { target: { value: DONE_ID } })
+    await waitFor(() => expect(screen.getByTestId('task-drawer-notice')).toHaveFocus())
+    expect(mockScrollIntoView).toHaveBeenCalledTimes(1)
+    rerenderDrawer({ open: false })
+    rerenderDrawer({ open: true })
+    await screen.findByTestId('task-drawer-status-select')
+    expect(screen.queryByTestId('task-drawer-notice')).not.toBeInTheDocument()
+    expect(mockScrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('does not refocus a refined rejection after a delayed refresh (new mutation: %s)', async (newMutation) => {
+    renderDrawer()
+    const status = await screen.findByTestId('task-drawer-status-select')
+    const originalRead = mockApiCall.getMockImplementation()!
+    let finishRefetch: (() => void) | undefined
+    mockApiCall.mockImplementation((input, ...args) => {
+      if (String(input).includes(`/tasks?id=${TASK_ID}`)) {
+        return new Promise((resolve) => {
+          finishRefetch = () => resolve(ok({ items: [{ ...taskRow, updated_at: VERSION_TWO }], total: 1 }) as never)
+        }) as never
+      }
+      return originalRead(input, ...args)
+    })
+    mockApiCallOrThrow.mockRejectedValueOnce(new Error('Guard refused the save.'))
+    fireEvent.change(status, { target: { value: DONE_ID } })
+    await waitFor(() => expect(screen.getByTestId('task-drawer-notice')).toHaveFocus())
+    expect(mockScrollIntoView).toHaveBeenCalledTimes(1)
+    if (newMutation) {
+      mockApiCallOrThrow.mockResolvedValue(ok({ updatedAt: VERSION_TWO }) as never)
+      fireEvent.change(status, { target: { value: BACKLOG_ID } })
+      await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/status`)).toHaveLength(2))
+      await waitFor(() => expect(screen.queryByTestId('task-drawer-notice')).not.toBeInTheDocument())
+    }
+    expect(finishRefetch).toBeDefined()
+    await act(async () => { finishRefetch?.() })
+    if (!newMutation) {
+      await waitFor(() => expect(screen.getByTestId('task-drawer-notice')).toHaveTextContent('Someone else changed this task.'))
+    } else {
+      expect(screen.queryByTestId('task-drawer-notice')).not.toBeInTheDocument()
+    }
+    expect(mockScrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps its writes out of record locking with one form id per task across versions', async () => {
+    taskRow = { ...taskRow, _staffAssignment: { canClaim: true, canRelease: false } }
+    mockApiCallOrThrow.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes(`/tasks/${TASK_ID}/status`)) {
+        taskRow = { ...taskRow, task_status_id: DONE_ID, updated_at: VERSION_TWO }
+        return ok({ updatedAt: VERSION_TWO }) as never
+      }
+      return ok({ ok: true }) as never
+    })
+    renderDrawer()
+
+    fireEvent.change(await screen.findByTestId('task-drawer-status-select'), { target: { value: DONE_ID } })
+    await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/status`).length).toBe(1))
+    expect(mockScrollIntoView).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByTestId('task-drawer-claim'))
+    await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/claim`).length).toBe(1))
+
+    expect(mockMutationContexts.length).toBeGreaterThanOrEqual(2)
+    for (const context of mockMutationContexts) {
+      expect(context).not.toHaveProperty('resourceKind')
+      expect(context).not.toHaveProperty('resourceId')
+      expect(context.formId).toBe(`${TASK_DRAWER_MUTATION_CONTEXT_ID}:${TASK_ID}`)
+    }
+  })
+
+  it('reports a save a guard refused as a conflict when the task moved underneath it', async () => {
+    mockApiCallOrThrow.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/tasks/${TASK_ID}/status`)) {
+        taskRow = { ...taskRow, task_status_id: BACKLOG_ID, updated_at: VERSION_TWO }
+        throw new Error('Record conflict detected')
+      }
+      return ok({ ok: true }) as never
+    })
+    renderDrawer()
+
+    fireEvent.change(await screen.findByTestId('task-drawer-status-select'), { target: { value: DONE_ID } })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('task-drawer-notice')).toHaveTextContent('Someone else changed this task.'),
+    )
+  })
+
+  it('offers Release to the assignee the server names', async () => {
+    taskRow = {
+      ...taskRow,
+      assignee_staff_member_id: SELF_ID,
+      _staffAssignment: { canClaim: false, canRelease: true },
+    }
+    renderDrawer()
+
+    expect(await screen.findByTestId('task-drawer-release')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-drawer-claim')).not.toBeInTheDocument()
+  })
+
+  function broadcastAssignment(payload: Record<string, unknown>) {
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: { id: 'staff.timesheets.time_task.assignee_changed', payload },
+      }))
+    })
+  }
+
+  it('refreshes an open drawer when another user claims the task', async () => {
+    taskRow = { ...taskRow, _staffAssignment: { canClaim: true, canRelease: false } }
+    renderDrawer()
+    expect(await screen.findByTestId('task-drawer-claim')).toBeInTheDocument()
+
+    taskRow = {
+      ...taskRow,
+      assignee_staff_member_id: OTHER_TASK_ID,
+      updated_at: VERSION_TWO,
+      _staffAssignment: { canClaim: false, canRelease: false },
+    }
+    broadcastAssignment({ id: TASK_ID, changeKind: 'claim', assigneeStaffMemberId: OTHER_TASK_ID })
+
+    await waitFor(() => expect(screen.queryByTestId('task-drawer-claim')).not.toBeInTheDocument())
+  })
+
+  it('refreshes an open drawer when the assignee is released remotely', async () => {
+    taskRow = {
+      ...taskRow,
+      assignee_staff_member_id: SELF_ID,
+      _staffAssignment: { canClaim: false, canRelease: true },
+    }
+    renderDrawer()
+    expect(await screen.findByTestId('task-drawer-release')).toBeInTheDocument()
+
+    taskRow = {
+      ...taskRow,
+      assignee_staff_member_id: null,
+      updated_at: VERSION_TWO,
+      _staffAssignment: { canClaim: true, canRelease: false },
+    }
+    broadcastAssignment({ id: TASK_ID, changeKind: 'release', assigneeStaffMemberId: null })
+
+    expect(await screen.findByTestId('task-drawer-claim')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-drawer-release')).not.toBeInTheDocument()
+  })
+
+  it('ignores assignment changes of other tasks', async () => {
+    taskRow = { ...taskRow, _staffAssignment: { canClaim: true, canRelease: false } }
+    renderDrawer()
+    expect(await screen.findByTestId('task-drawer-claim')).toBeInTheDocument()
+    const taskFetches = () => mockApiCall.mock.calls.filter(([url]) => String(url).includes(`/timesheets/tasks?id=${TASK_ID}`)).length
+    const before = taskFetches()
+
+    broadcastAssignment({ id: OTHER_TASK_ID, changeKind: 'claim', assigneeStaffMemberId: SELF_ID })
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(taskFetches()).toBe(before)
+  })
+
+  it('shows the two-button support composer on a portal ticket', async () => {
+    taskRow = {
+      ...taskRow,
+      source: 'portal',
+      _staffSupport: {
+        ticket: {
+          id: 'ticket-1',
+          supportReference: 'SUP-1001',
+          category: { value: 'billing', label: 'Billing' },
+          routedVia: 'category',
+          portalStatus: 'in_progress',
+          customerSnapshot: { displayName: 'Nordvik AS', kind: 'company' },
+          reportedByCustomerUserId: null,
+          unnotifiedAt: null,
+          customerRequest: { subject: 'Invoice question', body: 'Why two invoices?' },
+        },
+      },
+    }
+    renderDrawer()
+
+    expect(await screen.findByTestId('task-drawer-comment-reply-customer')).toBeInTheDocument()
+    expect(screen.getByTestId('task-drawer-comment-internal-note')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-drawer-comment-submit')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('task-drawer-comment-input'), { target: { value: 'Checking now.' } })
+    fireEvent.click(screen.getByTestId('task-drawer-comment-reply-customer'))
+
+    await waitFor(() => expect(writeCalls(`/tasks/${TASK_ID}/comments`).length).toBe(1))
+    const [, init] = writeCalls(`/tasks/${TASK_ID}/comments`)[0]
+    expect(JSON.parse(String(init?.body))).toEqual({ body: 'Checking now.', visibility: 'customer' })
+  })
+
+  function makeSupportTicket() {
+    taskRow = {
+      ...taskRow,
+      source: 'portal',
+      _staffSupport: {
+        ticket: {
+          id: 'ticket-1',
+          supportReference: 'SUP-1001',
+          category: { value: 'billing', label: 'Billing' },
+          routedVia: 'category',
+          portalStatus: 'in_progress',
+          customerSnapshot: { displayName: 'Nordvik AS', kind: 'company' },
+          reportedByCustomerUserId: null,
+          unnotifiedAt: null,
+          customerRequest: { subject: 'Invoice question', body: 'Why two invoices?' },
+        },
+      },
+    }
+  }
+
+  function broadcastSupportActivity(kind: string, eventTaskId = TASK_ID) {
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: {
+          id: 'staff.support_ticket.activity_recorded',
+          payload: { id: 'ticket-1', taskId: eventTaskId, projectId: PROJECT_ID, kind },
+        },
+      }))
+    })
+  }
+
+  const customerFile = {
+    id: 'attachment-1',
+    url: '/api/attachments/file/attachment-1',
+    fileName: 'invoice-scan.pdf',
+    fileSize: 2048,
+    tags: ['customer-visible', 'customer-upload:customer-user-1'],
+  }
+
+  it('refetches the ticket files when a customer uploads and replies while the drawer stays open', async () => {
+    makeSupportTicket()
+    renderDrawer()
+    expect(await screen.findByText('No files on this ticket.')).toBeInTheDocument()
+
+    attachmentRows = [customerFile]
+    commentRows = [
+      {
+        id: 'comment-1',
+        body: 'Scan attached.',
+        visibility: 'customer',
+        author_kind: 'customer',
+        created_at: '2026-08-12T12:00:00.000Z',
+        updated_at: '2026-08-12T12:00:00.000Z',
+      },
+    ]
+    broadcastSupportActivity('attachment_added')
+    broadcastSupportActivity('customer_replied')
+
+    expect(await screen.findByText('Scan attached.')).toBeInTheDocument()
+    expect(await screen.findByText('invoice-scan.pdf')).toBeInTheDocument()
+    expect(within(screen.getByTestId('support-attachments-section')).getByText('From customer')).toBeInTheDocument()
+    expect(screen.queryByText('No files on this ticket.')).not.toBeInTheDocument()
+  })
+
+  it('refetches the ticket files on a customer upload that comes without a reply', async () => {
+    makeSupportTicket()
+    renderDrawer()
+    expect(await screen.findByText('No files on this ticket.')).toBeInTheDocument()
+
+    attachmentRows = [customerFile]
+    broadcastSupportActivity('attachment_added')
+
+    expect(await screen.findByText('invoice-scan.pdf')).toBeInTheDocument()
+  })
+
+  describe('through the real browser event bridge', () => {
+    class BridgeEventSource {
+      static instances: BridgeEventSource[] = []
+      onopen: ((event: Event) => void) | null = null
+      onmessage: ((event: MessageEvent) => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      close = jest.fn()
+      constructor() {
+        BridgeEventSource.instances.push(this)
+      }
+    }
+
+    const originalEventSource = (window as unknown as { EventSource?: typeof EventSource }).EventSource
+
+    function BridgeHost() {
+      useEventBridge()
+      return null
+    }
+
+    function renderDrawerWithBridge() {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BridgeHost />
+          <TaskDrawer taskId={TASK_ID} open onOpenChange={jest.fn()} projectName="Nordvik" />
+        </QueryClientProvider>,
+      )
+      const source = BridgeEventSource.instances[0]
+      act(() => source.onopen?.(new Event('open')))
+      return source
+    }
+
+    function streamAttachmentActivity(source: BridgeEventSource, attachmentId: string) {
+      act(() => {
+        source.onmessage?.(new MessageEvent('message', {
+          data: JSON.stringify({
+            id: 'staff.support_ticket.activity_recorded',
+            payload: { id: 'ticket-1', taskId: TASK_ID, projectId: PROJECT_ID, kind: 'attachment_added', attachmentId },
+            timestamp: Date.now(),
+            organizationId: 'org-1',
+          }),
+        }))
+      })
+    }
+
+    const secondFile = { ...customerFile, id: 'attachment-2', url: '/api/attachments/file/attachment-2', fileName: 'receipt.pdf' }
+    const attachmentFetches = () => mockApiCall.mock.calls.filter(([url]) => String(url).includes('/api/attachments?')).length
+
+    beforeEach(() => {
+      BridgeEventSource.instances = []
+      ;(window as unknown as { EventSource?: unknown }).EventSource = BridgeEventSource
+    })
+
+    afterEach(() => {
+      ;(window as unknown as { EventSource?: unknown }).EventSource = originalEventSource
+    })
+
+    it('refreshes again for a second upload that arrives within 500 ms of the first', async () => {
+      makeSupportTicket()
+      const source = renderDrawerWithBridge()
+      expect(await screen.findByText('No files on this ticket.')).toBeInTheDocument()
+
+      const startedAt = Date.now()
+      attachmentRows = [customerFile]
+      streamAttachmentActivity(source, customerFile.id)
+      expect(await screen.findByText('invoice-scan.pdf')).toBeInTheDocument()
+
+      attachmentRows = [customerFile, secondFile]
+      streamAttachmentActivity(source, secondFile.id)
+      expect(Date.now() - startedAt).toBeLessThan(500)
+
+      expect(await screen.findByText('receipt.pdf')).toBeInTheDocument()
+    })
+
+    it('still drops an identical repeat within 500 ms, which is why each upload carries its attachment id', async () => {
+      makeSupportTicket()
+      const source = renderDrawerWithBridge()
+      expect(await screen.findByText('No files on this ticket.')).toBeInTheDocument()
+
+      attachmentRows = [customerFile]
+      streamAttachmentActivity(source, customerFile.id)
+      expect(await screen.findByText('invoice-scan.pdf')).toBeInTheDocument()
+      const afterFirst = attachmentFetches()
+
+      attachmentRows = [customerFile, secondFile]
+      streamAttachmentActivity(source, customerFile.id)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(attachmentFetches()).toBe(afterFirst)
+      expect(screen.queryByText('receipt.pdf')).not.toBeInTheDocument()
+    })
+  })
+
+  it('leaves the ticket files alone when the activity belongs to another ticket', async () => {
+    makeSupportTicket()
+    renderDrawer()
+    expect(await screen.findByText('No files on this ticket.')).toBeInTheDocument()
+    const attachmentFetches = () => mockApiCall.mock.calls.filter(([url]) => String(url).includes('/api/attachments?')).length
+    const before = attachmentFetches()
+
+    attachmentRows = [customerFile]
+    broadcastSupportActivity('attachment_added', OTHER_TASK_ID)
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(attachmentFetches()).toBe(before)
+    expect(screen.queryByText('invoice-scan.pdf')).not.toBeInTheDocument()
   })
 
   it('shows the inclusive rollup as the headline and the own/children split beneath it', async () => {

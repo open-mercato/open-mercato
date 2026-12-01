@@ -120,9 +120,10 @@ export function getOwningModuleId(featureId: string): string {
     if (direct) return direct
     if (featureId.endsWith('.*')) {
       const prefix = featureId.slice(0, -2)
-      const fromPrefix = registry.prefixToModule.get(prefix)
+      const namespace = prefix.split('.')[0]
+      const fromPrefix = registry.prefixToModule.get(prefix) ?? registry.prefixToModule.get(namespace)
       if (fromPrefix) return fromPrefix
-      return prefix
+      return namespace
     }
   }
   const dot = featureId.indexOf('.')
@@ -132,6 +133,11 @@ export function getOwningModuleId(featureId: string): string {
 export function getEnabledModuleIds(): string[] {
   const registry = getRegistry()
   return registry ? [...registry.enabledModuleIds] : []
+}
+
+export function isModuleEnabled(moduleId: string, modules?: readonly Pick<Module, 'id'>[]): boolean {
+  if (modules) return modules.some((module) => module.id === moduleId)
+  return getRegistry()?.enabledModuleSet.has(moduleId) ?? false
 }
 
 /** @internal Infrastructure input for concrete feature-policy projection. */

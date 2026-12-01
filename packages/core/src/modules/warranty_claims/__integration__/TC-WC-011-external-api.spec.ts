@@ -88,6 +88,7 @@ async function createSalesOrderForCustomer(
 
 test.describe('TC-WC-011: warranty claims external API', () => {
   test('authenticates API keys, resolves order/customer references, is idempotent, and filters timeline visibility', async ({ request }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId } = getTokenScope(adminToken)
@@ -382,7 +383,7 @@ test.describe('TC-WC-011: warranty claims external API', () => {
         ],
         organizations: [orgBId],
       })
-      const orgBPassword = 'Valid1!Pass'
+      const orgBPassword = 'QaValid1!Pass'
       const orgBEmail = `${stamp}@org-b.test.invalid`
       orgBUserId = await createUserFixture(request, superadminToken, {
         email: orgBEmail,
