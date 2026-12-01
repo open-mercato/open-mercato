@@ -567,7 +567,7 @@ const setupApp: ModuleCli = {
         orgSlug,
         roleNames,
         primaryUser: skipPasswordPolicy
-          ? { email, hashedPassword: await hash(password, 10), confirm: true }
+          ? { email, hashedPassword: await getPasswordHasher().hash(password), confirm: true }
           : { email, password, confirm: true },
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
