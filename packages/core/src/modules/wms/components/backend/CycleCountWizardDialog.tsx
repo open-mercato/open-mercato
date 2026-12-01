@@ -216,6 +216,7 @@ export function CycleCountWizardDialog({
   const [zoneSuggestions, setZoneSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
   const [lotSuggestions, setLotSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
   const [trackSerial, setTrackSerial] = React.useState(false)
+  const [lookupSerialNumber, setLookupSerialNumber] = React.useState('')
   const [assigneeCanListUsers, setAssigneeCanListUsers] = React.useState(true)
   const [scopeEstimateError, setScopeEstimateError] = React.useState<string | null>(null)
   const [balanceError, setBalanceError] = React.useState<string | null>(null)
@@ -647,7 +648,7 @@ export function CycleCountWizardDialog({
       locationId,
       catalogVariantId,
       lotId: form.lotId.trim() || null,
-      serialNumber: form.serialNumber.trim() || null,
+      serialNumber: lookupSerialNumber || null,
     })
       .then((value) => {
         if (!cancelled) {
@@ -690,13 +691,18 @@ export function CycleCountWizardDialog({
     form.catalogVariantId,
     form.locationId,
     form.lotId,
-    form.serialNumber,
     form.warehouseId,
+    lookupSerialNumber,
     open,
     seedLotSuggestionsFromCandidates,
     step,
     t,
   ])
+
+  React.useEffect(() => {
+    const timer = setTimeout(() => setLookupSerialNumber(form.serialNumber.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [form.serialNumber])
 
   React.useEffect(() => {
     const catalogVariantId = form.catalogVariantId.trim()
