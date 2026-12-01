@@ -214,7 +214,7 @@ describe('currency command tenant and organization scope', () => {
     expect(em.findOne).not.toHaveBeenCalled()
   })
 
-  it('reads a valid exchange-rate update snapshot under a scoped row lock', async () => {
+  it('reads an exchange-rate update snapshot under the scoped row lock', async () => {
     const command = loadCommand('exchange-rates', 'currencies.exchange_rates.update')
     const em = buildEm({ ...foreignExchangeRate, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG })
     const { ctx } = buildCtx(em)

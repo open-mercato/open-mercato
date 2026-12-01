@@ -1,5 +1,42 @@
 # Upgrade Notes
 
+## Re-seeding sales status dictionaries keeps tenant-set colors and icons
+
+`mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
+
+Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
+
+## Inbound ingest duplicates identify the stored message (#11164)
+
+`communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
+
+When two messages of a new conversation are ingested at the same time, the second one could lose the race on the thread mapping and was returned as `duplicate` without being linked, so `message.received` never fired for it. The command now retries that case once against the winner's mapping and returns `created`. If that retry fails with a unique violation or a transient error, or the winner's mapping can no longer be read back, it throws an error with `transient: true` instead of returning `duplicate`; any other retry failure is rethrown unchanged. The poll worker re-reads the page on its next tick and the queue retries push and webhook jobs; a history import fails its job, which can be started again. A direct caller should retry too (the test-seed `ingest-inbound` action answers with an error in that case). The retried message stays in the platform thread it was composed into: its own, unless the thread matcher found one. A reply sent from such a split thread is refused by outbound routing (`conversation_not_mapped_to_thread`), as it was before this change. When both jobs also create the conversation itself, the one that loses on `external_conversations_channel_external_uq` now throws the same transient error instead of failing permanently. Any other unique violation that is not a stored duplicate, including a mapping that holds the conversation in another organization, is still returned as `duplicate` and is now reported to telemetry as `communication_channels.ingest_unexplained_unique_violation`. No database migration or configuration change is required.
+
+## Deals timeline view tab
+
+The Deals area gains a fourth view, **Timeline** (`/backend/customers/deals/timeline`),
+backed by the new read-only `GET /api/customers/deals/timeline` route. This is
+informational; no migration or configuration is required.
+
+- `KanbanView` and `DEALS_VIEWS` (exported from the deals `ViewTabsRow`) now include
+  `'timeline'`, appended after `'map'`. The union is additive-only, so code that keys a
+  `Record<KanbanView, …>` must add a `timeline` entry when it upgrades.
+- Deployments that override `section:customers.deals.viewTabs` with an explicit
+  `visibleViews` list keep showing exactly the views they list, so the Timeline tab stays
+  hidden until `'timeline'` is added. The page route stays published either way; disable
+  it through `entry.overrides.pages` if it is not wanted.
+- `GET /api/customers/deals` accepts an optional `hasExpectedCloseAt` boolean
+  (`false` = no close date). Combining `hasExpectedCloseAt=false` with a close-date range,
+  or with `isOverdue` while `needsAttention` is not `true`, returns `400`.
+
+## Enterprise process-start recovery (#11092)
+
+Apply the Agent Orchestrator migration, upgrade all consumers of `agent-process-executions`,
+then deploy the updated producers. Run at least one `yarn mercato queue worker --all`
+against the same queue backend so it can recover pending starts without client traffic.
+For older running processes without a workflow link, check the queue and workflow audit
+before restarting them. [Agent Orchestration Scaling](apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
+
 ## Workflow event trigger exclusions (#11094)
 
 Workflow workers now honor the event declaration's `excludeFromTriggers` flag for exact and wildcard triggers. To identify affected definitions, list excluded IDs with `GET /api/events?excludeTriggerExcluded=false`, then compare them with the event patterns in enabled workflow definitions, including code-defined workflows. Use an eligible domain event for any automation that relied on an excluded event. Portal notifications and other event delivery continue through their existing channels.
@@ -1087,6 +1124,44 @@ recovered channel's status or error, emit stale reauth events, or schedule stale
 No API, schema, configuration, or client migration is required. Restart all workers
 when deploying. Poll-success concurrency protection is tracked separately in #8711;
 this fix does not replace it. Already ingested messages remain idempotent on replay.
+
+## Catalog services and sales service lines
+
+Catalog gains a Services surface (`/backend/catalog/services`, `/api/catalog/services`) guarded by
+the new `catalog.services.view` and `catalog.services.manage` features. New tenants receive them
+through the catalog role defaults (`employee` gets both; `admin` keeps `catalog.*`). **Existing
+tenants must run `yarn mercato auth sync-role-acls`** so their roles pick up the features; until
+then the Services page is hidden and the sales line dialog's Service lookup returns no results.
+The service work-requirements editor only lists staff and resources the user may read
+(`staff.view`, `resources.view`).
+
+Sales quote, order, invoice and credit memo lines accept an optional `serviceId` (credit memo
+lines also gain `kind`, default `product`). Apply the catalog and sales migrations. Writes now
+reject a line that carries a `serviceId` without `kind: 'service'`, or a `serviceId` together with
+a `productId`/`productVariantId` (400); `kind: 'service'` lines without a catalog `serviceId`
+behave as before, including when edited in the line dialog. A new or changed `serviceId` must reference
+a service in the caller's organization (quotes/orders: not archived; invoices/credit memos may keep a
+service archived since the order). Shipments reject order lines that reference a catalog service, and a line with
+shipped quantity can no longer change its kind or catalog references. Products navigation and
+page titles now read "Products" instead of "Products & services". Line upserts accept an explicit
+`null` to clear a line's unit, product, variant or catalog snapshot. Every quote/order line input
+shape shares one line schema, so the change reaches `OrderLineCreateInput`, `OrderLineUpdateInput`,
+`QuoteLineCreateInput`, `QuoteLineUpdateInput`, the `lines` items of `OrderCreateInput`,
+`OrderUpdateInput`, `QuoteCreateInput` and `QuoteUpdateInput`, and the `lines` entries of
+`OrderLineBulkUpsertInput` (with the matching
+`POST /api/sales/orders`, `POST /api/sales/quotes`, line and bulk line request bodies): `quantityUnit`,
+`productId` and `productVariantId` are now `string | null | undefined`, `catalogSnapshot` is
+`Record<string, unknown> | null | undefined`, and each gains `serviceId?: string | null`. The `lines`
+items of `InvoiceCreateInput`/`CreditMemoCreateInput` gain `serviceId` (credit memo lines also `kind`).
+Code that reads these fields as non-nullable needs a type update. Editing a line without a product recomputes
+its normalized quantity, unit and unit snapshot from the quantity and unit, replacing any values an API
+caller supplied when creating the line.
+When an update changes a line's product without naming a unit, the stored unit is kept if the new
+product can resolve it and otherwise falls back to the new product's default unit, or to no unit when
+the new product has none (previously this returned `uom.conversion_not_found` or
+`uom.default_unit_missing`). Warranty replacement orders skip claim lines
+whose catalog service has been archived and list them in the new additive `unavailableServiceLines`
+field of the replacement-order response.
 
 ## Starter reuse and optional AI
 
@@ -7354,6 +7429,14 @@ When opening a PR that bumps a dependency across a major boundary, add an entry 
 the same PR. The `auto-upgrade-...` skill for the window picks up entries from this file;
 keep the headings stable (exactly `#### \`<package>\` \`^<from>\` → \`^<to>\``) so the
 skill can parse them.
+
+## Credential policy enforcement (#3821)
+
+Supplied plaintext setup passwords, explicit derived-account environment overrides, and customer password creation/reset/change now follow the configured shared password policy. Production `auth setup` no longer honors weak-password skip aliases; provide a compliant password instead. Existing hashes and login inputs are unchanged. Explicit development-only demo/skip flows and trusted prehashed imports remain supported.
+
+The isolated integration runner retains its historical disposable fixture credentials. It uses an explicit fixture password policy only in its database-initialization subprocess; the app and test subprocesses retain the configured runtime policy. This does not relax production credential validation or change existing hashes/login behavior.
+
+Client applications must send compliant passwords for customer signup, invitation acceptance, reset confirmation, password change, administrator creation and administrator reset, and handle validation failures without retrying the rejected value. Operators and direct setup-service callers must supply policy-compliant plaintext passwords and explicit derived-account overrides; production bootstrap scripts must stop relying on all four skip aliases and handle primary validation exit code 2. Review credentials created under the former bypass and rotate them through authorized flows when appropriate; this update does not rotate stored credentials. Piotr Karwatka (@pkarw) approved the scoped direct-setup/customer security exception on 2026-11-13; see [migration and compatibility scope](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
 
 ### Access-log overload admission
 

@@ -1,8 +1,8 @@
 ---
 title: "Business extensions belong to the owning module"
-modules: ["customers", "example", "sales", "shared", "ui", "ecommerce", "maintenance"]
+modules: ["customers", "example", "sales", "shared", "ui"]
 areas: ["architecture", "backend-ui", "testing"]
-topics: ["module-boundaries", "testing", "template-sync", "public-contracts"]
+topics: ["module-boundaries", "testing", "template-sync", "public-contracts", "module-coupling"]
 ---
 
 # Business extensions belong to the owning module
@@ -17,4 +17,4 @@ Shared form value projection must use declared injected fields to identify owned
 
 Headless picker contributions must stay within the persistence API's accepted discriminators. An open-ended string in a new descriptor does not extend the server validator, and a host that only reads registry data must not advertise visual widget rendering. Evidence: #8802 independent review caught both mismatches in the schedule-link host before publication; the host retains the existing link kinds and declares headless registry capabilities.
 
-When repairing a coupling gate, read the module's dependency tests and optional-peer contract before adding `requires`. A static import does not establish that a peer must become mandatory: preserve optional integrations through guarded loading, and place generic infrastructure helpers in shared code with compatibility re-exports. Evidence: #11302 initially made customer accounts mandatory for ecommerce; the optional-peer and generator tests rejected it. Integrating the reviewed #11293 repair preserved optionality and the existing secret-comparison import.
+CI repair validation must include `yarn check:module-coupling --fail` against the current base after package builds. Focused tests and typechecks do not cover that earlier CI gate. Integration specs must declare optional API peers in `integrationMeta.dependsOnModules`, and synthetic links should stay within their owning module. Evidence: #11332 passed focused tests but stopped before unit execution on undeclared AI/perspectives requirements and an unrelated notification fixture URL.
