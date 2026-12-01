@@ -134,5 +134,7 @@
   "integrations.marketplace.sort.order": "정렬 순서",
   "integrations.marketplace.sort.title": "제목",
   "integrations.marketplace.title": "통합",
-  "integrations.nav.title": "통합"
+  "integrations.nav.title": "통합",
+  "integrations.optionalRequires.data_sync": "데이터 동기화 일정 및 실행 세부정보",
+  "integrations.optionalRequires.scheduler": "예약된 연동 상태 확인 및 발신 작업 재시도"
 }
