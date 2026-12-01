@@ -88,23 +88,8 @@ export async function executeAction(
     return toPermissionFailure(err)
   }
 
-  const claimed = await em.nativeUpdate(
-    InboxProposalAction,
-    {
-      id: action.id,
-      proposalId: action.proposalId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      status: { $in: ACTION_EXECUTABLE_STATUSES },
-      deletedAt: null,
-    },
-    {
-      status: 'processing',
-      executionError: null,
-    },
-  )
-
-  if (claimed === 0) {
+  const claimedFromStatus = await claimActionForExecution(em, action, ctx)
+  if (!claimedFromStatus) {
     return { success: false, error: 'Action already processed', statusCode: 409 }
   }
 
@@ -123,7 +108,7 @@ export async function executeAction(
     try {
       await ensureUserCanExecuteAction(freshAction, ctx)
     } catch (err) {
-      await releaseClaim(em, action, freshAction, ctx)
+      await releaseClaim(em, action, claimedFromStatus, ctx)
       return toPermissionFailure(err)
     }
   }
@@ -503,36 +488,58 @@ function haveSameFeatures(left: string[], right: string[]): boolean {
   return left.every((feature) => rightSet.has(feature))
 }
 
-async function releaseClaim(
+async function claimActionForExecution(
   em: EntityManager,
   action: InboxProposalAction,
-  claimedAction: InboxProposalAction,
   ctx: ExecutionContext,
-): Promise<void> {
-  const previousStatus: InboxActionStatus = ACTION_EXECUTABLE_STATUSES.includes(action.status)
-    ? action.status
-    : 'pending'
-  claimedAction.status = previousStatus
-  claimedAction.executionError = action.executionError ?? null
-  try {
-    await em.flush()
-    return
-  } catch (error) {
-    reportClaimReleaseFailure(error, action.id)
-  }
-  try {
-    await em.nativeUpdate(
+): Promise<InboxActionStatus | null> {
+  const candidateStatuses = ACTION_EXECUTABLE_STATUSES.includes(action.status)
+    ? [action.status, ...ACTION_EXECUTABLE_STATUSES.filter((status) => status !== action.status)]
+    : ACTION_EXECUTABLE_STATUSES
+  for (const candidateStatus of candidateStatuses) {
+    const claimed = await em.nativeUpdate(
       InboxProposalAction,
       {
         id: action.id,
         proposalId: action.proposalId,
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
-        status: 'processing',
+        status: candidateStatus,
         deletedAt: null,
       },
-      { status: previousStatus },
+      { status: 'processing' },
     )
+    if (claimed > 0) return candidateStatus
+  }
+  return null
+}
+
+async function releaseClaim(
+  em: EntityManager,
+  action: InboxProposalAction,
+  claimedFromStatus: InboxActionStatus,
+  ctx: ExecutionContext,
+): Promise<void> {
+  const restoreClaimedStatus = (manager: EntityManager) => manager.nativeUpdate(
+    InboxProposalAction,
+    {
+      id: action.id,
+      proposalId: action.proposalId,
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+      status: 'processing',
+      deletedAt: null,
+    },
+    { status: claimedFromStatus },
+  )
+  try {
+    await restoreClaimedStatus(em)
+    return
+  } catch (error) {
+    reportClaimReleaseFailure(error, action.id)
+  }
+  try {
+    await restoreClaimedStatus(ctx.em.fork())
   } catch (error) {
     reportClaimReleaseFailure(error, action.id)
   }

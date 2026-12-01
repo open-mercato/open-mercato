@@ -555,11 +555,24 @@ describe('executionEngine', () => {
       },
     )
 
+    const CLAIMED_ROW = expect.objectContaining({
+      id: 'a-contact-type',
+      proposalId: 'proposal-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      status: 'processing',
+      deletedAt: null,
+    })
+
+    function claimFilter(status: string) {
+      return expect.objectContaining({ id: 'a-contact-type', tenantId: 'tenant-1', organizationId: 'org-1', status })
+    }
+
     it('checks the claimed action when its contact type changed after the first read', async () => {
       grantFeatures(PEOPLE_FEATURE)
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
-      const claimedAction = makeContactAction('Company', { status: 'processing', executionError: null })
+      const claimedAction = makeContactAction('Company', { status: 'processing', executionError: 'earlier error' })
       mockFindOneWithDecryption.mockResolvedValueOnce(claimedAction)
 
       const result = await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
@@ -568,18 +581,95 @@ describe('executionEngine', () => {
       expect(result.statusCode).toBe(403)
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
       expect(mockRbacService.userHasAllFeatures).toHaveBeenLastCalledWith('user-1', [COMPANIES_FEATURE], expect.anything())
-      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
-      expect(claimedAction.status).toBe('failed')
-      expect(claimedAction.executionError).toBe('earlier error')
-      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(em.nativeUpdate.mock.calls).toEqual([
+        [expect.anything(), claimFilter('failed'), { status: 'processing' }],
+        [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
+      ])
+      expect(em.flush).not.toHaveBeenCalled()
       expect(mockEventBus.emit).not.toHaveBeenCalled()
     })
 
-    it('still refuses the claimed action when releasing the claim fails', async () => {
+    it('restores the status the claim replaced when the action changed before the claim', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(
+        makeContactAction('Company', { status: 'processing', executionError: 'newer failure' }),
+      )
+
+      const result = await executeAction(makeContactAction('person', { status: 'pending' }), makeCtx(em))
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(403)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(em.nativeUpdate.mock.calls).toEqual([
+        [expect.anything(), claimFilter('pending'), { status: 'processing' }],
+        [expect.anything(), claimFilter('failed'), { status: 'processing' }],
+        [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
+      ])
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('leaves the stored execution error to the claim and the release', async () => {
       grantFeatures(PEOPLE_FEATURE)
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
-      em.flush.mockRejectedValueOnce(new Error('[internal] flush failed'))
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+
+      await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
+
+      for (const [, , data] of em.nativeUpdate.mock.calls) {
+        expect(data).not.toHaveProperty('executionError')
+      }
+    })
+
+    it('returns 409 without executing when no executable status is left to claim', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(0)
+
+      const result = await executeAction(makeContactAction('person', { status: 'failed' }), makeCtx(em))
+
+      expect(result.statusCode).toBe(409)
+      expect(em.nativeUpdate.mock.calls).toEqual([
+        [expect.anything(), claimFilter('failed'), { status: 'processing' }],
+        [expect.anything(), claimFilter('pending'), { status: 'processing' }],
+      ])
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it('retries the release on a fresh context when the first release fails', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate
+        .mockResolvedValueOnce(1)
+        .mockRejectedValueOnce(new Error('[internal] release failed'))
+        .mockResolvedValueOnce(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+
+      const result = await executeAction(makeContactAction('person', { status: 'failed' }), makeCtx(em))
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(403)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(em.fork).toHaveBeenCalledTimes(2)
+      expect(em.nativeUpdate.mock.calls.slice(1)).toEqual([
+        [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
+        [expect.anything(), CLAIMED_ROW, { status: 'failed' }],
+      ])
+    })
+
+    it('still refuses the claimed action when every release attempt fails', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate
+        .mockResolvedValueOnce(1)
+        .mockRejectedValueOnce(new Error('[internal] release failed'))
+        .mockRejectedValueOnce(new Error('[internal] release failed again'))
       mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
 
       const result = await executeAction(makeContactAction('person'), makeCtx(em))
@@ -587,12 +677,9 @@ describe('executionEngine', () => {
       expect(result.success).toBe(false)
       expect(result.statusCode).toBe(403)
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
-      expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
-      expect(em.nativeUpdate).toHaveBeenLastCalledWith(
-        expect.anything(),
-        expect.objectContaining({ id: 'a-contact-type', status: 'processing', tenantId: 'tenant-1', organizationId: 'org-1' }),
-        { status: 'pending' },
-      )
+      expect(mockEventBus.emit).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
+      expect(em.nativeUpdate).toHaveBeenLastCalledWith(expect.anything(), CLAIMED_ROW, { status: 'pending' })
     })
 
     it('executes the claimed company action when the user has access to the changed type', async () => {
