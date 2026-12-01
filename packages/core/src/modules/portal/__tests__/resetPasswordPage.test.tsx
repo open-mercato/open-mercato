@@ -30,6 +30,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 import PortalResetPasswordPage from '../frontend/[orgSlug]/portal/reset-password/page'
+import PortalVerifyPage from '../frontend/[orgSlug]/portal/verify/page'
 
 describe('PortalResetPasswordPage', () => {
   beforeEach(() => {
@@ -77,6 +78,20 @@ describe('PortalResetPasswordPage', () => {
     })
 
     await findByText(/invalid or expired reset token/i)
+  })
+
+  it('submits the password chosen on the verification page along with the token', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    const { getByLabelText, getByRole, findByRole } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    expect(apiCallMock).not.toHaveBeenCalled()
+    fillForm(getByLabelText, 'pw12345678', 'pw12345678')
+    fireEvent.click(getByRole('button', { name: 'Verify email and set password' }))
+
+    await findByRole('heading', { name: 'Email verified' })
+    expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/customer_accounts/email/verify',
+      expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123', password: 'pw12345678' }) }),
+    )
   })
 
   it('surfaces backend error verbatim on non-400 failure', async () => {
@@ -136,4 +151,22 @@ describe('PortalResetPasswordPage', () => {
     await findByText(/at least 8 characters/i)
     expect(apiCallMock).not.toHaveBeenCalled()
   })
+
+  it('distinguishes password validation from an expired reset token and permits retry', async () => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: false, status: 400, result: { ok: false, error: 'Validation failed' } })
+      .mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    const { getByLabelText, getByRole, findByText, queryByText } = renderWithProviders(<PortalResetPasswordPage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText, 'longpassword', 'longpassword')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Reset Password' })) })
+    await findByText(/check the password requirements/i)
+    expect(queryByText(/invalid or expired reset token/i)).toBeNull()
+    fillForm(getByLabelText, 'Compliant-Password-123!', 'Compliant-Password-123!')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Reset Password' })) })
+    await findByText(/password reset complete/i)
+    expect(apiCallMock).toHaveBeenLastCalledWith('/api/customer_accounts/password/reset-confirm', expect.objectContaining({
+      body: JSON.stringify({ token: 'reset-token-123', password: 'Compliant-Password-123!' }),
+    }))
+  })
+
 })
