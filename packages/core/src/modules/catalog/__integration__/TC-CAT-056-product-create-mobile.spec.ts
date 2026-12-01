@@ -18,7 +18,7 @@ async function expectViewportContained(page: Page) {
   }))).toEqual({ documentWidth: 390, viewportWidth: 390 })
 }
 
-test.describe('TC-CAT-046: Product-create mobile layout', () => {
+test.describe('TC-CAT-056: Product-create mobile layout', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
   test('keeps every step reachable by pointer and keyboard without widening the document', async ({ page }, testInfo) => {
