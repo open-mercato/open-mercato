@@ -211,6 +211,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         await page.getByRole('button', { name: locale === 'pl' ? 'Rozwiń panel formularza' : 'Expand form panel' }).click();
         await titleInput.fill(draft);
         const save = page.getByRole('button', { name: locale === 'pl' ? 'Zapisz' : 'Save', exact: true });
+        const saveError = page.locator('[data-crud-form-error]').getByText(message, { exact: true });
 
         for (const status of [500, 503, null]) {
           await page.route(validationPath, (route) => {
@@ -225,7 +226,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
             : page.waitForEvent('requestfinished', isValidation);
           await save.click();
           await failure;
-          await expect(page.getByText(message, { exact: true }).first()).toBeVisible();
+          await expect(saveError).toBeVisible();
           await expect(page.getByTestId(CONFLICT_DIALOG_TESTID)).toHaveCount(0);
           await expect(titleInput).toHaveValue(draft);
           expect(writes).toBe(0);
@@ -237,6 +238,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         await save.click();
         expect((await saved).ok()).toBe(true);
         expect(writes).toBe(1);
+        await expect(saveError).toBeHidden();
         await expect.poll(() => getDealTitle(request, adminToken, dealId)).toBe(draft);
       } finally {
         await cleanupDealWithStages(request, adminToken, fixture);
