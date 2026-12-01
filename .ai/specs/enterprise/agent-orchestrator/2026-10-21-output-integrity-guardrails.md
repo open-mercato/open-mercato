@@ -520,3 +520,11 @@ Approved for implementation once Q1–Q6 are answered.
 - The Traces `needs-review` facet now also matches runs with an `abstain_or_review` `warn` check (newest 500 run ids, scoped to the caller's tenant and organizations); the Traces page reads `facet` and `agent` from the URL.
 - `run.review_requested` is no longer `clientBroadcast`: no screen listened for it, and its payload (run id, rule id, reasons, now `invokedByUserId`) would otherwise reach every browser in the organization over the DOM Event Bridge. Server-side subscribers are unaffected.
 - Q3 stands: AO creates no task or Caseload item; consumers of the event still do that.
+
+### 2026-12-01
+- C-10 (roadmap gaps, #9648): first production resolver. `attachments` registers `agentReferenceResolver:attachments.document_section` (`packages/core/src/modules/attachments/lib/documentStructure/referenceResolver.ts`), verifying the `<attachmentId>#<anchorKey>` refs that `attachments.get_document_sections` emits:
+  - exists only when the attachment is in the run's tenant and organization and the anchor is in its live (newest non-deleted) extraction; anything else, including a malformed ref, is `not_found`;
+  - version = the section's `textSha256`, so a ref pinned to an older text reports `version_mismatch`;
+  - three batched scoped queries through `findWithDecryption`; scope-level only (the contract carries no user, so partition access is not evaluated) and returns no content.
+- The design stands: AO still ships no resolver; owning modules register theirs. User docs: `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` (rule options, shipped resolvers, writing a resolver).
+- Tests: unit tests incl. two-organization isolation (`attachments/lib/documentStructure/__tests__/referenceResolver.test.ts`). An end-to-end run with a section citation still needs a model (as `TC-AGENT-INT-004`).
