@@ -34,7 +34,11 @@ type TenantFixture = { tenantId: string; organizationId: string }
 
 type RoleWidgetRow = { roleName: string; roleTenantId: string; widgetIds: string[] }
 
-type RoleWidgetsResponse = { widgetIds?: string[]; hasCustom?: boolean }
+type RoleWidgetsResponse = {
+  widgetIds?: string[]
+  hasCustom?: boolean
+  scope?: { tenantId: string | null; organizationId: string | null }
+}
 
 let bootstrapPromise: Promise<TargetAppBootstrap> | null = null
 
@@ -197,6 +201,35 @@ test.describe('TC-DASH-013: dashboards tenant setup seeds widgets onto the tenan
     } finally {
       await dropTenantFixture(second)
       await dropTenantFixture(first)
+    }
+  })
+
+  test('a superadmin edits role widget defaults in the role tenant', async ({ request }) => {
+    let fixture: TenantFixture | null = null
+    try {
+      fixture = await createTenantFixture(`TC-DASH-013 role widgets ${randomUUID()}`)
+      const container = await createRequestContainer()
+      const em = container.resolve<EntityManager>('em')
+      await ensureRoles(em.fork(), { tenantId: fixture.tenantId })
+
+      const token = await getAuthToken(request, 'superadmin')
+      const roleId = await readRoleId(fixture, 'employee')
+      expect(roleId).not.toBe('')
+      const endpoint = '/api/dashboards/roles/widgets'
+      const widgetIds = [ANALYTICS_WIDGET_ID]
+      const save = await apiRequest(request, 'PUT', endpoint, { token, data: { roleId, widgetIds } })
+      expect(save.status()).toBe(200)
+      expect(await readJsonSafe<RoleWidgetsResponse>(save)).toMatchObject({ widgetIds })
+
+      const query = new URLSearchParams({ roleId, tenantId: fixture.tenantId })
+      const read = await apiRequest(request, 'GET', `${endpoint}?${query}`, { token })
+      expect(read.status()).toBe(200)
+      expect(await readJsonSafe<RoleWidgetsResponse>(read)).toMatchObject({
+        widgetIds,
+        scope: { tenantId: fixture.tenantId, organizationId: null },
+      })
+    } finally {
+      await dropTenantFixture(fixture)
     }
   })
 })
