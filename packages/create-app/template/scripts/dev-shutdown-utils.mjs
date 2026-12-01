@@ -65,6 +65,24 @@ export function signalProcessTree(processes, signal, options = {}) {
   return signaled
 }
 
+function trackProcessTree(child, processes, current, retainProcess) {
+  const tracked = trackedProcessTrees.get(child) ?? new Map()
+  const roots = tracked.size ? [...tracked.values()] : []
+  if (!tracked.size && child.exitCode == null && child.signalCode == null) roots.push({ pid: child.pid })
+  const observed = new Set()
+  for (const previous of roots) {
+    const present = current.get(previous.pid)
+    if (!present || observed.has(present.pid) || (previous.startedAt && previous.startedAt !== present.startedAt)) continue
+    for (const entry of collectProcessTree(previous.pid, processes)) {
+      observed.add(entry.pid)
+      tracked.set(entry.pid, entry)
+      if (entry.pid !== child.pid) retainProcess?.(entry.pid)
+    }
+  }
+  trackedProcessTrees.set(child, tracked)
+  return tracked
+}
+
 export function killProcessTree(child, signal, options = {}) {
   if (!child) return false
 
@@ -90,28 +108,15 @@ export function killProcessTree(child, signal, options = {}) {
     }
   }
 
-  const processes = (options.readProcessTable ?? readProcessTable)() ?? []
+  const readTable = options.readProcessTable ?? readProcessTable
+  const processes = readTable() ?? []
   const current = new Map(processes.map((entry) => [entry.pid, entry]))
-  const tracked = trackedProcessTrees.get(child) ?? new Map()
-  const roots = tracked.size ? [...tracked.values()] : []
-  if (!tracked.size && child.exitCode == null && child.signalCode == null) roots.push({ pid: child.pid })
-  for (const previous of roots) {
-    const present = current.get(previous.pid)
-    if (!present || (previous.startedAt && previous.startedAt !== present.startedAt)) continue
-    for (const entry of collectProcessTree(previous.pid, processes)) tracked.set(entry.pid, entry)
-  }
-  trackedProcessTrees.set(child, tracked)
+  const tracked = trackProcessTree(child, processes, current, options.retainProcess)
   const descendants = [...tracked.values()].filter((entry) => entry.pid !== child.pid)
-  for (const entry of descendants) {
-    if (current.get(entry.pid)?.startedAt === entry.startedAt) options.retainProcess?.(entry.pid)
-  }
-  const signaled = signalProcessTree(descendants, signal, {
-    ...options,
-    readProcessTable: () => processes,
-  })
+  const signaled = descendants.length > 0 && signalProcessTree(descendants, signal, options)
   if (child.exitCode != null || child.signalCode != null) return signaled
   const original = tracked.get(child.pid)
-  if (original && current.get(child.pid)?.startedAt !== original.startedAt) return signaled
+  if (original && !readTable()?.some((entry) => entry.pid === original.pid && entry.startedAt === original.startedAt)) return signaled
   try {
     return child.kill(signal) || signaled
   } catch {
@@ -151,15 +156,19 @@ function findSessionProcesses(session, processes) {
   }
 }
 
-function hasRunningProcessTrees(children) {
+function hasRunningProcessTrees(children, retainProcess) {
   const processes = process.platform === 'win32' ? null : readProcessTable()
   const current = new Map(processes?.map((entry) => [entry.pid, entry]))
-  return [...children].some((child) => {
-    const tracked = trackedProcessTrees.get(child)
-    if (!tracked?.size) return child.exitCode == null && child.signalCode == null
-    if (!processes) return true
-    return [...tracked.values()].some((entry) => current.get(entry.pid)?.startedAt === entry.startedAt)
-  })
+  let running = false
+  for (const child of children) {
+    const tracked = processes
+      ? trackProcessTree(child, processes, current, retainProcess)
+      : trackedProcessTrees.get(child)
+    running ||= tracked?.size
+      ? !processes || [...tracked.values()].some((entry) => current.get(entry.pid)?.startedAt === entry.startedAt)
+      : child.exitCode == null && child.signalCode == null
+  }
+  return running
 }
 
 function retainSessionProcesses(session, targets) {
@@ -188,9 +197,9 @@ export async function shutdownProcessTrees(children, session, { graceMs = 3000, 
 
     const deadline = Date.now() + (signal === 'SIGTERM' ? graceMs : confirmationMs)
     do {
-      if (!hasRunningProcessTrees(targets.values())) {
+      if (!hasRunningProcessTrees(targets.values(), session?.retainProcess)) {
         retainSessionProcesses(session, targets)
-        if (!hasRunningProcessTrees(targets.values())) return true
+        if (!hasRunningProcessTrees(targets.values(), session?.retainProcess)) return true
         break
       }
       await delay(50)

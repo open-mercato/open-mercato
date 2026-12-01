@@ -231,6 +231,48 @@ test('shutdown never adopts descendants of an exited child whose PID was reused'
   assert.deepEqual(child.killCalls, [])
 })
 
+test('shutdown retains an untagged descendant created during the TERM grace period', {
+  skip: !['darwin', 'linux'].includes(process.platform),
+  timeout: 10_000,
+}, async () => {
+  const wrapper = nativeSpawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process')
+    process.on('SIGTERM', () => {
+      const leaf = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        env: {}, stdio: 'ignore',
+      })
+      process.send(leaf.pid)
+      process.once('message', () => process.exit(0))
+      setTimeout(() => process.exit(0), 1_500)
+    })
+    process.send('ready')
+    setInterval(() => {}, 1000)
+  `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+  let leafPid
+  const retained = new Set()
+  try {
+    await once(wrapper, 'message')
+    wrapper.on('message', (pid) => {
+      leafPid = pid
+      if (retained.has(pid) && wrapper.connected) wrapper.send('retained', () => {})
+    })
+    const session = {
+      retainProcess(pid) {
+        if (retained.has(pid)) return
+        retained.add(pid)
+        if (pid === leafPid && wrapper.connected) wrapper.send('retained', () => {})
+      },
+    }
+
+    assert.equal(await shutdownProcessTrees([wrapper], session, { graceMs: 2500, confirmationMs: 1500 }), true)
+    assert.equal(retained.has(leafPid), true, 'the descendant was not recorded before its wrapper exited')
+    assert.equal(isRunning(leafPid), false, 'the untagged descendant survived shutdown')
+  } finally {
+    if (leafPid && isRunning(leafPid)) process.kill(leafPid, 'SIGKILL')
+    if (wrapper.exitCode == null && wrapper.signalCode == null) wrapper.kill('SIGKILL')
+  }
+})
+
 test('shutdown waits for a resistant session orphan and leaves unrelated processes running', {
   skip: !['darwin', 'linux'].includes(process.platform),
   timeout: 8000,
