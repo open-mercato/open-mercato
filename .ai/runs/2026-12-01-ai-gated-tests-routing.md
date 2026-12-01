@@ -71,4 +71,4 @@ Make the AI integration tests that need a provider key or a non-default app mode
 ### Phase 3: Local verification
 
 - [x] 3.1 Run T-2 in both modes and T-1 locally — evidence only: deny 1/1, approval 7/7, TC-AI-MCP-SERVER-019 3/3 runs passed
-- [ ] 3.2 Run T-3 locally with a provider key
+- [x] 3.2 Run T-3 locally with a provider key — 775542f302; 11 passed, 1 skipped (TRACE-006 run case: no S3 trace storage)
