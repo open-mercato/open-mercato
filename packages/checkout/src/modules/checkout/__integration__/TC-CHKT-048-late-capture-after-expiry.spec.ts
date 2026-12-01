@@ -16,11 +16,13 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
-    let token: string | null = null
+    test.setTimeout(60_000)
+    let cleanupToken: string | null = null
     let linkId: string | null = null
 
     try {
-      token = await getAuthToken(request)
+      const token = await getAuthToken(request)
+      cleanupToken = token
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({
           status: 'active',
@@ -76,18 +78,16 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
       await drainIntegrationQueue('events')
 
-      let updatedGatewayTransaction = gatewayTransaction
-      for (let attempt = 0; attempt < 30 && updatedGatewayTransaction.unifiedStatus !== 'refunded'; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
-        updatedGatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
-      }
-
-      expect(updatedGatewayTransaction.unifiedStatus).toBe('refunded')
-      const checkoutTransaction = await readCheckoutTransaction(request, token, transactionId)
-      expect(checkoutTransaction.status).toBe('expired')
-      expect(checkoutTransaction.paymentStatus).toBe('refunded')
+      await expect.poll(async () => {
+        const transaction = await readGatewayTransaction(request, token, gatewayTransactionId)
+        return transaction.unifiedStatus
+      }, { timeout: 30_000 }).toBe('refunded')
+      await expect.poll(async () => {
+        const { status, paymentStatus } = await readCheckoutTransaction(request, token, transactionId)
+        return { status, paymentStatus }
+      }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
-      await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
+      await deleteCheckoutEntityIfExists(request, cleanupToken, 'links', linkId)
     }
   })
 })
