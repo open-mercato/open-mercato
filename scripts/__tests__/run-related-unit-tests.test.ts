@@ -6,7 +6,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  findDiskScanningGuardTests,
   isIgnoredForUnitTests,
+  isRootUnitTestInfraPath,
   isWorkspaceFullTestTrigger,
   planRelatedUnitTests,
   workspaceDirForFile,
@@ -77,10 +79,7 @@ test('isIgnoredForUnitTests ignores integration specs (except create-app templat
     isIgnoredForUnitTests('apps/mercato/src/modules/auth/__integration__/helpers/login.ts'),
     true,
   )
-  assert.equal(
-    isIgnoredForUnitTests('__integration__/smoke.spec.ts'),
-    true,
-  )
+  assert.equal(isIgnoredForUnitTests('__integration__/smoke.spec.ts'), true)
   assert.equal(
     isIgnoredForUnitTests(
       'packages/create-app/template/src/modules/example/__integration__/TC-EX-001.spec.ts',
@@ -118,9 +117,49 @@ test('isWorkspaceFullTestTrigger detects package.json, jest config/setup, and ts
   assert.equal(isWorkspaceFullTestTrigger('src/jest.config.cjs'), false)
 })
 
-test('planRelatedUnitTests plans 0 runs for an integration-spec-only PR', () => {
+test('isRootUnitTestInfraPath matches root test infrastructure files and root tsconfigs only', () => {
+  const matching = [
+    'package.json',
+    'yarn.lock',
+    '.yarnrc.yml',
+    'turbo.json',
+    'jest.config.base.cjs',
+    'jest.setup.ts',
+    'jest.dom.setup.ts',
+    'scripts/jest-mikroorm-transformer.cjs',
+    'scripts/jest-typescript-resolver.cjs',
+    'tsconfig.json',
+    'tsconfig.base.json',
+    'tsconfig.build.json',
+    './package.json',
+    'scripts\\jest-mikroorm-transformer.cjs',
+  ]
+  for (const file of matching) {
+    assert.equal(isRootUnitTestInfraPath(file), true, `expected ${file} to match`)
+  }
+
+  const nonMatching = [
+    'packages/core/package.json',
+    'packages/core/tsconfig.json',
+    'packages/core/jest.config.cjs',
+    'scripts/ci/run-related-unit-tests.mts',
+    '.github/workflows/ci.yml',
+    'README.md',
+    '',
+  ]
+  for (const file of nonMatching) {
+    assert.equal(isRootUnitTestInfraPath(file), false, `expected ${file} not to match`)
+  }
+})
+
+test('planRelatedUnitTests plans 0 runs for an integration-spec-only PR (even when guards exist)', () => {
   const root = createFixtureRepo()
   try {
+    writeFile(
+      root,
+      'packages/core/src/__tests__/local-guard.test.ts',
+      "import fs from 'node:fs'\nfs.readFileSync('foo', 'utf8')\n",
+    )
     const plan = planRelatedUnitTests({
       repoRoot: root,
       changedFiles: [
@@ -130,9 +169,9 @@ test('planRelatedUnitTests plans 0 runs for an integration-spec-only PR', () => 
       ],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -153,16 +192,16 @@ test('planRelatedUnitTests plans 0 runs for a docs-only PR', () => {
       ],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('planRelatedUnitTests runs related mode for a single changed source file in packages/core and skips deleted files', () => {
+test('planRelatedUnitTests runs related mode with absolute file paths and skips deleted files', () => {
   const root = createFixtureRepo()
   try {
     const plan = planRelatedUnitTests({
@@ -173,19 +212,217 @@ test('planRelatedUnitTests runs related mode for a single changed source file in
       ],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [
         {
           workspaceDir: 'packages/core',
           packageName: '@open-mercato/core',
           mode: 'related',
-          files: ['src/modules/configs/index.ts'],
+          files: [path.resolve(root, 'packages/core/src/modules/configs/index.ts')],
           areaModulePaths: [],
+          guardTestPaths: [],
           forceExit: false,
         },
       ],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('planRelatedUnitTests propagates changed files to direct and transitive consumers via package.json and jest.config.cjs', () => {
+  const root = createFixtureRepo()
+  try {
+    // packages/shared (changed)
+    writeFile(root, 'packages/shared/package.json', JSON.stringify({ name: '@open-mercato/shared' }))
+    writeFile(root, 'packages/shared/jest.config.cjs', 'module.exports = {}\n')
+    writeFile(root, 'packages/shared/src/util.ts', 'export const x = 1\n')
+
+    // packages/core depends on @open-mercato/shared via package.json dependencies
+    writeFile(
+      root,
+      'packages/core/package.json',
+      JSON.stringify({
+        name: '@open-mercato/core',
+        dependencies: { '@open-mercato/shared': 'workspace:*' },
+      }),
+    )
+
+    // packages/checkout maps ../core/src/$1 in jest.config.cjs (no package.json dep on core)
+    writeFile(
+      root,
+      'packages/checkout/package.json',
+      JSON.stringify({ name: '@open-mercato/checkout' }),
+    )
+    writeFile(
+      root,
+      'packages/checkout/jest.config.cjs',
+      "module.exports = { moduleNameMapper: { '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1' } }\n",
+    )
+
+    // packages/channel-demo references @open-mercato/checkout in peerDependencies
+    writeFile(
+      root,
+      'packages/channel-demo/package.json',
+      JSON.stringify({
+        name: '@open-mercato/channel-demo',
+        peerDependencies: { '@open-mercato/checkout': 'workspace:*' },
+      }),
+    )
+    writeFile(root, 'packages/channel-demo/jest.config.cjs', 'module.exports = {}\n')
+
+    // apps/mercato maps ../../packages/core/src/$1 in jest.config.cjs
+    writeFile(
+      root,
+      'apps/mercato/jest.config.cjs',
+      "module.exports = { moduleNameMapper: { '^@open-mercato/core/(.*)$': '<rootDir>/../../packages/core/src/$1' } }\n",
+    )
+
+    // packages/ui has NO relationship to shared/core/checkout -> must be skipped
+    const plan = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/shared/src/util.ts'],
+    })
+
+    const expectedFiles = [path.resolve(root, 'packages/shared/src/util.ts')]
+    assert.deepEqual(
+      plan.jestRuns.map((run) => run.workspaceDir),
+      [
+        'apps/mercato',
+        'packages/channel-demo',
+        'packages/checkout',
+        'packages/core',
+        'packages/shared',
+      ],
+    )
+    for (const run of plan.jestRuns) {
+      assert.equal(run.mode, 'related')
+      assert.deepEqual(run.files, expectedFiles)
+    }
+
+    // Verify cycles in consumer graph do not hang
+    writeFile(
+      root,
+      'packages/shared/jest.config.cjs',
+      "module.exports = { moduleNameMapper: { '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1' } }\n",
+    )
+    const cyclicPlan = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/core/src/modules/configs/index.ts'],
+    })
+    assert.ok(cyclicPlan.jestRuns.some((run) => run.workspaceDir === 'packages/shared'))
+    assert.ok(cyclicPlan.jestRuns.some((run) => run.workspaceDir === 'packages/checkout'))
+    assert.ok(!cyclicPlan.jestRuns.some((run) => run.workspaceDir === 'packages/ui'))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('findDiskScanningGuardTests discovers package-root and changed-module guards, excludes mkdtempSync and REPO_WIDE_GUARDS', () => {
+  const root = createFixtureRepo()
+  try {
+    // Package-root disk-scanning guard (should be included)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/local-audit.test.ts',
+      "import fs from 'node:fs'\nconst text = fs.readFileSync('a.ts', 'utf8')\n",
+    )
+    // Package-root .guard.test.ts without readFileSync (should be included)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/naming.guard.test.ts',
+      'test("guard", () => { expect(true).toBe(true) })\n',
+    )
+    // Package-root test using mkdtempSync + readFileSync (should be excluded)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/temp-fixture.test.ts',
+      "import fs from 'node:fs'\nconst dir = fs.mkdtempSync('x')\nfs.readFileSync(dir, 'utf8')\n",
+    )
+    // Package-root regular test (should be excluded)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/regular.test.ts',
+      'test("regular", () => { expect(1 + 1).toBe(2) })\n',
+    )
+    // Package-root guard already listed in REPO_WIDE_GUARDS (should be excluded)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/already-repo-wide.test.ts',
+      "import fs from 'node:fs'\nfs.readdirSync('src')\n",
+    )
+    writeFile(
+      root,
+      'scripts/repo-wide-guards.mjs',
+      `export const REPO_WIDE_GUARDS = [
+  {
+    workspace: '@open-mercato/core',
+    workspaceDir: 'packages/core',
+    tests: [
+      { path: 'src/__tests__/already-repo-wide.test.ts', scans: 'repo' },
+    ],
+  },
+]
+export const CROSS_PACKAGE_EXCEPTIONS = []
+`,
+    )
+    // src/modules/__tests__/ disk-scanning guard (should be included)
+    writeFile(
+      root,
+      'packages/core/src/modules/__tests__/modules-check.test.tsx',
+      "import { globSync } from 'glob'\nglobSync('**/*.ts')\n",
+    )
+    // Changed module nested guard (should be included when configs changes)
+    writeFile(
+      root,
+      'packages/core/src/modules/configs/lib/__tests__/configs-scan.test.ts',
+      "import fs from 'node:fs'\nfs.readdirSync(__dirname)\n",
+    )
+    // Untouched module guard (should NOT be included when only configs changes)
+    writeFile(
+      root,
+      'packages/core/src/modules/catalog/__tests__/catalog-scan.test.ts',
+      "import fs from 'node:fs'\nfs.readFileSync(__dirname, 'utf8')\n",
+    )
+    // Non-module package (packages/ui has no src/modules/)
+    writeFile(
+      root,
+      'packages/ui/src/primitives/__tests__/no-deprecated.test.ts',
+      "import fs from 'node:fs'\nfs.readFileSync('x', 'utf8')\n",
+    )
+
+    const coreGuards = findDiskScanningGuardTests(root, 'packages/core', [
+      'src/modules/configs/index.ts',
+    ])
+    assert.deepEqual(coreGuards, [
+      'src/__tests__/local-audit.test.ts',
+      'src/__tests__/naming.guard.test.ts',
+      'src/modules/__tests__/modules-check.test.tsx',
+      'src/modules/configs/lib/__tests__/configs-scan.test.ts',
+    ])
+
+    const uiGuards = findDiskScanningGuardTests(root, 'packages/ui', ['src/Button.tsx'])
+    assert.deepEqual(uiGuards, ['src/primitives/__tests__/no-deprecated.test.ts'])
+
+    // Empty changedFilesInWorkspace returns []
+    assert.deepEqual(findDiskScanningGuardTests(root, 'packages/core', []), [])
+
+    // Verify planRelatedUnitTests populates guardTestPaths in related mode and omits in full mode
+    const relatedPlan = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/core/src/modules/configs/index.ts'],
+    })
+    assert.equal(relatedPlan.jestRuns.length, 1)
+    assert.deepEqual(relatedPlan.jestRuns[0].guardTestPaths, coreGuards)
+
+    const fullPlan = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/core/jest.config.cjs'],
+    })
+    assert.equal(fullPlan.jestRuns.length, 1)
+    assert.equal(fullPlan.jestRuns[0].mode, 'full')
+    assert.deepEqual(fullPlan.jestRuns[0].guardTestPaths, [])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -196,12 +433,10 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
   try {
     const plan = planRelatedUnitTests({
       repoRoot: root,
-      changedFiles: [
-        'packages/core/jest.config.cjs',
-        'packages/ui/src/Button.tsx',
-      ],
+      changedFiles: ['packages/core/jest.config.cjs', 'packages/ui/src/Button.tsx'],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [
         {
           workspaceDir: 'packages/core',
@@ -209,19 +444,23 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
           mode: 'full',
           files: [],
           areaModulePaths: [],
+          guardTestPaths: [],
           forceExit: false,
         },
         {
           workspaceDir: 'packages/ui',
           packageName: '@open-mercato/ui',
           mode: 'related',
-          files: ['src/Button.tsx'],
+          files: [
+            path.resolve(root, 'packages/core/jest.config.cjs'),
+            path.resolve(root, 'packages/ui/src/Button.tsx'),
+          ],
           areaModulePaths: [],
+          guardTestPaths: [],
           forceExit: false,
         },
       ],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
 
     const pkgJsonPlan = planRelatedUnitTests({
@@ -236,6 +475,35 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
   }
 })
 
+test('planRelatedUnitTests sets fullSuite=true when root test infrastructure changes', () => {
+  const root = createFixtureRepo()
+  try {
+    for (const infraFile of [
+      'package.json',
+      'yarn.lock',
+      'jest.config.base.cjs',
+      'scripts/jest-mikroorm-transformer.cjs',
+      'tsconfig.base.json',
+    ]) {
+      const plan = planRelatedUnitTests({
+        repoRoot: root,
+        changedFiles: [infraFile, 'packages/core/src/modules/configs/index.ts'],
+      })
+      assert.deepEqual(
+        plan,
+        {
+          fullSuite: true,
+          jestRuns: [],
+          nonJestWorkspaces: [],
+        },
+        `expected fullSuite=true for ${infraFile}`,
+      )
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('planRelatedUnitTests expands ci-area:* areaModules to existing src/modules/<id>/ paths', () => {
   const root = createFixtureRepo()
   try {
@@ -245,6 +513,7 @@ test('planRelatedUnitTests expands ci-area:* areaModules to existing src/modules
       areaModules: ['catalog', 'customers', 'nonexistent_module'],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [
         {
           workspaceDir: 'packages/core',
@@ -252,19 +521,20 @@ test('planRelatedUnitTests expands ci-area:* areaModules to existing src/modules
           mode: 'related',
           files: [],
           areaModulePaths: ['src/modules/catalog/', 'src/modules/customers/'],
+          guardTestPaths: [],
           forceExit: false,
         },
         {
           workspaceDir: 'packages/ui',
           packageName: '@open-mercato/ui',
           mode: 'related',
-          files: ['src/Button.tsx'],
+          files: [path.resolve(root, 'packages/ui/src/Button.tsx')],
           areaModulePaths: [],
+          guardTestPaths: [],
           forceExit: false,
         },
       ],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -279,18 +549,19 @@ test('planRelatedUnitTests sets forceExit for packages/ai-assistant', () => {
       changedFiles: ['packages/ai-assistant/src/tools/index.ts'],
     })
     assert.deepEqual(plan, {
+      fullSuite: false,
       jestRuns: [
         {
           workspaceDir: 'packages/ai-assistant',
           packageName: '@open-mercato/ai-assistant',
           mode: 'related',
-          files: ['src/tools/index.ts'],
+          files: [path.resolve(root, 'packages/ai-assistant/src/tools/index.ts')],
           areaModulePaths: [],
+          guardTestPaths: [],
           forceExit: true,
         },
       ],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -332,22 +603,19 @@ test('planRelatedUnitTests includes non-Jest workspaces create-app and eslint-pl
   }
 })
 
-test('planRelatedUnitTests enables runRootScriptsTests for scripts/ and .github/ changes', () => {
+test('planRelatedUnitTests omits runRootScriptsTests (ci.yml runs yarn test:scripts unconditionally)', () => {
   const root = createFixtureRepo()
   try {
     const scriptsPlan = planRelatedUnitTests({
       repoRoot: root,
-      changedFiles: ['scripts/ci/resolve-ci-scope.mts'],
+      changedFiles: ['scripts/ci/resolve-ci-scope.mts', '.github/workflows/ci.yml'],
     })
-    assert.equal(scriptsPlan.runRootScriptsTests, true)
-    assert.deepEqual(scriptsPlan.jestRuns, [])
-    assert.deepEqual(scriptsPlan.nonJestWorkspaces, [])
-
-    const githubPlan = planRelatedUnitTests({
-      repoRoot: root,
-      changedFiles: ['.github/workflows/ci.yml'],
+    assert.equal('runRootScriptsTests' in scriptsPlan, false)
+    assert.deepEqual(scriptsPlan, {
+      fullSuite: false,
+      jestRuns: [],
+      nonJestWorkspaces: [],
     })
-    assert.equal(githubPlan.runRootScriptsTests, true)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -383,18 +651,19 @@ test('CLI --dry-run prints JSON plan and exits 0 when no runs are planned', () =
     assert.equal(dryRun.status, 0, dryRun.stderr)
     const parsed = JSON.parse(dryRun.stdout)
     assert.deepEqual(parsed, {
+      fullSuite: false,
       jestRuns: [
         {
           workspaceDir: 'packages/core',
           packageName: '@open-mercato/core',
           mode: 'related',
-          files: ['src/modules/configs/index.ts'],
+          files: [path.resolve(root, 'packages/core/src/modules/configs/index.ts')],
           areaModulePaths: ['src/modules/catalog/'],
+          guardTestPaths: [],
           forceExit: false,
         },
       ],
       nonJestWorkspaces: [],
-      runRootScriptsTests: false,
     })
 
     const specOnlyFile = path.join(root, 'spec-only.txt')
