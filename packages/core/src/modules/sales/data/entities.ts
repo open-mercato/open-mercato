@@ -814,7 +814,7 @@ export class SalesSettings {
   properties: ['organizationId', 'tenantId', 'documentKind'],
 })
 export class SalesDocumentSequence {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'usesCounter'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -829,15 +829,14 @@ export class SalesDocumentSequence {
   documentKind!: SalesDocumentNumberKind
 
   /**
-   * @deprecated Since #5604 the authoritative counter is the Postgres sequence named after
-   * this row (`sales_docseq_<id without dashes>`); `nextval` on it is what issues document
-   * numbers. This column is retained for backward compatibility, is only refreshed by
-   * `setNextSequence` and by the down-migration, and must not be read as the current value —
-   * use `SalesDocumentNumberGenerator.peekSequences()`. Scheduled for removal one minor
-   * version after the deprecation window, per BACKWARD_COMPATIBILITY.md.
+   * @deprecated Read through `SalesDocumentNumberGenerator.peekSequences()`. This value can
+   * differ from the PostgreSQL sequence for series with `usesCounter` disabled.
    */
   @Property({ name: 'current_value', type: 'integer', default: 0 })
   currentValue: number = 0
+
+  @Property({ name: 'uses_counter', type: 'boolean', default: false })
+  usesCounter: boolean = false
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
