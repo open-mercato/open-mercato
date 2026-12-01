@@ -1,11 +1,12 @@
 import type { Client } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+import { createCliMaintenanceClient } from './db/maintenance-client'
 import { createInitTranslator } from './init-i18n'
 
 const INITIALIZATION_NAME = 'mercato-init'
 
 export type ExistingDatabaseDecision = 'proceed' | 'skip' | 'abort'
+type InitializationClient = Pick<Client, 'query'>
 
 export function decideExistingDatabase(existingUsersCount: number, skipIfInitialized: boolean): ExistingDatabaseDecision {
   if (!Number.isFinite(existingUsersCount) || existingUsersCount <= 0) return 'proceed'
@@ -14,10 +15,9 @@ export function decideExistingDatabase(existingUsersCount: number, skipIfInitial
 
 export async function withInitializationClient<T>(
   databaseUrl: string,
-  action: (client: Client) => Promise<T>,
+  action: (client: InitializationClient) => Promise<T>,
 ): Promise<T> {
-  const { Client } = await import('pg')
-  const client = new Client({ connectionString: databaseUrl, ssl: getSslConfig() })
+  const client = await createCliMaintenanceClient(databaseUrl)
   try {
     await client.connect()
     return await action(client)
@@ -26,7 +26,7 @@ export async function withInitializationClient<T>(
   }
 }
 
-export async function hasIncompleteInitialization(client: Client): Promise<boolean> {
+export async function hasIncompleteInitialization(client: InitializationClient): Promise<boolean> {
   const table = await client.query<{ regclass: string | null }>(
     "SELECT to_regclass('app_initializations') AS regclass",
   )
@@ -41,7 +41,7 @@ export async function hasIncompleteInitialization(client: Client): Promise<boole
 
 export type InitializationStart = { initializationId: string; clearedInterruptedAttempt: boolean }
 
-export async function startInitialization(client: Client): Promise<InitializationStart> {
+export async function startInitialization(client: InitializationClient): Promise<InitializationStart> {
   const translate = createInitTranslator(process.env)
   const lock = await client.query<{ locked: boolean }>(
     'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
@@ -73,11 +73,9 @@ export type InitializationSession = {
 }
 
 export async function openInitializationSession(databaseUrl: string): Promise<InitializationSession> {
-  const { Client } = await import('pg')
-  const client = new Client({ connectionString: databaseUrl, ssl: getSslConfig(), keepAlive: true })
-  client.on('error', () => undefined)
-  await client.connect()
+  const client = await createCliMaintenanceClient(databaseUrl, { pinned: true })
   try {
+    await client.connect()
     const { initializationId, clearedInterruptedAttempt } = await startInitialization(client)
     return {
       clearedInterruptedAttempt,
@@ -91,14 +89,14 @@ export async function openInitializationSession(databaseUrl: string): Promise<In
   }
 }
 
-export async function cancelInitializationWithoutUsers(client: Client, initializationId: string): Promise<void> {
+export async function cancelInitializationWithoutUsers(client: InitializationClient, initializationId: string): Promise<void> {
   await client.query(
     'DELETE FROM app_initializations WHERE id = $1 AND completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM users)',
     [initializationId],
   )
 }
 
-export async function completeInitialization(client: Client, initializationId: string): Promise<void> {
+export async function completeInitialization(client: InitializationClient, initializationId: string): Promise<void> {
   const result = await client.query(
     'UPDATE app_initializations SET completed_at = now() WHERE id = $1 AND completed_at IS NULL',
     [initializationId],
