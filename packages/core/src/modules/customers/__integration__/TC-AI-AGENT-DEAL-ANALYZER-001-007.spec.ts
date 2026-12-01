@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-AGENT-DEAL-ANALYZER-001 through TC-AI-AGENT-DEAL-ANALYZER-007
  *
