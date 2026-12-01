@@ -51,14 +51,14 @@ Let an admin export and import an agent's eval set from the agent's Evaluation t
 
 ### Phase 1: CLI import
 
-- [ ] 1.1 Add eval-set import CLI subcommand with tests
+- [x] 1.1 Add eval-set import CLI subcommand with tests — 4150774f0e
 
 ### Phase 2: UI
 
-- [ ] 2.1 Extract download helper and import-response reader
-- [ ] 2.2 Eval-set export menu
-- [ ] 2.3 Eval-set import dialog
-- [ ] 2.4 Wire into Evaluation tab and add i18n
+- [x] 2.1 Extract download helper and import-response reader — e8375c7698
+- [x] 2.2 Eval-set export menu — 2a55c2d87f
+- [x] 2.3 Eval-set import dialog — 30f8d10892
+- [x] 2.4 Wire into Evaluation tab and add i18n — 144fac50da
 
 ### Phase 3: Tests and docs
 
