@@ -327,7 +327,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           flash(call.result?.error || t('customer_accounts.admin.detail.sendResetLink.error', 'Failed to generate reset link'), 'error')
           return
         }
-        setResetLinkUrl(call.result.resetLink)
+        setResetLinkUrl(new URL(call.result.resetLink, window.location.origin).href)
         flash(t('customer_accounts.admin.detail.sendResetLink.flash.success', 'Reset link generated'), 'success')
       }, { id })
     } catch (err) {
