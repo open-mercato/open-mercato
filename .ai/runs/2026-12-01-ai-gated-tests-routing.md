@@ -65,8 +65,8 @@ Make the AI integration tests that need a provider key or a non-default app mode
 
 ### Phase 2: Real MCP HTTP server coverage (T-1, no model)
 
-- [x] 2.1 Add mcp:serve-http boot helper — 0e4c0b4e0d
-- [x] 2.2 Add real MCP server integration specs — 3fb4fb3b09
+- [x] 2.1 Add mcp:serve-http boot helper — ca3372139c (reuses the existing helper from #10772)
+- [x] 2.2 Add real MCP server integration specs — ca3372139c
 
 ### Phase 3: Local verification
 
