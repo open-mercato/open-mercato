@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import type { DataTableExportView, DataTableExportSectionConfig } from '@open-mercato/ui/backend/DataTable'
 import { CustomerTodosTable } from '../CustomerTodosTable'
 
 const CUSTOMER_ID = '3f0c9a52-6f1d-4c3e-9b8a-2d5e7f1a4b6c'
@@ -31,7 +32,8 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,
 }))
 
-type ExportSection = { prepare?: (format: string) => Promise<{ prepared: { rows: Array<Record<string, unknown>> } }> }
+type ExportSection = Pick<DataTableExportSectionConfig, 'prepare'>
+let currentView: DataTableExportView
 let latestExporter: { view?: ExportSection; full?: ExportSection } | false | undefined
 let latestOnPageChange: ((page: number) => void) | undefined
 
@@ -43,6 +45,12 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     exporter?: { view?: ExportSection; full?: ExportSection } | false
     pagination?: { onPageChange?: (page: number) => void }
   }) => {
+    const data = props.data ?? []
+    currentView = {
+      rowIds: data.map((row) => row.id),
+      columns: [{ field: 'customer.displayName', header: 'Customer' }],
+      rows: data.map((row) => ({ 'customer.displayName': row.customer?.displayName })),
+    }
     latestExporter = props.exporter
     latestOnPageChange = props.pagination?.onPageChange
     return (
@@ -183,11 +191,8 @@ describe('CustomerTodosTable customer filter', () => {
     await waitFor(() => expect(screen.getByTestId('rendered-rows')).toHaveTextContent('Globex'))
     expect(screen.getByTestId('rendered-rows')).not.toHaveTextContent('Acme Corp')
     const view = latestExporter && latestExporter.view
-    expect(view?.prepare).toBeDefined()
-    const exported = await view!.prepare!('csv')
-    const exportedNames = exported.prepared.rows.map((row) => JSON.stringify(row))
-    expect(exportedNames.join(' ')).toContain('Globex')
-    expect(exportedNames.join(' ')).not.toContain('Acme Corp')
+    const result = view && await view.prepare?.('csv', currentView)
+    expect(result).toMatchObject({ prepared: { rows: [{ 'customer.displayName': 'Globex' }] } })
   })
 
   it('requests only the first page of the newly selected customer when the filter changes on a later page', async () => {
