@@ -1,7 +1,22 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { asValue, createContainer } from 'awilix'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
+import { POST as startProcessExecution } from '../api/processes/[id]/executions/route'
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(),
+}))
 
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => {}),
@@ -359,19 +374,72 @@ describe('agent_orchestrator.processes.startExecution', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('starts normally once workflows is available', async () => {
+  it.each([
+    {
+      idempotencyKey: 'new-start',
+      status: 503,
+      body: { code: 'workflows_unavailable', error: expect.any(String) },
+    },
+    {
+      idempotencyKey: 'accepted-start',
+      status: 202,
+      body: { executionId: '00000000-0000-4000-8000-000000000001' },
+    },
+  ])('returns $status over HTTP for $idempotencyKey when workflows is disabled', async ({
+    idempotencyKey,
+    status,
+    body,
+  }) => {
     const { em, storeFor } = createFakeEm()
     seedDefinition(storeFor)
+    const acceptedExecution = {
+      id: '00000000-0000-4000-8000-000000000001',
+      tenantId: TENANT,
+      organizationId: ORG,
+      processDefinitionId: TASK_ID,
+      idempotencyKey: 'accepted-start',
+      status: 'running',
+    }
+    storeFor(ProcessInstance).push(acceptedExecution)
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue({
+        async execute(
+          id: string,
+          args: { input: Parameters<typeof startProcessExecutionCommand.execute>[0]; ctx: CommandRuntimeContext },
+        ) {
+          expect(id).toBe(startProcessExecutionCommand.id)
+          return { result: await startProcessExecutionCommand.execute(args.input, args.ctx) }
+        },
+      }),
+    })
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: baseInput.triggeredBy.ref,
+      tenantId: TENANT,
+      orgId: ORG,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: ORG,
+      filterIds: [ORG],
+      allowedIds: [ORG],
+      tenantId: TENANT,
+    })
 
-    const result = await startProcessExecutionCommand.execute(
-      baseInput,
-      makeCtx(em, { workflowsAvailable: true }),
+    const response = await startProcessExecution(
+      new Request(`http://localhost/api/agent_orchestrator/processes/${TASK_ID}/executions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey }),
+      }),
+      { params: Promise.resolve({ id: TASK_ID }) },
     )
 
-    expect(result.deduplicated).toBe(false)
-    expect(storeFor(ProcessInstance)).toHaveLength(1)
-    expect(emitAgentOrchestratorEvent).toHaveBeenCalledTimes(1)
-    expect(enqueueMock).toHaveBeenCalledWith({ executionId: result.executionId })
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual(body)
+    expect(storeFor(ProcessInstance)).toEqual([acceptedExecution])
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('409s a disabled definition', async () => {
