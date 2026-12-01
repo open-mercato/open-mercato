@@ -42,7 +42,7 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 
 ### Phase 1: Skip the redundant fallback
 
-- [ ] 1.1 Add the helper, use it in both list routes, and cover every outcome with unit tests
+- [x] 1.1 Add the helper, use it in both list routes, and cover every outcome with unit tests — 95d0283367
 
 ### Phase 2: Integration coverage
 
