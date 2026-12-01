@@ -18,7 +18,7 @@ const UUID_LOCATION = '55555555-5555-4555-8555-555555555555'
 const UUID_OTHER_LOCATION = '66666666-6666-4666-8666-666666666666'
 const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
-const SERIAL_PLACEHOLDER = 'Optional — for serial-tracked variants'
+const SERIAL_REQUIRED_PLACEHOLDER = 'Enter serial number'
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
 const mockT = (_key: string, fallback: string) => fallback ?? _key
@@ -163,7 +163,7 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     await startCounting()
     fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_OTHER_LOCATION } })
-    const serialInput = (await screen.findByPlaceholderText(SERIAL_PLACEHOLDER)) as HTMLInputElement
+    const serialInput = (await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)) as HTMLInputElement
     fireEvent.change(serialInput, { target: { value: 'SN-OTHER' } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
     expect(serialInput.value).toBe('')
@@ -194,7 +194,7 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     ])
     await startCounting({ fromBin: UUID_LOCATION })
 
-    const serialInput = (await screen.findByPlaceholderText(SERIAL_PLACEHOLDER)) as HTMLInputElement
+    const serialInput = (await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)) as HTMLInputElement
     await waitFor(() => expect(serialInput.value).toBe('SN-Q1'))
 
     await reviewAndCommit()
@@ -202,5 +202,53 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     const payload = await postedPayload()
     expect(payload.serialNumber).toBe('SN-Q1')
     expect(balanceLookups()).toContainEqual(expect.objectContaining({ serialNumber: 'SN-Q1' }))
+  })
+
+  it('blocks continuing to review a serial-tracked variant with a blank serial', async () => {
+    await startCounting()
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+
+    await screen.findByText('Serial number is required for this variant.')
+    expect(screen.queryByPlaceholderText(REASON_PLACEHOLDER)).toBeNull()
+    expect(apiCall).not.toHaveBeenCalledWith('/api/wms/inventory/cycle-count', expect.anything())
+  })
+
+  it('shows the serial field for a variant that only inherits serial tracking from its product-level profile', async () => {
+    const actualLoaders = jest.requireActual('../inventoryMutationLoaders')
+    ;(loadInventoryProfileForVariant as jest.Mock).mockImplementation(actualLoaders.loadInventoryProfileForVariant)
+    ;(apiCall as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/inventory-profiles') && url.includes('catalogVariantId=')) {
+        return { ok: true, result: { items: [] }, response: { ok: true, status: 200 } }
+      }
+      if (url.startsWith('/api/catalog/variants')) {
+        return {
+          ok: true,
+          result: { items: [{ id: UUID_VARIANT, product_id: 'product-uuid-1' }] },
+          response: { ok: true, status: 200 },
+        }
+      }
+      if (url.startsWith('/api/wms/inventory-profiles') && url.includes('catalogProductId=')) {
+        return {
+          ok: true,
+          result: { items: [{ track_lot: false, track_serial: true }] },
+          response: { ok: true, status: 200 },
+        }
+      }
+      return { ok: true, result: { items: [] }, response: { ok: true, status: 200 } }
+    })
+
+    await startCounting()
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+
+    await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)
   })
 })

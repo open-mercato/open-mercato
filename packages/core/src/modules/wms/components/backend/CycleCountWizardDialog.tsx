@@ -855,6 +855,16 @@ export function CycleCountWizardDialog({
       return
     }
 
+    if (trackSerial && !parsed.data.serialNumber) {
+      setFieldErrors({
+        serialNumber: t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
+      })
+      return
+    }
+
     setLoadingBalance(true)
     try {
       const onHand = await fetchBalanceOnHand({
@@ -885,7 +895,7 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, seedLotSuggestionsFromCandidates, t])
+  }, [applyValidationErrors, countSchema, form, seedLotSuggestionsFromCandidates, t, trackSerial])
 
   const handlePost = React.useCallback(async () => {
     const parsed = commitSchema.safeParse({ reason: form.reason })
@@ -897,6 +907,17 @@ export function CycleCountWizardDialog({
     if (!form.warehouseId || !form.locationId || !form.catalogVariantId) {
       flash(
         t('wms.backend.inventory.cycleCount.errors.scope', 'Complete setup and select a count location.'),
+        'error',
+      )
+      return
+    }
+
+    if (trackSerial && !form.serialNumber.trim()) {
+      flash(
+        t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
         'error',
       )
       return
@@ -1017,6 +1038,7 @@ export function CycleCountWizardDialog({
     resetToStep2,
     runMutation,
     t,
+    trackSerial,
     variance,
   ])
 
@@ -1701,14 +1723,17 @@ export function CycleCountWizardDialog({
                     {trackSerial || form.serialNumber ? (
                       <FormField
                         label={t('wms.backend.inventory.cycleCount.form.serial', 'Serial number')}
+                        required={trackSerial}
                         error={fieldErrors.serialNumber}
                       >
                         <Input
                           value={form.serialNumber}
                           onChange={(event) => patchForm({ serialNumber: event.target.value })}
                           placeholder={t(
-                            'wms.backend.inventory.cycleCount.form.serialPlaceholder',
-                            'Optional — for serial-tracked variants',
+                            trackSerial
+                              ? 'wms.backend.inventory.cycleCount.form.serialRequiredPlaceholder'
+                              : 'wms.backend.inventory.cycleCount.form.serialPlaceholder',
+                            trackSerial ? 'Enter serial number' : 'Optional — for serial-tracked variants',
                           )}
                           maxLength={120}
                           disabled={submitting || !form.catalogVariantId || !form.locationId}

@@ -125,17 +125,40 @@ type InventoryProfileListRow = {
   track_serial?: boolean | null
 }
 
+async function resolveCatalogProductIdForVariant(catalogVariantId: string): Promise<string | null> {
+  const params = buildQuery({ page: 1, pageSize: 1, id: catalogVariantId })
+  const call = await apiCall<PagedResponse<{ id?: string | null; product_id?: string | null }>>(
+    `/api/catalog/variants?${params}`,
+  )
+  if (!call.ok) return null
+  const productId = call.result?.items?.[0]?.product_id
+  return typeof productId === 'string' && productId.trim() ? productId.trim() : null
+}
+
+// Mirrors the server-side fallback (`loadEffectiveProfileForVariant` in
+// commands/inventory-actions.ts): a variant without its own profile inherits
+// tracking from its product-level profile.
 export async function loadInventoryProfileForVariant(
   catalogVariantId: string,
 ): Promise<InventoryProfileListRow | null> {
   const variantId = catalogVariantId.trim()
   if (!variantId) return null
-  const params = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
-  const call = await apiCall<PagedResponse<InventoryProfileListRow>>(
-    `/api/wms/inventory-profiles?${params}`,
+  const variantParams = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
+  const variantCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${variantParams}`,
   )
-  if (!call.ok) return null
-  return call.result?.items?.[0] ?? null
+  if (!variantCall.ok) return null
+  const variantProfile = variantCall.result?.items?.[0]
+  if (variantProfile) return variantProfile
+
+  const catalogProductId = await resolveCatalogProductIdForVariant(variantId)
+  if (!catalogProductId) return null
+  const productParams = buildQuery({ page: 1, pageSize: 1, catalogProductId })
+  const productCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${productParams}`,
+  )
+  if (!productCall.ok) return null
+  return productCall.result?.items?.[0] ?? null
 }
 
 export async function findLotIdByNumber(
@@ -996,9 +1019,36 @@ export async function fetchBalanceOnHand(input: {
     throw new BalanceLookupError()
   }
   const items = call.result?.items ?? []
-  const row = input.serialNumber?.trim()
-    ? items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizeBalanceLotId(input.lotId)) ?? null
-    : selectBalanceLookupRow(items, input.lotId)
+  const normalizedSerial = input.serialNumber?.trim()
+  let row: InventoryBalanceLookupRow | null
+  if (normalizedSerial) {
+    const normalizedLotId = normalizeBalanceLotId(input.lotId)
+    if (normalizedLotId) {
+      row = items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizedLotId) ?? null
+    } else {
+      // The serial is already present in a lot: the caller must select that
+      // lot before posting, or the count would write to a no-lot bucket that
+      // does not exist. Reuse the LOT_REQUIRED flow so the single candidate
+      // lot is offered the same way an ambiguous location would be.
+      const lotIds = [
+        ...new Set(
+          items
+            .map((item) => normalizeBalanceLotId(item.lot_id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+      if (lotIds.length > 0) {
+        throw new BalanceLookupError(
+          'Serial is stored in a lot; specify that lot.',
+          'LOT_REQUIRED',
+          lotIds,
+        )
+      }
+      row = items[0] ?? null
+    }
+  } else {
+    row = selectBalanceLookupRow(items, input.lotId)
+  }
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0

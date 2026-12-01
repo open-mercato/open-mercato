@@ -478,7 +478,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         suggestionsApiPath: '/api/wms/locations',
       })
 
-      const serialInput = cycleDialog.getByPlaceholder('Optional — for serial-tracked variants')
+      const serialInput = cycleDialog.getByPlaceholder('Enter serial number')
       await expect(serialInput).toBeEnabled({ timeout: 10_000 })
       await serialInput.pressSequentially(countedSerial)
       await expect(serialInput).toHaveValue(countedSerial)
