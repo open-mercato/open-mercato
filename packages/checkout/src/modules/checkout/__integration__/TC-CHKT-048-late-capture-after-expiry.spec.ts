@@ -49,10 +49,10 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const checkout = checkoutRecord[0] as { organization_id: string; tenant_id: string; link_id: string } | undefined
       expect(checkout).toBeTruthy()
       const expiredRows = await em.getConnection().execute(
-        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
+        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ? RETURNING id',
         ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
       )
-      expect(expiredRows.rowCount).toBe(1)
+      expect(expiredRows).toHaveLength(1)
       await em.getConnection().execute(
         'UPDATE checkout_links SET active_reservation_count = ?, is_locked = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
         [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
