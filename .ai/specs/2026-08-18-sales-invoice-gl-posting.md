@@ -2201,7 +2201,7 @@ Not yet re-reviewed after these edits.
 - Module Config: the key builder is `organizationConfigKey(name, organizationId)`, because it also covers the non-account key `postingEnabled`. The stored key format `"<name>:<organizationId>"` is unchanged.
 - Settings API: `PUT` runs the route mutation guards (`runRouteMutationGuards`) instead of the deprecated `validateCrudMutationGuard`/`runCrudMutationGuardAfterSuccess`.
 - File Manifest: the settings page lives at `backend/sales_invoices_gl_posting/settings/page.tsx` (served at `/backend/sales_invoices_gl_posting/settings`; `backend/settings/page.tsx` would map to the shared `/backend/settings` route), `lib/moduleConfig.ts` saves four values, and the module gains `i18n/`.
-- Ledger alignment: the ledger implementation (#9860) merged on 2026-11-27 and #5663 is approved, not merged; Multi-Currency (#6190) merged on 2026-11-27. The merged ledger stores `documentType` as free text of at most 100 characters, so `external_own` is a convention this module must send, not an enum the ledger validates. A posting into a locked fiscal period answers 422 without an error code, so the command cannot rely on a ledger code for that case.
+- Ledger alignment: the ledger implementation (#9860) merged on 2026-11-27 and the ledger spec (#5663) merged on 2026-12-01; Multi-Currency (#6190) merged on 2026-11-27. The merged ledger stores `documentType` as free text of at most 100 characters, so `external_own` is a convention this module must send, not an enum the ledger validates. A posting into a locked fiscal period answers 422 without an error code, so the command cannot rely on a ledger code for that case.
 
 ### 2026-11-30 — Sales maintainers' answer on imported and posted invoices (PR 9641)
 
