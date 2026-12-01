@@ -2900,6 +2900,12 @@ export async function run(argv = process.argv) {
           await (await lazyIntegration()).runIntegrationSpecCoverageReport(args)
         },
       },
+      {
+        command: 'record-build-env',
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).runRecordPrebuiltBuildEnvironment(args)
+        },
+      },
     ],
   } as any)
 

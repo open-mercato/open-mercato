@@ -138,6 +138,14 @@ jobs:
       core_timezone_reason: ${{ steps.job-scope.outputs.core_timezone_reason }}
       run_documents_multi_instance: ${{ steps.job-scope.outputs.run_documents_multi_instance }}
       documents_multi_instance_reason: ${{ steps.job-scope.outputs.documents_multi_instance_reason }}
+    env:
+      # The integration runner builds with these two values: OM_INTEGRATION_TEST adds its test-only
+      # modules (e.g. ratelimit_probe) and the Example overrides, and TC-UMES-010..012 need the
+      # devtools. Job-level so `yarn generate`, `yarn build:app` and the build-environment record
+      # below all see the same values. The shards reuse this build through
+      # OM_INTEGRATION_PREBUILT_ARTIFACTS and refuse it when the record differs from their own values.
+      OM_INTEGRATION_TEST: 'true'
+      NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -451,7 +459,18 @@ jobs:
         if: steps.integration-scope.outputs.skip != 'true'
         run: yarn build:app
 
+      - name: Record integration build environment
+        # Writes .mercato/next/om-integration-build-env.json, which travels with
+        # the app-build artifact. The shards compare it with the values the
+        # integration runner uses and fail instead of testing a different app.
+        if: steps.integration-scope.outputs.skip != 'true'
+        run: yarn mercato test record-build-env
+
       - name: Check Documents bundle budgets
+        # Measures the integration build above (UMES devtools and the
+        # OM_INTEGRATION_TEST modules included), not a production build. Those
+        # extras can only add to the measured size, so the budget is stricter
+        # here than in production, never looser.
         if: steps.integration-scope.outputs.skip != 'true'
         run: yarn documents:check-bundles
 
@@ -1544,8 +1563,10 @@ jobs:
           name: build-artifacts
 
       - name: Download app build
-        # Reuses the Next.js build produced by prepare — avoids rebuilding
-        # (~96s) in each of the 15 parallel shards (~24 min saved total).
+        # The Next.js build produced by prepare. The runner steps below reuse it
+        # only because they set OM_INTEGRATION_PREBUILT_ARTIFACTS=1; without that
+        # switch `yarn test:integration:*` rebuilds everything itself. The runner
+        # checks the build's recorded environment against its own values.
         uses: actions/download-artifact@v8
         with:
           name: app-build
@@ -1569,6 +1590,7 @@ jobs:
       - name: Run ephemeral integration tests with code coverage
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
+          OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
@@ -1611,6 +1633,7 @@ jobs:
           RATE_LIMIT_STRATEGY: memory
           RATE_LIMIT_LOGIN_IP_POINTS: '2'
           RATE_LIMIT_CUSTOMER_LOGIN_IP_POINTS: '2'
+          OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
         run: yarn test:integration:ephemeral TC-AUTH-016 --no-reuse-env
 
       - name: Verify Entities settings with Configs omitted
