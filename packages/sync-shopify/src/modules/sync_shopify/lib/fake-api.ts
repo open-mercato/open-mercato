@@ -1,5 +1,4 @@
 import { setShopifyDefaultFetch } from './client'
-import { DEFAULT_SHOPIFY_API_VERSION } from './types'
 
 export const OM_SYNC_SHOPIFY_FAKE_API = 'OM_SYNC_SHOPIFY_FAKE_API'
 export const FAKE_SHOPIFY_SHOP_DOMAIN = 'qa-import.myshopify.com'
@@ -387,12 +386,12 @@ export function isFakeShopifyApiEnabled(env: NodeJS.ProcessEnv = process.env): b
 
 export function createFakeShopifyFetch(realFetch: typeof fetch = fetch): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = String(typeof input === 'string' || input instanceof URL ? input : input.url)
-    if (!url.includes('.myshopify.com/')) {
+    const url = input instanceof URL ? input : URL.parse(typeof input === 'string' ? input : input.url)
+    if (!url?.hostname.endsWith('.myshopify.com')) {
       return realFetch(input, init)
     }
 
-    if (url.endsWith('/admin/oauth/access_token')) {
+    if (url.pathname === '/admin/oauth/access_token') {
       const params = new URLSearchParams(String(init?.body ?? ''))
       if (params.get('client_id') !== FAKE_SHOPIFY_CLIENT_ID || params.get('client_secret') !== FAKE_SHOPIFY_CLIENT_SECRET) {
         return jsonResponse({ error: 'invalid_client', error_description: 'Fake Shopify rejected credentials.' }, 400)
@@ -404,7 +403,7 @@ export function createFakeShopifyFetch(realFetch: typeof fetch = fetch): typeof 
       })
     }
 
-    if (!url.includes(`/admin/api/${DEFAULT_SHOPIFY_API_VERSION}/graphql.json`) && !url.includes('/admin/api/')) {
+    if (!url.pathname.startsWith('/admin/api/')) {
       return jsonResponse({ errors: [{ message: 'Fake Shopify endpoint not found.' }] }, 404)
     }
 
