@@ -614,6 +614,93 @@ describe('loadOperationalDashboard helpers', () => {
     jest.useRealTimers()
   })
 
+  it('loadOperationalDashboard lists expiry cards for a warehouse whose stocked lots expire after 100 stockless ones', async () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    jest.useFakeTimers()
+    jest.setSystemTime(now)
+
+    const warehouseId = '11111111-1111-4111-8111-111111111111'
+    const makeLot = (id: string, expiresAt: Date) =>
+      ({
+        id,
+        lotNumber: id.toUpperCase(),
+        sku: 'SKU-1',
+        catalogVariantId: '44444444-4444-4444-8444-444444444444',
+        status: 'available',
+        expiresAt,
+        updatedAt: now,
+      }) as InventoryLot
+    const stocklessExpiringLots = Array.from({ length: 100 }, (_, index) =>
+      makeLot(`empty-soon-${index}`, new Date(now.getTime() + (index + 1) * 60 * 1000)),
+    )
+    const stocklessPastDueLots = Array.from({ length: 100 }, (_, index) =>
+      makeLot(`empty-past-${index}`, new Date('2026-04-01T00:00:00.000Z')),
+    )
+    const stockedExpiringLot = makeLot('stocked-soon', new Date('2026-06-01T00:00:00.000Z'))
+    const stockedPastDueLot = makeLot('stocked-past', new Date('2026-05-01T00:00:00.000Z'))
+    const allLots = [...stocklessExpiringLots, stockedExpiringLot, ...stocklessPastDueLots, stockedPastDueLot]
+    const balances = [
+      makeBalance({ warehouseId, quantityOnHand: '4', lot: stockedExpiringLot }),
+      makeBalance({ warehouseId, quantityOnHand: '2', lot: stockedPastDueLot }),
+    ]
+
+    findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
+    findWithDecryptionMock.mockImplementation(async (_em, entity, where, options) => {
+      if (entity === InventoryBalance) return balances
+      if (entity !== InventoryLot) return []
+      const lotWhere = where as { id?: { $in?: string[] }; expiresAt?: Record<string, unknown> }
+      if (lotWhere.id?.$in) return allLots.filter((lot) => lotWhere.id?.$in?.includes(lot.id))
+      const source = lotWhere.expiresAt && '$gte' in lotWhere.expiresAt ? stocklessExpiringLots : stocklessPastDueLots
+      return source.slice(0, options?.limit ?? source.length)
+    })
+    const execute = jest.fn().mockImplementation(async (sql: string, params: unknown[]) => {
+      if (!sql.includes('exists') || !params.includes(warehouseId)) return []
+      if (sql.includes('l.expires_at <= ?')) return [{ id: stockedExpiringLot.id }]
+      if (sql.includes('l.expires_at < ?')) return [{ id: stockedPastDueLot.id }]
+      return []
+    })
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    const payload = await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    })
+
+    expect(payload.expiryLots).toEqual([
+      expect.objectContaining({ id: 'stocked-soon', category: 'expiringSoon', availableQuantity: 4 }),
+      expect.objectContaining({ id: 'stocked-past', category: 'pastDue', availableQuantity: 2 }),
+    ])
+    const cardCalls = execute.mock.calls.filter((call) => String(call[0]).includes('exists'))
+    expect(cardCalls).toHaveLength(2)
+    for (const [sql] of cardCalls) {
+      expect(String(sql)).toContain('b.tenant_id = l.tenant_id')
+      expect(String(sql)).toContain('quantity_allocated')
+      expect(String(sql)).toContain('order by l.expires_at asc, l.id asc limit ?')
+    }
+    expect(cardCalls.map((call) => call[1])).toEqual([
+      [
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        new Date('2026-05-28T00:00:00.000Z'),
+        new Date('2026-06-27T00:00:00.000Z'),
+        warehouseId,
+        5,
+      ],
+      [
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        new Date('2026-05-28T00:00:00.000Z'),
+        warehouseId,
+        5,
+      ],
+    ])
+
+    jest.useRealTimers()
+  })
+
   it('startOfUtcDay normalizes timestamps to UTC midnight', () => {
     expect(startOfUtcDay(new Date('2026-05-28T23:59:59.000Z')).toISOString()).toBe(
       '2026-05-28T00:00:00.000Z',

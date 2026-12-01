@@ -641,6 +641,63 @@ async function loadExpiringSoonLotCount(
   return toOperationalDashboardNumber(rows[0]?.count)
 }
 
+async function loadExpiryCardLots(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
+  category: OperationalDashboardExpiryLotRow['category'],
+  todayStart: Date,
+  expiringCutoff: Date,
+): Promise<InventoryLot[]> {
+  const params: unknown[] = [scope.organizationId, scope.tenantId, todayStart]
+  let expiryCondition = 'l.expires_at < ?'
+  if (category === 'expiringSoon') {
+    expiryCondition = 'l.expires_at >= ? and l.expires_at <= ?'
+    params.push(expiringCutoff)
+  }
+  let sql = `
+    select l.id
+    from wms_inventory_lots l
+    where l.organization_id = ?
+      and l.tenant_id = ?
+      and l.deleted_at is null
+      and l.status = 'available'
+      and l.expires_at is not null
+      and ${expiryCondition}
+      and exists (
+        select 1
+        from wms_inventory_balances b
+        where b.lot_id = l.id
+          and b.organization_id = l.organization_id
+          and b.tenant_id = l.tenant_id
+          and b.deleted_at is null
+          and (
+            coalesce(b.quantity_on_hand, 0)
+            - coalesce(b.quantity_reserved, 0)
+            - coalesce(b.quantity_allocated, 0)
+          ) > 0
+  `
+  if (scope.warehouseId) {
+    sql += ' and b.warehouse_id = ?'
+    params.push(scope.warehouseId)
+  }
+  sql += ') order by l.expires_at asc, l.id asc limit ?'
+  params.push(EXPIRY_CARD_LIMIT)
+  const rows = await em.getConnection().execute<Array<{ id: string }>>(sql, params)
+  if (rows.length === 0) return []
+  return findWithDecryption(
+    em,
+    InventoryLot,
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+      id: { $in: rows.map((row) => row.id) },
+    },
+    { orderBy: { expiresAt: 'ASC', id: 'ASC' } },
+    resolveDecryptionScope(scope),
+  )
+}
+
 async function loadPastDueDailyCounts(
   em: EntityManager,
   scope: OperationalDashboardScope,
@@ -747,35 +804,13 @@ export async function loadOperationalDashboard(
 
   const warehouseFilter = scope.warehouseId ? { warehouse: scope.warehouseId } : {}
 
-  const [profiles, balances, expiringSoonLots, pastDueLots, reservations, activityMovements] = await Promise.all([
+  const [profiles, balances, reservations, activityMovements] = await Promise.all([
     findWithDecryption(em, ProductInventoryProfile, baseScope, undefined, decryptionScope),
     findWithDecryption(
       em,
       InventoryBalance,
       { ...baseScope, ...warehouseFilter },
       { populate: ['warehouse', 'location', 'lot'] },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $gte: todayStart, $lte: expiringCutoff },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $lt: todayStart },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
       decryptionScope,
     ),
     findWithDecryption(
@@ -825,6 +860,8 @@ export async function loadOperationalDashboard(
     agingReservationsSparklineRows,
     todaysMovesSparklineRows,
     monthlyTrends,
+    expiringSoonLots,
+    pastDueLots,
   ] = await Promise.all([
     countMovementsBetween(em, scope, todayStart, tomorrowStart),
     countMovementsBetween(em, scope, yesterdayStart, todayStart),
@@ -842,6 +879,8 @@ export async function loadOperationalDashboard(
       new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (MONTHLY_TREND_MONTHS - 1), 1)),
       now,
     ),
+    loadExpiryCardLots(em, scope, 'expiringSoon', todayStart, expiringCutoff),
+    loadExpiryCardLots(em, scope, 'pastDue', todayStart, expiringCutoff),
   ])
 
   const kpis: OperationalDashboardKpi[] = [

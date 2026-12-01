@@ -23,6 +23,7 @@ export const integrationMeta = {
 
 type OperationalDashboardResponse = {
   kpis?: Array<{ id?: string; count?: number }>
+  expiryLots?: Array<{ id?: string; category?: string; availableQuantity?: number }>
 }
 
 const STOCKLESS_LOT_COUNT = 100
@@ -31,7 +32,7 @@ const CREATE_BATCH_SIZE = 10
 test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch limit', () => {
   test.setTimeout(180_000)
 
-  test('counts a stocked expiring lot even when 100 earlier-expiring lots have no stock', async ({ request }) => {
+  test('counts and lists a stocked expiring lot even when 100 earlier-expiring lots have no stock', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -157,6 +158,9 @@ test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch 
       const dashboardBody = await readJsonSafe<OperationalDashboardResponse>(dashboardResponse)
       const expiringSoon = dashboardBody?.kpis?.find((kpi) => kpi.id === 'expiringSoon')
       expect(expiringSoon?.count).toBe(1)
+      expect(dashboardBody?.expiryLots).toEqual([
+        expect.objectContaining({ id: stockedLotId, category: 'expiringSoon', availableQuantity: 2 }),
+      ])
     } finally {
       if (stockAdjusted && warehouseId && locationId && variantId && stockedLotId) {
         await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
