@@ -37,9 +37,9 @@ output-integrity page covering every rule kind.
 
 ### Phase 1: Example checker
 
-- [ ] 1.1 Add the custom checker, rule, registration and tests
+- [x] 1.1 Add the custom checker, rule, registration and tests — ff2d1cae24
 
 ### Phase 2: Docs
 
-- [ ] 2.1 Document the custom rule in the example README
-- [ ] 2.2 Add the output-integrity docs page
+- [x] 2.1 Document the custom rule in the example README — 700c3e6ba3
+- [x] 2.2 Add the output-integrity docs page — 4ba7a4ae41
