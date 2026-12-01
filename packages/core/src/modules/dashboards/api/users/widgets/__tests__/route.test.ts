@@ -21,10 +21,12 @@ const em = {
 }
 
 const rbac = { loadAcl: jest.fn(), userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
+const legacyGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 const container = {
-  hasRegistration: (name: string) => name === 'em' || name === 'rbacService',
+  hasRegistration: (name: string) => ['crudMutationGuardService', 'em', 'rbacService'].includes(name),
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return legacyGuard
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -112,6 +114,46 @@ describe('dashboards user widgets route mutation guard', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(guardAfterSuccessMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves refusals from the legacy mutation guard in the target scope', async () => {
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: targetOrgId })
+    legacyGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 409, body: { error: 'conflict' } })
+
+    const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'conflict' })
+    expect(legacyGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId: targetOrgId,
+      userId: adminUserId,
+      resourceKind: 'dashboards.userWidgets',
+      resourceId: targetUserId,
+      operation: 'update',
+    }))
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(legacyGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  it('runs the legacy after-success hook in the target scope after the write is committed', async () => {
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: targetOrgId })
+    em.findOne.mockResolvedValueOnce(null)
+    legacyGuard.validateMutation.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'legacy' } })
+
+    const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+
+    expect(response.status).toBe(200)
+    expect(legacyGuard.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId: targetOrgId,
+      userId: adminUserId,
+      resourceKind: 'dashboards.userWidgets',
+      resourceId: targetUserId,
+      operation: 'update',
+      metadata: { token: 'legacy' },
+    }))
+    expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(legacyGuard.afterMutationSuccess.mock.invocationCallOrder[0])
   })
 
   it('evaluates the guards in the target user scope with the caller identity', async () => {

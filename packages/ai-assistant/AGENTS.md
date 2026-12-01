@@ -138,7 +138,7 @@ Typed AI agents live in each module's root `ai-agents.ts`. The generator auto-di
 
 ### How to Add an AI Tool Pack
 
-Typed tools live under `<module>/ai-tools/` and register via `defineAiTool`. Tool packs are exposed to agents through the agent's `allowedTools` array.
+Typed packs live in `<module>/ai-tools/`. Get `defineApiBackedAiTool` from `@open-mercato/shared/lib/ai/api-backed-tool`.
 
 ```typescript
 import { defineAiTool } from '@open-mercato/ai-assistant'
@@ -578,7 +578,7 @@ Use 2 meta-tools instead of individual endpoint/schema tools. The AI writes Java
 | `search` | `spec` (OpenAPI paths + entity schemas) | When discovering endpoints, understanding schemas, or exploring the API surface |
 | `execute` | `api.request()`, `context` | When making API calls to read or write data |
 
-**Example workflow the agent follows**:
+**Example with Customers enabled**:
 1. Agent receives: "Find all customers in New York"
 2. Agent calls `search({ code: 'async () => Object.keys(spec.paths).filter(p => p.includes("customer"))' })`
 3. Agent calls `search({ code: 'async () => spec.paths["/api/customers/companies"]?.get' })` to see endpoint details

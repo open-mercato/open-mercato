@@ -194,7 +194,7 @@ export async function PUT(req: Request) {
     },
   })
   if (!guardResult.ok) {
-    return NextResponse.json(guardResult.errorBody, { status: guardResult.errorStatus })
+    return guardResult.response
   }
 
   const effective = userWidgetSettingsSchema.safeParse({
