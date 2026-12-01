@@ -193,6 +193,59 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     expect(findMock).not.toHaveBeenCalled()
   })
 
+  describe.each(['-1', '-100', '-150'])('negative tax rate %s', (taxRate) => {
+    it.each([
+      { unitPriceNet: '10', unitPriceGross: null },
+      { unitPriceNet: null, unitPriceGross: '12' },
+      { unitPriceNet: '10', unitPriceGross: '12' },
+    ])('refuses a row carrying the rate with prices %j', async (amounts) => {
+      const rows = [baseRow({ ...amounts, taxRate })]
+
+      const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+      expect(result.priceRow).toBeNull()
+      expect(result.amountNetExact).toBeNull()
+      expect(result.amountGrossExact).toBeNull()
+      expect(result.taxRatePercent).toBeNull()
+      expect(result.priceIsPromotional).toBe(false)
+      expect(result.tiers).toEqual([])
+      expect(findMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { unitPriceNet: '10', unitPriceGross: null },
+      { unitPriceNet: null, unitPriceGross: '12' },
+    ])('refuses a negative fallback rate with prices %j', async (amounts) => {
+      addTaxRate({ rate: taxRate })
+      const rows = [baseRow(amounts)]
+
+      const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+      expect(result.priceRow).toBeNull()
+      expect(result.amountNetExact).toBeNull()
+      expect(result.amountGrossExact).toBeNull()
+      expect(result.taxRatePercent).toBeNull()
+      expect(result.tiers).toEqual([])
+    })
+  })
+
+  it('does not advertise quantity tiers when a tier has an invalid tax rate', async () => {
+    const rows = [
+      baseRow({ id: 'tier-1', minQuantity: 1, unitPriceNet: '10', taxRate: '0' }),
+      baseRow({ id: 'tier-5', minQuantity: 5, unitPriceNet: '9', taxRate: '-100' }),
+      baseRow({ id: 'tier-10', minQuantity: 10, unitPriceNet: '8', taxRate: '20' }),
+    ]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('tier-1')
+    expect(result.amountNetExact).toBe('10')
+    expect(result.amountGrossExact).toBe('10')
+    expect(result.tiers).toEqual([])
+    expect(result.currentTier).toBeNull()
+    expect(result.nextTier).toBeNull()
+  })
+
   it('prefers the active customer-group tax rate over the ungrouped default', async () => {
     addTaxRate({ rate: '23.0000', customerGroupId: null })
     addTaxRate({ rate: '5.0000', customerGroupId: 'group-a' })
