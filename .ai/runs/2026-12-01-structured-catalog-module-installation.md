@@ -53,9 +53,9 @@ Implement the consumer-side capabilities defined in `.ai/specs/2026-11-05-struct
 
 ### Phase 1: Prompt presentation
 
-- [ ] 1.1 Implement searchable terminal picker module
-- [ ] 1.2 Wire searchable prompt and numbered fallback into catalog step and CLI
-- [ ] 1.3 Add unit and PTY CLI parity tests for searchable and numbered prompts
+- [x] 1.1 Implement searchable terminal picker module — 7c762ae08a
+- [x] 1.2 Wire searchable prompt and numbered fallback into catalog step and CLI — 7c762ae08a
+- [x] 1.3 Add unit and PTY CLI parity tests for searchable and numbered prompts — 7c762ae08a
 
 ### Phase 2: Structured recipes and disabled-core advice
 
