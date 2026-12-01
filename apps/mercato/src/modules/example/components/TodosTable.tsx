@@ -94,8 +94,6 @@ function buildBaseColumns(t: (key: string, params?: Record<string, string | numb
       },
       meta: { priority: 4 },
     },
-    { accessorKey: 'cf_description', header: t('example.todos.table.column.description'), meta: { priority: 7 } },
-    { accessorKey: 'cf_assignee', header: t('example.todos.table.column.assignees'), meta: { priority: 8 } },
   ]
 }
 
@@ -146,7 +144,7 @@ export default function TodosTable() {
   })
   const cfDefs = rawCfDefs ?? EMPTY_CUSTOM_FIELD_DEFS
 
-  const computedColumns = React.useMemo(() => {
+  const columns = React.useMemo(() => {
     const base = buildBaseColumns(t, severityPreset)
     if (!cfDefs.length) return base
     const localizedDefs = cfDefs.map((definition) => {
@@ -159,12 +157,11 @@ export default function TodosTable() {
   }, [cfDefs, t])
 
   const viewExportColumns = React.useMemo(() => {
-    const sourceColumns = computedColumns
-    return sourceColumns
+    return columns
       .map((col) => {
-        const accessorKey = (col as any).accessorKey
-        if (!accessorKey || typeof accessorKey !== 'string') return null
+        if (!('accessorKey' in col) || typeof col.accessorKey !== 'string' || !col.accessorKey) return null
         if ((col as any).meta?.hidden) return null
+        const { accessorKey } = col
         const header = typeof col.header === 'string'
           ? col.header
           : accessorKey.startsWith('cf_')
@@ -173,7 +170,7 @@ export default function TodosTable() {
         return { field: accessorKey, header }
       })
       .filter((col): col is { field: string; header: string } => !!col)
-  }, [computedColumns])
+  }, [columns])
 
   const fullExportParams = React.useMemo(() => {
     const params: Record<string, string> = { exportScope: 'full', all: 'true' }
@@ -184,8 +181,6 @@ export default function TodosTable() {
     }
     return params
   }, [sorting])
-
-  const effectiveColumns = computedColumns
 
   const { data: todosData, isLoading, error } = useQuery<TodosResponse>({
     queryKey: ['todos', queryParams, scopeVersion],
@@ -282,7 +277,7 @@ export default function TodosTable() {
             <Link href="/backend/todos/create">{t('example.todos.table.actions.create')}</Link>
           </Button>
         )}
-        columns={effectiveColumns}
+        columns={columns}
         data={todosWithOrgNames}
         exporter={exportConfig}
         searchValue={title}
