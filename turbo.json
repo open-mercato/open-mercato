@@ -67,7 +67,8 @@
     },
     "db:migrate": {
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["DATABASE_URL", "OM_TENANT_RLS*"]
     },
     "db:greenfield": {
       "cache": false,

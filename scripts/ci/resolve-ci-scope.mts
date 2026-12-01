@@ -3,7 +3,7 @@
 // .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md, Phase 2.
 // The ci.yml prepare job loads this file and ci-scope.json from the PR's base commit and runs
 // them from inline drivers; keep the exports they import (parseCiScopeConfig, resolveCiScope,
-// resolveJobScope, CiScopeError) stable. scripts/__tests__/resolve-ci-scope.test.ts proves parity with the
+// resolveJobScope, resolveStepScope, CiScopeError) stable. scripts/__tests__/resolve-ci-scope.test.ts proves parity with the
 // pre-resolver logic for unlabelled PRs. The job-scope step imports resolveJobScope the same way
 // and runs every job when the base copy predates it. Run with plain `node` — Node strips the type annotations.
 
@@ -11,12 +11,31 @@ export const SCOPE_CONTROL_PATHS: readonly string[] = [
   '.github/ci-scope.json',
   '.github/ci-scope.schema.json',
   'scripts/ci/resolve-ci-scope.mts',
+  'scripts/ci/run-related-unit-tests.mts',
 ]
 
 export const AREA_LABEL_PREFIX = 'ci-area:'
 const CI_LABEL_PREFIX = 'ci-'
 const DEFAULT_LEVEL = 'scoped'
 const MODULE_PATH_PATTERN = /(?:packages\/[^/]+|apps\/[^/]+)\/src\/modules\/([^/]+)/g
+const INTEGRATION_SPEC_PATH_PATTERN = /^(?:packages|apps)\/[^/]+\/(?:.+\/)?__integration__\/.+$/
+const CREATE_APP_TEMPLATE_PREFIX = 'packages/create-app/template/'
+
+export function isIntegrationSpecPath(file: string): boolean {
+  if (file.startsWith(CREATE_APP_TEMPLATE_PREFIX)) return false
+  return INTEGRATION_SPEC_PATH_PATTERN.test(file)
+}
+
+function toIntegrationSpecTarget(file: string): string | null {
+  if (file.includes(',') || file.includes('\n')) return null
+  if (file.endsWith('.spec.ts')) return file
+  if (file.endsWith('.meta.ts')) {
+    const basename = file.slice(file.lastIndexOf('/') + 1)
+    if (basename === 'meta.ts') return null
+    return `${file.slice(0, -'.meta.ts'.length)}.spec.ts`
+  }
+  return null
+}
 
 export type CiScopeConfig = {
   default: 'scoped'
@@ -51,7 +70,9 @@ export type CiScopeResult = {
   modules: string[]
   changedModules: string[]
   areas: string[]
+  areaModules: string[]
   skipIntegration: boolean
+  integrationSpecs: string[]
   reasons: string[]
   summary: string
 }
@@ -269,13 +290,26 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
   }
   areas.sort()
 
-  const areaModules = areas.flatMap((area) => config.areas[area])
+  const areaModules = [...new Set(areas.flatMap((area) => config.areas[area]))].sort()
   const scopedModules = [...new Set([...changedModules, ...areaModules])].sort()
   if (level !== DEFAULT_LEVEL && level !== fullLevel && scopedModules.length === 0) {
     raise(fullLevel, `${level} requested but no module changed and no ci-area label`)
   }
+  const allIntegrationSpecPaths =
+    event === 'pull_request' &&
+    level === DEFAULT_LEVEL &&
+    areas.length === 0 &&
+    input.changedFiles.length > 0 &&
+    input.changedFiles.every(isIntegrationSpecPath)
+  let integrationSpecs: string[] = []
+  if (allIntegrationSpecPaths) {
+    const mapped = input.changedFiles.map(toIntegrationSpecTarget)
+    if (mapped.every((spec): spec is string => spec !== null)) {
+      integrationSpecs = [...new Set(mapped)].sort()
+    }
+  }
   const modules = level === fullLevel ? [] : scopedModules
-  const skipIntegration = level !== fullLevel && modules.length === 0
+  const skipIntegration = level !== fullLevel && modules.length === 0 && integrationSpecs.length === 0
 
   const docsPatterns = config.docsOnly.map(globToRegExp)
   const docsOnly = input.changedFiles.length > 0 && input.changedFiles.every((file) => docsPatterns.some((pattern) => pattern.test(file)))
@@ -287,9 +321,11 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
     modules,
     changedModules,
     areas,
+    areaModules,
     skipIntegration,
+    integrationSpecs,
     reasons,
-    summary: summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration }),
+    summary: summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration, integrationSpecs }),
   }
 }
 
@@ -297,6 +333,7 @@ export type JobScopeInput = {
   level: string
   changedFiles: readonly string[]
   affectedPackages: readonly string[] | null
+  areaModules?: readonly string[]
 }
 
 export type JobScopeDecision = {
@@ -310,6 +347,10 @@ function fullLevelName(config: CiScopeConfig): string {
 
 export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Record<string, JobScopeDecision> {
   const decisions: Record<string, JobScopeDecision> = {}
+  const integrationOnlyWithoutAreas =
+    input.changedFiles.length > 0 &&
+    input.changedFiles.every(isIntegrationSpecPath) &&
+    (input.areaModules?.length ?? 0) === 0
   for (const [jobId, job] of Object.entries(config.packageScopedJobs)) {
     if (input.level === fullLevelName(config)) {
       decisions[jobId] = { run: true, reason: `${input.level} suite` }
@@ -317,6 +358,10 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
     }
     if (input.affectedPackages === null) {
       decisions[jobId] = { run: true, reason: 'affected packages unknown (turbo did not report them)' }
+      continue
+    }
+    if (integrationOnlyWithoutAreas) {
+      decisions[jobId] = { run: false, reason: 'out of scope · no runtime or unit-test package files changed' }
       continue
     }
     const packages = job.packages.filter((name) => input.affectedPackages?.includes(name))
@@ -335,7 +380,187 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
   return decisions
 }
 
-function summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration }: {
+export type StepScopeInput = {
+  level: string
+  changedFiles: readonly string[]
+  changedModules: readonly string[]
+  areaModules: readonly string[]
+  integrationSpecs: readonly string[]
+  reasons?: readonly string[]
+}
+
+export type StepScopeResult = {
+  runFullUnitTests: boolean
+  runTypecheck: boolean
+  runRedisTests: boolean
+  runMarkitdown: boolean
+  runPackedKernel: boolean
+  runDsScaffold: boolean
+  runCreateAppParity: boolean
+  runDocumentsBundles: boolean
+  runDockerBuild: boolean
+  runAuthRateLimit: boolean
+  runConfigsOmitted: boolean
+}
+
+const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
+export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
+  'package.json',
+  'yarn.lock',
+  '.yarnrc.yml',
+  'turbo.json',
+  'jest.config.base.cjs',
+  'jest.setup.ts',
+  'jest.dom.setup.ts',
+  'scripts/jest-mikroorm-transformer.cjs',
+  'scripts/jest-typescript-resolver.cjs',
+  ROOT_TSCONFIG_PATTERN,
+]
+const TYPECHECK_FILE_PATTERN =
+  /(?:\.(?:[cm]?[tj]sx?|json|css|sql)|(?:^|\/)(?:yarn\.lock|\.yarnrc\.yml))$/i
+const UNIT_TEST_FILE_PATTERN = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[tj]sx?$/
+const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
+const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
+
+function isRootUnitTestInfraPath(file: string): boolean {
+  return ROOT_UNIT_TEST_INFRA_PATHS.some((entry) => (typeof entry === 'string' ? file === entry : entry.test(file)))
+}
+
+export function isTypecheckRelevantPath(file: string): boolean {
+  if (file.startsWith('apps/docs/')) return false
+  return TYPECHECK_FILE_PATTERN.test(file)
+}
+
+export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): StepScopeResult {
+  const fullLevel = fullLevelName(config)
+  const docsPatterns = config.docsOnly.map(globToRegExp)
+  const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
+  const nonIntegrationFiles = input.changedFiles.filter((file) => !isIntegrationSpecPath(file))
+
+  const hasNonAreaElevation =
+    input.level !== DEFAULT_LEVEL &&
+    (!input.reasons || input.reasons.some((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`)))
+
+  const runFullUnitTests =
+    input.level === fullLevel ||
+    hasNonAreaElevation ||
+    input.changedFiles.length === 0 ||
+    input.changedFiles.some(isRootUnitTestInfraPath)
+
+  const runTypecheck =
+    runFullUnitTests ||
+    input.areaModules.length > 0 ||
+    input.changedFiles.some((file) => !isDocsFile(file) && isTypecheckRelevantPath(file))
+
+  const runRedisTests =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('packages/cache/') ||
+        file.startsWith('packages/queue/') ||
+        file.startsWith('packages/shared/src/lib/crud/') ||
+        file === 'package.json' ||
+        file === 'yarn.lock' ||
+        file === 'jest.config.base.cjs',
+    )
+
+  const runMarkitdown =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('packages/core/src/modules/attachments/') ||
+        file.startsWith('packages/documents/') ||
+        file.startsWith('packages/ai-assistant/') ||
+        file === 'package.json' ||
+        file === 'yarn.lock',
+    )
+
+  const runPackedKernel =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('packages/create-app/') ||
+        file.startsWith('packages/cli/') ||
+        file.startsWith('apps/mercato/src/app/') ||
+        file.startsWith('config/verdaccio/') ||
+        file === 'docker-compose.yml' ||
+        file === 'package.json' ||
+        file === 'yarn.lock' ||
+        file === '.yarnrc.yml' ||
+        ROOT_TSCONFIG_PATTERN.test(file),
+    )
+
+  const runDsScaffold =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('packages/cli/') ||
+        file.startsWith('packages/eslint-plugin-ds/') ||
+        file === 'eslint.ds.config.mjs' ||
+        file.startsWith('packages/ui/'),
+    )
+
+  const runCreateAppParity =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('apps/mercato/') ||
+        file.startsWith('packages/create-app/'),
+    )
+
+  const runDocumentsBundles =
+    runFullUnitTests ||
+    nonIntegrationFiles.some(
+      (file) =>
+        file.startsWith('packages/documents/') ||
+        file.startsWith('apps/mercato/'),
+    )
+
+  const runDockerBuild =
+    runFullUnitTests ||
+    input.changedFiles.some(
+      (file) =>
+        file === 'Dockerfile' ||
+        file.endsWith('/Dockerfile') ||
+        file.startsWith('docker/') ||
+        file === 'package.json' ||
+        file === 'yarn.lock' ||
+        file === '.yarnrc.yml' ||
+        ((file.startsWith('packages/') || file.startsWith('apps/')) &&
+          !isIntegrationSpecPath(file) &&
+          !isDocsFile(file) &&
+          !UNIT_TEST_FILE_PATTERN.test(file) &&
+          !/\.mdx?$/i.test(file)),
+    )
+
+  const allModules = [...input.changedModules, ...input.areaModules]
+  const runAuthRateLimit =
+    runFullUnitTests ||
+    allModules.some((moduleId) => AUTH_RATE_LIMIT_MODULES.has(moduleId)) ||
+    input.integrationSpecs.some((spec) => spec.includes('TC-AUTH-016'))
+
+  const nonIntegrationChangedModules = extractChangedModules(nonIntegrationFiles)
+  const runConfigsOmitted =
+    runFullUnitTests ||
+    input.areaModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId)) ||
+    nonIntegrationChangedModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId))
+
+  return {
+    runFullUnitTests,
+    runTypecheck,
+    runRedisTests,
+    runMarkitdown,
+    runPackedKernel,
+    runDsScaffold,
+    runCreateAppParity,
+    runDocumentsBundles,
+    runDockerBuild,
+    runAuthRateLimit,
+    runConfigsOmitted,
+  }
+}
+
+function summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration, integrationSpecs }: {
   level: string
   lane: CiScopeLane
   changedModules: string[]
@@ -343,10 +568,16 @@ function summarize({ level, lane, changedModules, areas, reasons, fullLevel, ski
   reasons: string[]
   fullLevel: string
   skipIntegration: boolean
+  integrationSpecs: string[]
 }): string {
   if (lane === 'docs') return `${level} · docs lane (documentation-only change)`
   if (level === fullLevel) return `${level} · ${reasons.join('; ')}`
   if (skipIntegration) return `${level} · no integration tests (no module changed)${reasons.length ? ` · ${reasons.join('; ')}` : ''}`
+  if (integrationSpecs.length > 0) {
+    const extra = reasons.filter((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`))
+    const target = `${integrationSpecs.length} spec${integrationSpecs.length === 1 ? '' : 's'} (${integrationSpecs.join(', ')})`
+    return `${level} · ${target}${extra.length ? ` · ${extra.join('; ')}` : ''}`
+  }
   const parts: string[] = []
   if (changedModules.length) parts.push(`${changedModules.join(', ')} (changed)`)
   for (const area of areas) parts.push(`${area} area (label)`)
