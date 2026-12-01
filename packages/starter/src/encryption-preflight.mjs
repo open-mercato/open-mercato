@@ -6,11 +6,18 @@ import { spawn } from 'node:child_process'
 import { parseEnv } from 'node:util'
 
 const FAILURE = '[setup] Encryption compatibility could not be verified; database writes are blocked. Restore the original TENANT_DATA_ENCRYPTION settings and encryption keys, and check Vault/KMS access (including historical tenant keys and FORMS_ENCRYPTION_MASTER_KEY). Do not regenerate keys or reinstall this database. Confirm DATABASE_URL targets the intended database and matching application packages are installed and built. Inspect permissions and unsupported encrypted stores with your administrator, or select a separate empty database. No preflight database or KMS writes were performed.'
+const BUDGET_FAILURES = {
+  'timed-out': '[setup] Encryption compatibility check timed out or its database query was canceled; database writes are blocked. Check database load and retry setup after resolving the resource bottleneck. No preflight database or KMS writes were performed.',
+  'limit-exceeded': '[setup] Encryption compatibility check exceeded its sample row or byte limit; database writes are blocked. Ask your administrator to inspect large candidate rows or stores before retrying setup. No preflight database or KMS writes were performed.',
+}
 const MAX_ROWS = 100_000
 const SAMPLE_ROWS_PER_SCOPE = 5
-const ENVELOPE_PATTERN = '[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}==:v[0-9]+'
+const ENVELOPE_MARKER = '==:v'
+const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
 const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
 const OPAQUE_BINARY_COLUMNS = new Set(['document_contents.yjs_state', 'document_versions.yjs_snapshot'])
+const SCALAR_TEXT_TYPES = new Set(['text', 'varchar', 'bpchar'])
+const SCALAR_NON_ENVELOPE_TYPES = new Set(['uuid', 'timestamp', 'timestamptz', 'date', 'int2', 'int4', 'int8', 'bool'])
 const MAX_BYTES = 64 * 1024 * 1024
 const TIMEOUT_MS = 60_000
 
@@ -32,16 +39,23 @@ function settingsFor(projectDir, envFiles, env) {
 }
 
 class EncryptionCompatibilityError extends Error {
-  constructor() { super(FAILURE); this.name = 'EncryptionCompatibilityError' }
+  constructor(reason) {
+    super(Object.hasOwn(BUDGET_FAILURES, reason) ? BUDGET_FAILURES[reason] : FAILURE)
+    this.name = 'EncryptionCompatibilityError'
+    this.reason = reason
+  }
 }
 
 export async function assertEncryptionCompatible({ projectDir = process.cwd(), envFiles = [], env = process.env, runProbe = runIsolatedProbe } = {}) {
   try {
     const settings = settingsFor(projectDir, envFiles, env)
     const status = await runProbe(projectDir, settings)
-    if (!['empty', 'plaintext-only', 'verified'].includes(status)) throw new Error(FAILURE)
+    if (!['empty', 'plaintext-only', 'verified'].includes(status)) throw new EncryptionCompatibilityError(status)
     return { status, settings }
-  } catch { throw new EncryptionCompatibilityError() }
+  } catch (error) {
+    if (error instanceof EncryptionCompatibilityError) throw error
+    throw new EncryptionCompatibilityError()
+  }
 }
 
 function runIsolatedProbe(projectDir, settings) {
@@ -52,12 +66,17 @@ function runIsolatedProbe(projectDir, settings) {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     let status
-    const timer = setTimeout(() => { child.kill('SIGKILL') }, TIMEOUT_MS)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, TIMEOUT_MS)
     child.on('message', message => { if (typeof message === 'string') status = message })
     child.once('error', () => { clearTimeout(timer); reject(new Error(FAILURE)) })
     child.once('exit', code => {
       clearTimeout(timer)
-      if (code === 0 && status) resolve(status)
+      if (timedOut) reject(new EncryptionCompatibilityError('timed-out'))
+      else if (code === 0 && status) resolve(status)
       else reject(new Error(FAILURE))
     })
   })
@@ -65,6 +84,13 @@ function runIsolatedProbe(projectDir, settings) {
 
 function quote(identifier) {
   return `"${identifier.replaceAll('"', '""')}"`
+}
+
+function envelopePrefilter(columns, types) {
+  if (!columns.every(column => SCALAR_TEXT_TYPES.has(types.get(column)) || SCALAR_NON_ENVELOPE_TYPES.has(types.get(column)))) return ''
+  const textColumns = columns.filter(column => SCALAR_TEXT_TYPES.has(types.get(column)))
+  if (!textColumns.length) return 'false'
+  return textColumns.map(column => `pg_catalog.strpos(${quote(column)}::text, '${ENVELOPE_MARKER}') > 0`).join(' OR ')
 }
 
 function byteBuffer(value) {
@@ -112,7 +138,8 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
     await client.query("SET LOCAL statement_timeout = '10s'")
     await client.query('SET LOCAL row_security = off')
     const { rows: tables } = await client.query(`SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind,
-      c.relrowsecurity AS rls, a.attname AS column, COALESCE(base.typname, t.typname) AS type
+      c.relrowsecurity AS rls, a.attname AS column, COALESCE(base.typname, t.typname) AS type,
+      t.typnamespace = 'pg_catalog'::regnamespace AS builtin_type
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
       JOIN pg_type t ON t.oid = a.atttypid
@@ -124,8 +151,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
     for (const column of tables) {
       if (column.rls || column.kind === 'f') throw new Error(FAILURE)
       const id = `${quote(column.schema)}.${quote(column.name)}`
-      if (!inventory.has(id)) inventory.set(id, { ...column, binary: [], columns: [] })
+      if (!inventory.has(id)) inventory.set(id, { ...column, binary: [], columns: [], types: new Map() })
       inventory.get(id).columns.push(column.column)
+      if (column.builtin_type) inventory.get(id).types.set(column.column, column.type)
       if (['bytea', '_bytea'].includes(column.type)) inventory.get(id).binary.push(column.column)
     }
     for (const [table, metadata] of inventory) {
@@ -133,7 +161,10 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       if (!presence[0]?.populated) continue
       if (!metadata.name.startsWith('mikro_orm_migrations')) applicationRows += 1
       if (metadata.columns.includes('tenant_id') && metadata.name !== 'onboarding_requests') {
-        const { rows: tenantScopes } = await client.query(`SELECT DISTINCT tenant_id::text AS scope FROM ${table} WHERE tenant_id IS NOT NULL`)
+        const scopesQuery = metadata.types.get('tenant_id') === 'uuid'
+          ? `SELECT tenant_id::text AS scope FROM (SELECT DISTINCT tenant_id FROM ${table} WHERE tenant_id IS NOT NULL) AS distinct_scopes`
+          : `SELECT DISTINCT tenant_id::text AS scope FROM ${table} WHERE tenant_id IS NOT NULL`
+        const { rows: tenantScopes } = await client.query(scopesQuery)
         for (const { scope } of tenantScopes) scopes.add(scope)
       }
       if (metadata.name === 'onboarding_requests') scopes.add(resolveKeyId('onboarding:onboarding_request', 'system', null))
@@ -144,43 +175,47 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
         const { rows: binaryPresence } = await client.query(`SELECT EXISTS(SELECT 1 FROM ${table} WHERE ${binaryColumns.map(column => `${quote(column)} IS NOT NULL`).join(' OR ')}) AS populated`)
         if (binaryPresence[0]?.populated) throw new Error(FAILURE)
       }
-      const projection = selectedColumns.length ? `SELECT ${selectedColumns.map(quote).join(', ')} FROM ${table}` : `SELECT NULL AS empty FROM ${table}`
+      const prefilter = envelopePrefilter(selectedColumns, metadata.types)
+      const projection = selectedColumns.length
+        ? `SELECT ${selectedColumns.map(quote).join(', ')} FROM ${table}`
+        : `SELECT NULL AS empty FROM ${table} WHERE false`
       const binaryPredicate = binaryColumns.map(column => `record->>'${column.replaceAll("'", "''")}' IS NOT NULL`).join(' OR ')
       const partition = metadata.name.startsWith('forms_') ? "record->>'organization_id', record->>'key_version', record->>'encryption_key_version'" : "record->>'tenant_id'"
+      const envelopeMatch = `record::text ~ '${ENVELOPE_PATTERN}'`
+      const candidatePredicate = prefilter ? `CASE WHEN possible_envelope THEN ${envelopeMatch} ELSE false END` : envelopeMatch
       await client.query(`DECLARE encryption_preflight NO SCROLL CURSOR FOR
-        WITH projected AS (SELECT to_jsonb(source) AS record FROM (${projection}) source),
+        WITH projected AS (SELECT to_jsonb(source) AS record${prefilter ? `, ${prefilter} AS possible_envelope` : ''} FROM (${projection}) source),
         candidates AS (SELECT record, row_number() OVER (PARTITION BY ${partition} ORDER BY record->>'id') AS sample
-          FROM projected WHERE record::text ~ '${ENVELOPE_PATTERN}' ${binaryPredicate ? `OR ${binaryPredicate}` : ''})
+          FROM projected WHERE ${candidatePredicate} ${binaryPredicate ? `OR ${binaryPredicate}` : ''})
         SELECT record FROM candidates WHERE sample <= ${SAMPLE_ROWS_PER_SCOPE}`)
-      try {
-        while (true) {
-          const { rows } = await client.query('FETCH FORWARD 100 FROM encryption_preflight')
-          if (rows.length === 0) break
-          for (const { record } of rows) {
-            rowsRead += 1
-            bytesRead += Buffer.byteLength(JSON.stringify(record))
-            if (rowsRead > maxRows || bytesRead > maxBytes) throw new Error(FAILURE)
-            const keyId = metadata.name === 'onboarding_requests'
-              ? resolveKeyId('onboarding:onboarding_request', 'system', record.tenant_id)
-              : record.tenant_id
-            if (keyId) scopes.add(keyId)
-            for (const column of binaryColumns) {
-              const value = record[column]
-              if (value === null) continue
-              const adapter = await getForms()
-              if (metadata.name === 'forms_encryption_key' && column === 'wrapped_dek') {
-                await adapter.unwrap(byteBuffer(value))
-              } else if ((metadata.name === 'forms_form_submission_revision' && column === 'data')
-                || (metadata.name === 'forms_form_attachment' && column === 'payload_inline')) {
-                await adapter.decrypt(record.organization_id, byteBuffer(value))
-              } else throw new Error(FAILURE)
-              ciphertexts += 1
-              delete record[column]
-            }
-            await inspectValue(record, keyId)
+      while (true) {
+        const { rows } = await client.query('FETCH FORWARD 100 FROM encryption_preflight')
+        if (rows.length === 0) break
+        for (const { record } of rows) {
+          rowsRead += 1
+          bytesRead += Buffer.byteLength(JSON.stringify(record))
+          if (rowsRead > maxRows || bytesRead > maxBytes) throw new EncryptionCompatibilityError('limit-exceeded')
+          const keyId = metadata.name === 'onboarding_requests'
+            ? resolveKeyId('onboarding:onboarding_request', 'system', record.tenant_id)
+            : record.tenant_id
+          if (keyId) scopes.add(keyId)
+          for (const column of binaryColumns) {
+            const value = record[column]
+            if (value === null) continue
+            const adapter = await getForms()
+            if (metadata.name === 'forms_encryption_key' && column === 'wrapped_dek') {
+              await adapter.unwrap(byteBuffer(value))
+            } else if ((metadata.name === 'forms_form_submission_revision' && column === 'data')
+              || (metadata.name === 'forms_form_attachment' && column === 'payload_inline')) {
+              await adapter.decrypt(record.organization_id, byteBuffer(value))
+            } else throw new Error(FAILURE)
+            ciphertexts += 1
+            delete record[column]
           }
+          await inspectValue(record, keyId)
         }
-      } finally { await client.query('CLOSE encryption_preflight') }
+      }
+      await client.query('CLOSE encryption_preflight')
     }
     if (applicationRows && encryptionEnabled) {
       for (const scope of scopes) {
@@ -188,6 +223,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       }
     }
     return ciphertexts ? 'verified' : applicationRows ? 'plaintext-only' : 'empty'
+  } catch (error) {
+    if (error?.code === '57014') throw new EncryptionCompatibilityError('timed-out')
+    throw error
   } finally { await client.query('ROLLBACK') }
 }
 
@@ -228,8 +266,14 @@ function isEntryPoint() {
 }
 
 if (isEntryPoint() && process.argv[2] === '--encryption-probe') {
+  let status
   try {
-    const status = await probe(process.argv[3])
+    status = await probe(process.argv[3])
+  } catch (error) {
+    if (!(error instanceof EncryptionCompatibilityError) || !Object.hasOwn(BUDGET_FAILURES, error.reason)) process.exit(1)
+    status = error.reason
+  }
+  try {
     await new Promise((resolve, reject) => process.send(status, error => error ? reject(error) : resolve()))
     process.exit(0)
   }
@@ -257,5 +301,8 @@ export async function runEncryptionGuardedSetupCommand(command, { projectDir = p
 
 if (isEntryPoint() && process.argv[2] === '--run-setup-command') {
   try { process.exit(await runEncryptionGuardedSetupCommand(process.argv[3])) }
-  catch { console.error(FAILURE); process.exit(78) }
+  catch (error) {
+    console.error(error instanceof EncryptionCompatibilityError ? error.message : FAILURE)
+    process.exit(78)
+  }
 }

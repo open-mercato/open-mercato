@@ -79,14 +79,14 @@ async function openDealWithDetailsPanel(
   dealId: string,
   firstStageLabel: string,
   title: string,
-  locale = 'en',
-): Promise<{ pipeline: Locator; titleInput: Locator }> {
+  locale: 'en' | 'pl' = 'en',
+): Promise<{ stageList: Locator; titleInput: Locator }> {
   await login(page, 'admin');
   await page.context().addCookies([{ name: 'locale', value: locale, url: new URL(page.url()).origin }]);
   await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' });
 
-  const pipeline = page.getByRole('list', { name: locale === 'pl' ? /^Postęp pipeline/ : /^Pipeline progress/ });
-  await expect(pipeline.locator('[aria-current="step"]')).toContainText(firstStageLabel, { timeout: 60_000 });
+  const stageList = page.getByRole('list', { name: locale === 'pl' ? /^Postęp pipeline/ : /^Pipeline progress/ });
+  await expect(stageList.locator('[aria-current="step"]')).toHaveText(firstStageLabel);
 
   // The details form sits in a collapsed side panel. Open it BEFORE the stage
   // change, so the form's lock widget takes its baseline from the older log.
@@ -101,7 +101,7 @@ async function openDealWithDetailsPanel(
   await expect(titleInput).toHaveValue(title, { timeout: 60_000 });
   await formLockAcquired;
 
-  return { pipeline, titleInput };
+  return { stageList, titleInput };
 }
 
 test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', () => {
@@ -135,16 +135,16 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         title: originalTitle,
       });
 
-      const { pipeline, titleInput } = await openDealWithDetailsPanel(
+      const { stageList, titleInput } = await openDealWithDetailsPanel(
         page,
         fixture.dealId as string,
         firstStageLabel,
         originalTitle,
       );
 
-      await pipeline.getByRole('button', { name: secondStageLabel }).click();
+      await stageList.getByRole('button', { name: secondStageLabel, exact: true }).click();
       await expect(page.getByText('Deal stage updated.').first()).toBeVisible({ timeout: 30_000 });
-      await expect(pipeline.locator('[aria-current="step"]')).toContainText(secondStageLabel, { timeout: 30_000 });
+      await expect(stageList.locator('[aria-current="step"]')).toHaveText(secondStageLabel);
 
       await titleInput.fill(savedTitle);
       await expect(titleInput).toHaveValue(savedTitle);
@@ -277,12 +277,12 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
       });
       const dealId = fixture.dealId as string;
 
-      const { pipeline } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
+      const { stageList } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
 
       const incomingUpdate = await updateDeal(request, superadminToken, dealId, incomingTitle, undefined, superadminScopeHeaders);
       expect(incomingUpdate.status, 'another user saves the deal while the page is open').toBe(200);
 
-      await pipeline.getByRole('button', { name: secondStageLabel }).click();
+      await stageList.getByRole('button', { name: secondStageLabel, exact: true }).click();
       const conflictDialog = page.getByTestId(CONFLICT_DIALOG_TESTID);
       await expect(conflictDialog).toBeVisible({ timeout: 30_000 });
 
