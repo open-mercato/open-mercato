@@ -169,7 +169,7 @@ export function defineRespProviderContainerSuite(options: RespProviderSuiteOptio
           expect(pttl).toBeGreaterThan(0)
           expect(pttl).toBeLessThanOrEqual(60_000)
           const stored = JSON.parse(String(await context().admin.get(valueKey)))
-          expect(stored).toMatchObject({ v: 1, value: { a: 1 } })
+          expect(stored).toMatchObject({ v: 1, value: { key: 'k', value: { a: 1 } } })
           expect(stored.tags).toHaveLength(2)
           for (const tag of stored.tags) {
             expect(await context().admin.sismember(layout.tagKey(tag), resolvePhysicalCacheValueKey('k', null))).toBe(1)
