@@ -9,7 +9,7 @@ export async function persistCustomEntityMetadata(
   container: AwilixContainer,
   where: { entityId: string; organizationId: string | null; tenantId: string | null },
   ent: CustomEntity | null,
-  input: UpsertCustomEntityInput,
+  input: Omit<UpsertCustomEntityInput, 'accessRestricted'> & { accessRestricted?: boolean },
   accessRestrictedExplicit: boolean,
 ): Promise<CustomEntity> {
   const isCreate = !ent

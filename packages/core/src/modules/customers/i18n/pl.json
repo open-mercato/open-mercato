@@ -2177,6 +2177,7 @@
   "customers.notifications.deal.won.title": "Transakcja wygrana",
   "customers.optionalRequires.communication_channels": "Podłączanie skrzynek i odpowiedzi e-mail w CRM",
   "customers.optionalRequires.example": "Linki do starszych zadań przykładowych",
+  "customers.optionalRequires.perspectives": "Zapisane widoki na osi czasu szans sprzedaży",
   "customers.optionalRequires.resources": "Wybór zasobów w kalendarzu CRM",
   "customers.optionalRequires.staff": "Lista i dostępność pracowników w CRM",
   "customers.optionalRequires.translations": "Tłumaczenie wpisów słownika klientów",

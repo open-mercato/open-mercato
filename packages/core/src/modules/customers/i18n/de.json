@@ -2177,6 +2177,7 @@
   "customers.notifications.deal.won.title": "Geschäft gewonnen",
   "customers.optionalRequires.communication_channels": "Postfachverbindungen und E-Mail-Antworten im CRM",
   "customers.optionalRequires.example": "Links zu Beispielaufgaben aus früheren Versionen",
+  "customers.optionalRequires.perspectives": "Gespeicherte Ansichten in der Verkaufschancen-Zeitleiste",
   "customers.optionalRequires.resources": "Ressourcenauswahl im CRM-Kalender",
   "customers.optionalRequires.staff": "Mitarbeiterliste und Verfügbarkeit im CRM",
   "customers.optionalRequires.translations": "Übersetzung von Kundenwörterbucheinträgen",

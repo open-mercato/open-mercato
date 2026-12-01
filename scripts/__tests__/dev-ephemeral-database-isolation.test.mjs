@@ -11,10 +11,11 @@ import { createEphemeralDatabaseGuard } from '../../packages/cli/src/lib/testing
 
 const require = createRequire(import.meta.url)
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const docker = (args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const fixtureImage = 'postgres:16-alpine'
+const docker = (args, timeout = 30000) => execFileSync('docker', args, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const dockerAvailable = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).status === 0
 
-test('strict Turbo initialization uses only its proved disposable database (#8808)', { skip: !dockerAvailable && 'Docker is required for two owned database fixtures', timeout: 90000 }, async () => {
+test('strict Turbo initialization uses only its proved disposable database (#8808)', { skip: !dockerAvailable && 'Docker is required for two owned database fixtures', timeout: 240000 }, async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'om-init-isolation-'))
   const appDirectory = path.join(directory, 'apps', 'fixture')
   const suffix = randomUUID().replaceAll('-', '')
@@ -26,7 +27,10 @@ test('strict Turbo initialization uses only its proved disposable database (#880
   let ownedClient
   let controlClient
   try {
-    containerId = docker(['run', '--rm', '-d', '--name', containerName, '-e', `POSTGRES_PASSWORD=${password}`, '-e', `POSTGRES_DB=${ownedDatabase}`, '-p', '127.0.0.1::5432', 'postgres:16'])
+    if (spawnSync('docker', ['image', 'inspect', fixtureImage], { timeout: 5000, stdio: 'ignore' }).status !== 0) {
+      docker(['pull', fixtureImage], 120000)
+    }
+    containerId = docker(['run', '--pull=never', '--rm', '-d', '--name', containerName, '-e', `POSTGRES_PASSWORD=${password}`, '-e', `POSTGRES_DB=${ownedDatabase}`, '-p', '127.0.0.1::5432', fixtureImage])
     const startedAt = Date.now()
     const ownedDatabaseReady = () => spawnSync('docker', ['exec', '-e', `PGPASSWORD=${password}`, containerId, 'psql', '-h', '127.0.0.1', '-U', 'postgres', '-d', ownedDatabase, '-tAc', 'select 1'], { timeout: 5000, stdio: 'ignore' }).status === 0
     while (!ownedDatabaseReady()) {

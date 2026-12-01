@@ -493,7 +493,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, roleBeta.id],
     }
@@ -535,7 +535,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const crossOrgRoleId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, crossOrgRoleId],
     }
@@ -564,7 +564,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const foreignCompanyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: foreignCompanyId,
     }
@@ -601,7 +601,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         email: 'new@example.com',
-        password: 'Secret123!',
+        password: 'Secret12345!',
         displayName: 'New User',
         customerEntityId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       }),
@@ -622,7 +622,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: ownedCompanyId,
     }
@@ -652,7 +652,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         email: 'new@example.com',
-        password: 'Secret123!',
+        password: 'Secret12345!',
         displayName: 'New User',
         ...body,
       }),
@@ -696,7 +696,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(roleFinds[0][1]).toMatchObject({ tenantId, organizationId: targetOrgId })
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: targetOrgId },
     )
@@ -755,7 +755,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     )
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: targetOrgId },
     )
@@ -770,7 +770,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )
@@ -791,7 +791,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )
@@ -805,7 +805,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(res.status).toBe(201)
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )

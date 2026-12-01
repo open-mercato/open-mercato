@@ -79,12 +79,12 @@ async function openDealWithDetailsPanel(
   dealId: string,
   firstStageLabel: string,
   title: string,
-): Promise<{ stageTrigger: Locator; titleInput: Locator }> {
+): Promise<{ stageList: Locator; titleInput: Locator }> {
   await login(page, 'admin');
   await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' });
 
-  const stageTrigger = page.locator('button[aria-haspopup="dialog"]').filter({ hasText: firstStageLabel });
-  await expect(stageTrigger).toBeVisible({ timeout: 60_000 });
+  const stageList = page.getByRole('list', { name: /^Pipeline progress/ });
+  await expect(stageList.locator('[aria-current="step"]')).toHaveText(firstStageLabel);
 
   // The details form sits in a collapsed side panel. Open it BEFORE the stage
   // change, so the form's lock widget takes its baseline from the older log.
@@ -99,17 +99,7 @@ async function openDealWithDetailsPanel(
   await expect(titleInput).toHaveValue(title, { timeout: 60_000 });
   await formLockAcquired;
 
-  return { stageTrigger, titleInput };
-}
-
-async function pickStage(page: Page, stageTrigger: Locator, stageLabel: string): Promise<void> {
-  // The opened form focuses its first field a moment later, which can close the
-  // stage list again. Reopen it until the pick lands.
-  const stageOption = page.getByRole('dialog').getByRole('button', { name: stageLabel });
-  await expect(async () => {
-    if (!(await stageOption.isVisible())) await stageTrigger.click({ timeout: 3_000 });
-    await stageOption.click({ timeout: 3_000 });
-  }).toPass({ timeout: 30_000 });
+  return { stageList, titleInput };
 }
 
 test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', () => {
@@ -143,18 +133,16 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         title: originalTitle,
       });
 
-      const { stageTrigger, titleInput } = await openDealWithDetailsPanel(
+      const { stageList, titleInput } = await openDealWithDetailsPanel(
         page,
         fixture.dealId as string,
         firstStageLabel,
         originalTitle,
       );
 
-      await pickStage(page, stageTrigger, secondStageLabel);
+      await stageList.getByRole('button', { name: secondStageLabel, exact: true }).click();
       await expect(page.getByText('Deal stage updated.').first()).toBeVisible({ timeout: 30_000 });
-      await expect(
-        page.locator('button[aria-haspopup="dialog"]').filter({ hasText: secondStageLabel }),
-      ).toBeVisible({ timeout: 30_000 });
+      await expect(stageList.locator('[aria-current="step"]')).toHaveText(secondStageLabel);
 
       await titleInput.fill(savedTitle);
       await expect(titleInput).toHaveValue(savedTitle);
@@ -217,12 +205,12 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
       });
       const dealId = fixture.dealId as string;
 
-      const { stageTrigger } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
+      const { stageList } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
 
       const incomingUpdate = await updateDeal(request, superadminToken, dealId, incomingTitle, undefined, superadminScopeHeaders);
       expect(incomingUpdate.status, 'another user saves the deal while the page is open').toBe(200);
 
-      await pickStage(page, stageTrigger, secondStageLabel);
+      await stageList.getByRole('button', { name: secondStageLabel, exact: true }).click();
       const conflictDialog = page.getByTestId(CONFLICT_DIALOG_TESTID);
       await expect(conflictDialog).toBeVisible({ timeout: 30_000 });
 

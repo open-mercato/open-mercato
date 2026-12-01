@@ -5,7 +5,7 @@ import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands'
-import { Warehouse, WarehouseZone } from '../data/entities'
+import { InventoryBalance, Warehouse, WarehouseZone } from '../data/entities'
 import '../commands/configuration'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -187,8 +187,12 @@ describeWithPostgres('WMS warehouse undo against a concurrent primary promotion 
 
   async function undoWhileContenderCommits(scope: Scope, commandId: string, logEntry: unknown, contender: Contender) {
     const undo = settle(handler(commandId).undo({ logEntry, ctx: commandCtx(scope) }))
-    await waitForLockWaiters(1)
-    await contender.commit()
+    try {
+      await waitForLockWaiters(1)
+    } finally {
+      await contender.commit()
+      await undo
+    }
     return undo
   }
 
@@ -219,7 +223,7 @@ describeWithPostgres('WMS warehouse undo against a concurrent primary promotion 
       dbName: DATABASE_NAME,
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
-      entities: [Warehouse, WarehouseZone],
+      entities: [Warehouse, WarehouseZone, InventoryBalance],
       debug: false,
       pool: { min: 0, max: 6 },
     })

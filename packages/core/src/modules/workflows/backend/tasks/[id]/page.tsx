@@ -55,6 +55,8 @@ import {
   type ReassignTaskTarget,
 } from '../../../components/work-inbox/ReassignTaskDialog'
 import { TaskFormFields } from '../../../components/work-inbox/TaskFormFields'
+import { HostCompletionNotice } from '../../../components/work-inbox/HostCompletionNotice'
+import { readTaskCompletion } from '../../../lib/task-completion'
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import type { UserTaskDecision, UserTaskResponse, UserTaskStatus } from '../../../data/types'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -455,6 +457,13 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   const blockDescriptor = canComplete
     ? null
     : describeTaskActionBlockWithGuard(task.actBlockedReason ?? 'not-workable', task.completionGuard)
+  // Issue #7179: a host module's own flow owns completion, so the generic form
+  // and Complete/decision buttons are never offered — the notice links there.
+  // `canComplete` stays the server's answer about the CALLER; this is about the
+  // SURFACE, and the two compose.
+  const hostCompletion = readTaskCompletion(task.completion)
+  const showHostCompletion = hostCompletion !== null && isCompletable
+  const offerCoreCompletion = canComplete && hostCompletion === null
   /*
    * A host completion guard vetoes FINISHING the task, not handing it on: the
    * server still answers `canReassign: true` under a veto, so the control stays.
@@ -493,12 +502,22 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               />
             ) : null}
             {reassignControl}
+            {/*
+              Same spot as the desktop column: a host task without an `href`
+              is completed in the UI a host mounts here, so a viewport without
+              the spot would leave it with no completion path at all.
+            */}
+            <InjectionSpot spotId={TASK_DETAIL_INJECTION_SPOT_ID} context={taskInjectionContext} />
+            {showHostCompletion && hostCompletion ? (
+              <HostCompletionNotice completion={hostCompletion} />
+            ) : null}
             <MobileTaskForm
               task={task}
               formData={formData}
               comments={comments}
               submitting={submitting}
               isCompletable={canComplete}
+              offerCompletion={hostCompletion === null}
               isOverdue={isOverdue}
               onFieldChange={handleFieldChange}
               onCommentsChange={setComments}
@@ -583,6 +602,10 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               */}
               <InjectionSpot spotId={TASK_DETAIL_INJECTION_SPOT_ID} context={taskInjectionContext} />
 
+              {showHostCompletion && hostCompletion ? (
+                <HostCompletionNotice completion={hostCompletion} />
+              ) : null}
+
               {canClaim ? (
                 <div className="rounded-lg border border-border bg-muted/50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-sm text-muted-foreground">
@@ -632,7 +655,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               */}
               {reassignControl}
 
-              {canComplete ? (
+              {offerCoreCompletion ? (
                 <form onSubmit={handleSubmit} className="space-y-6">
                   <TaskFormFields
                     formSchema={task.formSchema}

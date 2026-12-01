@@ -272,13 +272,15 @@ async function ensureSalesDictionaryEntry(
     normalizedValue,
   })
   if (existing) {
+    // Only fill styling the entry does not have yet: re-seeding (`mercato seed:defaults`,
+    // `mercato sales seed-statuses`) must not revert colors and icons a tenant set.
     let changed = false
-    if (color !== undefined && existing.color !== color) {
-      existing.color = color ?? null
+    if (color && !existing.color) {
+      existing.color = color
       changed = true
     }
-    if (icon !== undefined && existing.icon !== icon) {
-      existing.icon = icon ?? null
+    if (icon && !existing.icon) {
+      existing.icon = icon
       changed = true
     }
     if (changed) {

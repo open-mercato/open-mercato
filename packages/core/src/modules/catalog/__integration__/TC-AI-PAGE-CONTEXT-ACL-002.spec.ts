@@ -16,6 +16,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 const USER_PASSWORD = 'QaValid1!Pass'
 const EXECUTE = '/api/ai_assistant/tools/execute'
 const CATALOG_READ = ['ai_assistant.view', 'catalog.products.view']
