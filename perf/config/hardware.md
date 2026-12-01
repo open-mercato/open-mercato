@@ -59,7 +59,7 @@ and `last-restore.json` hold the raw numbers.
 | `vps-6c16g` | M | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
 | `vps-6c16g` | L | not runnable (disk) | | | | | |
 | `vps-8c16g` | S | 118 s | 452 s | _tbd_ (455 s before the paging fix, with 20% of records missing) | 100 s | 107–108 s | _tbd_ |
-| `vps-8c16g` | M | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
+| `vps-8c16g` | M | ≈ 240 s | 1020 s | 894 s (Meilisearch, 251,605 docs) | 91 s | 95–100 s | 20 GB Postgres (17 GB `search_tokens`), ~1.9 GB Meilisearch |
 | `vps-8c16g` | L | not runnable (disk) | | | | | |
 
 ## Disk budget
