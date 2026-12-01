@@ -808,4 +808,4 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 
 ## #10338 (2026-11-25)
 
-STABLE org targeting. Bridges allow unauthorized access. Waiver due. [Upgrade](UPGRADE_NOTES.md).
+STABLE org targets. Bridges allow unauthorized access. Waiver due. [Upgrade](UPGRADE_NOTES.md).

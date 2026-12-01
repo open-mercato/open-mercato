@@ -24,6 +24,7 @@ import {
   encodeOtlpRequestBodies,
   encodeOtlpRequests,
   OTEL_EXPORT_RETRY_AFTER_MAX_MS,
+  enqueueOtelExportForDisposedProposal,
   enqueueOtelExportForFinishedProcess,
   enqueueOtelExportForRunEvent,
   otelExportBackoffMs,
@@ -35,7 +36,7 @@ import type { RunExportContent } from '../lib/trace/otel/loadRunExportContent'
 import type { OtelContentExportMode } from '../lib/trace/otel/exportSettings'
 import type { OtlpExportResult, PostOtlpTracesInput } from '../lib/trace/otel/otlpHttpClient'
 import type { OtelExportJobPayload } from '../lib/queue'
-import type { ExportableTopLevelRunFilter } from '../lib/trace/otel/exportJob'
+import type { DisposedProposalRun, ExportableTopLevelRunFilter } from '../lib/trace/otel/exportJob'
 import { metadata as workerMetadata } from '../workers/otel-export'
 import { metadata as completedMetadata } from '../subscribers/otel-export-run-completed'
 import { metadata as ingestedMetadata } from '../subscribers/otel-export-run-ingested'
@@ -263,6 +264,147 @@ describe('enqueueOtelExportForRunEvent', () => {
     const enqueue = jest.fn(async () => 'job-id')
     await expect(enqueueOtelExportForRunEvent(event, container, { enqueue, env: ENABLED_ENV })).resolves.toBe(false)
     expect(enqueue).not.toHaveBeenCalled()
+  })
+})
+
+describe('enqueueOtelExportForDisposedProposal', () => {
+  const PROPOSAL_ID = '44444444-4444-4444-8444-444444444444'
+  const event = {
+    proposalId: PROPOSAL_ID,
+    disposition: 'approved',
+    dispositionBy: 'user-1',
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+  }
+  const COMPLETED_AT = new Date('2026-10-27T10:00:00.000Z')
+  const AFTER_FIRST_EXPORT = () => COMPLETED_AT.getTime() + 60_000
+  const CREATED_AT = new Date('2026-10-27T09:59:00.000Z')
+  const completedRun: DisposedProposalRun = {
+    runId: RUN_ID,
+    agentId: 'sales.quote_drafter',
+    runStatus: 'ok',
+    runCreatedAt: CREATED_AT,
+    runCompletedAt: COMPLETED_AT,
+  }
+
+  function makeFindProposalRun(result: DisposedProposalRun | null) {
+    return jest.fn(async (_scope: { proposalId: string; tenantId: string; organizationId: string }) => result)
+  }
+
+  test('re-exports the run the proposal belongs to, looked up in the event scope', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async (_payload: OtelExportJobPayload, _options?: { delayMs?: number }) => 'job-id')
+    const findProposalRun = makeFindProposalRun(completedRun)
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, { enqueue, findProposalRun, env: ENABLED_ENV, now: AFTER_FIRST_EXPORT }),
+    ).toBe(true)
+    expect(findProposalRun).toHaveBeenCalledWith({ proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(enqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 0 }, { delayMs: 1500 })
+  })
+
+  test('skips a decision made while the first export is still pending, which already carries it', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async () => 'job-id')
+    const insideWindow = () => COMPLETED_AT.getTime() + 1_499
+    const atWindowEnd = () => COMPLETED_AT.getTime() + 1_500
+    const autoApproval = { ...event, dispositionBy: 'rule:threshold' }
+    expect(
+      await enqueueOtelExportForDisposedProposal(autoApproval, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(completedRun),
+        env: ENABLED_ENV,
+        now: insideWindow,
+      }),
+    ).toBe(false)
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun({ ...completedRun, runStatus: 'running', runCompletedAt: null }),
+        env: ENABLED_ENV,
+        now: AFTER_FIRST_EXPORT,
+      }),
+    ).toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(completedRun),
+        env: ENABLED_ENV,
+        now: atWindowEnd,
+      }),
+    ).toBe(true)
+  })
+
+  test('re-exports a terminal ingested run without a completion time once the ingest export window passed', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async (_payload: OtelExportJobPayload, _options?: { delayMs?: number }) => 'job-id')
+    const ingestedWithoutEnd: DisposedProposalRun = { ...completedRun, runStatus: 'error', runCompletedAt: null }
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(ingestedWithoutEnd),
+        env: ENABLED_ENV,
+        now: () => CREATED_AT.getTime() + 1_499,
+      }),
+    ).toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(ingestedWithoutEnd),
+        env: ENABLED_ENV,
+        now: AFTER_FIRST_EXPORT,
+      }),
+    ).toBe(true)
+    expect(enqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 0 }, { delayMs: 1500 })
+  })
+
+  test('skips the lookup when the deployment switch is off', async () => {
+    const { container, getRecord } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async () => 'job-id')
+    const findProposalRun = makeFindProposalRun(completedRun)
+    expect(await enqueueOtelExportForDisposedProposal(event, container, { enqueue, findProposalRun, env: {} })).toBe(false)
+    expect(findProposalRun).not.toHaveBeenCalled()
+    expect(getRecord).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  test('applies the tenant gate and agent allowlist of the proposal run', async () => {
+    const enqueue = jest.fn(async () => 'job-id')
+    const findProposalRun = makeFindProposalRun(completedRun)
+    const optedOut = makeContainer(null)
+    expect(await enqueueOtelExportForDisposedProposal(event, optedOut.container, { enqueue, findProposalRun, env: ENABLED_ENV, now: AFTER_FIRST_EXPORT })).toBe(false)
+    const outsideAllowlist = makeContainer({ enabled: true, agentAllowlist: ['other.agent'] })
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, outsideAllowlist.container, { enqueue, findProposalRun, env: ENABLED_ENV, now: AFTER_FIRST_EXPORT }),
+    ).toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  test('ignores an event without a proposal id or scope, and a proposal that is not found', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async () => 'job-id')
+    const found = makeFindProposalRun(completedRun)
+    expect(await enqueueOtelExportForDisposedProposal({ ...event, proposalId: '' }, container, { enqueue, findProposalRun: found, env: ENABLED_ENV })).toBe(false)
+    expect(await enqueueOtelExportForDisposedProposal({ ...event, organizationId: undefined }, container, { enqueue, findProposalRun: found, env: ENABLED_ENV })).toBe(false)
+    expect(found).not.toHaveBeenCalled()
+    const missing = makeFindProposalRun(null)
+    expect(await enqueueOtelExportForDisposedProposal(event, container, { enqueue, findProposalRun: missing, env: ENABLED_ENV })).toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  test('reports a failed lookup without rethrowing', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async () => 'job-id')
+    const findProposalRun = jest.fn(async () => {
+      throw new Error('db down')
+    })
+    await expect(enqueueOtelExportForDisposedProposal(event, container, { enqueue, findProposalRun, env: ENABLED_ENV })).resolves.toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: OTEL_EXPORT_ERROR_CODES.enqueueFailed }),
+    )
   })
 })
 
