@@ -87,7 +87,6 @@ describe('cart line lock timeout HTTP boundary', () => {
   })
 })
 
-
 describe('storefront resolution HTTP boundary', () => {
   const refusals: Array<[StorefrontResolutionStatus, StorefrontResolutionErrorCode]> = [
     [400, 'store_slug_not_allowed'],
@@ -116,5 +115,13 @@ describe('storefront resolution HTTP boundary', () => {
     const response = await mapRouteErrorToResponse(error)
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toEqual({ error: 'store_not_found' })
+  })
+})
+
+describe('cart quantity HTTP boundary', () => {
+  it('maps unsupported computed quantities to a localized client error', async () => {
+    const response = await mapRouteErrorToResponse(new CrudHttpError(400, { error: 'cart.errors.quantity_invalid', code: 'cart_quantity_invalid' }))
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({ error: 'cart.errors.quantity_invalid', code: 'cart_quantity_invalid' })
   })
 })
