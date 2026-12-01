@@ -66,13 +66,17 @@ function makeContainer(options: {
   store?: ReturnType<typeof makeConfigStore>
   features?: string[]
   isSuperAdmin?: boolean
+  organizations?: string[] | null
   execute?: jest.Mock
 }) {
   const store = options.store ?? makeConfigStore()
   const loadAcl = jest.fn(async () => ({
     isSuperAdmin: options.isSuperAdmin ?? false,
     features: options.features ?? [],
-    organizations: null,
+    organizations: options.organizations ?? null,
+  }))
+  const resolveFeatureOrganizationAccess = jest.fn(async () => ({
+    unrestricted: options.organizations == null || options.organizations.includes('__all__'),
   }))
   const execute = options.execute ?? jest.fn()
   const container = {
@@ -80,7 +84,7 @@ function makeContainer(options: {
       if (token === 'moduleConfigService') {
         return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
       }
-      if (token === 'rbacService') return { loadAcl }
+      if (token === 'rbacService') return { loadAcl, resolveFeatureOrganizationAccess }
       if (token === 'commandBus') return { execute }
       throw new Error(`Unexpected DI token in test: ${token}`)
     },
@@ -227,6 +231,17 @@ describe('PUT /trace-capture/settings', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  test('403 for an organization-restricted writer even when both features are granted', async () => {
+    const { container, execute } = makeContainer({ features: FULL_FEATURES, organizations: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    const response = await PUT(putRequest({ level: 'off' }))
+
+    expect(response.status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   test('400 without a tenant scope', async () => {
     getAuthFromRequest.mockResolvedValue(authOf({ tenantId: null }))
     expect((await PUT(putRequest({ level: 'off' }))).status).toBe(400)
@@ -290,7 +305,7 @@ describe('PUT /trace-capture/settings', () => {
 describe('agent_orchestrator.traceCapturePolicy.update', () => {
   test('writes the tenant row and logs before/after', async () => {
     const store = makeConfigStore({ level: 'metadata' })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
 
     const { result, log } = await runUpdate(container, { level: 'full' })
 
@@ -312,7 +327,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
 
   test('undo restores the previous value', async () => {
     const store = makeConfigStore({ level: 'metadata', retentionDays: 7 })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
     const { ctx, input, logEntry } = await runUpdate(container, { level: 'full' })
 
     await updateTraceCapturePolicyCommand.undo!({ input, ctx, logEntry })
@@ -322,7 +337,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
 
   test('undo of the first save clears the tenant row', async () => {
     const store = makeConfigStore()
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
     const { ctx, input, logEntry } = await runUpdate(container, { level: 'full' })
 
     await updateTraceCapturePolicyCommand.undo!({ input, ctx, logEntry })
@@ -332,7 +347,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
 
   test('a stale lock version is rejected with the 409 conflict body', async () => {
     const store = makeConfigStore({ level: 'metadata' })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
     const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: '2020-01-01T00:00:00.000Z' })
 
     const failure = await runUpdate(container, { level: 'full' }, { request }).catch((error: unknown) => error)
@@ -346,7 +361,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
     const store = makeConfigStore({ level: 'full' })
     const staleStamp = '2026-10-27T09:00:00.000Z'
     store.cached.set(TENANT, { value: { level: 'metadata' }, updatedAt: staleStamp })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
     const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: staleStamp })
 
     const failure = await runUpdate(container, { level: 'off' }, { request }).catch((error: unknown) => error)
@@ -362,7 +377,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
 
   test('a matching lock version saves', async () => {
     const store = makeConfigStore({ level: 'metadata' })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: FULL_FEATURES })
     const current = store.rows.get(TENANT)?.updatedAt ?? ''
     const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: current })
 
@@ -383,10 +398,26 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
     ).rejects.toMatchObject({ status: 403 })
   })
 
-  test('replay requires both write features', async () => {
+  test('direct execution requires tenant-wide write features', async () => {
+    const { container, store } = makeContainer({ features: FULL_FEATURES, organizations: [ORG] })
+
+    await expect(
+      updateTraceCapturePolicyCommand.execute(
+        { tenantId: TENANT, policy: traceCapturePolicySchema.parse({ level: 'metadata' }) },
+        commandCtx(container),
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(store.setValue).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { grants: 'one write feature', features: ['agent_orchestrator.agents.manage'], organizations: null },
+    { grants: 'organization-scoped write features', features: FULL_FEATURES, organizations: [ORG] },
+  ])('replay rejects $grants', async ({ features, organizations }) => {
     const store = makeConfigStore()
-    const denied = makeContainer({ store, features: ['agent_orchestrator.agents.manage'] })
-    const { input, logEntry } = await runUpdate(denied.container, { level: 'full' })
+    const granted = makeContainer({ store, features: FULL_FEATURES })
+    const { input, logEntry } = await runUpdate(granted.container, { level: 'full' })
+    const denied = makeContainer({ store, features, organizations })
 
     await expect(
       updateTraceCapturePolicyCommand.authorizeReplay!({
@@ -397,7 +428,6 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
       }),
     ).rejects.toMatchObject({ status: 403 })
 
-    const granted = makeContainer({ store, features: FULL_FEATURES })
     await expect(
       updateTraceCapturePolicyCommand.authorizeReplay!({
         operation: 'undo',

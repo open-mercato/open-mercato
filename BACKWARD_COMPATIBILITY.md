@@ -805,3 +805,7 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## 2026-11-27 — Tenant-wide agent settings authorization (#10700)
+
+STABLE API/command behavior: organization-restricted grants can no longer change or replay tenant-wide trace-capture and OTel-export settings. A bridge would retain the cross-organization settings write. Operators must grant the exact required features tenant-wide (`organizations: null` or `__all__`) or use a global super-admin. [Migration](UPGRADE_NOTES.md#tenant-wide-agent-settings-require-tenant-wide-grants-10700) · [Spec](.ai/specs/enterprise/2026-11-27-tenant-wide-agent-settings-authorization.md). Named maintainer acknowledgement for the security exception is pending.

@@ -7606,3 +7606,16 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## Tenant-wide agent settings require tenant-wide grants (#10700)
+
+The trace-capture and OTel-export settings endpoints and their undo/redo commands now
+deny organization-restricted administrators, even when their merged role list includes
+the write features or another role provides broad organization visibility. Existing
+organization-scoped roles that previously changed these tenant-wide settings will
+receive HTTP 403. Clients should handle the denial and direct the operator to a
+tenant-wide administrator. To restore access, assign each required feature through
+a role with tenant-wide organization scope (`organizations: null` or `__all__`), or
+use a global super-admin. A super-admin role scoped to one organization is not
+sufficient. No stored settings or database schema are changed. The security exception requires a named human
+maintainer acknowledgement before merge; it is pending. See the [security spec](.ai/specs/enterprise/2026-11-27-tenant-wide-agent-settings-authorization.md).

@@ -107,6 +107,7 @@ function makeContainer(options: {
   store?: ReturnType<typeof makeConfigStore>
   features?: string[]
   isSuperAdmin?: boolean
+  organizations?: string[] | null
   execute?: jest.Mock
   consume?: jest.Mock
   integration?: { credentials: Record<string, unknown> | null; enabled: boolean }
@@ -115,7 +116,10 @@ function makeContainer(options: {
   const loadAcl = jest.fn(async () => ({
     isSuperAdmin: options.isSuperAdmin ?? false,
     features: options.features ?? [],
-    organizations: null,
+    organizations: options.organizations ?? null,
+  }))
+  const resolveFeatureOrganizationAccess = jest.fn(async () => ({
+    unrestricted: options.organizations == null || options.organizations.includes('__all__'),
   }))
   const execute = options.execute ?? jest.fn()
   const consume =
@@ -127,7 +131,7 @@ function makeContainer(options: {
       if (token === 'moduleConfigService') {
         return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
       }
-      if (token === 'rbacService') return { loadAcl }
+      if (token === 'rbacService') return { loadAcl, resolveFeatureOrganizationAccess }
       if (token === 'commandBus') return { execute }
       if (token === 'rateLimiterService') return { consume, trustProxyDepth: 0 }
       if (token === 'integrationCredentialsService' && options.integration) {
@@ -354,6 +358,17 @@ describe('PUT /otel-export/settings', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  test('403 for an organization-restricted writer even when agents.manage is granted', async () => {
+    const { container, execute } = makeContainer({ features: [MANAGE], organizations: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    const response = await PUT(putRequest({ enabled: true, content: 'none' }))
+
+    expect(response.status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   test('403 for content export without trace.view_content', async () => {
     enableDeployment({ OM_AGENT_OTEL_EXPORT_CONTENT: 'allow' })
     const { container, execute } = makeContainer({ features: [MANAGE] })
@@ -535,7 +550,7 @@ describe('PUT /otel-export/settings', () => {
 describe('agent_orchestrator.otelExportSettings.update', () => {
   test('writes the tenant row and logs before/after', async () => {
     const store = makeConfigStore({ enabled: false })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: [MANAGE] })
 
     const { result, log } = await runUpdate(container, { enabled: true })
 
@@ -558,7 +573,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
 
   test('undo restores the previous value', async () => {
     const store = makeConfigStore({ enabled: true, exportUserIds: true })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: [MANAGE] })
     const { ctx, input, logEntry } = await runUpdate(container, { enabled: false })
 
     await updateOtelExportSettingsCommand.undo!({ input, ctx, logEntry })
@@ -568,7 +583,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
 
   test('undo of the first save clears the tenant row', async () => {
     const store = makeConfigStore()
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: [MANAGE] })
     const { ctx, input, logEntry } = await runUpdate(container, { enabled: true })
 
     await updateOtelExportSettingsCommand.undo!({ input, ctx, logEntry })
@@ -578,7 +593,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
 
   test('a stale lock version is rejected with the 409 conflict body', async () => {
     const store = makeConfigStore({ enabled: false })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: [MANAGE] })
     const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: '2020-01-01T00:00:00.000Z' })
 
     const failure = await runUpdate(container, { enabled: true }, { request }).catch((error: unknown) => error)
@@ -593,7 +608,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
     const staleStamp = '2026-10-27T09:00:00.000Z'
     const settingsKey = rowKey(OTEL_EXPORT_CONFIG_NAME, TENANT)
     store.cached.set(settingsKey, { value: { enabled: false }, updatedAt: staleStamp })
-    const { container } = makeContainer({ store })
+    const { container } = makeContainer({ store, features: [MANAGE] })
     const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: staleStamp })
 
     const failure = await runUpdate(container, { enabled: false }, { request }).catch((error: unknown) => error)
@@ -726,10 +741,26 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
     ).rejects.toMatchObject({ status: 403 })
   })
 
-  test('replay requires agents.manage', async () => {
+  test('direct execution requires tenant-wide agents.manage', async () => {
+    const { container, store } = makeContainer({ features: [MANAGE], organizations: [ORG] })
+
+    await expect(
+      updateOtelExportSettingsCommand.execute(
+        { tenantId: TENANT, settings: otelExportSettingsSchema.parse({ enabled: true }) },
+        commandCtx(container),
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(store.setValue).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { grants: 'trace.view alone', features: ['agent_orchestrator.trace.view'], organizations: null },
+    { grants: 'organization-scoped agents.manage', features: [MANAGE], organizations: [ORG] },
+  ])('replay rejects $grants', async ({ features, organizations }) => {
     const store = makeConfigStore()
-    const denied = makeContainer({ store, features: ['agent_orchestrator.trace.view'] })
-    const { input, logEntry } = await runUpdate(denied.container, { enabled: true })
+    const granted = makeContainer({ store, features: [MANAGE] })
+    const { input, logEntry } = await runUpdate(granted.container, { enabled: true })
+    const denied = makeContainer({ store, features, organizations })
 
     await expect(
       updateOtelExportSettingsCommand.authorizeReplay!({
@@ -740,7 +771,6 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
       }),
     ).rejects.toMatchObject({ status: 403 })
 
-    const granted = makeContainer({ store, features: [MANAGE] })
     await expect(
       updateOtelExportSettingsCommand.authorizeReplay!({
         operation: 'undo',
@@ -793,7 +823,7 @@ describe('POST /otel-export/test', () => {
     expect(postOtlpTraces).not.toHaveBeenCalled()
   })
 
-  test('sends one synthetic span and records success', async () => {
+  test('sends one synthetic span and records success for an organization-scoped manager', async () => {
     enableDeployment()
     postOtlpTraces.mockResolvedValue({
       outcome: 'ok',
@@ -802,7 +832,7 @@ describe('POST /otel-export/test', () => {
       errorCode: null,
       latencyMs: 12,
     })
-    const { container, store } = makeContainer({ features: [MANAGE] })
+    const { container, store } = makeContainer({ features: [MANAGE], organizations: [ORG] })
     createRequestContainer.mockResolvedValue(container)
     getAuthFromRequest.mockResolvedValue(authOf())
 

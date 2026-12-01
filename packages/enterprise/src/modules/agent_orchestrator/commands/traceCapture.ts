@@ -97,8 +97,8 @@ export async function hasTraceCaptureWriteAccess(
   scope: { tenantId: string | null; organizationId: string | null },
 ): Promise<boolean> {
   if (!auth) return false
-  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope)
-  return authorizeFeatures(TRACE_CAPTURE_WRITE_FEATURES, {
+  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope, TRACE_CAPTURE_WRITE_FEATURES)
+  return acl.hasUnrestrictedOrganizationVisibility === true && authorizeFeatures(TRACE_CAPTURE_WRITE_FEATURES, {
     grantedFeatures: acl.features,
     unrestricted: acl.isSuperAdmin,
   })
@@ -108,6 +108,17 @@ function assertTenantMatchesActor(ctx: CommandRuntimeContext, tenantId: string):
   const actorTenantId = ctx.auth?.tenantId ?? null
   if (actorTenantId !== null && actorTenantId !== tenantId) {
     throw new CrudHttpError(403, { error: '[internal] trace capture policy belongs to another tenant' })
+  }
+}
+
+async function assertTraceCaptureWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  assertTenantMatchesActor(ctx, tenantId)
+  const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
+    tenantId,
+    organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
+  })
+  if (!allowed) {
+    throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
   }
 }
 
@@ -131,7 +142,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   },
   async execute(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
-    assertTenantMatchesActor(ctx, input.tenantId)
+    await assertTraceCaptureWriteAccess(ctx, input.tenantId)
     const service = resolveModuleConfig(ctx.container)
     const current = await readTenantRecord(service, input.tenantId)
     enforceCommandOptimisticLock({
@@ -175,14 +186,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
     if (!payload?.tenantId) {
       throw new CrudHttpError(400, { error: '[internal] trace capture policy undo payload is missing' })
     }
-    assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
-      tenantId: payload.tenantId,
-      organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-    })
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
-    }
+    await assertTraceCaptureWriteAccess(ctx, payload.tenantId)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)

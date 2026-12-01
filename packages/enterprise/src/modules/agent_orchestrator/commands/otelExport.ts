@@ -138,18 +138,24 @@ function requestsContentExport(value: unknown): boolean {
   return parsed.success && parsed.data.content === 'full'
 }
 
-async function assertContentWriteFeatures(
+async function assertOtelExportWriteFeatures(
   ctx: CommandRuntimeContext,
   tenantId: string,
+  includeContent: boolean,
 ): Promise<void> {
   const allowed = await hasOtelExportFeatures(
     ctx.container,
     ctx.auth,
     { tenantId, organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null },
-    OTEL_EXPORT_CONTENT_WRITE_FEATURES,
+    includeContent ? OTEL_EXPORT_CONTENT_WRITE_FEATURES : OTEL_EXPORT_WRITE_FEATURES,
+    { tenantWide: true },
   )
   if (!allowed) {
-    throw new CrudHttpError(403, { error: '[internal] missing otel export content write features' })
+    throw new CrudHttpError(403, {
+      error: includeContent
+        ? '[internal] missing otel export content write features'
+        : '[internal] missing otel export write features',
+    })
   }
 }
 
@@ -162,11 +168,12 @@ export async function hasOtelExportFeatures(
   auth: CommandRuntimeContext['auth'],
   scope: { tenantId: string | null; organizationId: string | null },
   features: readonly string[],
+  options: { tenantWide?: boolean } = {},
 ): Promise<boolean> {
   if (!auth) return false
   try {
-    const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope)
-    return authorizeFeatures(features, {
+    const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope, options.tenantWide ? features : undefined)
+    return (!options.tenantWide || acl.hasUnrestrictedOrganizationVisibility === true) && authorizeFeatures(features, {
       grantedFeatures: acl.features,
       unrestricted: acl.isSuperAdmin,
     })
@@ -203,8 +210,9 @@ export const updateOtelExportSettingsCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const input = updateOtelExportSettingsSchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
-    if (input.settings.content === 'full') {
-      await assertContentWriteFeatures(ctx, input.tenantId)
+    const includeContent = input.settings.content === 'full'
+    await assertOtelExportWriteFeatures(ctx, input.tenantId, includeContent)
+    if (includeContent) {
       const contentError = resolveOtelExportContentError(input.settings, resolveOtelExportDeployment())
       if (contentError) throw new CrudHttpError(422, { error: contentError })
     }
@@ -248,19 +256,7 @@ export const updateOtelExportSettingsCommand: CommandHandler<
       throw new CrudHttpError(400, { error: '[internal] otel export settings undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasOtelExportFeatures(
-      ctx.container,
-      ctx.auth,
-      {
-        tenantId: payload.tenantId,
-        organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-      },
-      OTEL_EXPORT_WRITE_FEATURES,
-    )
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing otel export write features' })
-    }
-    if (requestsContentExport(payload.before)) await assertContentWriteFeatures(ctx, payload.tenantId)
+    await assertOtelExportWriteFeatures(ctx, payload.tenantId, requestsContentExport(payload.before))
     const before = readStoredSettings(payload.before)
     if (before) {
       const destinationError = resolveOtelExportDestinationSettingError(before, resolveOtelExportDeployment())
