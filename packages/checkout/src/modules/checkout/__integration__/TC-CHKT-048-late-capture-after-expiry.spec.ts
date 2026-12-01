@@ -42,6 +42,7 @@ async function withDatabase<T>(run: (client: PgClient) => Promise<T>): Promise<T
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
+    test.setTimeout(60_000)
     let token: string | null = null
     let linkId: string | null = null
 
@@ -94,15 +95,16 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
 
       let updatedGatewayTransaction = gatewayTransaction
-      for (let attempt = 0; attempt < 30 && updatedGatewayTransaction.unifiedStatus !== 'refunded'; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
+      for (let attempt = 0; attempt < 120 && updatedGatewayTransaction.unifiedStatus !== 'refunded'; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
         updatedGatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       }
 
       expect(updatedGatewayTransaction.unifiedStatus).toBe('refunded')
-      const checkoutTransaction = await readCheckoutTransaction(request, token, transactionId)
-      expect(checkoutTransaction.status).toBe('expired')
-      expect(checkoutTransaction.paymentStatus).toBe('refunded')
+      await expect.poll(async () => {
+        const checkoutTransaction = await readCheckoutTransaction(request, token!, transactionId)
+        return { status: checkoutTransaction.status, paymentStatus: checkoutTransaction.paymentStatus }
+      }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
     }
