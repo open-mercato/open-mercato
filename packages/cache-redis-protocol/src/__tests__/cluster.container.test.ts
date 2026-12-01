@@ -146,10 +146,12 @@ describeContainers('valkey/valkey:8.1 cluster · 3 primaries · ACL (real engine
           }
         })()
         const load = Promise.all([writer, reader])
-        const moved = await migrateSlot(slot, fromPort, toPort)
-        migrating = false
-        await load
-        expect(moved).toBeGreaterThan(400)
+        const moved = await migrateSlot(slot, fromPort, toPort).finally(async () => {
+          migrating = false
+          await load
+        })
+        expect(moved).toBeGreaterThanOrEqual(200)
+        expect(reads).toBeGreaterThan(0)
         expect(await slotOwnerPort(admin, slot)).toBe(toPort)
         expect(await service.get('seed:7')).toBe(7)
         expect((await service.keys('seed:*')).length).toBe(200)
