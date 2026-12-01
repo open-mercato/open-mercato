@@ -15,6 +15,7 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
+    const gatewayProviderKey = 'mock_processing'
     let token: string | null = null
     let linkId: string | null = null
 
@@ -23,6 +24,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({ status: 'active', collectCustomerDetails: false }),
         maxCompletions: 1,
+        gatewayProviderKey,
       })
       linkId = link.id
 
@@ -38,6 +40,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransactionId = await findGatewayTransactionIdForCheckout(request, token, transactionId)
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
+      expect(gatewayTransaction.unifiedStatus).toBe('pending')
 
       await withClient(async (client) => {
         const { rows } = await client.query<{ organization_id: string; tenant_id: string }>(
@@ -64,6 +67,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
         gatewayTransaction.providerSessionId!,
         'captured',
         49.99,
+        { providerKey: gatewayProviderKey },
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
 
