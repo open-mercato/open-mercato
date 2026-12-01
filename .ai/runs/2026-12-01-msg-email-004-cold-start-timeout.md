@@ -30,4 +30,4 @@ Stop `packages/core/src/modules/messages/__integration__/TC-MSG-EMAIL-004.spec.t
 
 ### Phase 1: Spec budget
 
-- [ ] 1.1 Mark TC-MSG-EMAIL-004 as slow
+- [x] 1.1 Mark TC-MSG-EMAIL-004 as slow — 0be4d8f6fa
