@@ -1,173 +1,146 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer } from 'node:net'
-import { expect, type APIRequestContext } from '@playwright/test'
-import { apiRequest } from '@open-mercato/core/helpers/integration/api'
-import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import path from 'node:path';
 
 /**
- * Runs the HTTP MCP server (`mercato ai_assistant mcp:serve-http`) as its own
- * process against the app's database, the way it runs in production next to
- * the app. The child inherits the spec's environment, as the queue-drain
- * runners do, so it reads the same `DATABASE_URL` and tenant encryption key as
- * the app under test and can decrypt the session secrets the app issued.
+ * Starts a real `mercato ai_assistant mcp:serve-http` process for a spec and
+ * stops it afterwards. The child inherits the runner's environment, so it talks
+ * to the same database as the app under test; `serverApiKey` becomes its
+ * `MCP_SERVER_API_KEY`, the delegation key that may carry per-user session tokens.
  */
 
-const READY_TIMEOUT_MS = 180_000
-const STOP_TIMEOUT_MS = 10_000
-const OUTPUT_LIMIT = 8_000
-
-export type McpToolCallOutcome = {
-  isError: boolean
-  payload: unknown
-}
-
 export type McpHttpServerHandle = {
-  url: string
-  callTool: (serverApiKey: string, name: string, args: Record<string, unknown>) => Promise<McpToolCallOutcome>
-  stop: () => Promise<void>
+  baseUrl: string;
+  stop: () => Promise<void>;
+};
+
+export type McpHttpServerStart =
+  | { ok: true; server: McpHttpServerHandle }
+  | { ok: false; reason: string };
+
+const READY_TIMEOUT_MS = 180_000;
+const READY_POLL_MS = 1_000;
+const OUTPUT_TAIL_CHARS = 2_000;
+
+function resolveAppRoot(): string {
+  return path.resolve(process.env.OM_TEST_APP_ROOT?.trim() || path.resolve(process.cwd(), 'apps/mercato'));
 }
 
-type JsonRpcToolResult = {
-  result?: { content?: Array<{ type?: string; text?: string }>; isError?: boolean }
-  error?: { code?: number; message?: string }
-}
-
-async function findFreePort(): Promise<number> {
+function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.unref()
-    probe.on('error', reject)
+    const probe = createServer();
+    probe.once('error', reject);
     probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      if (!address || typeof address === 'string') {
-        probe.close()
-        reject(new Error('[internal] Could not allocate a port for the MCP HTTP server'))
-        return
-      }
-      probe.close(() => resolve(address.port))
-    })
-  })
+      const address = probe.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      probe.close(() => (port ? resolve(port) : reject(new Error('[internal] no free port'))));
+    });
+  });
 }
 
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null
-}
-
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (!child.pid || hasExited(child)) return
+async function isHealthy(baseUrl: string): Promise<boolean> {
   try {
-    process.kill(-child.pid, signal)
+    const response = await fetch(`${baseUrl}/health`);
+    return response.ok;
   } catch {
-    try { child.kill(signal) } catch { return }
+    return false;
   }
 }
 
-async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  if (hasExited(child)) return true
+function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), timeoutMs)
+    const forceKill = setTimeout(() => child.kill('SIGKILL'), 5_000);
     child.once('exit', () => {
-      clearTimeout(timer)
-      resolve(true)
-    })
-  })
+      clearTimeout(forceKill);
+      resolve();
+    });
+    child.kill('SIGTERM');
+  });
 }
 
-function parseToolText(text: string | undefined): unknown {
-  if (typeof text !== 'string') return null
+export async function startMcpHttpServer(serverApiKey: string): Promise<McpHttpServerStart> {
+  const appRoot = resolveAppRoot();
+  const port = await findFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(
+    process.execPath,
+    [path.join(appRoot, 'scripts/mercato-cli.mjs'), 'ai_assistant', 'mcp:serve-http', '--port', String(port), '--host', '127.0.0.1'],
+    {
+      cwd: appRoot,
+      env: { ...process.env, MCP_SERVER_API_KEY: serverApiKey, MCP_SERVER_API_KEY_FILE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output = (output + chunk.toString()).slice(-OUTPUT_TAIL_CHARS);
+  };
+  child.stdout?.on('data', collect);
+  child.stderr?.on('data', collect);
+
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      return { ok: false, reason: `mcp:serve-http exited with code ${child.exitCode} before it was ready:\n${output}` };
+    }
+    if (await isHealthy(baseUrl)) {
+      return { ok: true, server: { baseUrl, stop: () => stopChild(child) } };
+    }
+    await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+  }
+  await stopChild(child);
+  return { ok: false, reason: `mcp:serve-http did not answer /health within ${READY_TIMEOUT_MS / 1000}s:\n${output}` };
+}
+
+export type McpJsonRpcResult = {
+  status: number;
+  result: Record<string, unknown> | null;
+  error: unknown;
+};
+
+export async function callMcp(
+  baseUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  headers: Record<string, string>,
+): Promise<McpJsonRpcResult> {
+  const response = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const text = await response.text();
+  let parsed: { result?: Record<string, unknown>; error?: unknown } | null = null;
   try {
-    return JSON.parse(text)
+    parsed = text ? (JSON.parse(text) as { result?: Record<string, unknown>; error?: unknown }) : null;
   } catch {
-    return text
+    parsed = null;
   }
+  return { status: response.status, result: parsed?.result ?? null, error: parsed?.error ?? null };
 }
 
-export async function startMcpHttpServer(delegationKey: string): Promise<McpHttpServerHandle> {
-  const port = await findFreePort()
-  const baseUrl = `http://127.0.0.1:${port}`
-  const child = spawn('yarn', ['mercato', 'ai_assistant', 'mcp:serve-http', '--port', String(port), '--host', '127.0.0.1'], {
-    cwd: resolveAppRoot(),
-    env: { ...process.env, MCP_SERVER_API_KEY: delegationKey, FORCE_COLOR: '0', NODE_NO_WARNINGS: '1' },
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  const capture = (chunk: Buffer) => {
-    output = `${output}${chunk.toString()}`.slice(-OUTPUT_LIMIT)
-  }
-  child.stdout?.on('data', capture)
-  child.stderr?.on('data', capture)
-
-  const killOnWorkerExit = () => signalGroup(child, 'SIGKILL')
-  process.once('exit', killOnWorkerExit)
-
-  const stop = async () => {
-    process.removeListener('exit', killOnWorkerExit)
-    signalGroup(child, 'SIGTERM')
-    if (!(await waitForExit(child, STOP_TIMEOUT_MS))) {
-      signalGroup(child, 'SIGKILL')
-      await waitForExit(child, STOP_TIMEOUT_MS)
-    }
-  }
-
-  const deadline = Date.now() + READY_TIMEOUT_MS
-  let ready = false
-  while (!ready && Date.now() < deadline) {
-    if (hasExited(child)) break
-    try {
-      const health = await fetch(`${baseUrl}/health`)
-      ready = health.ok
-    } catch {
-      ready = false
-    }
-    if (!ready) await new Promise((resolve) => setTimeout(resolve, 500))
-  }
-  if (!ready) {
-    await stop()
-    throw new Error(`[internal] The MCP HTTP server did not become ready on port ${port}.\n${output}`)
-  }
-
-  let requestId = 0
-  const callTool: McpHttpServerHandle['callTool'] = async (serverApiKey, name, args) => {
-    requestId += 1
-    const response = await fetch(`${baseUrl}/mcp`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'x-api-key': serverApiKey,
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method: 'tools/call', params: { name, arguments: args } }),
-    })
-    const raw = await response.text()
-    if (response.status !== 200) {
-      throw new Error(`[internal] MCP tools/call ${name} answered ${response.status}: ${raw}`)
-    }
-    const body = JSON.parse(raw) as JsonRpcToolResult
-    if (body.error || !body.result) {
-      throw new Error(`[internal] MCP tools/call ${name} returned a JSON-RPC error: ${raw}`)
-    }
-    const text = body.result.content?.find((part) => part.type === 'text')?.text
-    return { isError: body.result.isError === true, payload: parseToolText(text) }
-  }
-
-  return { url: `${baseUrl}/mcp`, callTool, stop }
+export function listedToolNames(result: McpJsonRpcResult): string[] {
+  const tools = result.result?.tools;
+  if (!Array.isArray(tools)) return [];
+  return tools
+    .map((tool) => (tool && typeof tool === 'object' && 'name' in tool ? String((tool as { name: unknown }).name) : ''))
+    .filter((name) => name.length > 0);
 }
 
-/** Issues a chat session token (`sess_…`) for the user behind `token`, as the chat does. */
-export async function issueSessionToken(request: APIRequestContext, token: string): Promise<string> {
-  const issued = await apiRequest(request, 'POST', '/api/ai_assistant/session-key', { token, data: {} })
-  expect(issued.status()).toBe(200)
-  const body = await readJsonSafe<{ sessionToken?: string }>(issued)
-  expect(body?.sessionToken).toMatch(/^sess_[a-f0-9]{32}$/)
-  return body!.sessionToken!
+export function toolCallText(result: McpJsonRpcResult): string {
+  const content = result.result?.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : ''))
+    .join('\n');
 }
 
-export async function deleteSessionKeysInDb(userIds: string[], tenantId: string): Promise<void> {
-  if (userIds.length === 0) return
-  await withClient((client) => client.query(
-    'delete from api_keys where session_user_id = any($1::uuid[]) and tenant_id = $2', [userIds, tenantId],
-  ))
+export function toolCallIsError(result: McpJsonRpcResult): boolean {
+  return result.result?.isError === true;
 }
