@@ -387,13 +387,9 @@ describe('Queue - local strategy', () => {
       await queue.enqueue({ value: 1 })
       await queue.enqueue({ value: 2 })
 
-      // The invariant, asserted portably: queue.json is only ever created with
-      // the exclusive `wx` flag by ensureDir, never written in place. Every
-      // persist goes to a temp file that is then renamed over it.
-      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target, , options]) => {
-        if (typeof target !== 'string' || path.resolve(target) !== path.resolve(queuePath)) return false
-        return (options as { flag?: string } | undefined)?.flag !== 'wx'
-      })
+      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target]) =>
+        typeof target === 'string' && path.resolve(target) === path.resolve(queuePath),
+      )
       expect(inPlaceWrites).toEqual([])
 
       expect(readJson(queuePath)).toHaveLength(2)
@@ -441,9 +437,8 @@ describe('Queue - local strategy', () => {
     const realWriteFile = fs.promises.writeFile
     const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
       async (target: any, content: any, options: any) => {
-        // Stall inside the critical section: the temp file is only ever written
-        // while this queue holds the lock.
-        if (typeof target === 'string' && target.endsWith('.tmp')) await stalled
+        // Stall the queue persist after acquisition, leaving first-use initialization alone.
+        if (typeof target === 'string' && target.endsWith('.tmp') && options === 'utf8') await stalled
         return realWriteFile(target, content, options)
       },
     )

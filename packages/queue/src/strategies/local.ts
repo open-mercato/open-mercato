@@ -419,20 +419,26 @@ export function createLocalQueue<T = unknown>(
       if (error.code !== 'EEXIST') throw error
     }
 
-    // Initialize queue file with exclusive create flag
+    await initializeFile(queueFile, '[]')
+    await initializeFile(stateFile, '{}')
+  }
+
+  async function initializeFile(targetFile: string, content: string): Promise<void> {
     try {
-      await fsp.writeFile(queueFile, '[]', { encoding: 'utf8', flag: 'wx' })
-    } catch (e: unknown) {
-      const error = e as NodeJS.ErrnoException
-      if (error.code !== 'EEXIST') throw error
+      await fsp.access(targetFile)
+      return
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
 
-    // Initialize state file with exclusive create flag
+    const tempFile = `${targetFile}.${crypto.randomUUID()}.tmp`
     try {
-      await fsp.writeFile(stateFile, '{}', { encoding: 'utf8', flag: 'wx' })
-    } catch (e: unknown) {
-      const error = e as NodeJS.ErrnoException
-      if (error.code !== 'EEXIST') throw error
+      await fsp.writeFile(tempFile, content, { encoding: 'utf8', flag: 'wx' })
+      await fsp.link(tempFile, targetFile)
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    } finally {
+      await fsp.rm(tempFile, { force: true })
     }
   }
 
