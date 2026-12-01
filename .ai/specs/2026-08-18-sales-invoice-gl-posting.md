@@ -3,7 +3,7 @@
 **Dependencies and delivery (2026-11-28).** The General Ledger
 [implementation](https://github.com/open-mercato/open-mercato/pull/9860)
 merged on 2026-11-27; its [design](https://github.com/open-mercato/open-mercato/pull/5663)
-is approved and not merged yet. Posting uses the merged ledger command and event contract.
+merged on 2026-12-01. Posting uses the merged ledger command and event contract.
 [Accounts Payable](https://github.com/open-mercato/open-mercato/pull/5962) is a
 design precedent. The [Contractor Registry proposal](https://github.com/open-mercato/open-mercato/pull/5955)
 closed unmerged on 2026-11-15. Main has no `contractors` module. Phase 1 can
@@ -1513,7 +1513,7 @@ count as a change to a posted invoice?
 ## Risks & Impact Review
 
 - **Delivery dependencies.** Posting depends on the ledger contract in #5663
-  (approved, not merged yet) and the implementation in #9860 (merged
+  (merged 2026-12-01) and the implementation in #9860 (merged
   2026-11-27). #5962 is a
   precedent. The registry proposal #5955 closed unmerged on 2026-11-15 and
   main has no `contractors` module. No Phase 1 deployment depends on the
