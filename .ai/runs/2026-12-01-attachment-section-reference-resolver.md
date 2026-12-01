@@ -57,5 +57,5 @@ Coverage audit #9648, feature row 32 ("Referenced records and rules verified to 
 
 ### Phase 2: Docs and spec
 
-- [ ] 2.1 Docs page on reference_exists and resolvers
-- [ ] 2.2 Spec changelog entry
+- [x] 2.1 Docs page on reference_exists and resolvers — 232d52d353
+- [x] 2.2 Spec changelog entry — 232d52d353
