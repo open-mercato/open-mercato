@@ -4,7 +4,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -22,7 +22,7 @@ import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { env } from 'process'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import crypto from 'node:crypto'
-import { formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimit, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
+import { buildPasswordSchema, formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
@@ -68,7 +68,7 @@ const addUser: ModuleCli = {
     if (!org) throw new Error('Organization not found')
     const orgTenantId = org.tenant?.id ? String(org.tenant.id) : null
     const normalizedTenantId = normalizeTenantId(orgTenantId ?? null) ?? null
-    const passwordHash = await hash(password, 10)
+    const passwordHash = await getPasswordHasher().hash(password)
     let createdUserId: string | null = null
     await em.transactional(async (tem: EntityManager) => {
       const user = tem.create(User, {
@@ -119,8 +119,8 @@ function hashSecret(value: string | null | undefined): string | null {
 
 function ensurePasswordPolicy(password: string): boolean {
   const policy = getPasswordPolicy()
-  const result = validatePassword(password, policy)
-  if (result.ok) return true
+  const result = buildPasswordSchema({ policy }).safeParse(password)
+  if (result.success) return true
   const requirements = formatPasswordRequirements(policy, (_key, fallback) => fallback)
   const suffix = requirements ? `: ${requirements}` : ''
   console.error(`Password does not meet the requirements${suffix}.`)
@@ -496,9 +496,11 @@ const setupApp: ModuleCli = {
       args.skipPasswordPolicy ??
       args['allow-weak-password'] ??
       args.allowWeakPassword
-    const skipPasswordPolicy = typeof skipPasswordPolicyRaw === 'boolean'
+    const requestedSkipPasswordPolicy = typeof skipPasswordPolicyRaw === 'boolean'
       ? skipPasswordPolicyRaw
       : parseBooleanToken(typeof skipPasswordPolicyRaw === 'string' ? skipPasswordPolicyRaw : null) ?? false
+    const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    const skipPasswordPolicy = requestedSkipPasswordPolicy && !isProduction
     const withExamplesRaw = args['with-examples'] ?? args.withExamples
     const withExamples = typeof withExamplesRaw === 'boolean'
       ? withExamplesRaw
@@ -564,7 +566,9 @@ const setupApp: ModuleCli = {
         orgName,
         orgSlug,
         roleNames,
-        primaryUser: { email, password, confirm: true },
+        primaryUser: skipPasswordPolicy
+          ? { email, hashedPassword: await getPasswordHasher().hash(password), confirm: true }
+          : { email, password, confirm: true },
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
         // production deployments from silently seeding well-known emails.
@@ -838,7 +842,7 @@ const setPassword: ModuleCli = {
       return
     }
 
-    user.passwordHash = await hash(password, 10)
+    user.passwordHash = await getPasswordHasher().hash(password)
     await em.persist(user).flush()
 
     console.log(`✅ Password updated successfully for user: ${email}`)
@@ -990,18 +994,38 @@ const syncRoleAcls: ModuleCli = {
       }
     }
 
+    const failedTenants: Array<{ tenantId: string; message: string }> = []
     for (const tenantId of targetTenantIds) {
-      await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-      await ensureCustomRoleAcls(em, tenantId, modules)
-      const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-      // `portal` is null only when customer_accounts is disabled.
-      await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
-      console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
-      if (portal && portal.addedFeatures.length) {
-        console.log(
-          `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
-        )
+      try {
+        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
+        await ensureCustomRoleAcls(em, tenantId, modules)
+        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+        // `portal` is null only when customer_accounts is disabled.
+        await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
+        console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
+        if (portal && portal.addedFeatures.length) {
+          console.log(
+            `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
+          )
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failedTenants.push({ tenantId, message })
+        console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_tenant_failed',
+          attributes: { tenantId },
+        })
+        em.clear()
       }
+    }
+    if (failedTenants.length) {
+      console.error(`❌ Role ACL sync failed for ${failedTenants.length} of ${targetTenantIds.length} tenant(s):`)
+      for (const failure of failedTenants) {
+        console.error(`   ↳ ${failure.tenantId}: ${failure.message}`)
+      }
+      process.exitCode = 1
     }
   },
 }
