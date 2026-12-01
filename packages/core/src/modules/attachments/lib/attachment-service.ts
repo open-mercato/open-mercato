@@ -22,7 +22,7 @@ import {
 import { readAttachmentMetadata, type AttachmentAssignment } from './metadata'
 import {
   listAttachmentStorageReferences,
-  lockAttachmentStorageReferences,
+  lockAttachmentStorageForRemoval,
   removeAttachmentRecord,
   resolveAttachmentStorageRelease,
 } from './storageReferences'
@@ -712,10 +712,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
-      const referenceIds = deferredOutsideTransaction
-        ? await listAttachmentStorageReferences(em, attachment)
-        : await lockAttachmentStorageReferences(em, attachment)
-      const removal = resolveAttachmentStorageRelease(referenceIds, attachment.id)
+      const removal = deferredOutsideTransaction
+        ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
+        : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
       const purge = await purgeDocumentStructure(
         em,

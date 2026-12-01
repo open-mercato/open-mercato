@@ -103,6 +103,19 @@ describe('removeAttachmentRecord', () => {
     expect(purgeMock).not.toHaveBeenCalled()
   })
 
+  it('keeps storage when a fresh read finds a copy committed during the lock wait', async () => {
+    const { em, query } = createEntityManager(['attachment-1', 'attachment-copy'])
+    query.execute.mockResolvedValueOnce([{ id: attachment.id }])
+
+    const removal = await removeAttachmentRecord(em as unknown as EntityManager, attachment)
+
+    expect(removal).toEqual({ removed: true, releaseStorage: false })
+    expect(query.forUpdate).toHaveBeenCalledTimes(1)
+    expect(query.execute).toHaveBeenCalledTimes(2)
+    expect(query.execute.mock.invocationCallOrder[1]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
+    expect(em.remove).toHaveBeenCalledWith(attachment)
+  })
+
   it('purges the document structure of the removed row inside its transaction for every caller', async () => {
     const { em } = createEntityManager(['attachment-1'])
 
