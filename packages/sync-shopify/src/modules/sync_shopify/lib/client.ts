@@ -232,6 +232,14 @@ function readPageInfo(connection: unknown): { endCursor: string | null; hasNextP
   }
 }
 
+function assertInventoryConnection(connection: unknown): void {
+  const record = asRecord(connection)
+  const pageInfo = asRecord(record?.pageInfo)
+  if (!Array.isArray(record?.nodes) || typeof pageInfo?.hasNextPage !== 'boolean') {
+    throw new ShopifyClientError('[internal] Shopify returned an incomplete inventory connection.')
+  }
+}
+
 function mapLocation(value: unknown): ShopifyLocationNode | null {
   const record = asRecord(value)
   const id = asString(record?.id)
@@ -248,18 +256,19 @@ function readOnHand(value: unknown): number | null {
   for (const entry of value) {
     const record = asRecord(entry)
     if (asString(record?.name) !== 'on_hand') continue
-    const quantity = typeof record?.quantity === 'number' ? record.quantity : Number(record?.quantity)
-    return Number.isFinite(quantity) ? quantity : null
+    const quantity = record?.quantity
+    return typeof quantity === 'number' && Number.isFinite(quantity) ? quantity : null
   }
   return null
 }
 
 function mapInventoryLevel(value: unknown): ShopifyInventoryLevelNode | null {
   const record = asRecord(value)
+  const id = asString(record?.id)
   const locationId = asString(asRecord(record?.location)?.id)
-  if (!record || !locationId) return null
+  if (!record || !id || !locationId) return null
   return {
-    id: asString(record.id) ?? '',
+    id,
     locationId,
     onHand: readOnHand(record.quantities),
   }
@@ -592,16 +601,12 @@ const LOCATIONS_QUERY = `
 `
 
 const INVENTORY_ITEMS_QUERY = `
-  query ShopifyInventoryItems($first: Int!, $after: String, $levelFirst: Int!) {
+  query ShopifyInventoryItems($first: Int!, $after: String) {
     inventoryItems(first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id
         variant { id }
-        inventoryLevels(first: $levelFirst) {
-          pageInfo { hasNextPage endCursor }
-          nodes { ${INVENTORY_LEVEL_FIELDS} }
-        }
       }
     }
   }
@@ -783,24 +788,27 @@ export function createShopifyClient(
     return lines
   }
 
-  async function drainInventoryLevels(inventoryItemId: string, firstPage: unknown): Promise<ShopifyInventoryLevelNode[]> {
-    const first = pageOf(firstPage, mapInventoryLevel)
-    const levels = [...first.nodes]
-    let cursor = first.endCursor
-    let hasNextPage = first.hasNextPage
-    while (hasNextPage) {
-      if (!cursor) throw new ShopifyClientError('Shopify returned another inventory-levels page without a cursor.')
-      const data = await graphql<{ inventoryItem?: { inventoryLevels?: unknown } }>(INVENTORY_LEVELS_QUERY, {
+  async function drainInventoryLevels(inventoryItemId: string): Promise<ShopifyInventoryLevelNode[]> {
+    const levels: ShopifyInventoryLevelNode[] = []
+    let cursor: string | null = null
+    while (true) {
+      const data: { inventoryItem?: { inventoryLevels?: unknown } } = await graphql(INVENTORY_LEVELS_QUERY, {
         id: inventoryItemId,
         first: nestedPageSize,
         after: cursor,
       })
-      const page = pageOf(data.inventoryItem?.inventoryLevels, mapInventoryLevel)
+      const connection = data.inventoryItem?.inventoryLevels
+      assertInventoryConnection(connection)
+      const page: ShopifyPage<ShopifyInventoryLevelNode> = pageOf(connection, (raw) => {
+        const level = mapInventoryLevel(raw)
+        if (!level) throw new ShopifyClientError('[internal] Shopify returned an inventory level without its ID or location ID.')
+        return level
+      })
       levels.push(...page.nodes)
+      if (!page.hasNextPage) return levels
+      if (!page.endCursor) throw new ShopifyClientError('Shopify returned another inventory-levels page without a cursor.')
       cursor = page.endCursor
-      hasNextPage = page.hasNextPage
     }
-    return levels
   }
 
   return {
@@ -877,8 +885,8 @@ export function createShopifyClient(
       const data = await graphql<{ inventoryItems?: unknown }>(INVENTORY_ITEMS_QUERY, {
         first: clampBatchSize(batchSize),
         after: cursor,
-        levelFirst: nestedPageSize,
       })
+      assertInventoryConnection(data.inventoryItems)
       const page = readPageInfo(data.inventoryItems)
       if (page.hasNextPage && !page.endCursor) {
         throw new ShopifyClientError('Shopify returned another page without a cursor.')
@@ -887,8 +895,8 @@ export function createShopifyClient(
       for (const raw of connectionNodes(data.inventoryItems)) {
         const record = asRecord(raw)
         const id = asString(record?.id)
-        if (!record || !id) continue
-        const levels = await drainInventoryLevels(id, record.inventoryLevels)
+        if (!record || !id) throw new ShopifyClientError('[internal] Shopify returned an inventory item without its ID.')
+        const levels = await drainInventoryLevels(id)
         nodes.push({
           id,
           variantId: asString(asRecord(record.variant)?.id),

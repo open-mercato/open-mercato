@@ -1,5 +1,6 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { randomUUID } from 'node:crypto'
+import type { InventoryMovement as WmsInventoryMovement } from '@open-mercato/core/modules/wms/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -33,6 +34,8 @@ import {
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   ownsShopifyLocation,
+  clearMissingShopifyInventoryLevel,
+  type InventoryReconciliationCandidate,
   importShopifyInventoryItem,
   importShopifyLocation,
   isUuid,
@@ -64,7 +67,9 @@ export type ShopifyImporter = {
   upsertCustomer(customer: ShopifyCustomerNode): Promise<ImportItem>
   upsertOrder(order: ShopifyOrderNode): Promise<ImportItem>
   upsertLocation(location: ShopifyLocationNode): Promise<ImportItem>
-  upsertInventoryItem(item: ShopifyInventoryItemNode): Promise<ImportItem[]>
+  upsertInventoryItem(item: ShopifyInventoryItemNode, options?: { signal?: AbortSignal }): Promise<ImportItem[]>
+  listPreviouslyImportedInventory?(): Promise<InventoryReconciliationCandidate[]>
+  clearMissingInventoryLevel?(candidate: InventoryReconciliationCandidate): Promise<ImportItem>
 }
 
 type SyncRunLookup = {
@@ -567,7 +572,22 @@ export async function createShopifyImporter(
         records: await inventoryRecords(em),
       })
     },
-    async upsertInventoryItem(item) {
+    async listPreviouslyImportedInventory() {
+      return previouslyImportedInventory(em, scope)
+    },
+    async clearMissingInventoryLevel(candidate) {
+      return clearMissingShopifyInventoryLevel({
+        candidate,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        performedBy: await resolvePerformedBy(),
+        runId: inventoryRunId,
+        isOwnedBucket: (bucket) => isOwnedInventoryBucket(em, scope, bucket),
+      })
+    },
+    async upsertInventoryItem(item, options) {
       return importShopifyInventoryItem({
         item,
         scope,
@@ -576,9 +596,69 @@ export async function createShopifyImporter(
         commandBus,
         performedBy: await resolvePerformedBy(),
         runId: inventoryRunId,
+        signal: options?.signal,
       })
     },
   }
+}
+
+async function previouslyImportedInventory(em: EntityManager, scope: TenantScope): Promise<InventoryReconciliationCandidate[]> {
+  const { InventoryMovement } = await import('@open-mercato/core/modules/wms/data/entities')
+  const candidates = new Map<string, InventoryReconciliationCandidate>()
+  let after: { id: string; performedAt: Date } | null = null
+  while (true) {
+    const movements: WmsInventoryMovement[] = await findWithDecryption<WmsInventoryMovement>(em, InventoryMovement, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+      type: 'cycle_count',
+      lot: null,
+      serialNumber: null,
+      metadata: { source: SHOPIFY_INTEGRATION_ID },
+      ...(after ? { $or: [
+        { performedAt: { $gt: after.performedAt } },
+        { performedAt: after.performedAt, id: { $gt: after.id } },
+      ] } : {}),
+    }, { limit: 100, orderBy: { performedAt: 'asc', id: 'asc' } }, scope)
+    for (const movement of movements) {
+      const metadata = movement.metadata
+      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) continue
+      const shopifyInventoryItemId = metadata.shopifyInventoryItemId
+      const shopifyLocationGid = metadata.shopifyLocationGid
+      if (typeof shopifyInventoryItemId !== 'string' || typeof shopifyLocationGid !== 'string') continue
+      const warehouseId = movement.warehouse.id
+      const locationId = movement.locationTo?.id ?? movement.locationFrom?.id
+      if (!locationId) continue
+      const candidate = { shopifyInventoryItemId, shopifyLocationGid, warehouseId, locationId, catalogVariantId: movement.catalogVariantId }
+      candidates.set(`${warehouseId}:${locationId}:${movement.catalogVariantId}`, candidate)
+    }
+    if (movements.length < 100) return [...candidates.values()]
+    const last = movements[movements.length - 1]!
+    after = { id: last.id, performedAt: last.performedAt }
+  }
+}
+
+async function isOwnedInventoryBucket(
+  em: EntityManager,
+  scope: TenantScope,
+  candidate: InventoryReconciliationCandidate,
+): Promise<boolean> {
+  const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
+  const warehouse = await findOneWithDecryption(em, Warehouse, {
+    id: candidate.warehouseId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  }, undefined, scope)
+  if (!warehouse || !ownsShopifyLocation(warehouse.metadata, candidate.shopifyLocationGid)) return false
+  const location = await findOneWithDecryption(em, WarehouseLocation, {
+    id: candidate.locationId,
+    warehouse: candidate.warehouseId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  }, undefined, scope)
+  return Boolean(location && ownsShopifyLocation(location.metadata, candidate.shopifyLocationGid))
 }
 
 async function inventoryRecords(em: EntityManager): Promise<InventoryRecordLookup> {

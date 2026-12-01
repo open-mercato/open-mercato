@@ -404,7 +404,6 @@ function handleGraphql(query: string, variables: Record<string, unknown>): unkno
         nodes: pageSlice(inventoryItems, first, after).nodes.map((item) => ({
           id: item.id,
           variant: item.variant,
-          inventoryLevels: pageSlice(item.levels, nestedFirst, null),
         })),
       },
     }

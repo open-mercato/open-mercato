@@ -37,6 +37,14 @@ export type InventoryCommands = {
   ): Promise<{ result: unknown }>
 }
 
+export type InventoryReconciliationCandidate = {
+  shopifyInventoryItemId: string
+  shopifyLocationGid: string
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+}
+
 export type InventoryRecordLookup = {
   findWarehouseIdByCode(code: string, scope: TenantScope, locationGid: string): Promise<string | null>
   findStockLocationId(warehouseId: string, scope: TenantScope, locationGid: string): Promise<string | null>
@@ -256,8 +264,10 @@ export async function importShopifyInventoryItem(input: {
   commandBus: InventoryCommands
   performedBy: string
   runId: string
+  signal?: AbortSignal
 }): Promise<ImportItem[]> {
   const { item } = input
+  if (input.signal?.aborted) return []
   if (!item.variantId) {
     return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
   }
@@ -267,6 +277,7 @@ export async function importShopifyInventoryItem(input: {
   } catch (error) {
     return [failedItem(item.id, error)]
   }
+  if (input.signal?.aborted) return []
   if (!variantId) {
     return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
   }
@@ -275,6 +286,7 @@ export async function importShopifyInventoryItem(input: {
   }
   const items: ImportItem[] = []
   for (const level of item.levels) {
+    if (input.signal?.aborted) break
     items.push(await importShopifyInventoryLevel({ ...input, level, variantId }))
   }
   return items
@@ -338,6 +350,35 @@ async function importShopifyInventoryLevel(input: {
     if (isInsufficientStock(error)) {
       return failedItem(externalId, error, 'sync_shopify.insufficient_stock')
     }
+    return failedItem(externalId, error)
+  }
+}
+
+export async function clearMissingShopifyInventoryLevel(input: {
+  candidate: InventoryReconciliationCandidate
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+  performedBy: string
+  runId: string
+  isOwnedBucket(candidate: InventoryReconciliationCandidate): Promise<boolean>
+}): Promise<ImportItem> {
+  const { candidate } = input
+  const externalId = `${candidate.shopifyInventoryItemId}:${candidate.shopifyLocationGid}`
+  try {
+    const warehouseId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, candidate.shopifyLocationGid, input.scope)
+    const locationId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, candidate.shopifyLocationGid, input.scope)
+    if (warehouseId !== candidate.warehouseId || locationId !== candidate.locationId || !await input.isOwnedBucket(candidate)) {
+      return { externalId, action: 'skip', data: { reason: 'inventory_bucket_not_owned' } }
+    }
+    return importShopifyInventoryLevel({
+      ...input,
+      item: { id: candidate.shopifyInventoryItemId, variantId: null, levels: [] },
+      level: { id: externalId, locationId: candidate.shopifyLocationGid, onHand: 0 },
+      variantId: candidate.catalogVariantId,
+    })
+  } catch (error) {
     return failedItem(externalId, error)
   }
 }

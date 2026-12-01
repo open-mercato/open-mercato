@@ -2,6 +2,8 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { TenantScope } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import {
+  clearMissingShopifyInventoryLevel,
+  type InventoryReconciliationCandidate,
   importShopifyInventoryItem,
   importShopifyLocation,
   inventoryReferenceId,
@@ -226,6 +228,22 @@ describe('importShopifyInventoryItem', () => {
     expect(unchanged[0]).toMatchObject({ action: 'skip', data: { reason: 'unchanged' } })
   })
 
+  it('stops between inventory levels and returns the write already committed', async () => {
+    const controller = new AbortController()
+    const mapping = seededMapping()
+    const { bus, calls } = commands(async () => {
+      controller.abort()
+      return { result: { adjustmentDelta: '12' } }
+    })
+    const items = await importShopifyInventoryItem({
+      item: { ...item, levels: [...item.levels, { ...item.levels[0]!, id: 'later-level' }] },
+      scope, ctx, mapping, commandBus: bus, performedBy, runId, signal: controller.signal,
+    })
+    expect(calls).toHaveLength(1)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ action: 'update', data: { countedQuantity: 12 } })
+  })
+
   it('fails the level when reserved stock blocks the new on-hand quantity', async () => {
     const mapping = seededMapping()
     const { bus } = commands(async () => {
@@ -286,5 +304,56 @@ describe('importShopifyInventoryItem', () => {
       action: 'failed',
       data: { errorCode: 'sync_shopify.item_failed' },
     })
+  })
+})
+
+
+describe('missing Shopify inventory levels', () => {
+  const candidate: InventoryReconciliationCandidate = {
+    shopifyInventoryItemId: 'gid://shopify/InventoryItem/1',
+    shopifyLocationGid: location.id,
+    warehouseId,
+    locationId,
+    catalogVariantId: variantId,
+  }
+  const mapping = () => mappingStore({
+    [`${WAREHOUSE_ENTITY}:${location.id}`]: warehouseId,
+    [`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`]: locationId,
+  })
+
+  it('clears only the previously owned bucket through the guarded cycle-count command', async () => {
+    const { bus, calls } = commands(async () => ({ result: { adjustmentDelta: '-12' } }))
+    const cleared = await clearMissingShopifyInventoryLevel({
+      candidate, scope, ctx, mapping: mapping(), commandBus: bus, performedBy, runId,
+      isOwnedBucket: async () => true,
+    })
+    expect(cleared).toMatchObject({ action: 'update', data: { countedQuantity: 0 } })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ id: 'wms.inventory.cycleCount', input: {
+      tenantId: scope.tenantId, organizationId: scope.organizationId,
+      warehouseId, locationId, catalogVariantId: variantId, countedQuantity: 0,
+      metadata: { source: 'sync_shopify', shopifyInventoryItemId: candidate.shopifyInventoryItemId, shopifyLocationGid: location.id },
+    } })
+  })
+
+  it.each([false, true])('leaves an unmanaged or remapped bucket untouched (remapped=%s)', async (remapped) => {
+    const { bus, calls } = commands(async () => ({ result: {} }))
+    const mapped = mapping()
+    if (remapped) mapped.rows.set(`${WAREHOUSE_ENTITY}:${location.id}`, 'another-warehouse')
+    const result = await clearMissingShopifyInventoryLevel({
+      candidate, scope, ctx, mapping: mapped, commandBus: bus, performedBy, runId,
+      isOwnedBucket: async () => remapped,
+    })
+    expect(result).toMatchObject({ action: 'skip', data: { reason: 'inventory_bucket_not_owned' } })
+    expect(calls).toEqual([])
+  })
+
+  it('preserves reserved and allocated stock when zero is refused', async () => {
+    const { bus } = commands(async () => { throw new CrudHttpError(409, { error: 'insufficient_stock' }) })
+    const result = await clearMissingShopifyInventoryLevel({
+      candidate, scope, ctx, mapping: mapping(), commandBus: bus, performedBy, runId,
+      isOwnedBucket: async () => true,
+    })
+    expect(result).toMatchObject({ action: 'failed', data: { errorCode: 'sync_shopify.insufficient_stock' } })
   })
 })

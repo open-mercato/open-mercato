@@ -111,11 +111,23 @@ async function* streamInventory(
     const page = await client.listLocations(phase.after, input.batchSize)
     if (input.signal?.aborted) return
     const items: ImportItem[] = []
-    for (const node of page.nodes) items.push(await importer.upsertLocation(node))
-    if (input.signal?.aborted) return
+    for (const node of page.nodes) {
+      if (input.signal?.aborted) break
+      items.push(await importer.upsertLocation(node))
+    }
+    if (input.signal?.aborted) {
+      if (items.length > 0) {
+        yield {
+          items, cursor: formatInventoryCursor('loc', phase.after), hasMore: true,
+          processedCount: items.length, batchIndex, writesCommitted: true,
+        }
+      }
+      return
+    }
     if (page.hasNextPage) {
       yield {
         items,
+        writesCommitted: true,
         cursor: formatInventoryCursor('loc', page.endCursor),
         hasMore: true,
         processedCount: page.nodes.length,
@@ -127,6 +139,7 @@ async function* streamInventory(
     }
     yield {
       items,
+      writesCommitted: true,
       cursor: formatInventoryCursor('item', null),
       hasMore: true,
       processedCount: page.nodes.length,
@@ -141,19 +154,77 @@ async function* streamInventory(
     const page = await client.listInventoryItems(phase.after, input.batchSize)
     if (input.signal?.aborted) return
     const items: ImportItem[] = []
-    for (const node of page.nodes) items.push(...await importer.upsertInventoryItem(node))
-    if (input.signal?.aborted) return
+    let processedCount = 0
+    for (const node of page.nodes) {
+      if (input.signal?.aborted) break
+      items.push(...await importer.upsertInventoryItem(node, { signal: input.signal }))
+      if (!input.signal?.aborted) processedCount += 1
+    }
+    if (input.signal?.aborted) {
+      if (items.length > 0) {
+        yield {
+          items, cursor: formatInventoryCursor('item', phase.after), hasMore: true,
+          processedCount, batchIndex, writesCommitted: true,
+        }
+      }
+      return
+    }
     yield {
       items,
+      writesCommitted: true,
       cursor: formatInventoryCursor('item', page.endCursor),
-      hasMore: page.hasNextPage,
+      hasMore: page.hasNextPage || Boolean(importer.listPreviouslyImportedInventory),
       processedCount: page.nodes.length,
       batchIndex,
     }
-    if (!page.hasNextPage) return
+    if (!page.hasNextPage) {
+      yield* reconcileInventory(input, client, importer, formatInventoryCursor('item', page.endCursor), batchIndex + 1)
+      return
+    }
     phase = { phase: 'item', after: page.endCursor }
     batchIndex += 1
   }
+}
+
+async function* reconcileInventory(
+  input: StreamImportInput,
+  client: ShopifyClient,
+  importer: ShopifyImporter,
+  checkpoint: string,
+  batchIndex: number,
+): AsyncIterable<ImportBatch> {
+  if (!importer.listPreviouslyImportedInventory || !importer.clearMissingInventoryLevel) return
+  const candidates = await importer.listPreviouslyImportedInventory()
+  if (input.signal?.aborted) return
+  const remaining = new Map<string, typeof candidates>()
+  const keyFor = (itemId: string, locationId: string) => `${itemId}:${locationId}`
+  for (const candidate of candidates) {
+    const key = keyFor(candidate.shopifyInventoryItemId, candidate.shopifyLocationGid)
+    const buckets = remaining.get(key) ?? []
+    buckets.push(candidate)
+    remaining.set(key, buckets)
+  }
+  let after: string | null = null
+  while (remaining.size > 0) {
+    if (input.signal?.aborted) return
+    const page = await client.listInventoryItems(after, input.batchSize)
+    if (input.signal?.aborted) return
+    for (const node of page.nodes) {
+      for (const level of node.levels) remaining.delete(keyFor(node.id, level.locationId))
+    }
+    if (!page.hasNextPage) break
+    after = page.endCursor
+  }
+  for (const buckets of remaining.values()) {
+    for (const candidate of buckets) {
+      if (input.signal?.aborted) return
+      const item = await importer.clearMissingInventoryLevel(candidate)
+      yield { items: [item], writesCommitted: true, cursor: checkpoint, hasMore: true, processedCount: 0, batchIndex }
+      batchIndex += 1
+    }
+  }
+  if (input.signal?.aborted) return
+  yield { items: [], cursor: checkpoint, hasMore: false, processedCount: 0, batchIndex }
 }
 
 export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): DataSyncAdapter {

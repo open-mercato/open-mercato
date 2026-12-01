@@ -273,6 +273,93 @@ describe('data sync engine cancellation reaches the adapter mid-batch', () => {
   })
 
   describe('runImport', () => {
+    it.each([true, false])('records committed writes before cancellation even when hasMore=%s', async (hasMore) => {
+      const entered = makeDeferred()
+      const afterYield = jest.fn()
+      const adapter = importAdapter(async function* ({ signal }) {
+        entered.resolve()
+        await whenAborted(signal)
+        yield { ...importBatch(0), writesCommitted: true, hasMore }
+        afterYield()
+      })
+      const progressService = createProgressService({ isCancellationRequested: jest.fn(async () => true) })
+      const syncRunService = createSyncRunService(importRun)
+      const engine = buildEngine({ run: importRun, adapter, progressService, syncRunService })
+
+      jest.useFakeTimers()
+      const running = engine.runImport(importRun.id, 100, createScope())
+      await entered.promise
+      await jest.advanceTimersByTimeAsync(CANCELLATION_TICK_MS)
+      await running
+
+      expect(syncRunService.commitBatchProgress).toHaveBeenCalledWith(
+        importRun.id,
+        expect.objectContaining({ createdCount: 1, batchesCompleted: 1 }),
+        'cursor-0',
+        createScope(),
+        expect.objectContaining({ expectedBatchesCompleted: 0, allowCancelled: true }),
+      )
+      expect(syncRunService.markStatus).toHaveBeenLastCalledWith(importRun.id, 'cancelled', createScope(), undefined)
+      expect(progressService.completeJob).not.toHaveBeenCalled()
+      expect(afterYield).not.toHaveBeenCalled()
+    })
+
+    it('completes an opted-in batch normally when no cancellation was requested', async () => {
+      const adapter = importAdapter(async function* () {
+        yield { ...importBatch(0), writesCommitted: true, hasMore: false }
+      })
+      const progressService = createProgressService()
+      const syncRunService = createSyncRunService(importRun)
+      const engine = buildEngine({ run: importRun, adapter, progressService, syncRunService })
+
+      await engine.runImport(importRun.id, 100, createScope())
+
+      expect(syncRunService.commitBatchProgress).toHaveBeenCalledTimes(1)
+      expect(syncRunService.markStatus).toHaveBeenLastCalledWith(importRun.id, 'completed', createScope(), undefined)
+      expect(progressService.markCancelled).not.toHaveBeenCalled()
+      expect(progressService.completeJob).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps cancellation that races with the final committed-batch checkpoint', async () => {
+      const afterYield = jest.fn()
+      const adapter = importAdapter(async function* () {
+        yield { ...importBatch(0), writesCommitted: true, hasMore: false }
+        afterYield()
+      })
+      const progressService = createProgressService()
+      const syncRunService = createSyncRunService(importRun)
+      jest.mocked(syncRunService.commitBatchProgress).mockResolvedValue({ ...importRun, status: 'cancelled' } as never)
+      const engine = buildEngine({ run: importRun, adapter, progressService, syncRunService })
+
+      await engine.runImport(importRun.id, 100, createScope())
+
+      expect(syncRunService.commitBatchProgress).toHaveBeenCalledTimes(1)
+      expect(syncRunService.markStatus).toHaveBeenLastCalledWith(importRun.id, 'cancelled', createScope(), undefined)
+      expect(progressService.completeJob).not.toHaveBeenCalled()
+      expect(afterYield).not.toHaveBeenCalled()
+    })
+
+    it('still discards an unmarked batch yielded after cancellation', async () => {
+      const entered = makeDeferred()
+      const adapter = importAdapter(async function* ({ signal }) {
+        entered.resolve()
+        await whenAborted(signal)
+        yield importBatch(0)
+      })
+      const progressService = createProgressService({ isCancellationRequested: jest.fn(async () => true) })
+      const syncRunService = createSyncRunService(importRun)
+      const engine = buildEngine({ run: importRun, adapter, progressService, syncRunService })
+
+      jest.useFakeTimers()
+      const running = engine.runImport(importRun.id, 100, createScope())
+      await entered.promise
+      await jest.advanceTimersByTimeAsync(CANCELLATION_TICK_MS)
+      await running
+
+      expect(syncRunService.commitBatchProgress).not.toHaveBeenCalled()
+      expect(syncRunService.markStatus).toHaveBeenLastCalledWith(importRun.id, 'cancelled', createScope(), undefined)
+    })
+
     it('finalizes cancelled when a signal-honouring adapter returns without yielding', async () => {
       const entered = makeDeferred()
       const adapter = importAdapter(async function* ({ signal }) {

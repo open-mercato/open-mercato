@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
@@ -412,6 +413,44 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       const movementsAgainBody = await readJson(movementsAgain)
       const movementCountAgain = Array.isArray(movementsAgainBody.items) ? movementsAgainBody.items.length : 0
       expect(movementCountAgain).toBe(movementCount)
+
+      const absentVariantId = await findMappedLocalId('catalog_product_variant', 'gid://shopify/ProductVariant/9101', scope)
+      const unrelatedVariantId = await findMappedLocalId('catalog_product_variant', 'gid://shopify/ProductVariant/9102', scope)
+      expect(absentVariantId).toMatch(/^[0-9a-f-]{36}$/i)
+      expect(unrelatedVariantId).toMatch(/^[0-9a-f-]{36}$/i)
+      for (const [catalogVariantId, metadata] of [
+        [absentVariantId!, {
+          source: INTEGRATION_ID,
+          shopifyLocationGid: FAKE_SHOPIFY_LOCATION_ID,
+          shopifyInventoryItemId: 'gid://shopify/InventoryItem/removed-level',
+        }],
+        [unrelatedVariantId!, { source: 'local-stock' }],
+      ] as const) {
+        const seeded = await apiRequest(request, 'POST', '/api/wms/inventory/cycle-count', {
+          token,
+          data: {
+            organizationId: scope.orgId, tenantId: scope.tenantId,
+            warehouseId, locationId: binId, catalogVariantId,
+            countedQuantity: 7, autoAdjust: true, referenceId: randomUUID(), performedBy: randomUUID(), metadata,
+          },
+        })
+        expect(seeded.status(), JSON.stringify(await readJson(seeded))).toBe(200)
+      }
+      const reconcileRunId = await startImport(request, token, 'inventory')
+      runIds.push(reconcileRunId)
+      const reconcileSummary = await waitForCompletedRun(request, token, reconcileRunId)
+      expect(Number(reconcileSummary.failedCount ?? 0)).toBe(0)
+      expect(Number(reconcileSummary.updatedCount ?? 0)).toBe(1)
+      for (const [catalogVariantId, expected] of [[absentVariantId!, 0], [unrelatedVariantId!, 7]] as const) {
+        const response = await apiRequest(request, 'GET',
+          `/api/wms/inventory/balances?catalogVariantId=${encodeURIComponent(catalogVariantId)}&warehouseId=${encodeURIComponent(warehouseId!)}&pageSize=10`,
+          { token },
+        )
+        expect(response.status()).toBe(200)
+        const body = await readJson(response)
+        const rows = Array.isArray(body.items) ? body.items as JsonRecord[] : []
+        expect(Number(rows[0]?.quantity_on_hand ?? NaN)).toBe(expected)
+      }
 
       const personId = await findMappedLocalId('customer_person', 'gid://shopify/Customer/9001', scope)
       expect(personId).toMatch(/^[0-9a-f-]{36}$/i)

@@ -27,7 +27,7 @@ One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and cl
 - customers go through `customers.people.create` / `customers.people.update`
 - orders go through `sales.orders.create` once; a second run skips an order that already has an external-id mapping
 - inventory is its own run, after products. The cursor has two phases, `loc:` then `item:`. Each Shopify location becomes one WMS warehouse plus a `STOCK` bin, through `wms.warehouses.create` and `wms.locations.create`. New warehouses and bins carry `source: sync_shopify` and the exact `shopifyLocationGid` in metadata. Missing mappings are recovered only when both ownership markers match in the same tenant and organization; unmanaged or differently owned code collisions fail without claiming the record. On-hand quantities are written with `wms.inventory.cycleCount`, so a second run with the same quantity writes no movement. The cycle-count reference id includes the sync run and the counted quantity, because WMS treats the same reference and the same adjustment delta as a replay and does not move stock. A level whose variant was never imported is skipped
-- product variant connections, order line-item connections, and inventory-level connections are drained with nested cursors before the parent is imported
+- product variant connections, order line-item connections, and inventory-level connections are drained with nested cursors before the parent is imported. Inventory item queries fetch only IDs and variants; levels are fetched in separate bounded requests per item to avoid multiplicative requested GraphQL cost. A missing level connection or missing continuation cursor fails the scan.
 - order lines carry discounts (`discountAmount` / `discountAmountBasis: 'line'`), shipping adjustments, and tax amounts, respecting Shopify `taxesIncluded`
 
 The cursor is one run's page position, not a change log, so `persistsSharedCursor` is false. A finished run starts from the top next time. An interrupted run resumes from its own cursor.
@@ -135,6 +135,18 @@ Executable Playwright coverage lives in `packages/sync-shopify/src/modules/sync_
 
 Unit tests cover nested pagination fixtures, order financial mapping (tax-inclusive rates, shipping tax, free-shipping discount), client-credentials exchange, preset failure reporting (`sync_shopify.preset_failed`), and adapter cancellation. Fixture data is created per run and cleaned up in `finally`.
 
+### Missing inventory levels
+
+After the primary item phase completes, the connector reads its prior cycle-count movements in tenant/organization scope and deduplicates them into previously managed inventory buckets. It then verifies those candidates against a second complete inventory-item/level scan starting from the beginning, including after a resumed primary scan. Every observed level protects its bucket from cleanup, even if its quantity or variant cannot currently be imported. A failed or cancelled verification scan performs no absent-level writes.
+
+Only candidates absent from that successful verification scan may be counted to zero. The existing external-ID mappings must still identify the same warehouse and bin, and both records must retain exact Shopify location ownership metadata. Cleanup uses the same WMS cycle-count command and reserved/allocated-stock refusal as ordinary imports. Lots, serials, unrelated variants, and unowned locations are excluded. The extra verification pass trades additional bounded Shopify requests for safe deletion detection without a new table or schema migration. Shopify does not provide an atomic snapshot across pages; a concurrent source change can require the next run to converge.
+
+### Cancellation checkpoints
+
+`ImportBatch.writesCommitted?: boolean` is an additive opt-in for import adapters whose mutations commit before yielding. On cancellation the engine records the flagged results and safe cursor before stopping. The run service permits a fenced progress-only commit to a cancelled run, preserving its cancelled status and leaving the shared cursor unchanged. Batch-count fencing still rejects a stale delivery; failed/completed runs are not eligible. Existing adapters that omit the flag retain their current behavior.
+
+Shopify inventory checks cancellation between location writes, inventory items, and individual levels. A partial page yields only its completed results and retains the prior source-page cursor, then returns. Resumes replay that page through idempotent commands. Reconciliation checks cancellation before each zero-count write and records any write that completed before the abort. No source cursor advances beyond an unfinished page.
+
 ## Migration & Backward Compatibility
 
 WMS remains optional for existing product, customer, and order imports. Only inventory runs require WMS to be enabled. No schema migration or credential changes are needed. New warehouse/bin ownership metadata enables recovery after a mapping write fails. A record without matching ownership metadata is never adopted merely because its code matches; operators must resolve such collisions explicitly.
@@ -143,7 +155,7 @@ WMS remains optional for existing product, customer, and order imports. Only inv
 
 - Connector lives in its own workspace package and registers a `DataSyncAdapter`.
 - Provider env bootstrap stays in the package (`setup.ts` + CLI), not in core.
-- Batch cancellation returns before yielding the abandoned page.
+- Inventory cancellation stops between locations, items, and levels. Committed results are yielded with `writesCommitted: true` and a cursor for the last safe page; unfinished work is replayed on resume. Other import types retain their existing cancellation behavior.
 - Catalog writes go through catalog commands; customers and orders go through their command handlers. Inventory writes go through `wms.warehouses.create`, `wms.locations.create`, and `wms.inventory.cycleCount`.
 - Nested variant and line-item connections are fully drained before mapping storage.
 - Credential labels/help and health/connection copy resolve through provider locale resources (`i18n/en.json`, `i18n/pl.json`) via additive `labelKey` / `helpTextKey` / `placeholderKey` fields.
@@ -168,3 +180,7 @@ Runner: local Node 24, managed ephemeral Docker database and app. `TC-SS-001` pa
 All 34 provider unit tests, provider typecheck/build, translation sync across five locales, generation, and the managed app production build passed.
 
 - 2026-12-01 — Review blockers: verify exact Shopify location ownership before recovering warehouse/bin mappings; keep WMS optional and guard only inventory runs. Unmarked code collisions require operator resolution rather than automatic adoption.
+
+- 2026-12-01 — Review follow-up: separate inventory-item and level queries; reconcile deactivated levels only after a complete verification scan against previously owned WMS buckets.
+
+- 2026-12-01 — Added opt-in committed-batch accounting for cancellation, with fenced progress updates on cancelled runs and safe page replay for interrupted Shopify inventory writes.
