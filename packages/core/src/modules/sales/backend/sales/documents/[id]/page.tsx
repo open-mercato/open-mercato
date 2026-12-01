@@ -41,7 +41,7 @@ import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHead
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
-import { mapCrudServerErrorToFormErrors, normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { mapCrudServerErrorToFormErrors, normalizeCrudServerError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -2088,6 +2088,8 @@ export default function SalesDocumentDetailPage({
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
   const { data: currencyDictionary } = useCurrencyDictionary()
   const scopeVersion = useOrganizationScopeVersion()
+  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
+  const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
     if (typeof value === 'number' && Number.isFinite(value)) return value
     if (typeof value === 'string' && value.trim().length) {
@@ -3818,7 +3820,7 @@ export default function SalesDocumentDetailPage({
   }, [detailInjectionContext, kind, record, router, runMutation, t])
 
   const handleSendQuote = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || !canSendQuote) return
     const committedCc = commitPendingCc(sendCc, sendCcDraft)
     if (!committedCc.ok) {
       setSendCcError(
@@ -3835,27 +3837,38 @@ export default function SalesDocumentDetailPage({
     setSending(true)
     try {
       await runMutationWithContext(async () => {
-        await apiCallOrThrow('/api/sales/quotes/send', {
+        const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...buildOptimisticLockHeader(record.updatedAt),
           },
           body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
-        }, { errorMessage: t('sales.quotes.send.failed', 'Failed to send quote.') })
-        flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+        })
+        if (!call.ok && call.result?.quoteSent !== true) {
+          await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
+        }
+        if (call.ok) {
+          flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+        } else {
+          flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
+        }
         setSendOpen(false)
-        const updated = await fetchDocumentByKind(record.id, 'quote')
-        if (updated) setRecord(updated)
+        setReloadKey((prev) => prev + 1)
       }, { quoteId: record.id, validForDays, cc })
     } catch (err) {
       logger.error('sales.quotes.send', { err })
+      try {
+        getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quote_send_failed' })
+      } catch (reportFailure) {
+        logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+      }
       handleQuoteActionError(err, t, () => setReloadKey((prev) => prev + 1),
         t('sales.quotes.send.failed', 'Failed to send quote.'))
     } finally {
       setSending(false)
     }
-  }, [fetchDocumentByKind, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
+  }, [canSendQuote, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
 
   const handleSwitchToComputedAmounts = React.useCallback(async () => {
     if (!record || kind !== 'order') return
@@ -4144,7 +4157,6 @@ export default function SalesDocumentDetailPage({
     []
   )
 
-  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canComposeMessages = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'messages.compose')
 
   const tabInjectionSpotId = React.useMemo(
@@ -4834,7 +4846,7 @@ export default function SalesDocumentDetailPage({
           menuActions={kind === 'quote' ? ([
             { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
             { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setValidForDays(resolveDefaultValidForDays(record.validUntil)); setSendCc(resolveStoredCc(record.metadata)); setSendCcDraft(''); setSendCcError(null); setSendOpen(true) }, disabled: !contactEmail || sending, loading: sending },
-          ] satisfies ActionItem[]) : undefined}
+          ] satisfies ActionItem[]).filter((action) => action.id !== 'send' || canSendQuote) : undefined}
           onDelete={() => void handleDelete()}
           isDeleting={deleting}
           deleteLabel={t('sales.documents.detail.delete', 'Delete')}
@@ -4845,7 +4857,7 @@ export default function SalesDocumentDetailPage({
           data={record}
           onDataChange={setRecord}
         />
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           <div className="md:col-span-3">
             <CustomerInlineEditor
               label={t('sales.documents.detail.customer', 'Customer')}
@@ -4887,7 +4899,7 @@ export default function SalesDocumentDetailPage({
           />
         </div>
 
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           {summaryCards.map((card) => {
             if (card.key === 'email') {
               return (
@@ -5119,7 +5131,7 @@ export default function SalesDocumentDetailPage({
         </div>
       </PageBody>
 
-      <Dialog open={sendOpen} onOpenChange={setSendOpen}>
+      <Dialog open={canSendQuote && sendOpen} onOpenChange={setSendOpen}>
         <DialogContent
           onKeyDownCapture={(event) => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -5137,7 +5149,7 @@ export default function SalesDocumentDetailPage({
         >
           <DialogHeader>
             <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="wrap-anywhere">
               {t('sales.quotes.send.description', 'Email will be sent to:')} {contactEmail ?? t('sales.quotes.send.noEmail', 'No email')}
               <span className="mt-1 block">
                 {t('sales.quotes.send.ccHint', 'Each copy is sent as a separate email. Only the main recipient gets the link to accept the quote.')}
