@@ -33,3 +33,5 @@ yarn workspace @open-mercato/enterprise-queue-rabbitmq test:containers
 ```
 
 Testcontainers runs RabbitMQ `4.3.8-management` with a disposable virtual host and generates short-lived TLS material. The suite covers mandatory returns, confirmed publication, consumer loss, poison handling, ready work, selective redrive and input limits. It closes clients and removes the container, volumes, and temporary certificate files.
+
+For the mixed RabbitMQ and Local CLI test, build the workspace packages and run `node scripts/qa/queue-rabbitmq-mixed.mjs` from the repository root. See the [provider QA guide](../../scripts/qa/queue-providers.md#verify-mixed-rabbitmq-and-local-routing-through-the-cli).

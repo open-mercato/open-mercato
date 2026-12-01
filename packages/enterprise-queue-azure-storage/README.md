@@ -1,6 +1,8 @@
 # Enterprise Azure Queue Storage provider
 
-An independently installable commercial driver for Azure Queue Storage. Register the package on an Enterprise-enabled deployment. Keep scheduler, events, and unlisted workloads on the stock baseline.
+An independently installable commercial driver for Azure Queue Storage. Register the package on an Enterprise-enabled deployment. Keep scheduler, events, and unlisted workloads on the configured Local or BullMQ baseline.
+
+Install `@open-mercato/enterprise-queue-azure-storage`, append its lazy registration to `src/providers/queue.ts`, and run `yarn generate` before rebuilding. Set `OM_ENABLE_ENTERPRISE_MODULES=true` and `QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-azure-storage`. Set `QUEUE_ROUTES.baseline` to `local` or `async` and add the settings below for each qualified queue in `QUEUE_ROUTES.queues`.
 
 | Route setting | Expected value |
 |---|---|

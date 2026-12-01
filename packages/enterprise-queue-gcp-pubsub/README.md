@@ -4,18 +4,16 @@ Restricted Enterprise workspace for v1 Pub/Sub pull subscriptions. The package i
 
 ## Deployment
 
-Install this package and the compatible `@open-mercato/queue` host from the approved artifact registry. Register it in the app's `src/providers/queue.ts`.
+Install this package and the compatible `@open-mercato/queue` host from the approved artifact registry. Append the registration to the existing `queueProviders` array in the app's `src/providers/queue.ts`.
 
 ```ts
 import { defineQueueProviderRegistration } from '@open-mercato/queue/driver'
 import metadata from '@open-mercato/enterprise-queue-gcp-pubsub/package.json' with { type: 'json' }
 
-export const queueProviders = [
-  defineQueueProviderRegistration({
-    packageMetadata: metadata,
-    load: () => import('@open-mercato/enterprise-queue-gcp-pubsub').then(({ queueDriver }) => queueDriver),
-  }),
-]
+const pubSub = defineQueueProviderRegistration({
+  packageMetadata: metadata,
+  load: () => import('@open-mercato/enterprise-queue-gcp-pubsub').then(({ queueDriver }) => queueDriver),
+})
 ```
 
 Regenerate, rebuild, and start the app and workers with `OM_ENABLE_ENTERPRISE_MODULES=true` and configuration of this form.

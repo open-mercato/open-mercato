@@ -787,6 +787,6 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
 
-## Packaged stock queues and optional drivers (#10510)
+## Packaged default queue providers and optional drivers (#10510)
 
-`@open-mercato/queue` keeps its public `Queue<T>` type, factory overloads, worker metadata, strategy names and existing strategy import paths. Local and BullMQ use the same file layout, Redis keys, and data format through the stock npm providers. The `@open-mercato/queue/driver` v1 contract, static package metadata, generated queue provider registry and optional `QUEUE_STRATEGY=npm:<package-name>`/`QUEUE_ROUTES` settings are additive. Existing deployments retain their stock strategy. Switching the transport of a live queue requires a coordinated pause, drain and route verification. [Queue worker configuration](apps/docs/docs/framework/events/queue-workers.mdx#register-an-npm-driver).
+`@open-mercato/queue` keeps its public `Queue<T>` type, factory overloads, worker metadata, strategy names and existing strategy import paths. Local and BullMQ use the same file layout, Redis keys, and data format through the default npm providers. The `@open-mercato/queue/driver` v1 contract, static package metadata, generated queue provider registry and optional `QUEUE_STRATEGY=npm:<package-name>`/`QUEUE_ROUTES` settings are additive. Existing deployments retain their existing strategy. Switching the transport of a live queue requires a coordinated pause, drain and route verification. [Queue worker configuration](apps/docs/docs/framework/events/queue-workers.mdx#register-an-npm-driver).

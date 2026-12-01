@@ -1,8 +1,8 @@
 # RabbitMQ queue provider
 
-This Enterprise package implements immediate queue delivery on RabbitMQ 4.3 quorum queues. It uses confirmed persistent publishes, per-delivery acknowledgements, a bounded consumer prefetch, and at-least-once source-to-dead-letter transfer. Every retry uses `basic.reject` so the broker applies the configured delivery limit. Reconcile publish timeouts using the same job ID and keep workers idempotent. [RabbitMQ 4.3 quorum queues](https://www.rabbitmq.com/docs/4.3/quorum-queues) · [Publisher confirms](https://www.rabbitmq.com/docs/confirms)
+RabbitMQ is an open-source broker. This Open Mercato Enterprise package implements immediate queue delivery on RabbitMQ 4.3 quorum queues. It uses confirmed persistent publishes, per-delivery acknowledgements, a bounded consumer prefetch, and at-least-once source-to-dead-letter transfer. Every retry uses `basic.reject` so the broker applies the configured delivery limit. Reconcile publish timeouts using the same job ID and keep workers idempotent. [RabbitMQ 4.3 quorum queues](https://www.rabbitmq.com/docs/4.3/quorum-queues) · [Publisher confirms](https://www.rabbitmq.com/docs/confirms)
 
-Install the provider from the commercial distribution for your Open Mercato release. Activate Enterprise and add the lazy registration to `src/providers/queue.ts` alongside the stock providers.
+Install the provider from the commercial distribution for your Open Mercato release. Activate Enterprise and add the lazy registration to `src/providers/queue.ts` alongside the default providers.
 
 ```typescript
 import { defineQueueProviderRegistration } from '@open-mercato/queue/driver'

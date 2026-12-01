@@ -30,9 +30,23 @@ yarn tsx scripts/qa/queue-providers.ts --packed-only
 
 This mode uses the isolated Verdaccio package registry and installs the packed dependencies in a fresh standalone app on Testcontainers Postgres. Separate Node processes publish and consume one job per profile. The Local profile leaves `QUEUE_STRATEGY` empty to verify the default path. The smoke checks the published package metadata and absence of the Queue Enterprise adapter packages in the standalone install.
 
-Run Enterprise broker acceptance separately according to each package runbook. Hosted AWS, Azure, and Google acceptance needs explicitly authorized sandbox resources. Record the engine and deployment modes actually exercised when publishing evidence.
+## Re-run broker and emulator acceptance
 
-## Verify stock data across upgrade and rollback
+Start Docker and build the workspace packages before running the provider suites. RabbitMQ is an open-source broker. Its Open Mercato driver is an Enterprise package, and its broker and mixed-worker tests both run locally.
+
+| Provider | Test environment | Command |
+| --- | --- | --- |
+| Local | File-backed jobs and Testcontainers Postgres for browser QA | `yarn tsx scripts/qa/queue-providers.ts --provider local` |
+| BullMQ | Testcontainers Redis and Postgres | `yarn tsx scripts/qa/queue-providers.ts --provider bullmq` |
+| RabbitMQ | Testcontainers RabbitMQ 4.3.8, including TLS. Requires OpenSSL. | `yarn workspace @open-mercato/enterprise-queue-rabbitmq test:containers` |
+| RabbitMQ with a Local baseline | Testcontainers RabbitMQ and Postgres, with a separate CLI worker | `node scripts/qa/queue-rabbitmq-mixed.mjs` |
+| Amazon SQS Standard | Testcontainers LocalStack | `yarn workspace @open-mercato/enterprise-queue-sqs test:containers` |
+| Azure Queue Storage | Testcontainers Azurite | `yarn workspace @open-mercato/enterprise-queue-azure-storage test:containers` |
+| Google Cloud Pub/Sub | Testcontainers Pub/Sub emulator | `yarn workspace @open-mercato/enterprise-queue-gcp-pubsub test:containers` |
+
+For broker provisioning and Docker context setup, see the [RabbitMQ runbook](../../packages/enterprise-queue-rabbitmq/RUNBOOK.md#re-run-qualification). Hosted acceptance needs explicitly authorized disposable resources and workload identities. Follow the [SQS](../../packages/enterprise-queue-sqs/README.md#qualification), [Azure](../../packages/enterprise-queue-azure-storage/README.md#qualification), and [Pub/Sub](../../packages/enterprise-queue-gcp-pubsub/README.md#verification-and-evidence) runbooks. Record the service and deployment modes exercised when publishing evidence.
+
+## Verify Local and BullMQ data across upgrade and rollback
 
 From the repository root with Node 24, Docker, and the candidate packages built, run the retained-data check against a pre-extraction commit.
 
@@ -48,7 +62,7 @@ The check loads the baseline queue source in separate producer and worker proces
 node packages/queue/fixtures/check-packed-partner.mjs
 ```
 
-The independently packed fixture delivers jobs between producer and worker processes with Enterprise both disabled and enabled. It also verifies the reserved recovery queue on the stock baseline.
+The independently packed fixture delivers jobs between producer and worker processes with Enterprise both disabled and enabled. It also verifies the reserved recovery queue on the configured baseline.
 
 ## Verify mixed RabbitMQ and Local routing through the CLI
 

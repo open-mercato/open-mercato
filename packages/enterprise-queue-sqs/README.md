@@ -1,6 +1,8 @@
 # Enterprise Amazon SQS Standard queue provider
 
-An independently installable commercial driver for Amazon SQS Standard. Register the package on an Enterprise-enabled deployment and retain the stock baseline for scheduler, events, and unlisted queues.
+An independently installable commercial driver for Amazon SQS Standard. Register the package on an Enterprise-enabled deployment and retain the configured Local or BullMQ baseline for scheduler, events, and unlisted queues.
+
+Install `@open-mercato/enterprise-queue-sqs`, append its lazy registration to `src/providers/queue.ts`, and run `yarn generate` before rebuilding. Set `OM_ENABLE_ENTERPRISE_MODULES=true` and `QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-sqs`. Set `QUEUE_ROUTES.baseline` to `local` or `async` and add the settings below for each qualified queue in `QUEUE_ROUTES.queues`.
 
 | Route setting | Expected value |
 |---|---|
