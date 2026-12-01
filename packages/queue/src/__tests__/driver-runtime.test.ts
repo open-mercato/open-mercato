@@ -328,6 +328,27 @@ it('uses registered options for an explicitly selected alternate stock queue bef
   expect(stock.close).toHaveBeenCalledTimes(2)
 })
 
+it('preserves introspection on a lazily loaded alternate stock queue', async () => {
+  process.env.QUEUE_STRATEGY = 'local'
+  const stock = alternateStockFixture(() => ({ connection: { host: 'redis' } }))
+  const getRecentJobs = jest.fn(async () => [])
+  const createFixtureQueue = stock.createQueue.getMockImplementation()!
+  stock.createQueue.mockImplementationOnce(() => ({ ...createFixtureQueue(), getRecentJobs }))
+  await host.initializeQueueProviders([stock.registration])
+  const { createQueue } = await import('../factory')
+  const { QueueIntrospectionUnavailableError } = await import('../introspection')
+  const handle = createQueue('alternate-introspection', 'async')
+  const getInFlightJobsSummary = handle.getInFlightJobsSummary!
+  expect(stock.load).not.toHaveBeenCalled()
+
+  await expect(handle.getRecentJobs?.({ id: 'target', limit: 1 })).resolves.toEqual([])
+  expect(getRecentJobs).toHaveBeenCalledWith({ id: 'target', limit: 1 })
+  expect(stock.load).toHaveBeenCalledTimes(1)
+  expect(handle.getInFlightJobsSummary).toBeUndefined()
+  await expect(getInFlightJobsSummary({ limit: 1 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+  await handle.close()
+})
+
 it('rejects malformed registered options synchronously and never loads that descriptor', async () => {
   const stock = alternateStockFixture(() => ({ connection: { host: 12 } }) as unknown as { connection: { host: string } })
   await host.initializeQueueProviders([stock.registration])

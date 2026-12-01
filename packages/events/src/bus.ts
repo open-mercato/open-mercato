@@ -1,13 +1,11 @@
 import { createQueue } from '@open-mercato/queue'
-import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
-import { getRegisteredStockQueueProvider } from '@open-mercato/queue/driver-runtime'
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import {
   isBroadcastEvent,
   isCoalescedBroadcastEvent,
@@ -436,8 +434,7 @@ function createEventBusWithState(
       return queueState.queue
     }
 
-    const connection = getRegisteredStockQueueProvider('async')?.settings?.connection
-      ?? { url: getRedisUrlOrThrow('QUEUE') }
+    const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
     const cacheKey = `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
