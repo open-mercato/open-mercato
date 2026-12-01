@@ -37,7 +37,7 @@ Ported from a commit on the performance test branch (never merged). Only the gen
 
 ### Phase 1: Ignore rules and tests
 
-- [ ] 1.1 Update both `.dockerignore` files and extend the dockerignore test
+- [x] 1.1 Update both `.dockerignore` files and extend the dockerignore test — f58d40f7a6
 
 ### Phase 2: Verification
 
