@@ -26,7 +26,7 @@ One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and cl
 - products, variants, and prices go through `catalog.products.*`, `catalog.variants.*`, and `catalog.prices.*` (mutation guards, CRUD events, and indexing stay on the command path)
 - customers go through `customers.people.create` / `customers.people.update`
 - orders go through `sales.orders.create` once; a second run skips an order that already has an external-id mapping
-- inventory is its own run, after products. The cursor has two phases, `loc:` then `item:`. Each Shopify location becomes one WMS warehouse plus a `STOCK` bin, through `wms.warehouses.create` and `wms.locations.create`. On-hand quantities are written with `wms.inventory.cycleCount`, so a second run with the same quantity writes no movement. A level whose variant was never imported is skipped
+- inventory is its own run, after products. The cursor has two phases, `loc:` then `item:`. Each Shopify location becomes one WMS warehouse plus a `STOCK` bin, through `wms.warehouses.create` and `wms.locations.create`. On-hand quantities are written with `wms.inventory.cycleCount`, so a second run with the same quantity writes no movement. The cycle-count reference id includes the sync run and the counted quantity, because WMS treats the same reference and the same adjustment delta as a replay and does not move stock. A level whose variant was never imported is skipped
 - product variant connections, order line-item connections, and inventory-level connections are drained with nested cursors before the parent is imported
 - order lines carry discounts (`discountAmount` / `discountAmountBasis: 'line'`), shipping adjustments, and tax amounts, respecting Shopify `taxesIncluded`
 
@@ -155,7 +155,7 @@ Unit tests cover nested pagination fixtures, order financial mapping (tax-inclus
 - 2026-10-20 — Tax-inclusive `taxRate` mapping (#7395), shipping tax (#7396), recreate after local delete (#7397), customer backfill (#7398), PAID → payment record (#7399). Polish health label `Nieprawidłowy`.
 
 - 2026-11-06 — Correct gross-to-net line discounts and combined item tax rates; import initial partial payments/refunds and current order totals; extend calculator, importer, and fake-API integration regressions; complete Spanish, German, and Korean locales.
-- 2026-12-01 — Inventory import. Shopify locations become WMS warehouses with a `STOCK` bin, and `on_hand` is reconciled through `wms.inventory.cycleCount`.
+- 2026-12-01 — Inventory import. Shopify locations become WMS warehouses with a `STOCK` bin, and `on_hand` is reconciled through `wms.inventory.cycleCount`. The cycle-count reference id is per run and counted quantity so a later adjustment is not replayed. A mapping lookup failure fails that item and the run continues.
 
 ## Validation — 2026-11-06
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -97,6 +98,7 @@ export async function createShopifyImporter(
   const mapping = container.resolve('externalIdMappingService') as ExternalIdMappingService
   const commandBus = container.resolve('commandBus') as CommandExecutor
   const ctx = commandContext(container, scope)
+  const inventoryRunId = options.runId ?? randomUUID()
   let performedBy: string | undefined
 
   async function resolvePerformedBy(): Promise<string> {
@@ -556,6 +558,7 @@ export async function createShopifyImporter(
         mapping,
         commandBus,
         performedBy: await resolvePerformedBy(),
+        runId: inventoryRunId,
       })
     },
   }

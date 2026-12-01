@@ -52,8 +52,15 @@ export function warehouseCodeForShopifyLocation(name: string, gid: string): stri
   return `${slug}-${suffix}`.slice(0, 80)
 }
 
-export function inventoryReferenceId(locationGid: string, inventoryItemGid: string): string {
-  const hash = createHash('sha256').update(`sync_shopify:${locationGid}:${inventoryItemGid}`).digest()
+export function inventoryReferenceId(
+  locationGid: string,
+  inventoryItemGid: string,
+  runId: string,
+  countedQuantity: number,
+): string {
+  const hash = createHash('sha256')
+    .update(`sync_shopify:${runId}:${locationGid}:${inventoryItemGid}:${countedQuantity}`)
+    .digest()
   const bytes = Buffer.from(hash.subarray(0, 16))
   bytes[6] = (bytes[6]! & 0x0f) | 0x40
   bytes[8] = (bytes[8]! & 0x3f) | 0x80
@@ -170,12 +177,18 @@ export async function importShopifyInventoryItem(input: {
   mapping: InventoryMapping
   commandBus: InventoryCommands
   performedBy: string
+  runId: string
 }): Promise<ImportItem[]> {
   const { item } = input
   if (!item.variantId) {
     return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
   }
-  const variantId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, item.variantId, input.scope)
+  let variantId: string | null
+  try {
+    variantId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, item.variantId, input.scope)
+  } catch (error) {
+    return [failedItem(item.id, error)]
+  }
   if (!variantId) {
     return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
   }
@@ -198,17 +211,18 @@ async function importShopifyInventoryLevel(input: {
   mapping: InventoryMapping
   commandBus: InventoryCommands
   performedBy: string
+  runId: string
 }): Promise<ImportItem> {
   const externalId = input.level.id || `${input.item.id}:${input.level.locationId}`
   if (input.level.onHand === null || input.level.onHand < 0) {
     return failedItem(externalId, new Error('Shopify inventory level has no on-hand quantity'), 'sync_shopify.inventory_quantity_missing')
   }
-  const warehouseId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, input.level.locationId, input.scope)
-  const locationId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, input.level.locationId, input.scope)
-  if (!warehouseId || !locationId) {
-    return failedItem(externalId, new Error('Shopify location was not imported'), 'sync_shopify.location_not_imported')
-  }
   try {
+    const warehouseId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, input.level.locationId, input.scope)
+    const locationId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, input.level.locationId, input.scope)
+    if (!warehouseId || !locationId) {
+      return failedItem(externalId, new Error('Shopify location was not imported'), 'sync_shopify.location_not_imported')
+    }
     const { result } = await input.commandBus.execute('wms.inventory.cycleCount', {
       input: {
         organizationId: input.scope.organizationId,
@@ -219,7 +233,7 @@ async function importShopifyInventoryLevel(input: {
         countedQuantity: input.level.onHand,
         autoAdjust: true,
         reason: 'Shopify inventory sync',
-        referenceId: inventoryReferenceId(input.level.locationId, input.item.id),
+        referenceId: inventoryReferenceId(input.level.locationId, input.item.id, input.runId, input.level.onHand),
         performedBy: input.performedBy,
         metadata: {
           source: 'sync_shopify',

@@ -21,6 +21,7 @@ const scope: TenantScope = {
 }
 const ctx = { selectedOrganizationId: scope.organizationId } as CommandRuntimeContext
 const performedBy = '33333333-3333-4333-8333-333333333333'
+const runId = '77777777-7777-4777-8777-777777777777'
 const warehouseId = '44444444-4444-4444-8444-444444444444'
 const locationId = '55555555-5555-4555-8555-555555555555'
 const variantId = '66666666-6666-4666-8666-666666666666'
@@ -59,12 +60,11 @@ function commands(handler: InventoryCommands['execute']): { bus: InventoryComman
 describe('shopify inventory helpers', () => {
   it('builds a stable warehouse code and reference id', () => {
     expect(warehouseCodeForShopifyLocation('QA Shopify Warehouse', location.id)).toBe('qa-shopify-warehouse-9001')
-    expect(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1')).toBe(
-      inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1'),
-    )
-    expect(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1')).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-    )
+    const first = inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1', runId, 12)
+    expect(first).toBe(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1', runId, 12))
+    expect(first).not.toBe(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1', runId, 10))
+    expect(first).not.toBe(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1', `${runId}-next`, 12))
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
   })
 
   it('keeps the inventory cursor phase', () => {
@@ -128,6 +128,7 @@ describe('importShopifyInventoryItem', () => {
       mapping,
       commandBus: bus,
       performedBy,
+      runId,
     })
     expect(items).toEqual([{
       externalId: item.id,
@@ -147,6 +148,7 @@ describe('importShopifyInventoryItem', () => {
       mapping,
       commandBus: bus,
       performedBy,
+      runId,
     })
     expect(changed[0]).toMatchObject({ action: 'update', data: { countedQuantity: 12, catalogVariantId: variantId } })
     expect(calls[0]).toMatchObject({
@@ -158,7 +160,7 @@ describe('importShopifyInventoryItem', () => {
         countedQuantity: 12,
         autoAdjust: true,
         performedBy,
-        referenceId: inventoryReferenceId(location.id, item.id),
+        referenceId: inventoryReferenceId(location.id, item.id, runId, 12),
       },
     })
 
@@ -171,6 +173,7 @@ describe('importShopifyInventoryItem', () => {
       mapping,
       commandBus: unchangedBus.bus,
       performedBy,
+      runId,
     })
     expect(unchanged[0]).toMatchObject({ action: 'skip', data: { reason: 'unchanged' } })
   })
@@ -187,10 +190,53 @@ describe('importShopifyInventoryItem', () => {
       mapping,
       commandBus: bus,
       performedBy,
+      runId,
     })
     expect(items[0]).toMatchObject({
       action: 'failed',
       data: { errorCode: 'sync_shopify.insufficient_stock' },
+    })
+  })
+
+  it('fails the item when a mapping lookup rejects and continues past a location lookup failure', async () => {
+    const variantLookup = mappingStore()
+    variantLookup.lookupLocalId = async () => {
+      throw new Error('mapping down')
+    }
+    const { bus, calls } = commands(async () => ({ result: {} }))
+    await expect(importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping: variantLookup,
+      commandBus: bus,
+      performedBy,
+      runId,
+    })).resolves.toMatchObject([{
+      externalId: item.id,
+      action: 'failed',
+      data: { errorCode: 'sync_shopify.item_failed' },
+    }])
+    expect(calls).toEqual([])
+
+    const locationLookup = seededMapping()
+    locationLookup.lookupLocalId = async (_integrationId, entityType, externalId) => {
+      if (entityType === WAREHOUSE_ENTITY) throw new Error('warehouse mapping down')
+      return locationLookup.rows.get(`${entityType}:${externalId}`) ?? null
+    }
+    const level = await importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping: locationLookup,
+      commandBus: bus,
+      performedBy,
+      runId,
+    })
+    expect(level[0]).toMatchObject({
+      externalId: item.levels[0]?.id,
+      action: 'failed',
+      data: { errorCode: 'sync_shopify.item_failed' },
     })
   })
 })
