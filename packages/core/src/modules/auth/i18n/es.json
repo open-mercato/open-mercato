@@ -153,6 +153,8 @@
   "auth.acl.features.configs.cache.view": "Ver el resumen del caché",
   "auth.acl.features.configs.manage": "Administrar la configuración",
   "auth.acl.features.configs.modules.view": "Ver módulos",
+  "auth.acl.features.configs.queues_status.inspect_payloads": "Inspect queue job payloads",
+  "auth.acl.features.configs.queues_status.view": "View queue status",
   "auth.acl.features.configs.system_status.view": "Ver estado del sistema",
   "auth.acl.features.currencies.fetch.manage": "Administrar la configuración de obtención de tipos de cambio",
   "auth.acl.features.currencies.fetch.view": "Ver la configuración de obtención de tipos de cambio",
