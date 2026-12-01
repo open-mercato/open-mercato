@@ -38,9 +38,11 @@ checked against the agreed reading: only `needs_review` is routed; `not_applicab
 
 ## Progress
 
+PR: #11424
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Spec clarification
 
-- [ ] 1.1 Document routing and authoring pattern in the abstain_or_review section
-- [ ] 1.2 Add changelog entry
+- [x] 1.1 Document routing and authoring pattern in the abstain_or_review section — 60a1235954
+- [x] 1.2 Add changelog entry — 60a1235954
