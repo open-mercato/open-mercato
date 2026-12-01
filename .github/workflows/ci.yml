@@ -1585,7 +1585,7 @@ jobs:
 
       - name: Install Playwright browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
 
       - name: Run ephemeral integration tests with code coverage
         env:
