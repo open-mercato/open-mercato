@@ -84,4 +84,51 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
     expect(claimsClerkAcl).toBeDefined()
     expect(claimsClerkAcl?.featuresJson).toEqual(expect.arrayContaining(['claims.read', 'claims.update']))
   }, 20000)
+<<<<<<< HEAD
+=======
+
+  it('bootstraps and disposes the hook scope for legacy setup calls that include Configs', async () => {
+    const em = (await mockCreateRequestContainer()).resolve() as unknown as EntityManager
+    mockCreateRequestContainer.mockClear()
+    registerModules([{ id: 'configs' }, ...testModules])
+
+    await setupInitialTenant(em, {
+      orgName: 'Acme',
+      primaryUser: { email: 'root@example.com', password: 'Secret12345!' },
+      includeDerivedUsers: false,
+    })
+
+    expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
+    const hookContainer = await mockCreateRequestContainer.mock.results[0]!.value
+    expect(mockOnTenantCreated).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      container: hookContainer,
+      enabledModuleIds: new Set(['configs', 'claims']),
+    }))
+    expect(mockDispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the supplied container and its explicit effective setup module set', async () => {
+    const callerScope = await mockCreateRequestContainer()
+    const em = callerScope.resolve() as unknown as EntityManager
+    mockCreateRequestContainer.mockClear()
+    registerModules([{ id: 'configs' }, ...testModules])
+
+    await setupInitialTenant(em, {
+      orgName: 'Acme',
+      primaryUser: { email: 'root@example.com', password: 'Secret12345!' },
+      includeDerivedUsers: false,
+      container: callerScope as unknown as AppContainer,
+      modules: testModules,
+    })
+
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockDispose).not.toHaveBeenCalled()
+    expect(mockOnTenantCreated).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      container: callerScope,
+      enabledModuleIds: new Set(['claims']),
+    }))
+  })
+>>>>>>> 282bc002de (fix(auth): enforce password policy on credential creation (#8582))
 })
