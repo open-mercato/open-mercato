@@ -1,0 +1,196 @@
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { TenantScope } from '@open-mercato/core/modules/data_sync/lib/adapter'
+import {
+  importShopifyInventoryItem,
+  importShopifyLocation,
+  inventoryReferenceId,
+  parseInventoryCursor,
+  STOCK_LOCATION_CODE,
+  warehouseCodeForShopifyLocation,
+  WAREHOUSE_ENTITY,
+  WAREHOUSE_LOCATION_ENTITY,
+  type InventoryCommands,
+  type InventoryMapping,
+} from '../lib/inventory'
+import type { ShopifyInventoryItemNode, ShopifyLocationNode } from '../lib/types'
+
+const scope: TenantScope = {
+  organizationId: '11111111-1111-4111-8111-111111111111',
+  tenantId: '22222222-2222-4222-8222-222222222222',
+}
+const ctx = { selectedOrganizationId: scope.organizationId } as CommandRuntimeContext
+const performedBy = '33333333-3333-4333-8333-333333333333'
+const warehouseId = '44444444-4444-4444-8444-444444444444'
+const locationId = '55555555-5555-4555-8555-555555555555'
+const variantId = '66666666-6666-4666-8666-666666666666'
+
+const location: ShopifyLocationNode = {
+  id: 'gid://shopify/Location/9001',
+  name: 'QA Shopify Warehouse',
+  isActive: true,
+}
+
+function mappingStore(seed: Record<string, string> = {}): InventoryMapping & { rows: Map<string, string> } {
+  const rows = new Map(Object.entries(seed))
+  const key = (entityType: string, externalId: string) => `${entityType}:${externalId}`
+  return {
+    rows,
+    lookupLocalId: async (_integrationId, entityType, externalId) => rows.get(key(entityType, externalId)) ?? null,
+    storeExternalIdMapping: async (_integrationId, entityType, localId, externalId) => {
+      rows.set(key(entityType, externalId), localId)
+    },
+  }
+}
+
+function commands(handler: InventoryCommands['execute']): { bus: InventoryCommands; calls: Array<{ id: string; input: Record<string, unknown> }> } {
+  const calls: Array<{ id: string; input: Record<string, unknown> }> = []
+  return {
+    calls,
+    bus: {
+      execute: async (id, options) => {
+        calls.push({ id, input: options.input })
+        return handler(id, options)
+      },
+    },
+  }
+}
+
+describe('shopify inventory helpers', () => {
+  it('builds a stable warehouse code and reference id', () => {
+    expect(warehouseCodeForShopifyLocation('QA Shopify Warehouse', location.id)).toBe('qa-shopify-warehouse-9001')
+    expect(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1')).toBe(
+      inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1'),
+    )
+    expect(inventoryReferenceId(location.id, 'gid://shopify/InventoryItem/1')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    )
+  })
+
+  it('keeps the inventory cursor phase', () => {
+    expect(parseInventoryCursor(null)).toEqual({ phase: 'loc', after: null })
+    expect(parseInventoryCursor('loc:page-2')).toEqual({ phase: 'loc', after: 'page-2' })
+    expect(parseInventoryCursor('item:')).toEqual({ phase: 'item', after: null })
+    expect(parseInventoryCursor('item:page-9')).toEqual({ phase: 'item', after: 'page-9' })
+  })
+})
+
+describe('importShopifyLocation', () => {
+  it('creates a warehouse and STOCK bin, then skips the mapped location', async () => {
+    const mapping = mappingStore()
+    const { bus, calls } = commands(async (id) => ({
+      result: id === 'wms.warehouses.create' ? { warehouseId } : { locationId },
+    }))
+    const created = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus })
+    expect(created).toMatchObject({ action: 'create', data: { warehouseId, locationId } })
+    expect(calls[0]?.input).toMatchObject({
+      name: location.name,
+      code: 'qa-shopify-warehouse-9001',
+      isPrimary: false,
+      isActive: true,
+    })
+    expect(calls[1]?.input).toMatchObject({ warehouseId, code: STOCK_LOCATION_CODE, type: 'bin' })
+    expect(mapping.rows.get(`${WAREHOUSE_ENTITY}:${location.id}`)).toBe(warehouseId)
+    expect(mapping.rows.get(`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`)).toBe(locationId)
+
+    const again = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus })
+    expect(again).toMatchObject({ action: 'skip', data: { reason: 'already_imported' } })
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('importShopifyInventoryItem', () => {
+  const item: ShopifyInventoryItemNode = {
+    id: 'gid://shopify/InventoryItem/1',
+    variantId: 'gid://shopify/ProductVariant/1',
+    levels: [{
+      id: 'gid://shopify/InventoryLevel/1',
+      locationId: location.id,
+      onHand: 12,
+    }],
+  }
+
+  function seededMapping(): ReturnType<typeof mappingStore> {
+    return mappingStore({
+      [`catalog_product_variant:${item.variantId}`]: variantId,
+      [`${WAREHOUSE_ENTITY}:${location.id}`]: warehouseId,
+      [`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`]: locationId,
+    })
+  }
+
+  it('skips a variant that was never imported', async () => {
+    const mapping = mappingStore()
+    const { bus, calls } = commands(async () => ({ result: {} }))
+    const items = await importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping,
+      commandBus: bus,
+      performedBy,
+    })
+    expect(items).toEqual([{
+      externalId: item.id,
+      action: 'skip',
+      data: { reason: 'variant_not_imported' },
+    }])
+    expect(calls).toEqual([])
+  })
+
+  it('sets on-hand through cycle count and skips an unchanged quantity', async () => {
+    const mapping = seededMapping()
+    const { bus, calls } = commands(async () => ({ result: { adjustmentDelta: '12', movementId: 'move-1' } }))
+    const changed = await importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping,
+      commandBus: bus,
+      performedBy,
+    })
+    expect(changed[0]).toMatchObject({ action: 'update', data: { countedQuantity: 12, catalogVariantId: variantId } })
+    expect(calls[0]).toMatchObject({
+      id: 'wms.inventory.cycleCount',
+      input: {
+        warehouseId,
+        locationId,
+        catalogVariantId: variantId,
+        countedQuantity: 12,
+        autoAdjust: true,
+        performedBy,
+        referenceId: inventoryReferenceId(location.id, item.id),
+      },
+    })
+
+    calls.length = 0
+    const unchangedBus = commands(async () => ({ result: { adjustmentDelta: '0', movementId: null } }))
+    const unchanged = await importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping,
+      commandBus: unchangedBus.bus,
+      performedBy,
+    })
+    expect(unchanged[0]).toMatchObject({ action: 'skip', data: { reason: 'unchanged' } })
+  })
+
+  it('fails the level when reserved stock blocks the new on-hand quantity', async () => {
+    const mapping = seededMapping()
+    const { bus } = commands(async () => {
+      throw new CrudHttpError(409, { error: 'insufficient_stock' })
+    })
+    const items = await importShopifyInventoryItem({
+      item,
+      scope,
+      ctx,
+      mapping,
+      commandBus: bus,
+      performedBy,
+    })
+    expect(items[0]).toMatchObject({
+      action: 'failed',
+      data: { errorCode: 'sync_shopify.insufficient_stock' },
+    })
+  })
+})

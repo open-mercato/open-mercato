@@ -338,6 +338,66 @@ describe('createShopifyClient', () => {
     ])
   })
 
+  it('drains inventory levels past the first page and reads on-hand quantities', async () => {
+    const level = (id: string) => ({
+      id: `gid://shopify/InventoryLevel/${id}`,
+      location: { id: `gid://shopify/Location/${id}` },
+      quantities: [{ name: 'available', quantity: 1 }, { name: 'on_hand', quantity: Number(id) }],
+    })
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> }
+      if (body.query.includes('query ShopifyLocations')) {
+        expect(body.variables).toEqual({ first: 10, after: null })
+        return jsonResponse({
+          data: {
+            locations: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ id: 'gid://shopify/Location/1', name: 'Dock', isActive: false }],
+            },
+          },
+        })
+      }
+      if (body.query.includes('query ShopifyInventoryLevels')) {
+        return jsonResponse({
+          data: {
+            inventoryItem: {
+              inventoryLevels: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [level('3')],
+              },
+            },
+          },
+        })
+      }
+      expect(body.variables.levelFirst).toBe(2)
+      return jsonResponse({
+        data: {
+          inventoryItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{
+              id: 'gid://shopify/InventoryItem/1',
+              variant: { id: 'gid://shopify/ProductVariant/1' },
+              inventoryLevels: {
+                pageInfo: { hasNextPage: true, endCursor: 'lvl-2' },
+                nodes: [level('1'), level('2')],
+              },
+            }],
+          },
+        },
+      })
+    })
+    const shopify = createShopifyClient(credentials, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      nestedPageSize: 2,
+    })
+    const locations = await shopify.listLocations(null, 10)
+    expect(locations.nodes).toEqual([{ id: 'gid://shopify/Location/1', name: 'Dock', isActive: false }])
+    const items = await shopify.listInventoryItems(null, 10)
+    expect(items.nodes[0]?.variantId).toBe('gid://shopify/ProductVariant/1')
+    expect(items.nodes[0]?.levels.map((entry) => entry.onHand)).toEqual([1, 2, 3])
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
   it('omits the client secret from a refused token exchange', async () => {
     const fetchImpl = jest.fn(async () => jsonResponse({
       error: 'shop_not_permitted',

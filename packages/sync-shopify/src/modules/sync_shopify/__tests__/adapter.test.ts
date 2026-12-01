@@ -2,7 +2,7 @@ import type { ImportItem } from '@open-mercato/core/modules/data_sync/lib/adapte
 import { createShopifyDataSyncAdapter } from '../lib/adapter'
 import type { ShopifyClient } from '../lib/client'
 import type { ShopifyImporter } from '../lib/importer'
-import type { ShopifyProductNode } from '../lib/types'
+import type { ShopifyInventoryItemNode, ShopifyLocationNode, ShopifyProductNode } from '../lib/types'
 
 const product: ShopifyProductNode = {
   id: 'gid://shopify/Product/1',
@@ -29,6 +29,8 @@ function client(pages: Array<{ endCursor: string | null; hasNextPage: boolean }>
     },
     listCustomers: async () => { throw new Error('unused') },
     listOrders: async () => { throw new Error('unused') },
+    listLocations: async () => { throw new Error('unused') },
+    listInventoryItems: async () => { throw new Error('unused') },
   }
 }
 
@@ -42,6 +44,8 @@ describe('shopify data sync adapter', () => {
       },
       upsertCustomer: async () => { throw new Error('unused') },
       upsertOrder: async () => { throw new Error('unused') },
+      upsertLocation: async () => { throw new Error('unused') },
+      upsertInventoryItem: async () => { throw new Error('unused') },
     }
     const adapter = createShopifyDataSyncAdapter({
       createClient: () => client([
@@ -75,6 +79,8 @@ describe('shopify data sync adapter', () => {
       upsertProduct: async () => { throw new Error('should not import') },
       upsertCustomer: async () => { throw new Error('unused') },
       upsertOrder: async () => { throw new Error('unused') },
+      upsertLocation: async () => { throw new Error('unused') },
+      upsertInventoryItem: async () => { throw new Error('unused') },
     }
     const adapter = createShopifyDataSyncAdapter({
       createClient: () => client([{ endCursor: null, hasNextPage: false }]),
@@ -101,6 +107,8 @@ describe('shopify data sync adapter', () => {
         listProducts: async () => { throw new Error('unused') },
         listCustomers: async () => { throw new Error('unused') },
         listOrders: async () => { throw new Error('unused') },
+        listLocations: async () => { throw new Error('unused') },
+        listInventoryItems: async () => { throw new Error('unused') },
       }),
     })
     await expect(adapter.validateConnection?.({
@@ -109,5 +117,99 @@ describe('shopify data sync adapter', () => {
       mapping: await adapter.getMapping({ entityType: 'customers', scope }),
       scope,
     })).resolves.toEqual({ ok: false, message: 'bad token' })
+  })
+
+  it('walks locations before inventory items and can resume on the item phase', async () => {
+    const location: ShopifyLocationNode = { id: 'gid://shopify/Location/1', name: 'Dock', isActive: true }
+    const item: ShopifyInventoryItemNode = {
+      id: 'gid://shopify/InventoryItem/1',
+      variantId: 'gid://shopify/ProductVariant/1',
+      levels: [],
+    }
+    const seen: string[] = []
+    let locationCursor: string | null = null
+    let itemCursor: string | null = 'unset'
+    const importer: ShopifyImporter = {
+      upsertProduct: async () => { throw new Error('unused') },
+      upsertCustomer: async () => { throw new Error('unused') },
+      upsertOrder: async () => { throw new Error('unused') },
+      upsertLocation: async (node) => {
+        seen.push(node.id)
+        return { externalId: node.id, action: 'create', data: {} }
+      },
+      upsertInventoryItem: async (node) => {
+        seen.push(node.id)
+        return [{ externalId: node.id, action: 'update', data: {} }]
+      },
+    }
+    const adapter = createShopifyDataSyncAdapter({
+      createClient: () => ({
+        shop: async () => ({ name: 'Demo', currencyCode: 'USD' }),
+        listProducts: async () => { throw new Error('unused') },
+        listCustomers: async () => { throw new Error('unused') },
+        listOrders: async () => { throw new Error('unused') },
+        listLocations: async (cursor) => {
+          locationCursor = cursor
+          if (!cursor) return { nodes: [location], endCursor: 'loc-2', hasNextPage: true }
+          return { nodes: [{ ...location, id: 'gid://shopify/Location/2' }], endCursor: null, hasNextPage: false }
+        },
+        listInventoryItems: async (cursor) => {
+          itemCursor = cursor
+          return { nodes: [item], endCursor: 'item-2', hasNextPage: false }
+        },
+      }),
+      createImporter: async () => importer,
+    })
+
+    const batches = []
+    for await (const batch of adapter.streamImport!({
+      entityType: 'inventory',
+      batchSize: 10,
+      credentials: {},
+      mapping: await adapter.getMapping({ entityType: 'inventory', scope }),
+      scope,
+    })) {
+      batches.push(batch)
+    }
+
+    expect(seen).toEqual([
+      'gid://shopify/Location/1',
+      'gid://shopify/Location/2',
+      'gid://shopify/InventoryItem/1',
+    ])
+    expect(batches.map((batch) => batch.cursor)).toEqual(['loc:loc-2', 'item:', 'item:item-2'])
+    expect(batches.map((batch) => batch.hasMore)).toEqual([true, true, false])
+    expect(locationCursor).toBe('loc-2')
+    expect(itemCursor).toBeNull()
+
+    const resumed: string[] = []
+    const resumeAdapter = createShopifyDataSyncAdapter({
+      createClient: () => ({
+        shop: async () => ({ name: 'Demo', currencyCode: 'USD' }),
+        listProducts: async () => { throw new Error('unused') },
+        listCustomers: async () => { throw new Error('unused') },
+        listOrders: async () => { throw new Error('unused') },
+        listLocations: async () => { throw new Error('locations should not resume') },
+        listInventoryItems: async (cursor) => {
+          resumed.push(cursor ?? 'start')
+          return { nodes: [item], endCursor: null, hasNextPage: false }
+        },
+      }),
+      createImporter: async () => importer,
+    })
+    const resumedBatches = []
+    for await (const batch of resumeAdapter.streamImport!({
+      entityType: 'inventory',
+      cursor: 'item:page-1',
+      batchSize: 10,
+      credentials: {},
+      mapping: await adapter.getMapping({ entityType: 'inventory', scope }),
+      scope,
+    })) {
+      resumedBatches.push(batch)
+    }
+    expect(resumed).toEqual(['page-1'])
+    expect(resumedBatches).toHaveLength(1)
+    expect(resumedBatches[0]?.hasMore).toBe(false)
   })
 })

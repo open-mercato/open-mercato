@@ -1,6 +1,7 @@
-import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
+import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, StreamImportInput, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createShopifyClient, type ShopifyClient } from './client'
+import { formatInventoryCursor, parseInventoryCursor } from './inventory'
 import { createShopifyImporter, type ShopifyImporter } from './importer'
 import {
   SHOPIFY_ENTITY_TYPES,
@@ -48,6 +49,16 @@ function staticMapping(entityType: ShopifyEntityType): DataMapping {
       ],
     }
   }
+  if (entityType === 'inventory') {
+    return {
+      entityType,
+      matchStrategy: 'externalId',
+      fields: [
+        { externalField: 'location.name', localField: 'warehouseName', mappingKind: 'core' },
+        { externalField: 'onHand', localField: 'quantityOnHand', mappingKind: 'core' },
+      ],
+    }
+  }
   return {
     entityType,
     matchStrategy: 'externalId',
@@ -85,6 +96,63 @@ async function importOrders(
   const items: ImportItem[] = []
   for (const node of nodes) items.push(await importer.upsertOrder(node))
   return items
+}
+
+async function* streamInventory(
+  input: StreamImportInput,
+  client: ShopifyClient,
+  importer: ShopifyImporter,
+): AsyncIterable<ImportBatch> {
+  let phase = parseInventoryCursor(input.cursor)
+  let batchIndex = 0
+  while (phase.phase === 'loc') {
+    if (input.signal?.aborted) return
+    const page = await client.listLocations(phase.after, input.batchSize)
+    if (input.signal?.aborted) return
+    const items: ImportItem[] = []
+    for (const node of page.nodes) items.push(await importer.upsertLocation(node))
+    if (input.signal?.aborted) return
+    if (page.hasNextPage) {
+      yield {
+        items,
+        cursor: formatInventoryCursor('loc', page.endCursor),
+        hasMore: true,
+        processedCount: page.nodes.length,
+        batchIndex,
+      }
+      phase = { phase: 'loc', after: page.endCursor }
+      batchIndex += 1
+      continue
+    }
+    yield {
+      items,
+      cursor: formatInventoryCursor('item', null),
+      hasMore: true,
+      processedCount: page.nodes.length,
+      batchIndex,
+    }
+    phase = { phase: 'item', after: null }
+    batchIndex += 1
+  }
+
+  while (true) {
+    if (input.signal?.aborted) return
+    const page = await client.listInventoryItems(phase.after, input.batchSize)
+    if (input.signal?.aborted) return
+    const items: ImportItem[] = []
+    for (const node of page.nodes) items.push(...await importer.upsertInventoryItem(node))
+    if (input.signal?.aborted) return
+    yield {
+      items,
+      cursor: formatInventoryCursor('item', page.endCursor),
+      hasMore: page.hasNextPage,
+      processedCount: page.nodes.length,
+      batchIndex,
+    }
+    if (!page.hasNextPage) return
+    phase = { phase: 'item', after: page.endCursor }
+    batchIndex += 1
+  }
 }
 
 export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): DataSyncAdapter {
@@ -128,7 +196,11 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
     async *streamImport(input): AsyncIterable<ImportBatch> {
       const entityType = assertEntityType(input.entityType)
       const client = createClient(input.credentials)
-      const importer = await openImporter(input.scope)
+      const importer = await openImporter(input.scope, { runId: input.runId })
+      if (entityType === 'inventory') {
+        yield* streamInventory(input, client, importer)
+        return
+      }
       const currencyCode = entityType === 'products' ? await shopCurrency(client) : ''
       let cursor = input.cursor ?? null
       let batchIndex = 0

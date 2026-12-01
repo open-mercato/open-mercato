@@ -1,0 +1,251 @@
+import { createHash } from 'node:crypto'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { ImportItem, TenantScope } from '@open-mercato/core/modules/data_sync/lib/adapter'
+import { SHOPIFY_INTEGRATION_ID, type ShopifyInventoryItemNode, type ShopifyInventoryLevelNode, type ShopifyLocationNode } from './types'
+import { shopifyNumericId } from './map'
+
+export const SHOPIFY_SYNC_ACTOR_ID = '018f6b4a-7c21-4a10-8c3e-9d2b1a0e4f77'
+export const STOCK_LOCATION_CODE = 'STOCK'
+export const WAREHOUSE_ENTITY = 'wms_warehouse'
+export const WAREHOUSE_LOCATION_ENTITY = 'wms_warehouse_location'
+const VARIANT_ENTITY = 'catalog_product_variant'
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type InventoryCursorPhase = 'loc' | 'item'
+
+export type InventoryCursor = {
+  phase: InventoryCursorPhase
+  after: string | null
+}
+
+export type InventoryMapping = {
+  lookupLocalId(integrationId: string, entityType: string, externalId: string, scope: TenantScope): Promise<string | null>
+  storeExternalIdMapping(
+    integrationId: string,
+    entityType: string,
+    localId: string,
+    externalId: string,
+    scope: TenantScope,
+  ): Promise<unknown>
+}
+
+export type InventoryCommands = {
+  execute(
+    id: string,
+    options: { input: Record<string, unknown>; ctx: CommandRuntimeContext },
+  ): Promise<{ result: unknown }>
+}
+
+export function isUuid(value: string | null | undefined): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value)
+}
+
+export function warehouseCodeForShopifyLocation(name: string, gid: string): string {
+  const suffix = (shopifyNumericId(gid).replace(/\W/g, '') || 'location').slice(-12)
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, Math.max(1, 79 - suffix.length)) || 'shopify'
+  return `${slug}-${suffix}`.slice(0, 80)
+}
+
+export function inventoryReferenceId(locationGid: string, inventoryItemGid: string): string {
+  const hash = createHash('sha256').update(`sync_shopify:${locationGid}:${inventoryItemGid}`).digest()
+  const bytes = Buffer.from(hash.subarray(0, 16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+export function parseInventoryCursor(cursor: string | null | undefined): InventoryCursor {
+  if (!cursor) return { phase: 'loc', after: null }
+  if (cursor.startsWith('item:')) return { phase: 'item', after: cursor.slice(5) || null }
+  if (cursor.startsWith('loc:')) return { phase: 'loc', after: cursor.slice(4) || null }
+  return { phase: 'loc', after: null }
+}
+
+export function formatInventoryCursor(phase: InventoryCursorPhase, endCursor: string | null): string {
+  return `${phase}:${endCursor ?? ''}`
+}
+
+function readResultId(result: unknown, key: string): string | null {
+  if (!result || typeof result !== 'object') return null
+  const value = (result as Record<string, unknown>)[key]
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function adjustmentDelta(result: unknown): number | null {
+  if (!result || typeof result !== 'object') return null
+  const value = (result as Record<string, unknown>).adjustmentDelta
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function failedItem(externalId: string, error: unknown, errorCode = 'sync_shopify.item_failed'): ImportItem {
+  const errorMessage = error instanceof Error ? error.message : 'Shopify import failed'
+  return {
+    externalId,
+    action: 'failed',
+    data: { errorMessage, errorCode },
+  }
+}
+
+function isInsufficientStock(error: unknown): boolean {
+  return isCrudHttpError(error) && error.status === 409 && error.body.error === 'insufficient_stock'
+}
+
+export async function importShopifyLocation(input: {
+  location: ShopifyLocationNode
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+}): Promise<ImportItem> {
+  const { location, scope, ctx, mapping, commandBus } = input
+  try {
+    const mappedWarehouseId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, location.id, scope)
+    const mappedLocationId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, location.id, scope)
+    if (mappedWarehouseId && mappedLocationId) {
+      return {
+        externalId: location.id,
+        action: 'skip',
+        data: { reason: 'already_imported', warehouseId: mappedWarehouseId, locationId: mappedLocationId },
+      }
+    }
+
+    let warehouseId = mappedWarehouseId
+    if (!warehouseId) {
+      const { result } = await commandBus.execute('wms.warehouses.create', {
+        input: {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          name: location.name,
+          code: warehouseCodeForShopifyLocation(location.name, location.id),
+          isActive: location.isActive,
+          isPrimary: false,
+        },
+        ctx,
+      })
+      warehouseId = readResultId(result, 'warehouseId')
+      if (!warehouseId) throw new CrudHttpError(500, { error: 'warehouse_create_failed' })
+      await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, warehouseId, location.id, scope)
+    }
+
+    const { result } = await commandBus.execute('wms.locations.create', {
+      input: {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        code: STOCK_LOCATION_CODE,
+        type: 'bin',
+        isActive: location.isActive,
+      },
+      ctx,
+    })
+    const locationId = readResultId(result, 'locationId')
+    if (!locationId) throw new CrudHttpError(500, { error: 'location_create_failed' })
+    await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, locationId, location.id, scope)
+    return {
+      externalId: location.id,
+      action: mappedWarehouseId ? 'update' : 'create',
+      data: { warehouseId, locationId },
+    }
+  } catch (error) {
+    return failedItem(location.id, error)
+  }
+}
+
+export async function importShopifyInventoryItem(input: {
+  item: ShopifyInventoryItemNode
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+  performedBy: string
+}): Promise<ImportItem[]> {
+  const { item } = input
+  if (!item.variantId) {
+    return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
+  }
+  const variantId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, item.variantId, input.scope)
+  if (!variantId) {
+    return [{ externalId: item.id, action: 'skip', data: { reason: 'variant_not_imported' } }]
+  }
+  if (item.levels.length === 0) {
+    return [{ externalId: item.id, action: 'skip', data: { reason: 'no_inventory_levels' } }]
+  }
+  const items: ImportItem[] = []
+  for (const level of item.levels) {
+    items.push(await importShopifyInventoryLevel({ ...input, level, variantId }))
+  }
+  return items
+}
+
+async function importShopifyInventoryLevel(input: {
+  item: ShopifyInventoryItemNode
+  level: ShopifyInventoryLevelNode
+  variantId: string
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+  performedBy: string
+}): Promise<ImportItem> {
+  const externalId = input.level.id || `${input.item.id}:${input.level.locationId}`
+  if (input.level.onHand === null || input.level.onHand < 0) {
+    return failedItem(externalId, new Error('Shopify inventory level has no on-hand quantity'), 'sync_shopify.inventory_quantity_missing')
+  }
+  const warehouseId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, input.level.locationId, input.scope)
+  const locationId = await input.mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, input.level.locationId, input.scope)
+  if (!warehouseId || !locationId) {
+    return failedItem(externalId, new Error('Shopify location was not imported'), 'sync_shopify.location_not_imported')
+  }
+  try {
+    const { result } = await input.commandBus.execute('wms.inventory.cycleCount', {
+      input: {
+        organizationId: input.scope.organizationId,
+        tenantId: input.scope.tenantId,
+        warehouseId,
+        locationId,
+        catalogVariantId: input.variantId,
+        countedQuantity: input.level.onHand,
+        autoAdjust: true,
+        reason: 'Shopify inventory sync',
+        referenceId: inventoryReferenceId(input.level.locationId, input.item.id),
+        performedBy: input.performedBy,
+        metadata: {
+          source: 'sync_shopify',
+          shopifyLocationGid: input.level.locationId,
+          shopifyInventoryItemId: input.item.id,
+        },
+      },
+      ctx: input.ctx,
+    })
+    const delta = adjustmentDelta(result)
+    if (delta === 0) {
+      return {
+        externalId,
+        action: 'skip',
+        data: { reason: 'unchanged', warehouseId, locationId, catalogVariantId: input.variantId },
+      }
+    }
+    return {
+      externalId,
+      action: 'update',
+      data: { warehouseId, locationId, catalogVariantId: input.variantId, countedQuantity: input.level.onHand },
+    }
+  } catch (error) {
+    if (isInsufficientStock(error)) {
+      return failedItem(externalId, error, 'sync_shopify.insufficient_stock')
+    }
+    return failedItem(externalId, error)
+  }
+}

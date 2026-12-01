@@ -28,7 +28,15 @@ import {
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
+import { importShopifyInventoryItem, importShopifyLocation, isUuid, SHOPIFY_SYNC_ACTOR_ID } from './inventory'
+import {
+  SHOPIFY_INTEGRATION_ID,
+  type ShopifyCustomerNode,
+  type ShopifyInventoryItemNode,
+  type ShopifyLocationNode,
+  type ShopifyOrderNode,
+  type ShopifyProductNode,
+} from './types'
 
 const PRODUCT_ENTITY = 'catalog_product'
 const VARIANT_ENTITY = 'catalog_product_variant'
@@ -44,6 +52,12 @@ export type ShopifyImporter = {
   upsertProduct(product: ShopifyProductNode, currencyCode: string): Promise<ImportItem>
   upsertCustomer(customer: ShopifyCustomerNode): Promise<ImportItem>
   upsertOrder(order: ShopifyOrderNode): Promise<ImportItem>
+  upsertLocation(location: ShopifyLocationNode): Promise<ImportItem>
+  upsertInventoryItem(item: ShopifyInventoryItemNode): Promise<ImportItem[]>
+}
+
+type SyncRunLookup = {
+  getRun(runId: string, scope: TenantScope): Promise<{ triggeredBy?: string | null } | null>
 }
 
 function failedItem(externalId: string, error: unknown): ImportItem {
@@ -74,12 +88,37 @@ function readResultId(result: unknown, key: string): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-export async function createShopifyImporter(scope: TenantScope): Promise<ShopifyImporter> {
+export async function createShopifyImporter(
+  scope: TenantScope,
+  options: { runId?: string } = {},
+): Promise<ShopifyImporter> {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
   const mapping = container.resolve('externalIdMappingService') as ExternalIdMappingService
   const commandBus = container.resolve('commandBus') as CommandExecutor
   const ctx = commandContext(container, scope)
+  let performedBy: string | undefined
+
+  async function resolvePerformedBy(): Promise<string> {
+    if (performedBy) return performedBy
+    const runId = options.runId
+    if (runId) {
+      try {
+        const runs = container.resolve('dataSyncRunService') as SyncRunLookup
+        const run = await runs.getRun(runId, scope)
+        const triggeredBy = run?.triggeredBy
+        if (isUuid(triggeredBy)) {
+          performedBy = triggeredBy
+          return performedBy
+        }
+      } catch {
+        performedBy = SHOPIFY_SYNC_ACTOR_ID
+        return performedBy
+      }
+    }
+    performedBy = SHOPIFY_SYNC_ACTOR_ID
+    return performedBy
+  }
   let priceKind: CatalogPriceKind | null | undefined
   const paymentStatusEntryCache = new Map<string, string | null>()
 
@@ -505,6 +544,19 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
       } catch (error) {
         return failedItem(order.id, error)
       }
+    },
+    async upsertLocation(location) {
+      return importShopifyLocation({ location, scope, ctx, mapping, commandBus })
+    },
+    async upsertInventoryItem(item) {
+      return importShopifyInventoryItem({
+        item,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        performedBy: await resolvePerformedBy(),
+      })
     },
   }
 }
