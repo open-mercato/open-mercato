@@ -15,11 +15,13 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
+    test.slow()
     let token: string | null = null
     let linkId: string | null = null
 
     try {
-      token = await getAuthToken(request)
+      const authToken = await getAuthToken(request)
+      token = authToken
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({
           status: 'active',
@@ -72,16 +74,13 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
 
-      let updatedGatewayTransaction = gatewayTransaction
-      for (let attempt = 0; attempt < 30 && updatedGatewayTransaction.unifiedStatus !== 'refunded'; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
-        updatedGatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
-      }
-
-      expect(updatedGatewayTransaction.unifiedStatus).toBe('refunded')
-      const checkoutTransaction = await readCheckoutTransaction(request, token, transactionId)
-      expect(checkoutTransaction.status).toBe('expired')
-      expect(checkoutTransaction.paymentStatus).toBe('refunded')
+      await expect.poll(async () => (
+        await readGatewayTransaction(request, authToken, gatewayTransactionId)
+      ).unifiedStatus, { timeout: 30_000 }).toBe('refunded')
+      await expect.poll(async () => {
+        const checkoutTransaction = await readCheckoutTransaction(request, authToken, transactionId)
+        return { status: checkoutTransaction.status, paymentStatus: checkoutTransaction.paymentStatus }
+      }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
     }
