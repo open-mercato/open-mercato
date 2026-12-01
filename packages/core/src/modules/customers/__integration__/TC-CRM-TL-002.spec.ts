@@ -50,7 +50,7 @@ import { expectFocusedDeal, utcMonthDayLabel } from './helpers/timelineUi';
 
 export const integrationMeta = { dependsOnModules: ['perspectives'] };
 
-const PASSWORD = 'Secret123!';
+const PASSWORD = `Aa1!${crypto.randomUUID()}`;
 
 function todayKey(): string {
   return toUtcDateKey(new Date()) as string;
