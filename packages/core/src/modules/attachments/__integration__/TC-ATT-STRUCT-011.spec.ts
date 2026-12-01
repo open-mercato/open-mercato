@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
+import type { AttachmentAccessResolver } from '../lib/access-types'
 
 export const integrationMeta = { dependsOnModules: ['attachments'] }
 
@@ -73,7 +74,7 @@ test('TC-ATT-STRUCT-011: resolves section versions only for authorized principal
         resolve: async ({ subject }) => subject.userFeatures.includes('citation_test.view')
           ? { ok: true }
           : { ok: false, status: 404, reason: 'hidden' },
-      }],
+      } satisfies AttachmentAccessResolver],
     }])
     const accessContainer = createContainer().register({
       rbacService: asValue({
