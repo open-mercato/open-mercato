@@ -1,5 +1,782 @@
 # Upgrade Notes
 
+## Inbound ingest duplicates identify the stored message (#11164)
+
+`communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
+
+When two messages of a new conversation are ingested at the same time, the second one could lose the race on the thread mapping and was returned as `duplicate` without being linked, so `message.received` never fired for it. The command now retries that case once against the winner's mapping and returns `created`. If that retry fails with a unique violation or a transient error, or the winner's mapping can no longer be read back, it throws an error with `transient: true` instead of returning `duplicate`; any other retry failure is rethrown unchanged. The poll worker re-reads the page on its next tick and the queue retries push and webhook jobs; a history import fails its job, which can be started again. A direct caller should retry too (the test-seed `ingest-inbound` action answers with an error in that case). The retried message stays in the platform thread it was composed into: its own, unless the thread matcher found one. A reply sent from such a split thread is refused by outbound routing (`conversation_not_mapped_to_thread`), as it was before this change. When both jobs also create the conversation itself, the one that loses on `external_conversations_channel_external_uq` now throws the same transient error instead of failing permanently. Any other unique violation that is not a stored duplicate, including a mapping that holds the conversation in another organization, is still returned as `duplicate` and is now reported to telemetry as `communication_channels.ingest_unexplained_unique_violation`. No database migration or configuration change is required.
+
+## Deals timeline view tab
+
+The Deals area gains a fourth view, **Timeline** (`/backend/customers/deals/timeline`),
+backed by the new read-only `GET /api/customers/deals/timeline` route. This is
+informational; no migration or configuration is required.
+
+- `KanbanView` and `DEALS_VIEWS` (exported from the deals `ViewTabsRow`) now include
+  `'timeline'`, appended after `'map'`. The union is additive-only, so code that keys a
+  `Record<KanbanView, …>` must add a `timeline` entry when it upgrades.
+- Deployments that override `section:customers.deals.viewTabs` with an explicit
+  `visibleViews` list keep showing exactly the views they list, so the Timeline tab stays
+  hidden until `'timeline'` is added. The page route stays published either way; disable
+  it through `entry.overrides.pages` if it is not wanted.
+- `GET /api/customers/deals` accepts an optional `hasExpectedCloseAt` boolean
+  (`false` = no close date). Combining `hasExpectedCloseAt=false` with a close-date range,
+  or with `isOverdue` while `needsAttention` is not `true`, returns `400`.
+
+## Enterprise process-start recovery (#11092)
+
+Apply the Agent Orchestrator migration, upgrade all consumers of `agent-process-executions`,
+then deploy the updated producers. Run at least one `yarn mercato queue worker --all`
+against the same queue backend so it can recover pending starts without client traffic.
+For older running processes without a workflow link, check the queue and workflow audit
+before restarting them. [Agent Orchestration Scaling](apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
+
+## Workflow event trigger exclusions (#11094)
+
+Workflow workers now honor the event declaration's `excludeFromTriggers` flag for exact and wildcard triggers. To identify affected definitions, list excluded IDs with `GET /api/events?excludeTriggerExcluded=false`, then compare them with the event patterns in enabled workflow definitions, including code-defined workflows. Use an eligible domain event for any automation that relied on an excluded event. Portal notifications and other event delivery continue through their existing channels.
+
+During a rolling upgrade, workers on the earlier version can still start workflows for excluded events. Restart or replace all workflow event workers to apply the exclusion consistently.
+
+## Legacy notification command-action cleanup (#7675)
+
+After upgrading the notification action authorization fix, operators can review and expire old command actions that cannot be distinguished from API-created copies. Choose the timestamp when every app/worker was upgraded and run a preview for one tenant from the matching release checkout. Prepare the checkout with `yarn install --immutable`, `yarn build:packages`, and `yarn generate`. The script loads the database configuration from `apps/mercato/.env` and the process environment.
+
+```bash
+node apps/mercato/scripts/cleanup-legacy-notification-commands.mjs --tenant 'TENANT_UUID' --before 'UPGRADE_ISO_TIMESTAMP'
+```
+
+Add `--org <organization-uuid>` to restrict the cleanup to one organization. Without it, the script includes every organization and tenant-global rows in the selected tenant. Supply a past timestamp. The script selects only rows created before that cutoff. The preview reports the size of the next batch and makes no changes.
+
+After reviewing the scope and cutoff, add `--apply` to expire that batch and remove its command-backed buttons. `--limit` accepts 1–100 and defaults to 100. Repeat with the same scope and cutoff, then confirm zero matches in preview mode. An apply run can skip rows temporarily locked by another transaction. Link-only buttons and other metadata are preserved. The script skips actions that have already been claimed or executed. Dismissed rows are included because they can be restored, and restoring a cleaned notification cannot restore its removed commands. Legitimate and API-created command buttons are indistinguishable, so this intentionally removes both kinds of historical commands in the selected scope.
+
+The script is optional and has no undo. Take a deployment backup before applying it. It runs only when invoked explicitly. Use the query in the [security specification](.ai/specs/2026-10-20-notification-action-command-authorization.md) to inspect pending historical rows before applying cleanup.
+
+## Sales line validators accept snapshot `null`s; quotes take external references (eCommerce Release 5, SA1)
+
+- **Sales line validators** (`packages/core/src/modules/sales/data/validators.ts`):
+  these shared line fields changed from `.optional()` to `.nullable().optional()`,
+  so their inferred TypeScript types gain `| null`: `quantityUnit`,
+  `discountAmountBasis`, `amountsMode`, `productId`, `productVariantId`, `name`,
+  `description`, `comment`, `configuration`, `promotionCode`, `metadata`,
+  `customFieldSetId` and `customFields` (`normalizedUnit` and `uomSnapshot`
+  already accepted `null`). They used to reject `null` with a 400; `null` now
+  means the same as omitting the field. They live in `linePricingSchema` /
+  `lineSharedSchema`, so the change applies to order and quote lines alike.
+  **Module authors:** code that reads these fields from `z.infer` types and
+  assumed "string or undefined" needs to handle `null` as well.
+- **Numeric line fields are unchanged.** `normalizedQuantity`, `unitPriceNet`,
+  `unitPriceGross`, `discountAmount`, `discountPercent`, `taxRate`, `taxAmount`,
+  `totalNetAmount` and `totalGrossAmount` are coerced numbers, so an explicit
+  `null` keeps meaning `0` on every entry point: document creation
+  (`sales.orders.create` / `sales.quotes.create`), the line routes and the
+  per-line and bulk upserts. In a `SalesLineSnapshot`, a numeric `null` means
+  "no value" instead. Pass each snapshot line through the new
+  `omitNullLineNumerics` (`@open-mercato/core/modules/sales/lib/lineSnapshotInput`)
+  before `sales.orders.create` / `sales.quotes.create` to get that meaning:
+  the helper drops those keys, so the field is computed or inherited as if
+  omitted. On an external-amounts order, a dropped required field such as
+  `taxAmount` is then reported as missing.
+- **`quoteCreateSchema`** gains optional `externalReference` and
+  `customerReference` (trimmed, at most 191 characters), the same pair
+  `orderCreateSchema` already has. `sales.quotes.create` and
+  `POST /api/sales/quotes` now write them to the quote; omitted, both stay
+  `null`. `quoteUpdateSchema` (derived from it) gains them too.
+- **Indexes:** `sales_quotes_external_reference_hash_idx` and
+  `sales_orders_external_reference_hash_idx`, hash indexes on
+  `external_reference` for checkout's equality lookup. Hash rather than B-tree
+  because the column is unbounded `text` and the document update path accepts
+  any length: a hash index stores a 4-byte hash, so no existing or future
+  reference can exceed its entry size. Both migrations build the index
+  `CONCURRENTLY` outside a transaction; run `yarn db:migrate` as usual. On a
+  large `sales_orders` table the build takes a while but does not block writes.
+
+## Outbound channel retries after provider acceptance (#8589)
+
+After a channel provider accepts a send, the outbound worker retries only persistence using a bounded receipt on the existing queue. Pause outbound consumers during a mixed-version rollout, then resume them once all consumers understand receipts. Current workers accept existing send jobs. If a receipt cannot be queued or its persistence retries run out, the link stays pending for operator investigation. Sent-event publication remains best effort.
+
+## Enterprise maintenance mode and protected key rotation
+
+The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODULES=true` ([guide](apps/docs/docs/enterprise/maintenance-mode.mdx), [specification](.ai/specs/enterprise/2026-11-13-maintenance-mode.md)). There is no database migration.
+
+- **OSS seams (additive, no-op without a registered gate).**
+  - `@open-mercato/shared/lib/runtime/request-gate`: evaluated by the API dispatcher, `api/auth/login` and `proxy.ts`.
+  - `@open-mercato/shared/lib/runtime/worker-gate`: consulted by `runWorker` and the local scheduler tick.
+  - `@open-mercato/shared/lib/maintenance/types`: the `maintenanceCoordinator` DI contract, plus `withMaintenanceHold` / `runEncryptionMaintenance`.
+  - **Standalone apps:** pick up the `instrumentation.ts`, `proxy.ts` and API route changes from the create-app template. Regenerate after enabling Enterprise so Node startup registers the maintenance gate before the first page request.
+- **Behavior change on Enterprise installs.** These commands now refuse to write unless they hold a drained maintenance window:
+  - `entities rotate-encryption-key`
+  - `auth rotate-encryption-key`
+  - `entities decrypt-database`
+  - `entities backfill-system-encryption`
+
+  Without a window they exit 7 with no writes. **Action:**
+  1. Set `OM_MAINTENANCE_EXPECTED_PROCESSES`.
+  2. Run `mercato maintenance on --wait-drain` before rotating, or add `--enter-maintenance` to the command.
+  3. Afterwards run `mercato maintenance off`, or pass `--exit-maintenance`.
+
+  Dry runs and OSS installs are unchanged. Unattended rotation scripts fail closed until they are updated.
+
+## IMAP and Gmail declare their host dependencies (#8784)
+
+Apps enabling `channel_imap` or `channel_gmail` must enable `communication_channels` and `integrations` before running `mercato generate`. The shipped CRM preset already includes both hosts.
+
+## Upgrade actions move to an optional module (#2071)
+
+Apps that use upgrade actions now install `@open-mercato/upgrade-actions` at the matching platform version and enable it in `src/modules.ts`:
+
+```ts
+{ id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
+```
+
+Keep `configs` and `directory` enabled. Keep `UPGRADE_ACTIONS_ENABLED=true` in the server environment and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build. Run `yarn generate` before rebuilding. The default app boots with the optional module disabled.
+
+The canonical endpoint is `/api/upgrade_actions/actions`. Existing API callers can keep using the deprecated Configs URL during the bridge after enabling the optional module. The permission `configs.manage`, request and response format, and completion history carry forward. When the module is disabled, the Configs URL returns an empty list for GET and HTTP 403 for POST. The previous Configs schema exports remain available during the transition. New code can use `@open-mercato/upgrade-actions/modules/upgrade_actions/api/contract`.
+
+The persisted ledger keeps its schema and contents. Code that imports its ORM class directly now uses `@open-mercato/upgrade-actions/modules/upgrade_actions/data/entities`.
+
+The `canManageUpgradeActions` AppShell prop and direct UI banner import are deprecated. The module injects the banner automatically. An explicit `false` keeps suppressing it. Remove any manually mounted `UpgradeActionBanner` when enabling the module so each page shows one banner. The deprecated direct import still compiles during the bridge, but it renders the banner only when the `upgrade_actions` module is enabled. Without the module, the import and a `canManageUpgradeActions={true}` prop render nothing and log no warning, so apps that relied on the banner (including its encryption upgrade prompts) must enable the module.
+
+## `StoreContextService` gains an optional `resolveForBuyer` (SPEC-029 §6.3, Release 5)
+
+- **`StoreContextService`** (`packages/core/src/modules/ecommerce/lib/storeContextService.ts`)
+  adds an optional `resolveForBuyer?(input): Promise<ResolveForBuyerResult>` method
+  to the DI-replaceable service interface. Existing `StoreContextService`
+  overrides keep compiling unchanged. **Module authors providing a custom
+  override** should implement `resolveForBuyer` to support trusted buyer
+  resolution (cart reprice, proposals, pay-link seeding); when it is absent,
+  callers treat the identity refresh as unavailable and fail closed (the
+  storefront assortment scope is not resolved and the operation is refused or
+  runs without a buyer-scoped refresh, as each caller documents). **Callers**
+  must check `service.resolveForBuyer` before invoking it.
+- **`StorefrontResolutionErrorCode`** (`packages/core/src/modules/ecommerce/lib/storeContext.ts`)
+  gains two members, `store_out_of_scope` and `buyer_out_of_scope`. Code with an
+  exhaustive `switch` over this union needs a case or a `default` branch for them.
+
+## MCP tool calls no longer block on key derivation (#8994)
+
+Without Vault, the derived-key KMS (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY`) now derives tenant keys with async `crypto.pbkdf2`, shares in-flight derivations and reuses results within the configured cache limits. It used to run a synchronous 310k-iteration PBKDF2 on every `getTenantDek` call, and the MCP server built a new KMS for every session-token tool call, so each call blocked the event loop. The derived keys are byte-for-byte the same, so existing ciphertext stays readable. A derived key is kept for `OM_KMS_DERIVED_KEY_CACHE_TTL_MS` (default 15 minutes) and at most `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` keys (default 1000) are kept; the cache holds no copy of the fallback secret or its root digest. `createSessionApiKey` and `findSessionApiKeyWithSecret` accept an optional `{ kms }` argument, and the MCP HTTP server passes the process `kmsService`. `KmsService` gains an optional `getCachedTenantDek(tenantId)`: a Vault key fetched before a transient Vault failure stays usable while the circuit breaker cools down. MCP retries with a fresh KMS if the shared provider cannot open a session secret, allowing an uncached Vault key to be read after Vault recovers.
+
+## CRM records expose immutable creator provenance (#7700)
+
+People, companies and deals now record and expose immutable, read-only creator attribution. List items gain `created_by_user_id`; detail records gain `createdByUserId`. Each field contains a UUID or `null`, and people, companies and deals list exports gain the nullable `created_by_user_id` column. Existing rows are not backfilled. Imports and creates by API keys, system jobs or agent principals store `null`; a tenant-switched super-admin whose home tenant differs from the record tenant also stores `null`. Create and update payloads cannot set or change the value.
+
+During a rolling upgrade, clients must treat an absent `created_by_user_id` in a list payload as `null`. Operators using the opt-in `ENABLE_CRUD_API_CACHE=true` with a persistent store should purge the customers people, companies and deals list cache once the last instance running the previous version has stopped serving requests. Cached list payloads created before the upgrade have no TTL and can omit the new key until the next write invalidates them.
+
+See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
+
+## API handlers reuse the dispatcher's auth resolution (#2958)
+
+The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
+it checks route permissions. It now hands that result to the route handler, so
+`getAuthFromRequest(req)` and `resolveAuthFromRequestDetailed(req)` inside the handler,
+including the CRUD factory's `ensureAuth`, return it instead of building another request
+container and re-running the session, role and super-admin checks. Every authenticated API
+request saves one full auth pass.
+
+- **Behavior:** handlers see the same auth object they received before, including the
+  super-admin tenant and organization cookie scope. Only `authenticated` resolutions are
+  shared. Requests with missing, invalid or temporarily unverifiable credentials still
+  re-resolve inside the handler.
+- **Who should check:** a custom handler that changes the caller's own session or roles
+  and then calls `getAuthFromRequest(req)` again in the same request now gets the
+  dispatcher's result, not a fresh one. Resolve the new state from the database directly,
+  or pass a new `Request`.
+- **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
+  before. App code: `shareDispatcherAuthResolution` from
+  `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
+  dispatcher, so copy the one-line call from the template to get the saving.
+
+## Encryption policy read once per request (#8990)
+
+`TenantDataEncryptionService` decides which fields to encrypt or decrypt from the
+`encryption_maps` table. It used to memoize that read per EntityManager only, and calls
+made without an EntityManager were never memoized. A single request touches several
+EntityManagers, so the same map was read many times per request. Within one request
+or worker job (an owned request scope), every EntityManager and EntityManager-less call
+now shares one read per entity and scope.
+
+- **Freshness:**
+  - Entries are re-read after `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS` (default 5000 ms).
+  - Every map write in the process, and every flush in the request, drops them
+    immediately, as before.
+  - The only new window is a map changed **by another process** during the same
+    request, bounded by that setting.
+- **Transactions:** reads made on an EntityManager inside an open transaction keep their
+  own transaction-scoped memo. They never use or fill the request memo, so a map written
+  in an uncommitted transaction is not visible to other reads.
+- **Kill switch:** `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS=0` restores per-EntityManager
+  memoization.
+- **For module authors:** `getRequestScopeSlot(slot, create)` from
+  `@open-mercato/shared/lib/di/request-scope` gives other per-request memos the same
+  lifetime. It returns `null` outside an owned request scope.
+
+## Cart quantities must fit the existing storage precision (#10339)
+
+Send a positive decimal no greater than `999999999999.9999`, with at most four fractional places after removing trailing zeros. The cart request schemas continue to reject values outside storage precision. Direct command calls and computed writes now check the same limit before saving. An invalid command quantity or an unrepresentable final cap can return HTTP 400 with `cart_quantity_invalid`.
+
+Correct the quantity or the product's applicable maximum order quantity before retrying. Combined quantities still cap at the existing storage ceiling or a lower valid order maximum, including zero. The stored quantity and totals continue to use the Sales calculator's numeric representation, which can round the finest decimal increments at the largest magnitudes. Existing carts need no data migration, and deployment requires no configuration changes.
+
+## Overdue staff MFA enrollment denies business API requests (#9152)
+
+When enterprise MFA enforcement requires an interactive staff user to enroll, their business API requests now return HTTP 403. The staff session and its refresh flow remain available. Complete enrollment through the existing security profile flow, then retry the request. Enrollment policies apply to staff accounts with a stored tenant. API keys continue to follow their own issuance, scope, and revocation rules.
+
+Operators using a custom API catch-all should adopt the request-scoped interceptor invocation from the updated create-app template. The framework dispatcher already includes it. This change requires no database migration or credential reissue.
+
+## Encrypted tenant custom-field writes require a usable key
+
+With tenant data encryption enabled, saving a non-null value to an encrypted tenant custom field requires a usable tenant key. Affected CRUD requests return HTTP 503 with code `ENCRYPTION_UNAVAILABLE` when the key cannot be read or created. Restore key access before retrying the field write. Custom routes that commit the base record and custom fields separately should check whether the base record already exists before retrying a create.
+
+Use earlier `Custom field configured as encrypted was stored as plaintext` warnings to find affected values, then re-save those values after restoring key access. Existing plaintext values remain readable. The explicit global encryption disable setting and clearing a custom field retain their existing behavior.
+
+## run-object reports an off-schema model answer as 502 `structured_output_invalid` (#10637)
+
+When the model's answer does not match an object-mode agent's `output` schema, or a tool loop ends without a final answer, `POST /api/ai_assistant/ai/run-object` now returns HTTP 502 with `code: "structured_output_invalid"`. Previously it returned 500 `internal_error` with the AI SDK's message. The `error` text is now a localized message that never contains the model's answer, and the failure is logged as a warning without the answer. Every other error keeps its previous status.
+
+Clients that treated this 500 as a server fault can retry on `structured_output_invalid`. The request contract and response fields are unchanged. No database migration or configuration change is required.
+
+## Audit-log scope (#10788)
+
+`GET /api/audit_logs/audit-logs/actions`, `/actions/export` and `/access` show rows of other actors only when the caller holds `audit_logs.view_tenant` for the organization the request reads. `actions` and `actions/export` used to check the caller's default organization and then read the one named in `?organizationId=`. A read without an organization covers the whole tenant, so it now needs a `view_tenant` grant that is not limited to particular organizations.
+
+A caller without that grant still gets `200` with its own rows, and `canViewTenant` is `false` in the list response. Status codes and response fields are unchanged, except that `access` now answers `400` instead of `500` for an `organizationId` that is not a UUID.
+
+Role grants cover an organization and its descendants. A user-level ACL or an organization-bound API key covers only the organizations it lists, so a parent organization's grant no longer shows other actors' rows of a child organization.
+
+Action for operators and integrators: a user or API key whose `view_tenant` role is limited to some organizations must name one of them in `?organizationId=` to list or export other actors' rows. To read every organization in one request, grant `audit_logs.view_tenant` through a role without an organization restriction. No database migration or configuration change is required.
+
+[Compatibility spec](.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md).
+
+## An empty organization scope is stopped at the feature guard (#10503)
+
+A non-super-admin principal whose organization scope resolves to **no organization** is now denied
+by the feature guard itself. That covers a user or role whose organization visibility list is
+explicitly empty, and a list whose organizations no longer resolve (for example, the one
+organization a user was restricted to was deleted).
+
+- Every feature-gated API route answers `403`. Previously list routes answered `200` with an empty
+  page and detail routes answered their own `404`. This supersedes the "CRUD list routes return an
+  empty page" statement in "An explicitly empty organization scope now denies access everywhere"
+  below. The `403` is issued before any record lookup, so an existing, a foreign and an unknown id
+  still get the same response.
+- `rbacService.userHasAllFeatures`, `userHasAllFeaturesWithEntityManager`, `getGrantedFeatures`,
+  `getGrantedFeaturesWithEntityManager` and `getEffectiveFeatures` deny an explicitly empty list when
+  called without an organization, as they already did when an organization was given.
+- `GET` and `POST /api/entities/encryption` answer `403` for an explicitly empty scope. This
+  includes an unrestricted user whose home organization was deleted and who has no organization
+  selected; selecting an organization restores access.
+
+Unchanged: an absent list (`null`), `['__all__']`, a list with at least one resolving organization,
+and super-admins.
+
+**Action for operators:** a user who sees "access denied" on backend pages and `403` on API calls after the upgrade can
+see no organization. Grant the intended organizations in the user's or role's access settings.
+
+**Action for integrators:** a client that treated an empty list or a `404` as "nothing visible"
+for such a principal must also handle `403`.
+
+The [maintainer review](https://github.com/open-mercato/open-mercato/pull/10503#pullrequestreview-6052982527) accepts the status change.
+
+## Staff authorization and credential changes
+
+Organization-limited administrator grants provide elevated features only inside the granted organizations. Platform-wide administration requires an unrestricted grant. Review automated clients and API keys that rely on a scoped staff grant, and assign each the tenant and organization permissions it needs.
+
+Changing a staff account's sign-in email or password via `PUT /api/auth/profile` requires the existing `currentPassword` field. The update revokes prior access and refresh sessions and clears the browser's authentication cookies. After success, the user must sign in again with the updated credentials. An email change also revokes unused password-reset links. For accounts managed solely by a single sign-on provider, use the operator-managed identity update flow.
+
+New staff passwords default to a minimum of 12 characters and accept at most 72 UTF-8 bytes. Existing passwords still work. Align `OM_PASSWORD_MIN_LENGTH` and `NEXT_PUBLIC_OM_PASSWORD_MIN_LENGTH` if you customize the minimum. Consumers that exhaustively match `PasswordRequirementId` should handle `maxBytes`. Keep staff login forms within 16 KiB and handle HTTP 413 if the form exceeds this limit.
+
+See [Staff identity boundaries](.ai/specs/2026-11-24-staff-identity-boundaries.md) for compatibility and rollout details.
+
+## Scoped resource administration and execution limits
+
+Authorization and vector request shapes and the vector driver signature remain stable. Unsafe delegation, writes, and index resizing are rejected.
+
+- Attachment partition administration follows the caller's organization and limits edits of shared partitions to platform administrators. Staff invitation flows must use roles in their own tenant and organization. Callers that invite users with roles reserved for administrators need an authorized staff identity with `customer_accounts.roles.manage`. Reissue outstanding privileged invitations from an active staff user with the grant.
+- HTTP MCP tool calls require a per-user session token. To delegate to the session, authenticate the transport with the configured `MCP_SERVER_API_KEY` or its file-backed equivalent, or use the session's own ephemeral API key. Managed API key listings omit ephemeral chat credentials.
+- Grouped analytics returns up to 100 groups by default, or 366 for calendar grouping over the matching date-range field. If an implicit cap is exceeded, `value` is the full aggregate and `metadata.truncated` is true. Explicit limits retain the top-bucket behavior. Analytics interceptors can narrow filters for the requested entity.
+- The PostgreSQL vector runtime leaves the shared index intact on dimension changes. Operators should provision and validate a replacement index, then switch settings and reindex in a controlled migration.
+
+## Organization and attachment partition ownership
+
+Organization options, management, and tree responses follow the caller's organization grant. Clients that need an organization outside that grant must use a principal authorized for that organization.
+
+Attachment partition codes are unique within their owning scope. Clients and integrations that query partitions directly should resolve by code and attachment owner, with tenant-wide and platform-wide partitions as fallbacks. Compatible attachments keep their codes, IDs, and storage paths.
+
+Before upgrading, pause attachment writes and workers and back up the database and attachment storage. The migration stops before changing the index if any attachment references a partition outside its owner scope. Run this query as a database operator before you schedule the upgrade:
+
+```sql
+select attachment.id, attachment.partition_code, attachment.tenant_id, attachment.organization_id
+from attachments as attachment
+join attachment_partitions as partition on partition.code = attachment.partition_code
+where not (
+  (partition.tenant_id is null and partition.organization_id is null)
+  or (
+    partition.tenant_id is not null
+    and partition.tenant_id is not distinct from attachment.tenant_id
+    and (partition.organization_id is null or partition.organization_id is not distinct from attachment.organization_id)
+  )
+);
+```
+
+For each result, create a destination partition with a new code in the attachment's authorized scope. Keep the partition private unless the owner has approved public access. Copy the object and its variants to storage configured for that owner, then update the attachment's partition, storage driver, path, and provider metadata as needed in a maintenance transaction. Preserve the attachment ID and owner and retain applicable access policies. Verify downloads and previews as an authorized user and keep the old objects until verification succeeds. Repeat the query, apply the migration once it returns no rows, and upgrade all partition readers before reopening writes. Rolling back after different owners have reused a code requires resolving those duplicates before restoring the previous unique constraint.
+
+## Per-call `callSettings` respect `allowRuntimeOverride: false` (#10504)
+
+An AI agent that declares `allowRuntimeOverride: false` (or the deprecated `allowRuntimeModelOverride: false`) now also rejects per-call model `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, penalties). Previously they were merged over the agent's `modelSettings` regardless of the flag. `runAiAgentText` / `runAiAgentObject` throw `AgentPolicyError` with code `runtime_override_disabled`, and `POST /api/ai_assistant/ai/run-object` returns HTTP 400 with the same code — matching what the chat dispatcher already returns for provider/model overrides.
+
+Callers that send `callSettings` to such an agent must drop them, or the agent author must allow runtime overrides. The agent's own `modelSettings` still apply, an empty `callSettings` object is treated as absent, and agents without the flag (the default, permissive) are unaffected. No first-party agent sets the flag to `false`. No database migration or configuration change is required.
+
+## System dictionary preservation (#10341)
+
+Dictionary PATCH and DELETE return HTTP 400 with a localized error when a request
+would archive a system dictionary or change its lookup key. Clients can still
+update the display name, description, and entry sort order. Use a custom
+dictionary for lists that need a mutable key or an archive lifecycle. On main,
+#10543 introduced the restriction. Metadata edits can echo the exact stored
+spelling of a legacy system key.
+
+Operators should review scripts that retire dictionaries and limit them to
+custom dictionaries. If a module's dictionary is already missing, consult that
+module's recovery procedure and check for an archived row before reseeding. This
+release does not repair prior changes or require a database migration. The
+security exception requires named maintainer approval for a backport that
+introduces the restriction. See the
+[dictionary key specification](.ai/specs/2026-09-18-dictionary-key-namespaces.md#system-dictionary-preservation-10341).
+
+## Production fullapp LocalStack binds to loopback (#10342)
+
+The production fullapp `storage-s3` profile now publishes LocalStack on
+`127.0.0.1` by default. `LOCALSTACK_PORT` still controls the host port, and
+containers on the Compose network can still connect to `localstack:4566`.
+Operators who intentionally use remote tooling must set `INFRA_BIND_HOST`
+to the specific host interface they want to expose, then recreate LocalStack
+with the updated Compose file.
+
+## Agent trace ingest signing and workflow references
+
+Each trace-ingest adapter now needs a signing key provisioned for its tenant and organization. Provision separate scoped keys server-side with `traceIngestSecret(tenantId, organizationId)` and distribute only the derived key to each adapter. The Standard Webhooks header names, signed body format, and five-minute timestamp tolerance still apply. Adapters using the server-side signing helper pass `organizationId` as its second argument.
+
+Operators should pause trace delivery during the server and adapter cutover, replace the old signing keys, and retry queued deliveries with fresh timestamps and signatures. Previously issued tenant-wide signatures return HTTP 401. The webhook no longer establishes workflow attribution. Use the external run ID of the workflow-created agent invocation or send a standalone trace under its own run ID. Review previously ingested workflow links that lack a server-recorded invocation before relying on their process rollups. There is no schema migration.
+
+[Implementation spec](.ai/specs/enterprise/agent-orchestrator/2026-11-24-trace-ingest-scope.md)
+
+## CRUD factory security and query correctness bundle
+
+These changes close row-level leaks and wrong results in the shared CRUD factory and query engines. No database migration is required.
+
+- **Full exports keep row scope (#9015).** `?format=…&exportScope=full` now always runs the route's `buildFilters` (with an empty query, or with the before-interceptor's rewritten query when one rewrote it). Rows a caller cannot see in the list (own records only, project membership, deny-all) are no longer exported. **Action:** none; a route whose `buildFilters` needs query params to be correct should handle an empty query.
+- **Advanced filters cannot override route scope (#9016, #9896).** Client `filter[conditions]` are AND-combined with `buildFilters` output (`$and`) instead of spread over it.
+- **CRUD lists apply v2 advanced filters (#10701).** When a list route passes advanced filter parameters through its query schema, the factory now applies `filter[v]=2&filter[root][...]` alongside the route's own predicates. Legacy v1 filters still work, and a valid v2 tree takes precedence when both formats are present. If a custom route already merges v2 filters, delegate that merge to the factory or use `consumeAdvancedFilterState` with `mergeAdvancedFilterTree` at the route boundary. Keep the original filter state available to hooks that use it for aggregates. Cached advanced-filter responses are recomputed on the first request after upgrading.
+- **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
+- **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
+- **WMS commands check features in-command (#7673).** Every WMS write command requires the same feature its HTTP route requires, so notification actions, workflows and AI tools dispatching through the command bus cannot bypass it. `wms.inventory.adjust` accepts `wms.adjust_inventory` or `wms.import`; `wms.putaway-tasks.complete` also requires `wms.adjust_inventory`, as its routes do. Actor-less server dispatches (`auth: null`) are unaffected. **Action:** custom roles that dispatch WMS commands outside the HTTP routes need the matching feature. Catalog product and variant writes with a recognized WMS profile intent require `wms.manage_inventory` before either record changes (#10486). Without the feature, the API returns 403. Catalog-only clients should omit the WMS profile intent header.
+- **Sortable columns (#9548).** List routes whose `sortFieldMap` lacked keys the backend tables send (WMS, deals, staff, resources, planner, catalog products, company/person pickers) map them now, so those columns sort on the server again under the sort-map boundary (#3827).
+- **Security exceptions.** See the [sort-map specification](.ai/specs/2026-11-07-crud-sort-map-boundary.md), [deleted-row access](#explicit-deleted-row-list-access-9154), and [relation labels and global query scope](#issue-9106) for the affected clients and migration steps.
+- **Empty `in` / `not in` (#7637).** Join-column, custom-field and index-doc filters with an empty list compile to never-match / match-all instead of invalid SQL.
+- **Search on plaintext columns (#5803).** With `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS` off (default), a search-token match on a column the encryption map reports as plaintext must also contain each search word (case- and accent-folded), so `?search=2026-08` no longer returns `2026-01`. Encrypted columns are unchanged. The folding uses Postgres `normalize()`, which requires a UTF8 database (PostgreSQL 13+).
+
+<a id="issue-9106"></a>
+
+## Relation options and explicit global query scope (#9106)
+
+Generic relation lookups for Staff time projects, tasks, and reports return 403. These records have dedicated access rules, so custom pickers should load options through the Staff timesheet APIs and adapt the authorized records to option values and labels. Review existing relation field `optionsUrl` settings for these targets before upgrading. Stored relation values remain available to the owning modules.
+
+Relation-option lookups now require the target entity's existing read authority, refuse platform-only and undeclared system targets, and accept only server-declared or fixed safe label fields. Clients should omit `labelField` or choose a declared label rather than request arbitrary columns. Lookup batches are capped at 100; split larger ID lists. Authorized callers can read scoped custom labels and declared module labels. Every first-party system entity declared in a `ce.ts` maps to its own module's view feature; third-party declared system targets without a mapped read feature require a superadmin.
+
+For stored relation fields, edit the field configuration and remove the `labelField` query parameter from the existing `optionsUrl` to use the target’s default label. Keep the other query parameters. If the field needs a specific label, use a label declared by the owning module or the custom entity definition.
+
+Module authors querying a table with neither `tenant_id` nor `organization_id` must explicitly use the existing trusted `omitAutomaticTenantOrgScope: true` option and enforce their own visibility filters. Never bind that option to a request parameter. Operators should review metadata-only roles that relied on excessive access and audit unintended secret or cross-tenant reads. No persisted data, migrations, startup options or configuration formats change. The security exception needs named human-maintainer acknowledgment before merge; automation does not supply it. [Specification](.ai/specs/2026-11-16-relation-options-query-scope.md).
+
+## Explicit deleted-row list access (#9154)
+
+`GET /api/entities/records` no longer honors `withDeleted=true`, including full
+exports. CRUD list routes honor the query only when their definition explicitly sets
+`list.allowWithDeleted: true`; declaring the query in a schema alone is insufficient.
+The generic records API previously published this parameter, so clients relying on
+its deleted-row results lose that behavior. This security exception is proposed and
+still requires a named human maintainer approval; it is not approved by automation.
+
+**Clients:** stop relying on the generic endpoint or an undeclared CRUD list to
+recover deleted data. Use a deliberately authorized recovery route whose owner has
+enabled `list.allowWithDeleted`; ordinary list/export requests continue to hide
+retracted notes and deleted contacts. **Operators/module owners:** audit recovery
+routes before rollout and add that opt-in only with the intended permission checks.
+No schema migration, environment change or data deletion is needed. Old list cache
+entries are bypassed by the new policy-specific keys and may expire normally.
+
+### QueryEngine rejects empty OR and unsupported filter operators (#7831)
+
+`BasicQueryEngine` and `HybridQueryEngine` now throw `TypeError` for `{ $or: [] }`
+(including nested occurrences) and unsupported field operators in object or array
+filters. These predicates previously could be discarded, returning every otherwise
+visible row. Objects mixing supported and unsupported operators are rejected too.
+
+Module authors: omit an optional OR condition when no restriction is intended;
+use `{ id: { $in: [] } }` to match nothing. Replace unsupported operators with
+supported `FilterOp` values. Absent filters, `{}`, `[]`, and `{ $and: [] }` retain
+their existing unconstrained meaning. Operators: audit custom modules and saved
+filter presets before upgrading. No database migration or configuration change
+is required. See the [filter specification](.ai/specs/implemented/2026-04-03-advanced-datatable-ux.md#migration--backward-compatibility).
+
+### Advanced-filter all-of and staff role filters (PR #7996)
+
+The built-in advanced-filter compilers now emit supported `$overlap` predicates
+for `has_all_of`. Staff role filtering uses the same operator. Native SQL arrays,
+JSONB string arrays, and custom-field value rows preserve their storage-specific
+membership semantics. No schema migration or configuration change is required.
+
+The approved additive `FilterOp` member `not_ilike` also accepts the existing
+field-level `{ $not: { $ilike: pattern } }` compiler output. Plaintext patterns
+retain PostgreSQL ILIKE wildcard/escaping semantics. Encrypted fields use scoped
+hashed-token exclusion, including the tokenizer's minimum-length/prefix behavior
+and order-independent multiword matching; arbitrary encrypted substring matching
+is not promised. Known encrypted base fields reject unindexable terms or disabled
+search. Custom-field/document plaintext remains literal, while encrypted values
+without usable scoped evidence are excluded. Missing values and empty arrays do
+not satisfy negation. Other negative forms remain unsupported and throw TypeError.
+Downstream exhaustive switches over `FilterOp` must account for `not_ilike`; no
+existing union member or signature is removed. There is no new HTTP 400 mapping.
+
+## MFA challenge creation failures deny sign-in (#10456)
+
+Staff sign-in now fails closed with the localized generic login error (`{ ok: false, error }`) when the enabled enterprise MFA service cannot read methods, resolve a registered provider, or create a challenge. Clients must treat that non-successful response as unauthenticated and retry after the service recovers; it contains no access token, refresh token, or authentication cookie, emits `auth.login.failed` instead of `auth.login.success`, and leaves no orphaned challenge rows. Successful MFA and accounts verified to have no active MFA methods retain their existing flows.
+
+Operators should restore MFA service registration or challenge-store availability before retrying sign-in. The explicit emergency-bypass setting retains its existing behavior and administrator warning. Failures are logged and reported via telemetry (`security.mfa_service_unavailable`, `security.mfa_challenge_creation_failed`, `auth.login_interceptor_failed`, and `auth.login_revoke_failed` if provisional-session cleanup fails). No database migration or credential-format change is required.
+
+## Fulltext reindex preserves record organization ownership (#8397)
+
+Tenant-wide fulltext reindexing now keeps each source row's `organization_id`
+in the indexed document and search build context. An explicit `null` stays
+global; a projection that omits the column keeps the existing request-scope
+fallback. Direct reindexes and queued batch reloads use the same rule.
+
+Operators with documents written by an older tenant-wide reindex should run a
+tenant-wide fulltext rebuild through Settings > Search or `POST /api/search/reindex`
+with All organizations selected. An organization-scoped rebuild cannot identify
+the original owners of historical documents incorrectly stored with a null
+organization. The general `search reindex` CLI does not rebuild fulltext.
+No startup command, environment variable, database migration, provider default,
+or public API shape changes.
+
+## Extension header parsing and analytics SQL identifier hardening (#10331, #10332)
+
+Two security-hardening narrowings landed on shared request-header parsing and dashboard analytics SQL construction:
+
+- **UMES extension headers (#10331):** `parseExtensionHeaders` now stores parsed modules and keys in null-prototype objects (`Object.create(null)`) and ignores headers whose module or key segment is empty or one of `__proto__`, `prototype`, or `constructor` (case-insensitive).
+  - **Module / client migration:** Legitimate `x-om-ext-<module_id>-<key>` headers (including `record_locks`, `business_rules`, and optimistic-lock headers) work unchanged. If an interceptor called `Object.prototype` methods directly on `context.extensionHeaders` or `context.extensionHeaders[moduleId]` (for example `extensionHeaders.hasOwnProperty(...)`), switch to `Object.prototype.hasOwnProperty.call(...)` or direct key access, and rename any custom module or key segment named `constructor` or `prototype`.
+- **Dashboard analytics SQL identifiers (#10332):** `DefaultAnalyticsRegistry`, `aggregations.ts`, and `WidgetDataService` now validate every SQL identifier (`tableName`, optional `schema`, mapped `dbColumn`, and `labelResolvers` `table`/`idColumn`/`labelColumn`) against `^[a-zA-Z_][a-zA-Z0-9_]*$` and ignore inherited prototype properties on `entityConfig`, `fieldMappings`, and `labelResolvers`.
+  - **Module / operator migration:** All first-party `analytics.ts` configurations already conform, including schema-qualified tables and JSONB dot-path grouping. Custom or third-party `analytics.ts` modules that placed SQL expressions, spaces, quotes, or punctuation in `tableName`, `schema`, `dbColumn`, or `labelResolvers` must replace them with plain SQL identifiers (or expose a dedicated column/view). No database migration or runtime configuration change is required.
+  - **Analytics entity permissions:** Declare `requiredFeatures` as an own array of feature IDs on each entity config. Use an explicit empty array for entities that require only the dashboard route's baseline permission. An entity without a valid declaration is unavailable to analytics queries.
+
+## Attachment assignment label authorization (#10336)
+
+The attachment library automatically fills in assignment labels and links only when the caller can read the referenced entity in the selected tenant and organization. Existing assignment IDs and saved labels and links stay available under the attachment's existing access policy. Supported built-in targets use their owning module's read grants. Custom records require the custom-record view grant and any entity-specific grant. When a target cannot be safely resolved, clients can display the stored label or ID.
+
+Server callers of `resolveAssignmentEnrichments` that want automatic enrichment must pass `authorization: { auth, container }` from the verified request and a matching tenant and organization. Calls without that context return an empty enrichment map. Operators should use existing target-module grants for roles that already need that data and adjust custom record grants separately. No data migration is required.
+
+## New module: `assisted_selling` with per-store settings (assisted selling spec, step AS1)
+
+**Additive (`@open-mercato/core`).** The `assisted_selling` module is registered and enabled in the app (it requires `cart`; it stays commented out in the `create-mercato-app` template with the rest of the commerce suite). It adds one table, `assisted_selling_store_settings`, and `GET/PUT /api/assisted_selling/settings/:storeId`. A store's `mode` defaults to `off` and the Release 5 API accepts `rep` or `off` only. There is no settings page yet. The six new ACL features (`assisted_selling.threads.view`, `.threads.participate`, `.messages.post`, `.proposals.author`, `.attributions.view`, `.settings.manage`) gate only the settings API until the conversation routes land. `admin` gets `assisted_selling.*`; `employee` gets `threads.view`, `threads.participate`, `messages.post` and `cart.proposals.view`.
+
+`ecommerce`'s `StoreContextService` gains an optional `findStoreForOrganizations` member. A custom `StoreContextService` without it keeps working; the settings API then answers `404` for every store.
+
+**Action for existing tenants:** run `yarn db:migrate`, then `yarn mercato auth sync-role-acls` (idempotent, additive) so `admin` and `employee` receive the new grants.
+
+## Deployment service access
+
+Full-app Compose publishes LocalStack on loopback. Recreate the container to apply the binding, and use the internal service endpoint for Compose consumers. Set one strong random `OPENCODE_PASSWORD` for the OpenCode service and its callers, then rebuild and recreate both sides. The hybrid starter provisions this local credential automatically.
+
+Production installs seed sample portal accounts only when provided a private `OM_INIT_PORTAL_DEMO_PASSWORD`. Deactivate or reset older sample identities and revoke their active portal sessions. Restrict access to shared development registries and reprovision any registry that previously accepted anonymous writes. Existing external Verdaccio publishers should use a token issued for the provisioned publisher account. The bundled Traefik HTTPS routers now send a host-scoped HSTS policy. See the [deployment migration instructions](docker/README.md#updating-existing-deployments) and [registry authentication notes](config/verdaccio/README.md).
+
+## `ecommerce` treats `customer_groups` and `customer_accounts` as optional peers (#9196)
+
+`ecommerce` now declares `requires: ['catalog', 'sales']`. With `customer_groups` disabled,
+storefront buyer context falls back to channel-only pricing and assortment (no group terms,
+no purchase on account, no approval threshold). With `customer_accounts` disabled, hostname
+routing returns 404, and slug-based storefront requests require `OM_ECOMMERCE_DEV_STORE_SLUG=true`.
+A store domain binding that sets `domainMappingId` still returns a 400 validation error in this
+configuration. Behavior is unchanged when both optional modules are enabled. Previously,
+`yarn generate` required both modules in the enabled module list. Keep them enabled in
+`src/modules.ts` if your app uses their features. See
+[module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
+
+## Fullapp development agent authentication (#9116)
+
+Before starting `starters/docker/compose.fullapp.dev.yml`, its root compatibility copy, or the standalone `docker-compose.fullapp.dev.yml`, generate a strong `OPENCODE_PASSWORD` (for example, `openssl rand -hex 32`) and export it or save it in the compose `.env`. Missing or empty passwords now stop startup. The same value configures native OpenCode server authentication and the existing app client. Direct OpenCode clients must send HTTP Basic credentials with username `opencode`; healthchecks authenticate automatically. Recreate the app and OpenCode services together after changing the password.
+
+All published ports in these dev stacks now bind to `127.0.0.1` by default. Operators who deliberately need remote access must set `INFRA_BIND_HOST` explicitly and control access to every published development service. This change does not alter production or hybrid startup.
+
+## MCP HTTP tool calls require a per-user session token, no fallback (#5173)
+
+The production MCP HTTP server (`mcp:serve-http` — the transport web chat and Code Mode go through) now requires a valid `_sessionToken` on every tool call. A call that omits it receives `UNAUTHORIZED`; one that supplies an invalid or expired token receives `SESSION_EXPIRED`. There is no fallback to the transport `x-api-key`'s ACL and no opt-in to restore one: `McpServerConfig.allowApiKeyFallback` and `mcp:serve-http --allow-api-key-fallback` do not exist (neither shipped in a prior release — both were introduced and removed again within this same change, after review).
+
+**What stops working:** a deployment that calls `mcp:serve-http` with only an `x-api-key` header and no `_sessionToken` — previously authorized against the transport key's (typically superadmin) ACL — now gets `UNAUTHORIZED` on every tool call, unconditionally.
+
+**Client migration (chat-facing callers):** none for the normal path — the web chat and Code Mode flows already mint and pass a per-user `_sessionToken` on every tool call; this change only removes a fallback those flows never relied on. One edge case needs attention: a session token is minted only when a chat turn starts a brand-new session; if that minting fails (a transient DB error), the turn continues without one and no later turn on that same session retries it. A chat session stuck in that state now gets `UNAUTHORIZED` on every tool call instead of silently running under the old transport-key fallback. **Recovery:** there is no in-place repair for an already-established session — start a new chat session, which mints a fresh token on its first turn. No stored credential or data needs cleanup.
+
+**Operator migration (header-only / automation callers):** switch to the stdio transport, which already supports header-only / unattended access deliberately and is never reachable from a chat turn. Authenticate it the same way any other automation caller would — with an API key scoped to that caller's own account, or an explicit user context — not with a superadmin bypass:
+
+```bash
+OPEN_MERCATO_API_KEY=omk_xxxx.yyyy... mercato ai_assistant mcp:serve
+# or, with a manually supplied tenant/user context instead of an API key:
+mercato ai_assistant mcp:serve --tenant <id> --user <id>
+```
+
+`mcp:serve --allow-unauthenticated-superadmin` also exists, but it is **DEV/TEST ONLY** — it runs with no per-user ACL and must never be used in production.
+
+No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
+
+## Query index metadata cached across requests (#2967)
+
+The query index engine no longer re-reads table metadata and custom-field definitions
+on every request:
+
+- Base-table column maps are cached per process for `OM_QUERY_INDEX_COLUMN_CACHE_MS`
+  (default 300000 ms; `0` disables it). A column missing from a cached map is always
+  re-checked, so a tenant, organization or soft-delete column added by a migration
+  takes effect immediately. A dropped or newly added non-scoping column is picked up
+  when the entry expires.
+- Custom-field definitions and sort kinds are cached in the DI `cache` service for
+  `QUERY_INDEX_CF_KEYS_CACHE_MS` (default 300000 ms; `0` keeps the old per-request
+  behavior). Definition writes through the definitions API, batch, restore,
+  `install-from-ce` and the Akeneo importer invalidate them immediately for the
+  writer's tenant. Definitions written by seeds or CLI commands, global definitions
+  edited from another tenant, and other instances when `CACHE_STRATEGY=memory` can
+  take up to the TTL to appear in list queries. Use `CACHE_STRATEGY=redis` in
+  multi-instance deployments, or lower the TTL, to converge sooner.
+
+No configuration, database, route, event or DI-key change is required.
+
+## Kernel modules keep working when optional modules are disabled (#10129)
+
+Several modules used to fail when an optional peer was removed from `src/modules.ts`. They now
+degrade instead. With every module enabled, behavior is unchanged. No migration or new
+configuration is required. What changes when a peer is disabled:
+
+- **scheduler** — module-authored schedules whose `source_module` is no longer enabled are skipped
+  (`scheduler.job.skipped` is emitted and `nextRunAt` still advances) instead of failing on every
+  tick. `mercato scheduler list` marks them. Re-enabling the module resumes them.
+- **record_locks** (enterprise) — works without `configs` (built-in default settings apply) and
+  without `audit_logs`. The OSS `updated_at` optimistic-lock floor is always enforced. Without
+  `audit_logs`, the extra conflict detection based on action-log history is not available.
+- **workflows** — bulk replay runs without `progress` (`progressJobId: null`). A `CALL_API` step
+  fails with a translated error without `api_keys`. Without `business_rules`, guard-rule seeds are
+  skipped and a workflow with a *required* start pre-condition refuses to start with
+  `RULE_ENGINE_UNAVAILABLE`. `workflows` still declares `requires: ['business_rules']` (#9217).
+- **messages** — works without `attachments` (attachment counts are 0, and the attachments route
+  answers 404) and without `notifications` (email delivery still runs).
+- **configs** — upgrade actions declare the module they need. Actions for disabled modules are not
+  offered and are rejected with `UPGRADE_ACTION_NOT_AVAILABLE`.
+- **Translate actions** on dictionary entries and custom-field definitions appear only when the
+  `translations` module is enabled and the user holds `translations.manage`.
+
+## Module-owned upgrade actions and operator CLI
+
+Upgrade actions now live in the module that owns them. A module declares them in a server-only
+`upgrades.ts` manifest (`export const upgradeActions = [...]`), with one action per file under
+`upgrades/` (for example `customers/upgrades/0.10.0-seed-deal-loss-reasons.ts`). The generator
+adds them to the server and CLI module registries; client, route-manifest and i18n artifacts do
+not import them. Types come from `@open-mercato/shared/modules/upgrade-actions`.
+
+- **Nothing reruns.** Every shipped action keeps its ID, version and translation keys, and the
+  `upgrade_action_runs` completion ledger is unchanged. No migration or backfill is needed.
+- **Authoring.** An action ID must start with `<moduleId>.`. The owning module is always
+  required; list only peer modules in `requiredModules`. Set `scope: 'tenant'` when the handler
+  writes tenant-wide state. Add `down` only when the inverse can tell this action's effects
+  apart from pre-existing data and later edits.
+- **Deprecated:** pushing definitions into `upgradeActions` from
+  `@open-mercato/core/modules/configs/lib/upgrade-actions` still works for one minor release,
+  with module gating and collision checks. Move those definitions to an `upgrades.ts` manifest.
+  The other exports of that file (`compareVersions`, `actionsUpToVersion`, `findUpgradeAction`,
+  the context and definition types) are unchanged.
+- **Peers.** `devices.seed-push-token-encryption-map` and `phone_calls.seed-call-encryption-maps`
+  now also require `entities`. `attachments.reconcile-organization`,
+  `cart.register-sweeper-schedules` and `promotions.register-code-reservation-sweep-schedule` are
+  declared tenant-wide; their completion is still recorded per organization.
+- **Scheduler.** `schedulerService.register(registration, { em, afterCommit })` writes through a
+  caller transaction and defers the BullMQ sync until the caller commits. Calls without the
+  second argument behave as before. If the deferred sync fails after commit, the schedule rows
+  are committed and `BullMQSchedulerService.syncAll()` (which runs on scheduler start) restores
+  the queue registrations without rerunning the upgrade action.
+- **Rollout.** Applies now take a Postgres advisory lock per action, version and scope. Let any
+  upgrade action started by an older binary finish before running the new CLI against the same
+  database.
+
+Operators can inspect and run the same actions from a deployment shell with `upgrade_actions` enabled. Set `UPGRADE_ACTIONS_ENABLED=true` and pass the UUIDs of an active tenant and one of its active organizations.
+
+```bash
+yarn mercato upgrade_actions actions list --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
+yarn mercato upgrade_actions actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
+```
+
+`up` without `--action` applies pending organization-scoped actions and lists the tenant-wide
+ones it skipped. A tenant-wide action runs only when targeted with `--allow-tenant-wide`. `down`
+reverts only an action that declares `down`; every shipped action is forward-only. Reverting the
+deployment binary does not undo any action.
+
+## File-agent attachment inputs enforce read permissions (#9117)
+
+OpenCode file-agent runs with nonempty `__files.attachments` now require the
+execution principal to hold `attachments.view` and pass each attachment owner's
+existing read policy. All inputs are authorized before storage reads, sandbox
+writes, cached OCR disclosure, or billable OCR. Previously accepted runs that
+lacked these permissions now fail. Empty envelopes retain their behavior.
+
+**Clients and custom runtimes:** submit only files the execution principal may
+read. Custom callers of `stageAttachments` must supply that principal as `userId`
+for nonempty envelopes. A direct run uses its authenticated subject; workflow
+runs use the resolved workflow principal: the configured execution grant, or
+otherwise the initiating user and then the definition creator. Audit-only `runAs`
+does not replace that principal. A denial fails the run before the model is prompted; do not retry
+it with a more privileged identity.
+
+**Operators:** review existing file-agent and workflow grants for
+`attachments.view` and the protected owner's read requirements. Grant only
+intended access through existing permissions and record sharing. No environment,
+startup, dependency, or database migration is required. Already staged files,
+model input, and cached OCR from earlier unauthorized runs are not revoked or
+erased by this change; assess affected run artifacts and retention using your
+existing incident process. Rolling back restores the authorization bypass.
+
+Maintainer @pkarw explicitly acknowledged the steps 1–3 security exception on
+2026-11-13 in the task conversation; [the acknowledgment is recorded on the PR](https://github.com/open-mercato/open-mercato/pull/9127#issuecomment-6852864115).
+QA sign-off remains separate. See the
+[migration and compatibility specification](.ai/specs/enterprise/agent-orchestrator/next/2026-06-26-agent-attachments-and-artifacts.md#migration--backward-compatibility).
+
+## Optional process DI root (#8989)
+
+`OM_PROCESS_CONTAINER_ROOT=on` enables generation-owned registration/bootstrap with isolated caller scopes. It defaults to off pending workload qualification. Existing `createRequestContainer()` calls retain separate EntityManagers and mutation boundaries. No schema migration is required.
+
+Custom module/app registrars continue through the legacy builder unless explicitly audited and marked with `defineProcessDiRegistrar`. Use `asScopedService` for factories that need the resolving caller; never capture a process root as the request container. Module DI overrides and custom event buses also select the legacy builder to preserve registration and subscriber ordering. See the request lifecycle documentation for setup hooks, counters and explicit event-context boundaries.
+
+## Backend API documentation permission (#3810)
+
+`/backend/docs` now requires `api_docs.view`. Staff without that feature lose the
+backend resource page and its navigation entry; public `/docs/api` and JSON/Markdown
+exports keep their current policy. Existing tenants: run
+`yarn mercato auth sync-role-acls` for default admins, or explicitly grant the
+feature to intended custom roles. Superadministrator access is preserved. Clients
+that link to the backend page must allow for permission denial. No database
+migration, environment change, or startup-command change is required.
+
+## Promotions: `codes/use` is retry-safe and code uses are reversible (SPEC-055 Release 5, step PR1a)
+
+**Behaviour change (`POST /api/promotions/codes/use`).** The route is now idempotent per
+`(codeId, cartId, orderId ?? null)`. A repeat call while an unreverted `CodeUsage` row
+exists for that tuple returns `200 { ok: true }` without consuming the code again and
+without re-checking eligibility. Before, a repeat call consumed a multi-use code a second
+time, or failed with `422` for a single-use or exhausted code. The check runs again under
+the `Code` row lock, so two concurrent repeats write one usage row. Callers that omit
+`orderId` share one replay key per cart: a second, intentional use of the same code for the
+same cart without `orderId` is no longer consumed. The same applies to
+`promotionsService.useCode()` and the `promotions.code.use` command.
+
+**Additive.**
+
+- `codes/use` and `UseCodeInput` accept an optional, nullable `orderId`. Pass it when the
+  order already exists: reversal by order matches only rows written with it.
+- `promotion_code_usages` gains the nullable columns `cart_id`, `order_id`,
+  `generated_code_id` (FK to `promotion_generated_codes`, on delete set null) and
+  `reverted_at`, plus the indexes `promotion_code_usages_cart_idx` and
+  `promotion_code_usages_order_idx` (`Migration20261119224920_promotions`). Rows written
+  before the migration keep `cart_id`/`order_id` NULL and can never be reverted.
+- New command `promotions.code.use.revert` and `PromotionCodeService.revertCodeUse`: given a
+  `cartId` or an `orderId` (400 when neither; both together match the union of the two
+  keys, so prefer `orderId` alone), marks each unreverted `CodeUsage` row
+  `reverted_at`, decrements `Code.used` of a static code (reactivating it only when it was
+  exhausted) or reactivates the one `GeneratedCode` a dynamic use deactivated. Rows are never
+  deleted. There is no HTTP route; nothing calls it yet (the order-lifecycle subscribers
+  ship in step PR1b).
+- `PromotionsService` gains `revertCodeUse?` as an **optional** member, so a third-party
+  replacement of the DI-replaceable facade still type-checks. Callers must check that it
+  exists and fail closed when it does not.
+
+**Action:** run `yarn db:migrate`. A caller that relied on a repeat `codes/use` consuming
+the code again must send a distinct `orderId` per use.
+
+## Payment gateway scoped not-found responses (#9441)
+
+Capture, refund and cancel now return HTTP 404 when the transaction is missing,
+deleted or outside the caller's tenant/organization scope. Previously the scoped
+lookup failure was reported as a provider 502. Missing and foreign records share
+the same localized not-found response, before provider calls or operation writes.
+Treat this 404 as a final invalid transaction/scope request rather than retrying it
+as a provider outage; genuine provider errors remain 502. Status refresh also
+preserves the scoped not-found 404 if the transaction disappears after its first
+read. Missing-adapter and unrelated typed provider failures retain their previous
+502 response. A capture reservation first observed under the cancellation lock
+returns the documented `payment_cancel_captured_funds` code with the existing
+reservation message.
+No schema, configuration, route or successful-payment migration is required.
+The capture/cancel serialization fix from #8224 is included: cancellation holds
+the transaction lock through provider completion, and capture reserves its exact
+amount against that same row. Protected current-head financial QA remains open.
+
+## Deal loss reasons seeded by customers (#8801)
+
+`customers` now seeds the `sales.deal_loss_reason` dictionary (key unchanged); `seedSalesStatusDictionaries` and `mercato sales seed-statuses` no longer create it. Existing tenants get it from the `customers.seed-deal-loss-reasons` upgrade action; as a fallback run `mercato seed:defaults --module customers` or `mercato sales backfill-deal-loss-reasons`. Seeding restores a deleted loss-reason dictionary, because the deal-lost dialog needs it, and keeps tenant-set colors and icons.
+
+`backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` exported from `sales/lib/dictionaries` are deprecated (removal no earlier than 0.12.0); import them from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+
+## Event subscribers and worker jobs receive the real DI container (eComm Release 5, step F2)
+
+**Additive (`events`, `cli`, `shared`).** `SubscriberContext` gains an optional `container`: the real DI container behind `ctx.resolve`. Its lifetime is the scope that `ctx.resolve` already uses:
+
+- **Inline delivery:** the container of the caller that resolved the event bus — the current API request or queue job container, also when `OM_BOOTSTRAP_CACHE` replays the bus into later requests and under `OM_PROCESS_CONTAINER_ROOT`. It is never the container that ran `bootstrap`, except for an emit outside any request or job scope through the global bus. The emitter and every other inline subscriber of that request share this container. A `register()` call on it therefore stays for the rest of that request or job, and is not undone when the handler returns.
+- **Queued delivery (events worker):** the job's own per-job container, created for that job and dropped after it. When no job container is passed, the bus's container is used only if the bus's own resolver is used too, so `ctx.resolve` and `ctx.container` always share one scope.
+
+`CreateBusOptions.container`, the optional second argument of the `createScopedEventBusFactory` caller factory, and the fifth `EventBus.dispatchQueued(..., container?)` argument carry it. A queue worker's job context gets `container` too, but only when the per-job container factory returns one with `register()` (`WorkerJobContainer.register?` is new and optional). Queued subscribers for the same event run concurrently and share the job container. Only change a registration from a queued subscriber if the change is safe for every subscriber in that job. A subscriber that needs a private override before nested command resolution cannot get one by changing a registration in this shared container. Inline subscribers must not override registrations on `ctx.container` unless the change may apply to the entire emitter scope. For private registrations on a real Awilix container, create a child with `createScope()`, register the override there, resolve scoped services such as `promotionsService` from that child, and dispose it when finished. The parent and sibling scopes keep their own registrations. `@open-mercato/shared/lib/di/scopedContainer` adds `buildScopedContainerFromResolve(resolve)`, a fallback overlay for callers that only hold a bound `resolve`. Its `register()` is visible only to its own callers, not to services already bound to the real container. Subscribers that read only `ctx.resolve` are unchanged.
+
+**Behaviour change (`forms`).** Three `forms` subscribers read `ctx.container` and never got one. `forms.pdf-snapshot.submitted` failed with a `TypeError` on every delivery; the other two swallowed the error and did nothing. They now run:
+
+- `forms.pdf-snapshot.submitted` (`forms.submission.submitted`) enqueues the PDF snapshot of a submitted form. The snapshot is stored as a submission attachment of `kind: 'snapshot'`, so it appears in the submission's attachments and in the GDPR export.
+- `forms.consent-projector.submitted` (`forms.submission.submitted`) writes consent records for submitted consent fields and emits `forms.consent.recorded`.
+- `forms.invitation-email` (`forms.invitation.sent`) sends the reminder e-mail. It sends it only for `forms.invitation.send` (send and resend). `forms.invitation.create` already e-mails the personal link and now marks its `forms.invitation.sent` payload with the additive optional field `source: 'create'`, which the subscriber skips; send and resend emit `source: 'send'`.
+
+The Forms emitters pass the persisted tenant and organization in event options. Invitation reminders, consent projection and snapshot generation require both identifiers and load the record within that scope. Queued events created before this change can lack those options and are skipped by these handlers.
+
+If you relied on a submission having no attachments, filter out `kind: 'snapshot'`. If you consume `forms.invitation.sent` and want to tell the two paths apart, read `source` (absent on events emitted before this release).
+
+## Notification mark-all-read follows the bell scope (#9244)
+
+`PUT /api/notifications/mark-all-read` now marks exactly the unread in-app
+notifications visible to the authenticated recipient in the selected tenant.
+With an organization selected, this includes its visible child organizations and
+tenant-wide notifications. With no organization selected and restricted organization
+access, notifications outside the visible organizations stay unread. The returned
+`count` and `notifications.read` events follow that same set. Direct
+`NotificationService.markAllAsRead` callers supplying only `organizationId` retain
+their existing behavior. No request or response fields change; no data migration
+is required. Integrations that expected a different bulk scope should use explicit
+per-notification actions for their intended set.
+
+## Entity translation authorization and field registration (#9139)
+
+`GET /api/translations/:entityType/:entityId` now requires the target record's view
+permission. PUT and DELETE require its manage permission. All three operations
+also require their existing translation feature and a live target in the
+effective tenant and organization. Unregistered entity types and unregistered
+PUT field keys return 400. Missing permissions return 403. Missing targets
+return 404. Stored keys outside the registration are omitted from reads, lists,
+and view exports.
+
+**Clients** should register each translated text field in the module's `translations.ts`
+and regenerate the application. Request translation operations for existing
+records using a caller with the corresponding target permission. Pass the
+registered entity type as the fourth argument to `applyLocalizedContent`.
+
+**Operators** should review legitimate translation roles and grant the matching target
+view or manage permissions where appropriate. Review existing translation rows
+for values entered before the permission checks, including values on fields
+that are still valid. Remove or replace suspect content through authorized
+translation operations. Rows for unregistered or missing targets require
+operator cleanup. No schema migration is required.
+
+### Staff report-history money permissions (#8595)
+
+Report-sheet event metadata now honors `staff.timesheets.rates.view`. Callers without it receive nonfinancial counts, rounding and export details, with close/unlock totals and currency omitted. This repairs an unauthorized disclosure; authorized output is unchanged. Consumers must treat omitted monetary metadata as unavailable. No database or operator migration is required.
+
 ## SSO configuration and SCIM authority (#9014)
 
 **Operators:** deploy the additive `sso_configs.authorization_user_id` migration
@@ -34,6 +811,7 @@ it retains the escalation path. A named human maintainer must approve the
 emergency compatibility waiver before merge; automated review cannot grant it.
 
 [Specification](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
+
 
 ## `sync_akeneo` no longer requires `sales` (#9211)
 
@@ -105,6 +883,7 @@ now warns when a connected channel relies on polling but no scheduler is enabled
 or the organization's poll schedule is missing or disabled, and
 `GET /api/communication_channels/me/channels` returns an additive
 `automaticSyncEnabled` boolean that drives that warning.
+
 ## Eval cases may declare tool mocks (#9648, A-4)
 
 **Additive (enterprise `agent_orchestrator`, `ai-assistant` seam).** An eval-set case can declare hand-written tool results in `cases[].mocks` (`strict`, `ordered` or `any` matching, `output` or `error`, optional `required`). They answer tool calls before recorded fixtures, enter the manifest content hash and are reported per trial as used / unused / unmatched. `ToolReplayContext` gains the optional `lookup` and `observeHit` fields; the eval report gains the optional `cases[].trials[].mocks` and `environment.mocks`. `formatVersion` stays `1`. Cases without mocks behave and hash exactly as before.
@@ -222,6 +1001,24 @@ where tenant_id = '<tenant>' and code = '<code>';
 The earlier active state is unknown, so check `is_active` after restoring. The SQL
 bypasses cache invalidation: clear the CRUD/API cache (or restart the app)
 afterwards. No migration is needed.
+
+## Module events dispatch per request (#2963)
+
+Module emitters (`createModuleEvents().emit`) now run inline subscribers against
+the DI container built for the current API request or queue job, instead of the
+container built most recently anywhere in the process. Before this fix, a
+subscriber's `ctx.resolve('em')` (or `dataEngine`, `tenantEncryptionService`, …)
+could return another concurrent request's services. Within one request nothing
+changes: the latest container built during that request is used, as before.
+
+The API dispatcher (`app/api/[...slug]/route.ts`) and the per-job worker handler
+now open a request scope via `runInRequestScope` from
+`@open-mercato/shared/lib/di/request-scope`. **Standalone apps** that keep a
+customized copy of the catch-all API route should wrap their request handling in
+`runInRequestScope(() => …)` the same way. Without it, emits fall back to the
+global bus exactly as before. Code outside a scope (CLI commands, scheduler timers,
+RSC pages) is unchanged. No configuration, database, route, event or DI-key change
+is needed.
 
 ## Event-triggered workflow execution identity (#9137)
 
@@ -430,6 +1227,18 @@ and font permissions, route/DB contracts and the attachment sandbox are unchange
 
 [Implementation specification](.ai/specs/2026-10-29-production-content-security-policy.md).
 
+## Undoing entity translation changes (#9099)
+
+Undo now returns HTTP 409 with code `translations.errors.undoConflict` when
+the current translations conflict with the saved action. The server leaves the
+translations unchanged. Refresh the record and inspect the current values
+before retrying. A successful undo of a delete restores the original row ID.
+No database migration is required.
+
+Actions recorded before the upgrade retain their original snapshots. If a
+translation was edited concurrently with one of those actions, verify its
+history before undoing it.
+
 Open Mercato `0.5.0` is our biggest release so far. It bundles more than 250 fixes and
 improvements that landed after the Hackathon in Sopot, alongside several important
 dependency and tooling upgrades. That combination is exactly why this document now exists:
@@ -452,7 +1261,9 @@ most of the patterns listed below in a user's codebase.
 
 ---
 
-## 0.9.0 → 0.10.0 (Unreleased)
+## 0.9.0 → 0.10.0 (2026-11-23)
+
+Companion skill: [`om-auto-upgrade-0.9.0-to-0.10.0`](.ai/skills/om-auto-upgrade-0.9.0-to-0.10.0/SKILL.md).
 
 ### Outbound email attachments: the hub fills `attachments` with bytes; `assembleRfc2822` is deprecated (#7098)
 
@@ -501,8 +1312,430 @@ An adapter whose provider allows a different total per message declares it in th
 `ChannelCapabilities.maxTotalBytes` (raw bytes; 25 MB when unset); `maxFileSize` stays the per-file
 limit.
 
-## 0.9.0 → 0.9.1 (unreleased)
+### Eval cases may declare tool mocks (#9648, A-4)
 
+**Additive (enterprise `agent_orchestrator`, `ai-assistant` seam).** An eval-set case can declare hand-written tool results in `cases[].mocks` (`strict`, `ordered` or `any` matching, `output` or `error`, optional `required`). They answer tool calls before recorded fixtures, enter the manifest content hash and are reported per trial as used / unused / unmatched. `ToolReplayContext` gains the optional `lookup` and `observeHit` fields; the eval report gains the optional `cases[].trials[].mocks` and `environment.mocks`. `formatVersion` stays `1`. Cases without mocks behave and hash exactly as before.
+
+**Action:** none. An older CLI rejects an eval-set file that uses `mocks` (the file schema is strict), so upgrade every CLI that runs such files.
+
+### Trace content retention resumes from a cursor and can be scheduled for existing organizations (#9648, C-4)
+
+**Fixed (enterprise `agent_orchestrator`).** The daily `trace-content-retention` worker used to scan only rows created in the seven days before the retention cutoff, at most 10,000 per run. Content stayed in storage when the worker did not run for a week, when `retentionDays` was lowered, or when an organization produced more rows than one run could read. The worker now keeps a per-organization cursor (tenant-scoped module config rows `agent_orchestrator` / `trace_content_retention_cursor:<organizationId>:<llm_span|context_bundle>`; no migration) and walks every `llm` span and context bundle created before the cutoff, resuming where the previous run stopped. A key that has not expired yet holds the cursor so the next run retries it (a failed delete does not; see below). The first run after the upgrade walks the whole history in batches over the following days and deletes content that the old window missed.
+
+**Action:** organizations created before the retention worker shipped have no retention schedule, because setup registers it only for new tenants and organizations. Register it once with `yarn mercato agent_orchestrator trace-retention:schedule` (every organization; `--tenant <id>` / `--org <id>` narrow the set). It is an idempotent upsert, so running it again is safe. It needs the scheduler module.
+
+**Behaviour change.** When deleting one expired storage key fails, retention now reports it (`reportError` code `agent_orchestrator.trace_content_retention_delete_failed`, plus a scoped warning log), moves the cursor past that row and does not retry the key on later runs. Before, such a key held the cursor and stalled retention for that tenant and organization. A scope whose storage is unavailable is still skipped without moving the cursor. **Action:** watch for that error code and remove the reported object from storage by hand if needed.
+
+### `delegate_agent` only reaches the calling agent's declared sub-agents (#9648, B-13)
+
+**Behaviour change (enterprise `agent_orchestrator`).** `agent_orchestrator.delegate_agent` used to run any registered `research` agent without `subAgents`, whichever agent called it. It now resolves the calling agent server-side (the native run context, or the OpenCode run session) and runs the target only when that agent lists it in `subAgents`. A call that belongs to no agent run returns `{ ok: false, error: 'no_active_run' }`; a target the calling agent did not declare returns `{ ok: false, error: 'sub_agent_not_allowed' }`. Both are returned as data, like the existing refusals.
+
+**Action:** none for agents that delegate only to their declared `subAgents`. A client that called `delegate_agent` directly, outside an agent run (for example through `/api/ai_assistant/tools/execute` or an MCP client), must run the agent through its run route or an agent tool instead.
+
+### File agents run on the native runtime by default (#9648, lightweight agent runtime Phase 3)
+
+**Behaviour change (enterprise `agent_orchestrator`, additive `ai-assistant` seam).** File-defined agents (`agents/<id>/`, including their sub-agents) used to run on the OpenCode container. The loader now registers them with `runtime: 'native'` and builds a read-only ai-assistant definition for each one: object execution mode, `readOnly: true` with `mutationPolicy: 'read-only'` (mutation tools are stripped), and an allowlist of the agent's own tools plus `load_skill`/`run_skill_script` (when it has skills or local tools) and `delegate_agent` (when it declares sub-agents). The model gets a strict variant of the OUTCOME schema, but answers are still validated against the authored schema. OpenCode MCP tool names written in `AGENT.md` (`open-mercato_<module>_<tool>`) are rewritten to native names for allowlisted tools. The generated manifest is unchanged, so you do not need to regenerate it.
+
+These agents stay on OpenCode:
+- agents with an `artifact` outcome (they write files to `out/` and return through `submit_outcome`);
+- every file agent when `OM_AGENT_FILE_AGENT_RUNTIME=opencode` is set;
+- an agent whose native definition could not be built, or that the ai-assistant registry did not accept (registry unavailable, or the id already belongs to another agent). A warning names the agent.
+
+An agent that falls back to OpenCode is not registered at all if it declares governance OpenCode cannot enforce (see the `GOVERNANCE.json` entry below).
+
+**The file plane is OpenCode-only.** The native runtime has no sandbox filesystem. The generated manifest does not carry a `files` config, so an agent loaded from `agents/<id>/` runs natively even if its `AGENT.md` opts into files. The native runner drops a `__files` input envelope (with a warning) before the input is persisted or sent to the model. Only an entry registered directly with `registerFileAgent` and `files.enabled` stays on OpenCode.
+
+**Timeout.** Native file-agent runs are bounded by `OM_AGENT_RUN_TIMEOUT_MS`, not `OM_OPENCODE_RUN_TIMEOUT_MS`. Both default to 5 minutes. If you raised the OpenCode value for slow file agents, raise `OM_AGENT_RUN_TIMEOUT_MS` too.
+
+**No output repair.** On OpenCode, a file agent whose outcome failed validation got the errors back from `submit_outcome` and could resubmit, and an agent that stopped without an outcome got one reminder. On native, neither happens. An answer that the agent's OUTCOME schema rejects, or a tool loop that reaches its step limit without a final answer, fails the run as `AgentOutputInvalidError` with a `schema` guardrail check. Answers that the strict model schema rejected but the authored schema accepts still complete. A repair step may be added in a later release.
+
+**Run label.** New file-agent runs persist `agent_runs.runtime = 'native'` instead of `'opencode'`. Older rows keep their label. Reports or dashboards that select file-agent runs by `runtime = 'opencode'` must also count `'native'`, along with the legacy `'in-process'` label from earlier native runs.
+
+**Deprecated bridge.** `OM_AGENT_FILE_AGENT_RUNTIME=opencode` sends every file agent back to OpenCode and logs a deprecation warning once per process. Any other value, or no value, keeps the native default. The bridge lasts one minor version. It goes away with the OpenCode runtime in the decommission phase (Phase 6 of `.ai/specs/enterprise/agent-orchestrator/2026-07-07-lightweight-agent-runtime.md`), which also removes `submit_outcome`, the session store and the file plane.
+
+**Action:** for file agents with a `proposal` or `research` outcome, raise `OM_AGENT_RUN_TIMEOUT_MS` if they need more than 5 minutes. If a file agent now fails because it runs out of steps before answering, raise `maxSteps` in its `AGENT.md` frontmatter and run `yarn generate`. Nothing else is required. Set `OM_AGENT_FILE_AGENT_RUNTIME=opencode` only as a temporary fallback while you fix an agent that misbehaves on the native runtime.
+
+### File-defined agents declare governance in `GOVERNANCE.json` (#9648, B-3)
+
+**New (enterprise `agent_orchestrator`).** A file agent (`agents/<id>/`, also its sub-agents) can ship an optional `GOVERNANCE.json` with the `principal`, `integrity`, `untrustedInputs` and `modelSettings` keys `defineAgent` accepts. They are validated with the same parsers and enforced by the native runtime: principal provisioning and `toolAcl: 'intersect'`, output-integrity rules, untrusted-input screening and agent-level model settings. Agents without the file are unchanged, including their agent version.
+
+**Behaviour change.** Fail-closed cases: an agent whose `GOVERNANCE.json` does not validate is not registered (a warning names the agent and the rule). An agent that has to run on OpenCode — `artifact` outcome, `OM_AGENT_FILE_AGENT_RUNTIME=opencode`, or a failed native registration — and declares `untrustedInputs`, `modelSettings`, a principal in `intersect` mode (declared, or inherited from `OM_AGENT_TOOL_ACL_MODE=intersect`) or a `prepare_step` integrity rule is not registered either, because OpenCode cannot enforce them. Call-time `callSettings` sent to an agent on OpenCode used to be dropped silently; the run now refuses with `agent_call_settings_unsupported` before any run row is written, and `POST /api/ai_assistant/ai/run-object` answers `422 dispatch_option_unsupported`. `AiAgentDispatchDeniedCode` (and so the exported `AgentToolDenyCode`) gains the additive `agent_call_settings_unsupported` member; an exhaustive `switch` over it needs a new case.
+
+**Action:** none unless you run file agents on OpenCode and send `callSettings` to them — drop the settings or move the agent to the native runtime.
+
+### Agent traces stop reporting settings the provider dropped (#9648, B-10)
+
+**Behaviour change (enterprise `agent_orchestrator`, additive `ai-assistant` field).** A native agent trace used to record every requested call setting under `gen_ai.request.*`, even one the provider dropped with an `unsupported` warning. The OpenAI Responses API drops `seed`, and OpenAI reasoning models drop `temperature` and `topP`. Those settings are now left out of `gen_ai.request.*` and listed in the new span attribute `om.params.ignored`. The trace page shows them as "Ignored by the model", and OTLP exports the same key. `runAiAgentObject` exposes the toolless call's provider warnings as an optional `warnings` field. Traces recorded before this change are not rewritten.
+
+### Agent run doors accept call-time model settings (#9648, B-10)
+
+**Additive (enterprise `agent_orchestrator`, core `workflows`).** `POST /agents/{id}/run`, `POST /agent-api/agents/{id}/run`, `POST /runs/{id}/rerun` (optional body) and the workflow `INVOKE_AGENT` activity (`config.callSettings`) accept `callSettings`, using the same contract as `POST /api/ai_assistant/ai/run-object`: strict keys, capped values, no `providerOptions`. The Playground gains a **Model settings** section. Before this change these doors ignored a `callSettings` key without a word. They now validate it (422 on a bad value) and apply it.
+
+**Behaviour change:** when a caller sends non-empty `callSettings` to an agent that runs on OpenCode (an `artifact` file agent, any file agent under `OM_AGENT_FILE_AGENT_RUNTIME=opencode`, or one that fell back from native registration) through these doors, it now gets `422 agent_call_settings_unsupported` instead of a run on the agent's defaults. A workflow step with `callSettings` on such an agent fails. Calls without `callSettings` are unchanged. The ai-assistant dispatcher path (`run-object`, MCP agent tools) preserves the B-3 refusal for OpenCode agents. A stored workflow definition whose `INVOKE_AGENT` config already carried a `callSettings` key (ignored until now) is validated when the step runs. Out-of-range values, unknown keys and `{{context.*}}` tokens (they interpolate to strings) fail the step. A rerun does not reuse the original run's call settings: pass them again in the body. `modelSettings.maxOutputTokens` is a default, not a ceiling. Callers allowed to run an agent can raise it up to 32768. `allowRuntimeOverride: false` does not apply to `callSettings`.
+
+### Refused MCP calls are audited on the HTTP and dev servers (#9648, B-2)
+
+**Behaviour change (`ai_assistant`).** `mcp:serve-http` and `mcp:dev` now write the `ai_assistant.mcp_tool_call` access-log row for calls the MCP SDK refuses before the tool handler runs, as the stdio server already did. A call for an unknown tool, or for a tool hidden by the exposure config, the mutation mode or the caller's ACL, records `outcome: 'denied'` / `errorCode: 'NOT_FOUND'`; arguments rejected by the input schema record `outcome: 'invalid_input'` / `errorCode: 'VALIDATION_ERROR'`. The result returned to the client is unchanged apart from an added `_meta.correlationId`. On all MCP servers and `/tools/execute`, `argKeys` in the audit row is now capped at 64 argument names of at most 128 characters. On `mcp:serve-http` the row is attributed to the request's verified principal (the `x-om-session-token` header user, else the API key), never to a `_sessionToken` argument.
+
+**Action:** none. Expect more audit rows from clients that probe for tools; dashboards that read `outcome: 'denied'` as "permission denied" should also check `errorCode`.
+
+### Agent trace artifacts are never stored unencrypted while encryption is on (#9648, B-6)
+
+**Behaviour change (enterprise `agent_orchestrator`).** Offloads to `storage_s3` used to upload the payload as plaintext JSON whenever encryption did not take effect, even with tenant data encryption on. This covered full-content trace capture (LLM request/response and context payload), full run output, tool request/response, integrity evidence and agent-produced file artifacts. With `TENANT_DATA_ENCRYPTION` on, these writes now fail closed when the `tenantEncryptionService` is not registered, the KMS is unhealthy, or no DEK can be resolved. Nothing is uploaded and the caller degrades as it does when storage is unavailable. Trace steps record the new `om.content.status = encryption_unavailable` value (the trace UI says so), the context bundle keeps `payloadRef = null`, and file artifacts are reported as failed captures. Runs never fail because of this.
+
+**Where you see it.** The run's **Files** card on the trace page says how many agent-produced files were not stored and why, for example "2 file(s) produced by the agent were not stored: tenant data encryption was unavailable" (or "file storage was unavailable"). The count and reason are stored on an `artifact.capture` system span of the run (no migration) and returned as the additive `captureFailure` field of `GET /api/agent_orchestrator/runs/:id/artifacts`. A run output or tool request/response that was too large to keep inline and could not be offloaded shows the same reason under its preview; the truncated summary carries the additive `offloadStatus` key. Run compare labels such a step `encryption_unavailable` instead of `not_captured`. The warning log `agent artifact capture did not store files` carries `runId`, `tenantId`, `organizationId`, `count` and `reason`, never file names or content.
+
+With `TENANT_DATA_ENCRYPTION=false` nothing changes: artifacts are stored unencrypted, like every other encrypted column in that mode.
+
+**Action:** none for deployments with a healthy KMS. With encryption on, a KMS outage now pauses content and file-artifact capture instead of writing plaintext. Blobs stored as plaintext by earlier versions stay readable; to remove them, delete them from the `agent-trace-content`, `agent-trace-artifacts` and `agent-run-artifacts` namespaces. Content retention expires only the `agent-trace-content` blobs (LLM request/response and context payload).
+
+### Invoice delete checks the expected version under the row lock
+
+`DELETE /api/sales/invoices` now locks the invoice row and compares the
+`x-om-ext-optimistic-lock-expected-updated-at` header with the `updated_at` of the
+locked row, as order delete already does. A delete whose invoice another request
+edited after the route's version check now answers 409 `optimistic_lock_conflict`
+instead of deleting the edited invoice. Deleting a missing or already deleted
+invoice answers 404 instead of 500.
+No migration or configuration change.
+
+### Catalog price-kind seed keeps existing price kinds (#8104)
+
+`seedCatalogPriceKinds`, `mercato catalog seed-price-kinds` and catalog
+`seed:defaults` now only create a missing `regular` or `sale` price kind and no
+longer change existing price kinds. On tenants with several organizations,
+`regular`/`sale` keep their current `organization_id` instead of moving to the
+organization being seeded (relevant to `sales/api/price-kinds`, which filters by
+organization). A soft-deleted `regular` or `sale` is not restored, so restore it
+before `mercato catalog seed-examples` or `seed-examples-bundle`.
+
+A kind an admin deleted can be undone from the action log. Kinds soft-deleted by
+earlier seed runs have no action-log entry and cannot be recreated through the API
+(the `(tenant_id, code)` constraint covers deleted rows). Find them first, matching
+`deleted_at` to the times `seed:defaults` ran:
+
+```sql
+select id, code, title, is_active, deleted_at from catalog_price_kinds
+where tenant_id = '<tenant>' and deleted_at is not null;
+```
+
+Then restore each one:
+
+```sql
+update catalog_price_kinds set deleted_at = null, is_active = true, updated_at = now()
+where tenant_id = '<tenant>' and code = '<code>';
+```
+
+The earlier active state is unknown, so check `is_active` after restoring. The SQL
+bypasses cache invalidation: clear the CRUD/API cache (or restart the app)
+afterwards. No migration is needed.
+
+### Event-triggered workflow execution identity (#9137)
+
+Event payload `userId` and `actorUserId` remain data and no longer supply
+workflow execution authority. Configure the workflow definition's explicit grant
+for event-driven effects; manually authenticated starts retain their identity.
+
+Persisted event-labelled instances whose initiator differs from their canonical
+`trigger:<trigger_id>` marker now fail closed before execution or queued effect
+dispatch, including inherited sub-workflows. Stop/drain workflow writers and
+workers and update every app/worker replica together. Inventory affected records
+within each tenant/organization, cancel through supported workflow controls,
+audit prior effects, and restart required work with a trusted manual initiator or
+a fresh configured event. Repeated retry, editing metadata or replaying an old
+queue message as a user is not a repair. Historical effects are not undone.
+No schema migration or automatic data rewrite is performed.
+
+[Rollout, inventory predicate and coverage](.ai/specs/2026-11-16-workflow-event-identity-rollout.md).
+
+### EUDR update undo conflicts (#9128)
+
+Update undos for EUDR plots, risk assessments, product mappings, mitigation actions,
+evidence submissions and statements now return HTTP 409 with code
+`eudr.errors.undoConflict` when the record changed or was soft-deleted after the
+logged update, or the action log has no `after` snapshot. Previously these undos
+could return 200 and overwrite later edits. Clients must treat this refusal as
+final: reload the record and re-apply the wanted change by hand. Do not retry the
+same stale undo automatically. Edits lost to earlier undos are not recovered.
+
+Undoing an evidence-submission update also recomputes its completeness score.
+Forward updates and update undos now keep entity and custom-field writes in the
+same parent-row transaction. Custom-field-only updates wait for an in-flight undo;
+a failed reset rolls back both the row and its custom values before retry.
+Own updates can still be undone newest first when their recorded content matches;
+create/delete undos and forward commands are unchanged. No database migration,
+configuration change, route, event or response-field migration is needed for this
+fix. Restart application and worker processes together when deploying.
+
+[Specification and coverage](.ai/specs/2026-07-06-eudr-compliance-module.md#migration--backward-compatibility).
+
+### Production Compose tenant encryption key (#7231)
+
+**Operators:** the production Docker starter, root compatibility copy and create-app
+Compose template no longer provide a tenant encryption key; copied env examples are
+blank too. Before initialization/serving, a shared preflight requires a unique key of
+at least 32 UTF-8 bytes or configured HashiCorp Vault (`VAULT_ADDR` + `VAULT_TOKEN`).
+It rejects the published key even if explicitly supplied. The effective lookup secret
+must also be unique and at least 32 bytes: Vault-only installations require a dedicated
+`LOOKUP_HASH_PEPPER`, and a weak explicit pepper cannot override a strong derived key.
+Remote Vault requires HTTPS; HTTP is allowed only for exact `localhost`, `127.0.0.1`
+and `[::1]` hosts, even when a fallback key is supplied. Existing strong preferred
+and legacy keys retain their precedence; supported Vault configuration, its mount and
+timeouts, and `LOOKUP_HASH_PEPPER` now reach all app/sidecar consumers consistently.
+The check also applies when the encryption toggle is off; do not disable encryption
+to bypass it. Generate new random material only for an installation without existing
+encrypted data. Never regenerate keys on restart. Keys made only of a few repeated
+characters, and other secrets published in this repository, are rejected as well.
+
+**Local development:** when `yarn setup`, `yarn dev`, `yarn dev:ephemeral`, the
+standalone `setup`/`dev` scripts or the `mercato` CLI create a missing `.env` from
+`.env.example`, they now write a unique random `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`
+into it only when neither the example nor process environment supplies a preferred
+or legacy encryption key (`yarn setup` reuses the compose `.env` key), alongside the secrets the
+starter already generated. An existing `.env` is never modified; one still carrying
+the old published key keeps it until migrated.
+
+**Existing data:** retain the old root/DEKs and lookup pepper securely. Replacing a
+root alone makes tenant and system ciphertext unreadable; replacing the effective
+pepper breaks old keyed lookups/login. Stop all writers and rehearse backup/restore
+and the complete migration before cutover. The existing entity rotation command
+supports previous derived roots through `TENANT_DATA_ENCRYPTION_OLD_KEY`, but does
+not cover every system record, keyed hash, Vault DEK or inner credential envelope.
+Affected installations need an audited owner-assisted migration for those cases;
+keep them in maintenance until verified. Do not print secrets or pass old keys as
+CLI arguments. Historical database copies sealed with the published key remain
+suspect after rotation.
+
+**Downstream app/module authors:** adopt the updated Compose environment and
+preflight dependency together, keep every replica/sidecar consistent, and account
+for custom ciphertext and hash fields in the operator's inventory. Existing weak/missing peppers require the documented hash inventory/backfill, and
+remote HTTP Vault must move to trusted HTTPS while retaining its existing DEKs. No
+runtime API, crypto format, KMS interface or schema changes are required. Do not bypass the
+preflight when starting servers. A missing/unsafe configuration now prevents startup.
+
+[Migration and rollback runbook](starters/docker/encryption-migration.md) ·
+[Specification](.ai/specs/2026-11-01-7231-compose-encryption-key.md).
+This narrow security removal requires a named human maintainer's emergency
+compatibility waiver before merge; automated review cannot grant it.
+
+### Communication channel concurrent writes (#8712)
+
+Gmail history sync and push register/unregister now re-read channel state under a
+row lock before committing. Stale Gmail pages no longer regress the sync cursor or
+spawn another drain; push lifecycle writes preserve sync progress made while the
+provider request was running. Late poll failures no longer replace a concurrently
+recovered channel's status or error, emit stale reauth events, or schedule stale retries.
+No API, schema, configuration, or client migration is required. Restart all workers
+when deploying. Poll-success concurrency protection is tracked separately in #8711;
+this fix does not replace it. Already ingested messages remain idempotent on replay.
+
+### Starter reuse and optional AI
+
+`yarn setup` can continue with pre-existing services after an explicit interactive confirmation. It shows port owners and restart/health states and then leaves those containers untouched, using the URLs already configured in `.env`. Declining shows `yarn om stop` guidance for the original checkout. Non-interactive users must explicitly pass `--no-infra` to use external services.
+
+AI provider setup is optional: press Enter or choose `0` to skip. Missing credentials no longer block non-interactive setup; configure them later to enable AI chat.
+
+Before database setup, both setup entrypoints verify the configured PostgreSQL connection with a read-only query, every configured Redis consumer with authenticated PING, and Meilisearch through a protected API read. Incorrect credentials, missing access, and unreachable services stop setup with a service-specific error that omits credentials. Accepting existing services does not bypass this verification; pre-existing unhealthy services are offered for reuse before any container preparation or startup. Direct infrastructure startup retains its explicit retry behavior.
+
+Reinstall behavior is unchanged: monorepo `yarn dev:greenfield` resets the configured database by default. Standalone `yarn setup` retains initialized data unless `--reinstall` is explicitly supplied.
+
+The development diagnostics banner’s Retry button now invokes runtime recovery; a page reload alone no longer leaves the historical incident as the only outcome. Existing generation/health checks still determine whether recovery succeeded.
+
+The CLI starts Next development processes with `NODE_ENV=development` so development CSP/debugging features work. Production server and background-process environment behavior is unchanged.
+
+### `PersonCard` and `sectionSubtitle` deprecated (#7493)
+
+`LinkedPeopleSection` now renders linked people through `DataTable` (extension table id
+`customers.linked_people.list`) instead of mapping `PersonCard`, and its row actions are
+`RowActions` items with the ids `open` and `unlink`.
+
+`PersonCard` stays exported from `components/detail/PersonCard` with the same props and the same
+standalone card markup, so existing callers need no change, and is marked `@deprecated`. New tables
+should compose the exported `Person*Cell` components and `buildPersonRowActionItems` as `DataTable`
+columns and row actions.
+
+`LinkedPeopleSectionProps.sectionSubtitle` is still accepted and rendered, and is marked
+`@deprecated`. The built-in company and deal sections no longer pass it, so their subtitle is gone.
+Move any custom text out of the section, for example into `header`.
+
+Both stay for at least one minor release. No database migration is required.
+
+### Search writes honor entity strategy pins (#5930)
+
+SearchService direct and bulk writes now honor each registered entity's existing
+`strategies` restriction; an explicit empty list writes to no strategy. Unpinned
+entities, fulltext content, and null-source behavior are unchanged. No client,
+configuration, or database migration is required. After upgrading all workers,
+operators whose entities previously reached an excluded writer should purge those
+entities from that index using the existing cleanup operations. Existing vectors
+and embedding-provider retention are not removed automatically.
+
+### Archive limits for imported apps in create-mercato-app
+
+`create-mercato-app --app` and `--app-url` now import through the same safe archive path as the new `--template`
+flag. The download is streamed with a 64 MiB cap, and the archive may hold at most 10,000 entries (files and
+directories) and 128 MiB of unpacked files. Only files and directories are allowed: a symbolic link, hard link,
+device, FIFO, absolute path or `..` segment fails the import and names the path. The archive is inspected before
+the target directory is created, so a rejected archive leaves nothing behind. Measured ready apps are far below
+the limits (`ready-app-oss-prm`: 19.1 MB, 392 entries), and links were never part of the ready-app snapshot
+contract. An app that hits a limit must be trimmed or have its links replaced by files; there is no override.
+
+[Implementation specification](.ai/specs/2026-11-04-create-app-template-flag.md).
+
+### Agent search answers honor domain policy (#7234)
+
+When an allow-list or deny-list is configured, agent `web_search` and the settings
+preview's top-level `answer` now return `null` instead of provider-generated prose
+whose sources cannot be verified. Allowed result links and snippets remain available;
+`diagnostics.answerWithheld: 'domain_policy'` explains withheld text. This also applies
+to cached engine output and to answers whose denied sources disappeared during fusion.
+No-policy searches are unchanged. Existing clients already accept nullable answers;
+use the permitted results without disabling domain restrictions. The privileged
+`agents.manage` preview still shows raw per-adapter comparisons, including blocked-hit
+markers; those comparisons never enter agent context. No database migration or cache
+purge is required. Credit to @AHKSammich for the finding/proof of concept in #7323;
+this implementation was written independently for the enterprise module.
+
+### Production Content Security Policy (#7264)
+
+The main app and create-app template now use request nonces for scripts and style
+elements. Production no longer allows inline scripts, eval, or connections to every
+HTTPS/websocket origin. This is defense-in-depth hardening, not a confirmed XSS fix.
+
+**App operators:** adopt the matching `next.config.ts`, `src/proxy.ts`, root layout,
+and `AppProviders` changes together. Configure additional browser destinations at
+both build and runtime with space-separated `OM_CSP_CONNECT_ORIGINS`,
+`OM_CSP_SCRIPT_ORIGINS`, `OM_CSP_STYLE_ORIGINS`, and `OM_CSP_FRAME_ORIGINS`.
+Only explicit HTTPS origins are accepted; connections also accept WSS origins.
+For example, set `OM_CSP_CONNECT_ORIGINS="wss://custom.example.com https://telemetry.example.com"`
+for a custom module's WebSocket and browser telemetry collector. The documents
+package automatically supplies the origin of its validated
+`NEXT_PUBLIC_DOCUMENTS_COLLAB_URL`, preserving its existing production loopback
+gate (`OM_DOCUMENTS_COLLAB_INTEGRATION=1` only for integration environments).
+Development additionally accepts explicit HTTP/WS origins and keeps its tooling
+exceptions. Stripe.js and Link requirements come from the Stripe package; other
+provider SDKs require their documented origins in the matching variable. Server
+integration requests are unaffected by the browser policy.
+
+**Module authors:** server components can read the generated `x-nonce` using
+`headers()`; pass it to inline `<script>`/`<style>` elements and `next/script`.
+Client components use `useContentSecurityPolicyNonce` from
+`@open-mercato/ui/theme/ContentSecurityPolicyProvider` for trusted style elements.
+The provider preserves the original document nonce during client navigation and
+seeds webpack's nonce for Radix scroll-lock styles. Sandboxed `srcDoc` previews
+inherit the parent's CSP too: pass the nonce to their trusted style elements and
+any additional iframe meta policy, as the storefront branding preview does.
+The webpack nonce does not configure every CSS-in-JS runtime. Use ordinary
+nonced style elements or configure the styling library's own nonce integration.
+Do not copy a nonce from user
+input or persist it between document requests. Nonce-dependent pages render
+dynamically; do not cache their HTML separately from its CSP response header.
+
+Inline style **attributes** remain enabled through `style-src-attr` for React,
+Radix positioning and charts. Inline style **elements** require a nonce. Image
+and font permissions, route/DB contracts and the attachment sandbox are unchanged.
+
+[Implementation specification](.ai/specs/2026-10-29-production-content-security-policy.md).
+
+### Setup service isolation and remote database acknowledgement
+
+Without a service flag `yarn setup` reuses configured services that answer and
+verify, starts Compose on the configured ports when nothing answers, and starts
+an isolated stack on free ports when the configured ports are held by something
+unusable (another checkout's containers, rejected credentials). Without Docker
+and without usable services it stops with a link to the README "Without Docker"
+guide. Explicit flags (`--infra`, `--random-ports`, `--ephemeral`, `--no-infra` /
+`--reuse-services`) are unchanged. Setup now claims the workspace dev session
+before touching `.env` or containers; a second setup in a running checkout stops.
+
+Before migrations or initialization against a non-loopback PostgreSQL target,
+provide `--allow-remote-database=host:port/database` matching the target printed
+by the guard. A bare flag prompts only in a terminal. Actual driver connection
+parameters and the authorized connection snapshot determine the child target.
+
+Isolated services use independent generated credentials and pinned images.
+Random-stack v2 credentials are saved in ignored `.env` values and reused on
+reruns. The `mercato-local-v2-*` namespace starts separate volumes; old random
+stacks/data remain available and are not deleted or migrated. Development
+bindings default to loopback. Explicit nonlocal Redis bindings require a Redis
+password and matching URLs. Full-Docker deployment bindings are unchanged.
+
+### Staff logout redirect status correction (2026-11-05, #7383)
+
+`POST /api/auth/logout` now returns `303 See Other` with the same login Location, so browsers navigate with GET and reloading the login page does not resubmit a form. This supersedes the 307 status in the earlier logout notes, including refresh-cookie-only and cookieless requests.
+
+**Action for integrators:** accept 303 instead of asserting 307 and follow Location with GET. Operators need no configuration or database migration. Session revocation, cookie expiry and events retain their current behavior, and other users of the shared redirect helper still default to 307. See [spec](.ai/specs/2026-11-05-logout-post-redirect.md).
+
+### Production bootstrap superadmin credentials (#7809)
+
+With `NODE_ENV=production`, `mercato init` now rejects missing, blank, or built-in placeholder superadmin passwords and enforces the configured `OM_PASSWORD_*` policy. `--skip-password-policy` and `--allow-weak-password` no longer bypass it in production. Development and test defaults remain unchanged.
+
+Operators using starter or generated-app full-app Compose deployments must set a unique `OM_INIT_SUPERADMIN_PASSWORD` securely before first initialization or reinstall; the Compose `password` fallback is only usable outside production. Existing initialized databases still support `--skip-if-initialized` without bootstrap credentials. Bootstrap scripts must supply the secret via environment or `--password` and handle initialization failures. Do not store secrets in source control or logs.
+
+This does not rotate existing credentials. If a deployment previously initialized with a predictable password, rotate the superadmin credential and review account access separately. No schema migration is needed. See [the specification](.ai/specs/2026-11-06-production-bootstrap-credentials.md#migration--backward-compatibility). Maintainer @pkarw approved the production-only emergency security exception on 2026-11-06; see the specification for the approval record. QA and validation remain required.
+
+### Private next-interaction subjects (#8888)
+
+Shared customer projections now return a NULL name for explicitly private email
+interactions. The owner and temporarily authorized shared-mail readers still see
+the subject in authorized interaction views. Historical undo/redo also redacts a
+private or unresolved linked name. Clients should retain their unnamed-interaction
+fallback; public/legacy/non-email subjects and manual names remain supported.
+
+Apply the accompanying forward-only data migration and complete its declared
+customer entity/profile query-index rebuilds before reopening affected reads.
+Rebuild any configured fulltext/vector provider that previously indexed these
+fields and verify synthetic old subjects are gone before reopening search. The
+migration clears opaque encrypted values without decrypting them; rollback does
+not restore private subjects. No schema, startup or configuration-format change.
+See `.ai/specs/2026-11-07-private-next-interaction-projections.md` for validation limits.
+
+### Setup verifies encryption before database reuse (#8913)
+
+Setup migrations, initialization, reinstall and development recovery migrations now inspect existing database ciphertext with the configured tenant KMS and Forms key adapter before writes. Correct PostgreSQL credentials alone no longer permit reuse. Both monorepo and refreshed standalone setup scripts include this guard, including container initialization, migrations and role-ACL synchronization.
+
+Keep the original `TENANT_DATA_ENCRYPTION` configuration, fallback/application key, historical Vault tenant keys and Forms master key. The starter preserves existing key/KMS configuration. Only a fresh, unconfigured environment with neither env file receives a unique new fallback key, shared by root and app configuration. Restore the original configuration; do not regenerate keys, rotate them, or use reinstall to bypass a rejection. No key or ciphertext migration is performed by the preflight.
+
+Empty/new databases and migration-bookkeeping-only databases proceed normally. Populated plaintext-only databases need read-only resolution of existing tenant keys when encryption is enabled; they are reported as having no ciphertext proof. Unavailable KMS, missing keys, unknown scopes/formats, denied reads, RLS/foreign tables, unsupported binary stores, or proof exceeding 100,000 sampled candidate rows / 64 MiB / 60 seconds or 32 nesting levels block reuse. Custom Forms DI adapters and custom system encryption stores require administrator review; app bootstrap is deliberately not invoked. Use a separate empty database when the existing environment cannot be verified. Stop concurrent application writers during setup; a preflight snapshot cannot prevent external key rotation or subsequent concurrent writes. External encrypted files/object stores are outside the database proof.
+
+Existing standalone applications must refresh `scripts/dev.mjs` and add `scripts/dev-encryption-preflight.mjs` together with the matching installed helper packages. No production dependency or database migration is required.
+
+Container compatibility refusals exit with status `78` and are fatal even before role-ACL synchronization. Custom `SYNC_ROLE_ACLS_COMMAND` implementations should reserve status `78` for fatal configuration failures; other nonzero ACL-sync statuses retain the existing warning behavior.
+
+The compatibility proof authenticates at most five candidate rows per store/key scope using server-side filtering; total plaintext table size is not a transfer limit. Known Documents CRDT binary columns are excluded. This is not a full historical ciphertext audit: unreadable values outside a sample may remain, and normal per-record runtime guards still apply. Optional dev auto-migrations warn and skip writes on a compatibility refusal; explicit setup/container initialization and migrations remain blocking.
+
+### Customer comment update attribution (#8759)
+
+Customer-comment body edits preserve the persisted author when `authorUserId` is omitted. Ordinary staff and API keys can no longer reassign or clear attribution through `customers.comments.update` / `PUT /api/customers/comments`; supplied author input is ignored while authorized body edits continue. API keys cannot override this even with superadmin privileges.
+
+**Client migration:** omit `authorUserId` for body edits. Intentional corrections require a non-API-key superadmin session and an explicit active user in the comment's tenant, or explicit null to clear attribution. Omitted authors and unchanged historical authors remain intact.
+
+**Operator migration:** no database or startup changes are needed. Existing authors and audit history are not rewritten; review earlier attribution changes against independent evidence because prior unrestricted edits may have made stored attribution unreliable. API keys remain usable for ordinary edits but cannot perform attribution corrections.
+
+**Compatibility:** Piotr Karwatka (@pkarw) explicitly approved the Emergency Security Exception on 2026-11-12, waiving deprecation steps 1–3 for this STABLE API/command narrowing; the dated ledger records the approval. No bridge can retain the old unrestricted assignment safely. See [the focused spec](.ai/specs/2026-11-05-customer-comment-author-attribution.md).
+
+### Currencies adds opt-in official NBP average rates
+
+The `currencies` module now provides the explicit-only `nbp_average` provider for NBP
+tables A and B. It persists official `average` rates as foreign-currency-to-PLN values and
+stores the NBP publication number in the nullable `exchange_rates.external_reference` column.
+The migration is additive and existing `NBP` table-C buy/sell behavior is unchanged.
+
+**Action for consumers:** existing unfiltered `ExchangeRateService` calls retain their
+default-provider behavior. To request an official rate, call it with
+`options: { provider: 'nbp_average', rateType: 'average' }`. Enable the separate
+`nbp_average` fetch configuration only for organizations that should ingest these rates.
+`externalReference` is provider-owned provenance and is deliberately read-only in manual
+exchange-rate create/update payloads. The machine-readable `nbp_average` source is intentional;
+the existing `NBP` and `Raiffeisen Bank Polska` source values remain frozen legacy spellings.
+
+`POST /api/currencies/fetch-rates` keeps its previous request shapes during a bridge release: a
+date-only `date` such as `2026-08-24`, an empty `providers` list (which continues to select the
+default providers) and unknown request properties are still accepted, and unknown properties are
+ignored instead of rejected. Arbitrary string provider entries, duplicate names and lists longer
+than twenty entries remain accepted. Non-string entries and unparseable dates are rejected. A later
+release will require a complete RFC 3339 timestamp, reject unknown properties and reject an empty
+provider list; update callers that still send the legacy shapes before upgrading past the bridge.
 ### Money and exchange-rate amounts are arbitrary precision (exact decimals)
 
 Money columns and `exchange_rates.rate` are now unconstrained `numeric`, and all built-in money math
@@ -545,7 +1778,7 @@ uses exact decimals. Public contracts keep their `number` fields (a float copy) 
 
 ### Encryption maintenance safety confirmations (#6767)
 
-Use `TENANT_DATA_ENCRYPTION_OLD_KEY` from your secret manager for entity key rotation. The deprecated `--old-key`/`--oldKey` compatibility bridge now requires `--allow-unsafe-old-key`; it still exposes the secret to operating-system process listings and should be used only for an unavoidable legacy invocation. No removal date is scheduled.
+Use `TENANT_DATA_ENCRYPTION_OLD_KEY` from your secret manager for key rotation with `entities rotate-encryption-key` and `auth rotate-encryption-key`. On both commands the deprecated `--old-key`/`--oldKey` compatibility bridge now requires `--allow-unsafe-old-key`; it still exposes the secret to operating-system process listings and should be used only for an unavoidable legacy invocation. No removal date is scheduled. `auth rotate-encryption-key` now also refuses an empty or whitespace-only `TENANT_DATA_ENCRYPTION_OLD_KEY` (and an empty `--old-key`) before touching the database.
 
 `entities decrypt-database --deactivate-maps` now requires `--confirm-offline-maintenance <tenantUuid>`. Operators must stop all application, worker and integration writers, run the operation, and restart every replica before resuming writes. The CLI cannot discover every external writer or invalidate another process's cached policy. An organization-only sweep preserves tenant-wide fallback policies; use a complete tenant sweep for their retirement. Concurrent edits, changed policies or remaining ciphertext fail closed and keep policies active.
 
@@ -800,6 +2033,39 @@ Creating or renumbering a line with a number already used by another live line n
 
 An undo that would restore an occupied line number is refused before changing the line or totals. Remove the occupying line or move it to a free number through the API, then retry the same undo. Existing duplicates are not automatically renumbered. No database migration is required.
 
+### QueryEngine rejects empty OR and unsupported filter operators (#7831)
+
+`BasicQueryEngine` and `HybridQueryEngine` now throw `TypeError` for `{ $or: [] }`
+(including nested occurrences) and unsupported field operators in object or array
+filters. These predicates previously could be discarded, returning every otherwise
+visible row. Objects mixing supported and unsupported operators are rejected too.
+
+Module authors: omit an optional OR condition when no restriction is intended;
+use `{ id: { $in: [] } }` to match nothing. Replace unsupported operators with
+supported `FilterOp` values. Absent filters, `{}`, `[]`, and `{ $and: [] }` retain
+their existing unconstrained meaning. Operators: audit custom modules and saved
+filter presets before upgrading. No database migration or configuration change
+is required. See the [filter specification](.ai/specs/implemented/2026-04-03-advanced-datatable-ux.md#migration--backward-compatibility).
+
+### Advanced-filter all-of and staff role filters (PR #7996)
+
+The built-in advanced-filter compilers now emit supported `$overlap` predicates
+for `has_all_of`. Staff role filtering uses the same operator. Native SQL arrays,
+JSONB string arrays, and custom-field value rows preserve their storage-specific
+membership semantics. No schema migration or configuration change is required.
+
+The approved additive `FilterOp` member `not_ilike` also accepts the existing
+field-level `{ $not: { $ilike: pattern } }` compiler output. Plaintext patterns
+retain PostgreSQL ILIKE wildcard/escaping semantics. Encrypted fields use scoped
+hashed-token exclusion, including the tokenizer's minimum-length/prefix behavior
+and order-independent multiword matching; arbitrary encrypted substring matching
+is not promised. Known encrypted base fields reject unindexable terms or disabled
+search. Custom-field/document plaintext remains literal, while encrypted values
+without usable scoped evidence are excluded. Missing values and empty arrays do
+not satisfy negation. Other negative forms remain unsupported and throw TypeError.
+Downstream exhaustive switches over `FilterOp` must account for `not_ilike`; no
+existing union member or signature is removed. There is no new HTTP 400 mapping.
+
 ### Workflow webhook responses have resource limits (#7814)
 
 Each `CALL_WEBHOOK` attempt now defaults to a 30-second deadline covering the
@@ -987,6 +2253,12 @@ A regenerated MCP key becomes invalid if its owner's home organization changes,
 including a change from no home organization to a concrete one. Generate a new
 key and update the MCP client secret after such a change.
 
+### Cart line contention returns retryable 503 (#8072)
+
+`POST /api/cart/current/lines` and `POST /api/cart/current/lines/bulk` release pooled connections while waiting for the existing cart transaction lock. If contention lasts for the 15-second wait budget, they now return `503` with `code: "cart_busy"`, a localized `error`, `Retry-After: 1` and `Cache-Control: no-store`. This response is issued only after an unsuccessful pre-mutation lock attempt has rolled back; the requested line add/bulk-add mutation phases did not run and no successful idempotency response was recorded. Existing preflight cart activity/reactivation or context-triggered repricing may already have persisted; normal optimistic-lock checks still apply to a retry.
+
+**Client action:** wait at least one second and retry the same body and `Idempotency-Key`. Do not apply this safe-retry rule to unrelated `500` responses or uncertain commit outcomes. Successful responses, request schemas and database structure are unchanged; no operator migration is required. See [Cart API](apps/docs/docs/api/cart.mdx) and the [cart specification](.ai/specs/2026-08-14-cart-module.md).
+
 ### Custom-record POST rejects existing UUIDs (#7815)
 
 `POST /api/entities/records` now returns HTTP 409 (`custom_entity_record_exists`)
@@ -1007,6 +2279,29 @@ Workflow definitions, instances, instance events and global events now reject in
 
 **Client action:** split requests larger than 100 into pages, send whole nonnegative offsets, and narrow filters before reaching 100,000. Handle 400 responses for out-of-range offsets on every listed route, including Work Inbox claim-next. The seven fallback/clamping routes return the stable `WORKFLOW_LIST_OFFSET_EXCEEDED` error string; the four strict list endpoints return validation errors and also reject malformed pagination. **Operator action:** deploy the updated application; no database migration or new configuration is required. Definitions now fetch a small DB window around the requested page instead of materializing its entire prefix. Definitions also use consistent UTF-8 byte ordering (`COLLATE "C"` in PostgreSQL): uppercase names precede lowercase names and accented names follow ASCII. This replaces the mixed database/Node locale ordering, so case/accent positions can change; use server-provided ordering across pages.
 
+### Inbound webhook retries resume unfinished receipt stages (#7601)
+
+New inbound receipts track dispatch and received-event publication independently. A provider retry resumes an unfinished stage instead of treating receipt existence alone as completed delivery. Completed stages are preserved; delivery remains at least once, so handlers and persistent subscribers must stay idempotent.
+
+**Operator action:** apply `Migration20261018124142_webhooks` and `Migration20261028234000_webhooks` before deploying this application change. Its additive columns preserve existing receipts as completed and do not recover dispatch failures that happened before the upgrade. No migration is applied automatically by this PR. Older application code resumes its original receipt-existence deduplication behavior on rollback.
+
+Receipt publication now commits a scoped 30-second fenced claim, releases its database
+connection, then enqueues dispatch or publishes the received event with stable job IDs.
+Unfinished concurrent attempts wait outside transactions within a 5-second publication
+budget; a timeout means the outcome is uncertain and the provider must retry. A late
+backend write is not cancelled. Queue IDs deduplicate pending/active work, while handler
+and subscriber idempotency remains required after completion or checkpoint failure.
+The three nullable claim columns require no historical backfill.
+
+Queue callers may opt into `enqueue(data, { jobId, timeoutMs })`; module/event emitters
+may use `{ persistent: true, enqueue: { jobId, timeoutMs } }`. Omitted fields preserve
+existing random identities and publication waiting. IDs accept letters, digits, underscores
+and hyphens and cannot be empty or integer-only; deadlines are positive integer
+milliseconds up to 2^31−1. These options preserve event IDs, trusted scope and inline
+subscriber delivery defaults. A timeout never guarantees cancellation; retries should reuse
+the identity and workers must remain idempotent. Inline callbacks may repeat after an
+uncertain timeout; stable queue IDs do not deduplicate inline callback execution.
+
 ### Inbound webhook receipt deduplication includes verified scope (#7830)
 
 Inbound receipts now identify duplicates by endpoint, message ID, tenant, and organization.
@@ -1026,6 +2321,33 @@ contracts are unchanged, and the named constraint remains available to `ON CONFL
 After cross-scope collisions have been stored, restoring the former global constraint may fail;
 there is no automatic rollback that deletes receipts. Inspect those collisions and plan recovery
 before reverting the schema. See the [inbound spec](.ai/specs/2026-03-23-inbound-webhook-handlers.md#receipt-scope-migration--backward-compatibility-7830).
+
+### AI attachment tools, AI chat attachments and Messages linking enforce attachment owner policies (#6282)
+
+Owner access resolvers (#6726) guard the attachment routes. Several code paths outside those routes loaded attachment rows by id directly and checked only tenant and organization, so they bypassed a protected owner's policy (for example a Documents file the caller may not open). These paths now evaluate the owner policy through the new `evaluateAttachmentRowAccess` helper (`@open-mercato/core/modules/attachments`):
+
+- AI tools `attachments.list_record_attachments` and `attachments.read_attachment` omit, or report as not found, attachments the caller may not read; `attachments.transfer_record_attachments` leaves attachments the caller may not see in place, as if absent, and refuses the request when any visible attachment may not be reassigned, including into a protected destination.
+- `attachments.get_document_sections`, document-section search hits and agent tools that run a nested agent evaluate a session key together with its verified user, like the tools above.
+- AI chat attachments (`attachmentIds` on `POST /api/ai_assistant/ai/chat`, also used by the warranty-claim AI assist) drop protected attachments the caller may not read before anything reaches the model; the pending-action confirmation recheck rejects such attachments with `403`.
+- The catalog tool `catalog.draft_description_from_media` drops protected `userUploadedAttachmentIds` the caller may not see.
+- Messages compose, reply, draft update and draft attachment linking (`linkAttachmentsToMessage`, `linkLibraryAttachmentsToMessage`) refuse the whole request with `403` when any attachment may not be reassigned onto the message.
+
+Attachments whose owner declares no policy behave exactly as before, unless a CLI, worker or MCP process fails to load the policies (see Module authors).
+
+When an AI tool or chat accepts a regular API key as the caller, attachment access uses the key's role grants. Ownership or user-level shares granted to the key's creator do not grant the key access through those paths. An AI session key is evaluated together with its verified user, who keeps access to their own files and files shared with them. HTTP MCP uses the server key for transport authentication and requires a per-user session token for each tool call (#9314).
+
+**Module authors:**
+- `linkAttachmentsToMessage` and `linkLibraryAttachmentsToMessage` gain an optional last parameter `access: { auth, container }`. Callers that omit it can no longer link protected attachments. Pass the command context's principal (`resolveAttachmentLinkAccess(ctx)` from `messages/lib/attachmentLinkAccess`) to keep linking files the user may access.
+- Custom code that reads attachment rows directly should filter them with `evaluateAttachmentRowAccess`. Code that moves rows should load them with `ATTACHMENT_ROW_WRITE_LOCK` (`lib/access-rows`) and evaluate and write in one transaction.
+- If a CLI, worker or MCP process cannot load the generated bootstrap registrations (the file is missing, or any of its imports fails, including `data/attachment-access.ts`), it logs the problem and treats the access registry as invalid: direct readers deny every attachment, and CLI attachment writes and tenant setup (`mercato init`, `createFromBuffer`, scoped uploads) throw. Next.js routes are unaffected. Run `yarn generate` after upgrading so `bootstrap-registrations.generated.ts` exists, and restart long-running CLI, worker and MCP processes after generating, since a process keeps the invalid registry until it restarts.
+- MCP tool contexts gain an optional `principalApiKeyId`, so key-authenticated calls are evaluated as the key rather than as the key's creator, and an optional `apiKeyUserId`, the verified user of a session key (`resolveVerifiedSessionKeyUserId` from `api_keys/services/sessionKeyRoles`). Custom MCP entry points should set both from the key record whose ACL they load, session keys included. The existing `apiKeyId` field keeps its meaning: the requester key recorded for audit.
+- A module listed in `KNOWN_DIRECT_ATTACHMENT_READER_MODULES` (today the enterprise `agent_orchestrator`) is reported by `listUnguardedAttachmentReaders()` while it is enabled, until it exports `enforcesOwnerAccessOnDirectReads = true` from its `data/attachment-access.ts`; owner modules use the list to keep files away from such readers. Export the flag only once every direct read in the module goes through `evaluateAttachmentRowAccess`.
+
+**Operator action:** no schema, configuration or data change. Grant access to the regular key's role when that key calls an AI tool or chat directly, for example by sharing the document with the role. For HTTP MCP tool calls, supply a session token for a user with access to the file. **Rollback:** these checks add no stored state; rolling them back restores the previous behavior of these paths and reopens the bypass.
+
+This intentional tightening ships under the Emergency Security Exception recorded in `BACKWARD_COMPATIBILITY.md` (Attachment owner access on direct readers); a named human maintainer acknowledgment is required before merge. Specification: [`2026-11-03-attachment-direct-reader-owner-access.md`](.ai/specs/2026-11-03-attachment-direct-reader-owner-access.md).
+
+**Warranty claim AI assist:** the damage-photo assessment and proof-of-purchase extraction (`POST /api/warranty_claims/ai/assess` and the `warranty_claims.assess_damage_photo` tool) now send the attached photo or document to the configured LLM provider. Before, the AI SDK rejected their prompt, so the attachment never reached the model and the request ended as unavailable. A key-authenticated assessment now records no actor user on its claim event.
 
 ### Customer interaction authors and owners must belong to the record's tenant (#7531)
 
@@ -1616,9 +2938,9 @@ minutes by default), and the "Promotions" menu group appears after
 
 Both modules also register queue-backed sweeper schedules (cart lock/reservation cleanup,
 dynamic-code generation, promotion code-reservation expiry) through the `configs` upgrade-action
-mechanism, gated at version `0.9.1` — the version this release ships as. An existing tenant sees
+mechanism, gated at version `0.9.1`, so they apply to `0.10.0`. An existing tenant sees
 these as pending upgrade actions (`configs.manage`, the same admin banner every other upgrade
-action uses) once the app reports `0.9.1`; no migration or CLI command runs them automatically.
+action uses) once the app reports `0.10.0`; no migration or CLI command runs them automatically.
 
 ### Login and portal session routes reject cross-site browser requests with `403` (#7239)
 
@@ -2206,6 +3528,28 @@ not a member of (and does not manage) now gets `404` instead of `200`. This was 
 treat it as the fix it is, not as a behavior to route around. No route path, request shape, or
 response schema changed for an authorized caller.
 
+### Gmail connect requires a resolvable mailbox address (#9498)
+
+Gmail OAuth connect now fails with `exchange_failed` (the translated "Failed to connect channel."
+message) when neither Google userinfo nor the Gmail profile returns the mailbox address. Before, it
+saved a channel with no address, which never matched a Pub/Sub push and sent as `From: me`.
+Userinfo is still tried first; when it fails or has no email, the adapter reads `emailAddress` from
+`users.getProfile`. With the default scopes this only happens when both Google calls fail, and
+retrying the connect is enough.
+
+**Action for operators with custom Gmail scopes:** a scope set that allows neither the userinfo
+email nor `users.getProfile`, such as send-only (`gmail.send`), can no longer connect. Add `email`
+(or `https://www.googleapis.com/auth/userinfo.email`), or one of `mail.google.com`, `gmail.modify`,
+`gmail.compose`, `gmail.readonly` or `gmail.metadata`, then reconnect. Channels already saved
+without an address are not repaired. No database migration or API change is needed;
+`GmailApiClient.getProfile` only gains an optional `options` argument.
+
+### Shipping carrier cancel and tracking refresh answer 404 for unknown shipments (#9231)
+
+`POST /api/shipping-carriers/cancel` and `POST /api/shipping-carriers/tracking/refresh` now answer `404` with a localized `{ "error": "Shipment not found" }` body when the `shipmentId` does not exist or belongs to another tenant or organization. They used to answer `502` "Carrier provider request failed. Try again later." and log a provider upstream error, although no carrier was called. `GET /api/shipping-carriers/tracking` was documented to answer `404` for this case, but on production builds the lookup miss fell through to `502` there too; this change restores its `404`.
+
+**Action for API clients:** treat this `404` as final and do not retry it; keep retry/backoff for `502`, which still means a real carrier failure. Branch on the status code, not the `error` text, because the text follows the request locale. Alerts on the upstream-error log for these routes stop firing for unknown ids. No database migration is needed. See [the specification](.ai/specs/2026-11-10-shipping-carriers-cancel-refresh-not-found.md).
+
 ## 0.8.0 → 0.9.0 (2026-10-09)
 
 ### `POST /api/auth/logout` no longer requires a valid access token (#7225)
@@ -2368,6 +3712,15 @@ byte budget):
   for each other. No contract change.
 - Database schema, event IDs, ACL features, DI names and generated files are unchanged.
 
+### Deactivating the base currency is deprecated (#9674)
+
+`PUT /api/currencies/currencies` with `isActive: false` on an active base currency, or with
+`isBase: true` and `isActive: false` on a currency that is currently active, still works but logs a
+`[deprecated]` warning; a future minor release will reject it with `400`. Set another currency as
+the base first, then deactivate the old one. On the edit-currency form, Active is locked on an
+active base, and ticking Base Currency while Active is off is refused, including on a currency that
+is already inactive. Existing inactive base currencies are not changed.
+
 ### The communication-channels OAuth callback reports its result in `?oauth=`, not `?flash=` (#6402)
 
 `GET /api/communication_channels/oauth/[provider]/callback` used to redirect back to `returnUrl`
@@ -2440,6 +3793,31 @@ fails, is logged and reported (`customer_accounts.password_reset_email_failed` /
 **Action for module authors:** none, unless your app wraps these two routes (an API interceptor or a
 proxy endpoint) to mint and deliver its own link alongside the call — remove that delivery, or
 customers will receive two emails per request.
+
+### Password-reset and magic-link lookup, token minting and delivery moved to a queue worker (#8889)
+
+`POST /api/customer_accounts/password/reset-request` and `POST /api/customer_accounts/magic-link/request`
+used to look up the account, mint the token and await email delivery inline, all only when the email
+matched an account — an unknown email returned immediately with no work done. That made the response
+time account-dependent: a slow or blocked email transport leaked whether an email was registered. Both
+routes now only validate the request and enqueue `{ email, tenantId, locale }` on a new queue
+(`customer-accounts-password-reset-delivery` / `customer-accounts-magic-link-delivery`), then answer
+`200 { ok: true }` immediately — identically whether the account exists or not. `locale` is resolved
+from the request's cookie/Accept-Language, identically for a known and an unknown account, so the
+worker renders the recovery email in the requester's language instead of always falling back to the
+default locale once delivery moves outside the HTTP request. The lookup, token mint and `sendEmail`
+call now run inside `workers/passwordResetDelivery.ts` / `workers/magicLinkDelivery.ts`; the raw token
+is minted only inside the worker and never serialized into the queue payload.
+
+**Action for operators:** these two queues process like any other `@open-mercato/queue` queue —
+automatically under the local (dev) strategy, or via a running worker process under `QUEUE_STRATEGY=async`
+(`yarn mercato customer_accounts worker customer-accounts-password-reset-delivery` and the magic-link
+equivalent, or `worker --all`). If no worker processes these queues in production, password-reset and
+magic-link emails are silently never sent even though the request still answers `200`.
+
+**Action for module authors:** none, unless your app enqueues directly on these queue names — the
+payload shape (`{ email: string; tenantId: string; locale: Locale }`) is new and additive; it does not
+replace any existing contract.
 
 ### Standalone apps must keep `pdfjs-dist` out of the server bundle (#6398)
 
@@ -3850,13 +5228,45 @@ invitation — with no failure at boot to warn you. Add the dependency and the e
 ```
 
 ```ts
-// src/modules.ts — alongside the other channel_* entries
+// src/modules.ts — the hub and its dependencies first, then the provider entries
+{ id: 'progress', from: '@open-mercato/core' },
+{ id: 'integrations', from: '@open-mercato/core' },
+{ id: 'communication_channels', from: '@open-mercato/core' },
 { id: 'channel_resend', from: '@open-mercato/channel-resend' },
 { id: 'channel_ses', from: '@open-mercato/channel-ses' },
 ```
 
 Enable the package matching `SYSTEM_EMAIL_PROVIDER` (default `resend`); the other is optional.
 The monorepo app (`apps/mercato`) and newly scaffolded apps already carry both.
+
+**The provider module alone is not enough — `communication_channels` MUST be enabled too
+(#6278).** The provider package's `di.ts` only registers its channel adapter and its system-email
+config resolver; the outbound email transport itself (`registerEmailTransport()`) is registered
+by `communication_channels/di.ts` and nowhere else. An app that adds `channel_resend` /
+`channel_ses` but not `communication_channels` typechecks, passes tests that mock `sendEmail`,
+and then throws `EMAIL_TRANSPORT_NOT_CONFIGURED: enable an outbound email provider module` on the
+first real send. `communication_channels` in turn needs `integrations` (the provider credentials)
+and `progress` (its import-history worker, see "`communication_channels` now requires `progress`"
+below). From 0.9.0 the provider modules declare `requires: ['communication_channels',
+'integrations']`, so `yarn generate` fails fast instead (see "`yarn generate` now enforces a
+module's declared `requires` dependencies" in the 0.8.0 → 0.9.0 section).
+
+**`yarn generate` also expects `@open-mercato/web-research` to be installed.** The generated
+`.mercato/generated/web-research-adapters.generated.ts` always contains
+`import type { AdapterRegistryEntry } from '@open-mercato/web-research'`, even when no installed
+package declares a web-research adapter and the registry is empty. An app that does not depend on
+`@open-mercato/web-research` (directly or through `@open-mercato/enterprise`) fails its typecheck
+with `TS2307: Cannot find module '@open-mercato/web-research'`. Add it to `package.json` at the
+same version as your other `@open-mercato/*` packages:
+
+```jsonc
+"@open-mercato/web-research": "0.8.0",
+```
+
+From the release that ships #10129 the generator declares the `AdapterRegistryEntry` type inline,
+so the generated registry no longer imports `@open-mercato/web-research`. After upgrading the CLI
+and re-running `yarn generate`, the dependency above is only needed if the app actually uses
+web research.
 
 Only the **selected** provider's env preset seeds anything. Enabling both packages is therefore
 safe: with `SYSTEM_EMAIL_PROVIDER` unset or `resend`, the SES preset stores no credentials, creates
@@ -3881,15 +5291,16 @@ the environment fallback instead. `SYSTEM_EMAIL_CHANNEL_ID` narrows the lookup t
 without lifting that boundary: the pinned row must be the sending organization's own or the
 tenant-wide (`organization_id IS NULL`) one, and a pin never falls back to the environment.
 
-**The table above describes a (tenant, organization) pair, not a tenant.** A send that carries no
-`organizationId` — a password reset for a user whose `organization_id` is null, which superadmins
-can be — probes only the tenant-wide (`organization_id IS NULL`) channel. The per-organization rows
-the env preset seeds are not visible to it, so such a send lands on the last row of the table and
-uses instance-wide environment credentials with the usual logged warning, even on a tenant that has
-finished configuring its own provider. This is deliberate: a send with no organization has no
-organization's credentials to reach for. If you want every send on a tenant to use that tenant's
-provider, give the tenant a tenant-wide channel row (`organization_id IS NULL`) as well as the
-per-organization ones, or pass `organizationId` from the caller.
+**Tenant-scoped delivery resolves credentials for a tenant and organization pair.** A send with a
+`tenantId` and no `organizationId` probes the tenant-wide (`organization_id IS NULL`) channel. To
+use a tenant provider for that mail, add a tenant-wide channel row alongside the per-organization
+rows. For mail tied to a specific organization, pass its `organizationId` from the caller.
+
+**Password resets and invitations for superadmins use the instance provider.** Configure the
+provider selected by `SYSTEM_EMAIL_PROVIDER` (default `resend`), its deployment credentials, and
+an instance sender address such as `EMAIL_FROM`. This delivery path bypasses tenant channel
+settings, including `SYSTEM_EMAIL_CHANNEL_ID`. Previously issued links retain their original
+expiry.
 
 **An explicit `from` is always honoured.** When the caller passes `from` to `sendEmail`, that
 address is used verbatim; only a send that left `from` to the instance default
@@ -5975,6 +7386,10 @@ the same PR. The `auto-upgrade-...` skill for the window picks up entries from t
 keep the headings stable (exactly `#### \`<package>\` \`^<from>\` → \`^<to>\``) so the
 skill can parse them.
 
+### Access-log overload admission
+
+The new access-log backlog cap reserves capacity across tenants: one tenant can occupy at most half of `AUDIT_LOGS_MAX_PENDING` (rounded down), shared across its organizations. Values below 2 fall back to 256. Global saturation can still drop best-effort audit writes. Existing retention sweeps no longer hold unrelated writers open; `flushAccessLog()` still drains rotation during shutdown.
+
 
 ## Setup service isolation and remote database acknowledgement
 
@@ -6012,6 +7427,12 @@ With `NODE_ENV=production`, `mercato init` now rejects missing, blank, or built-
 Operators using starter or generated-app full-app Compose deployments must set a unique `OM_INIT_SUPERADMIN_PASSWORD` securely before first initialization or reinstall; the Compose `password` fallback is only usable outside production. Existing initialized databases still support `--skip-if-initialized` without bootstrap credentials. Bootstrap scripts must supply the secret via environment or `--password` and handle initialization failures. Do not store secrets in source control or logs.
 
 This does not rotate existing credentials. If a deployment previously initialized with a predictable password, rotate the superadmin credential and review account access separately. No schema migration is needed. See [the specification](.ai/specs/2026-11-06-production-bootstrap-credentials.md#migration--backward-compatibility). Maintainer @pkarw approved the production-only emergency security exception on 2026-11-06; see the specification for the approval record. QA and validation remain required.
+
+### Explicit acknowledgment for unprotected key rotation
+
+`mercato entities rotate-encryption-key` now stops before mutation when Enterprise resumable encrypted recovery and correctness verification are unavailable. Operators must retain a tested independent backup and all prior keys, then rerun with `--acknowledge-unprotected-key-rotation` if accepting unprotected rotation. Automation must provide that exact flag on every mutating invocation; `--yes`, `--force`, environment toggles and saved preferences do not substitute. `--dry-run` remains read-only and needs no acknowledgment. The warning remains visible after acknowledgment. Licensed deployments can instead configure the protection service, which blocks success if recovery or verification fails and never silently falls back. No keys are automatically retired; existing scopes, old-key handling and CAS protections remain required.
+
+**Authorization (2026-11-12):** The owner approved this immediate CLI safety amendment for specs #8910/#9328 and confirmed Enterprise/commercial implementation rights. It applies specifically to the rotation acknowledgment and protection gate; it grants no blanket Emergency Security Exception waiver. See [specification #9328](https://github.com/open-mercato/open-mercato/pull/9328).
 
 ## Private next-interaction subjects (#8888)
 
@@ -6053,10 +7474,55 @@ Customer-comment body edits preserve the persisted author when `authorUserId` is
 
 **Compatibility:** Piotr Karwatka (@pkarw) explicitly approved the Emergency Security Exception on 2026-11-12, waiving deprecation steps 1–3 for this STABLE API/command narrowing; the dated ledger records the approval. No bridge can retain the old unrestricted assignment safely. See [the focused spec](.ai/specs/2026-11-05-customer-comment-author-attribution.md).
 
-# CRUD sort-map boundary (#3827)
+### MFA method encryption (#3854)
 
-When a CRUD route supplies `list.sortFieldMap`, ordinary requested sort fields
-outside its own keys now fall back to the route's default order. Clients should
-use a mapped alias; module authors should add an alias for each intended sortable
-ordinary column. Dynamic `cf_`/`cf:` sorts and routes without maps are unchanged.
-Operators do not need a database migration or startup/configuration change.
+With tenant encryption enabled, Security now encrypts MFA method secrets and provider metadata, including legacy TOTP seeds. Apply the additive `secret_hash` migration before deploying the new writes; regenerate module registries. In-flight plaintext pending setups remain compatible and new setups use the lookup hash. The MFA methods list returns public provider metadata without the private legacy TOTP seed. Do not roll back to code that cannot decrypt these fields.
+
+The SQL migration registers existing enabled scopes; it cannot encrypt historical seeds. During the established encryption maintenance window, preview `mercato entities rotate-encryption-key --tenant <tenant UUID> --dry-run`, then run without `--dry-run` and without an old key for every affected tenant, following the existing maintenance safety gates. Restart replicas and verify no plaintext remains. Disabled encryption/maps remain unchanged. This does not erase old backups or log snapshots; suspected exposure requires re-enrollment. See [the rollout spec](.ai/specs/enterprise/2026-11-07-mfa-secret-encryption.md).
+
+## Workflow event emission requires module opt-in (#9134)
+
+Review stored `EMIT_EVENT` activities before rollout. For a custom business signal,
+declare its exact event ID with `workflowEmittable: true` after checking that its
+subscribers accept tenant-authored data. Route privileged state changes through the
+owning module's authorized operation. The instance supplies tenant and organization
+scope on every workflow emission.
+
+Upgrade application and event worker processes together. Gateway status and index
+jobs created before this change may lack trusted scope and will fail closed. Reconcile
+incomplete payment statuses from the gateway provider and resubmit necessary index
+work through the index API or CLI. Custom server-side event producers for these jobs
+must pass trusted scope in emit options. An all-tenant reindex requires
+`tenantId: null` and `allowAllTenants: true` in those options.
+
+## MCP Code Mode execution requires explicit direct mode
+
+MCP hides Code Mode `execute` when the mutation mode is unset, including reads through that tool. Code Mode discovery and typed tools retain their existing exposure rules. Clients can switch to typed read or write tools, including the approval workflow when configured. Operators who intentionally permit direct Code Mode execution can set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. The full-app Compose manifests forward the variable from the project environment to both the app and the MCP sidecar. Hosts supplying an exposure configuration programmatically must set `explicitDirectMode: true` together with `mutationMode: 'direct'`.
+
+## Task fields (#9142)
+
+Staff and portal task completion (`POST /api/workflows/tasks/:id/complete`, `POST /api/workflows/portal/tasks/:id/complete`) now refuse, with HTTP 400, any `formData` key the task's form schema does not declare, and every engine-reserved key (`__`-prefixed keys, `_pendingAsyncActivities`). The response lists the refused keys in `invalidFields`. Previously every submitted key was merged into the run context, so an assignee could overwrite values later steps act on. A task without a form schema now accepts only empty `formData`. The built-in task page, portal task page and order-approval widget already send only declared fields and need no change.
+
+Integrations that call these endpoints must send only fields declared in the task's `formSchema` (either the JSON Schema `properties` shape or the Studio `fields` shape) and submit a decision through `decisionId`, never `formData.__decision`. To pass a value into the run, declare it as a form field on the USER_TASK step. This includes steps rendered by a custom `registerTaskFormRenderer` renderer (`userTaskConfig.formKey`): every key the renderer emits must be declared in the step's `formSchema`, and a renderer step with no `formSchema` now accepts only empty `formData`. A task copies its schema when it is created, so editing a definition does not change tasks that are already pending; review pending tasks before rollout. No database migration, environment variable or configuration change is required. Existing run context is not rewritten; review suspicious past completions separately.
+
+**Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
+
+## Vector-index entity authorization (#10693)
+
+`GET /api/search/index` requires the view features declared by each returned entity in addition to `search.view`. A request for an unreadable entity returns an empty page. Clients can continue using the existing response shape and paging parameters. Select an authorized organization when entity features are scoped to an organization.
+
+Operators should grant the owning module's view features to diagnostic users and keys that need them. Custom searchable entities declare these features in their `search.ts` configuration. The first-party pgvector driver applies the scope before pagination. Custom vector drivers can honor the additive `entityAccess` list predicate to keep pagination over readable entries. The API filters returned rows regardless of driver support. No database migration or reindex is required.
+
+## Staff and ACL changes respect current target privileges
+
+Staff user changes that affect credentials, activation or membership, user
+deletion, and ACL writes now check the target's current privileges. User ACL
+checks cover creating, replacing, and clearing overrides. Omit unchanged
+email, confirmation, and role fields when submitting a routine staff edit.
+Undo of a sensitive staff update or user creation also checks that ceiling.
+Clients should handle HTTP 403 by directing the request to an authorized
+administrator. Operators should review the target's current role and direct
+grants before delegating these administrative changes. No schema migration is
+required. These checks also apply to self-edits of user ACL overrides.
+See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
+and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).

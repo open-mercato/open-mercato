@@ -81,12 +81,14 @@ const crud = makeCrudRoute({
       entityIds: E.wms.warehouse,
     },
     sortFieldMap: {
+      name: F.name,
+      code: F.code,
       city: F.city,
       country: F.country,
       is_primary: F.is_primary,
+      isPrimary: F.is_primary,
       is_active: F.is_active,
-      name: F.name,
-      code: F.code,
+      isActive: F.is_active,
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },
@@ -185,5 +187,12 @@ export const openApi = createWmsCrudOpenApi({
     schema: z.object({ id: z.string().uuid() }),
     responseSchema: defaultOkResponseSchema,
     description: 'Soft-deletes a warehouse by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'The warehouse still holds stock (code `warehouse_has_stock`)',
+        schema: z.object({ error: z.string(), code: z.literal('warehouse_has_stock') }),
+      },
+    ],
   },
 })

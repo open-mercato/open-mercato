@@ -45,3 +45,6 @@ confirm ordinary mapped sorting and custom-field sorting after deployment.
 - 2026-11-20: Restored explicit sort keys for existing WMS, CRM, staff, resources,
   and planner list consumers (#9548). WMS integration coverage checks warehouse
   city ordering in both directions across pages.
+
+- 2026-12-01: Reconciled current-main sort maps without duplicate keys; retained
+  the missing inventory strategy and balance quantity aliases with route coverage.

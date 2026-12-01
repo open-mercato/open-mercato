@@ -71,8 +71,9 @@ const crud = makeCrudRoute({
       F.updated_at,
     ],
     sortFieldMap: {
-      description: F.description,
       name: F.name,
+      description: F.description,
+      isActive: F.is_active,
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },

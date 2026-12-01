@@ -44,15 +44,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { E } from '#generated/entities.ids.generated'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
+import type { CatalogAiToolDefinition, CatalogToolContext } from './types'
 import {
   buildProductBundle,
-  buildScope,
   listPriceKindsCore,
-  resolveAttributeSchema,
   resolveEm,
-  type AttributeSchemaResult,
   type ProductBundle,
   type ProductBundleResult,
 } from './_shared'
@@ -84,11 +83,11 @@ type ProductContextMiss = {
 
 async function loadProductContext(
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   productId: string,
 ): Promise<ProductContextHit | ProductContextMiss> {
   const em = resolveEm(ctx)
-  const result: ProductBundleResult = await buildProductBundle(em, ctx, tenantId, productId)
+  const result: ProductBundleResult = await buildProductBundle(em, ctx, scope, productId)
   if (!result.found) {
     return { found: false as const, productId }
   }
@@ -133,9 +132,9 @@ const draftDescriptionFromAttributesTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'authoring', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = draftDescriptionFromAttributesInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -204,18 +203,12 @@ const extractAttributesFromDescriptionTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'authoring', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = extractAttributesFromDescriptionInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
-    const attributeSchema: AttributeSchemaResult = await resolveAttributeSchema(
-      ctx,
-      tenantId,
-      input.productId,
-      undefined,
-    )
     const description = input.descriptionOverride ?? hit.bundle.product.description ?? ''
     return {
       found: true as const,
@@ -226,7 +219,7 @@ const extractAttributesFromDescriptionTool: CatalogAiToolDefinition = {
       },
       context: {
         product: hit.bundle,
-        attributeSchema,
+        attributeSchema: hit.bundle.attributeSchema,
         description,
       },
       outputSchemaDescriptor: {
@@ -278,30 +271,25 @@ type UserMediaEntry = {
 async function loadUserMedia(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   attachmentIds: string[],
 ): Promise<UserMediaEntry[]> {
-  if (!attachmentIds.length) return []
+  if (!attachmentIds.length || scope.denyAll) return []
   const unique = Array.from(new Set(attachmentIds))
-  const where: Record<string, unknown> = {
-    tenantId,
-    id: { $in: unique },
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
   const rows = await findWithDecryption<Attachment>(
     em,
     Attachment,
-    where as any,
-    { limit: unique.length } as any,
-    buildScope(ctx, tenantId),
+    { ...scope.where, id: { $in: unique } },
+    { limit: unique.length },
+    scope,
   )
-  const tenantScoped = rows.filter((row) => (row.tenantId ?? null) === tenantId)
+  const scopedRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
   for (const dropped of unique) {
-    if (!tenantScoped.find((row) => row.id === dropped)) {
+    if (!scopedRows.some((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })
     }
   }
-  return tenantScoped.map((row) => ({
+  return scopedRows.map((row) => ({
     attachmentId: row.id,
     fileName: row.fileName,
     mediaType: row.mimeType ?? null,
@@ -320,14 +308,14 @@ const draftDescriptionFromMediaTool: CatalogAiToolDefinition = {
   isMutation: false,
   supportsAttachments: true,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = draftDescriptionFromMediaInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
     const em = resolveEm(ctx)
-    const userMedia = await loadUserMedia(em, ctx, tenantId, input.userUploadedAttachmentIds ?? [])
+    const userMedia = await loadUserMedia(em, ctx, scope, input.userUploadedAttachmentIds ?? [])
     const productMedia = hit.bundle.media.map((entry) => ({
       attachmentId: entry.attachmentId,
       fileName: entry.fileName,
@@ -397,9 +385,9 @@ const suggestTitleVariantsTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'authoring', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = suggestTitleVariantsInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -543,9 +531,9 @@ const suggestPriceAdjustmentTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'authoring', 'merchandising', 'pricing'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = suggestPriceAdjustmentInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -554,7 +542,7 @@ const suggestPriceAdjustmentTool: CatalogAiToolDefinition = {
       serviceResult === 'resolver_unavailable'
         ? currentPriceFromBundle(hit.bundle, input.priceKindId)
         : serviceResult
-    const priceKindsResult = await listPriceKindsCore(ctx, { limit: 100 }, tenantId)
+    const priceKindsResult = await listPriceKindsCore(ctx, { limit: 100 }, scope)
     const availablePriceKinds = priceKindsResult.items.map((row) => ({
       id: row.id,
       code: row.code,
