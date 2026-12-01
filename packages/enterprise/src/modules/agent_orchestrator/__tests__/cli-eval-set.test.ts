@@ -43,6 +43,8 @@ jest.mock('../lib/processes/processProjection', () => ({
 
 jest.mock('../data/entities', () => ({
   AgentCorrection: class {},
+  AgentEvalAssertion: class AgentEvalAssertion {},
+  AgentEvalCase: class AgentEvalCase {},
   AgentProposal: class {},
   AgentRun: class {},
   AgentSpan: class {},
@@ -51,6 +53,7 @@ jest.mock('../data/entities', () => ({
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import cliCommands from '../cli'
+import { IMPORT_EVAL_SET_COMMAND_ID } from '../commands/evalSets'
 
 const AGENT = 'content_review.validator'
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -359,7 +362,7 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(code).toBeUndefined()
       expect(mockCommandExecute).toHaveBeenCalledTimes(1)
       const [commandId, { input, ctx }] = mockCommandExecute.mock.calls[0]
-      expect(commandId).toBe('agent_orchestrator.evalSets.import')
+      expect(commandId).toBe(IMPORT_EVAL_SET_COMMAND_ID)
       expect(input).toEqual({
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
@@ -390,6 +393,8 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(errors.join('\n')).toContain('--approve true needs --user')
       expect(await run('eval-set', ['import', valid, ...scopeArgs, '--approve', 'maybe'])).toBe(2)
       expect(await run('eval-set', ['import', valid, ...scopeArgs, '--user', 'not-a-uuid'])).toBe(2)
+      expect(await run('eval-set', ['import', valid, '--agent', AGENT, '--tenant', 'acme', '--org', ORG_ID])).toBe(2)
+      expect(errors.join('\n')).toContain('--tenant and --org (or OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID) must be UUIDs')
       const broken = { ...sampleFile(), cases: [{ key: 'a', input: {}, assertions: [{ key: 'nope' }] }] }
       expect(await run('eval-set', ['import', writeFile('broken.json', JSON.stringify(broken)), ...scopeArgs])).toBe(2)
       expect(errors.join('\n')).toContain('[unknown_assertion_ref] cases.0.assertions.0')

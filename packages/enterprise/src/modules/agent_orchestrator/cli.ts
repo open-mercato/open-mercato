@@ -1173,6 +1173,7 @@ async function runEvalSetValidate(rest: string[]): Promise<void> {
 }
 
 const IMPORT_EVAL_SET_COMMAND = 'agent_orchestrator.evalSets.import'
+const EVAL_SET_IMPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function importIssueLines(body: Record<string, unknown> | undefined): string[] {
   const issues = Array.isArray(body?.issues) ? body.issues : []
@@ -1198,6 +1199,11 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
   const organizationId = args.org || process.env.OM_EVAL_ORG_ID || undefined
   if (!filePath || !agentDefinitionId || !tenantId || !organizationId) {
     console.error(EVAL_SET_USAGE)
+    process.exitCode = 2
+    return
+  }
+  if (!EVAL_SET_IMPORT_UUID.test(tenantId) || !EVAL_SET_IMPORT_UUID.test(organizationId)) {
+    console.error('--tenant and --org (or OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID) must be UUIDs')
     process.exitCode = 2
     return
   }

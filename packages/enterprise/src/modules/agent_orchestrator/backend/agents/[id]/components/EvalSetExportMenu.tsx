@@ -47,8 +47,8 @@ export function EvalSetExportMenu({ agentId }: { agentId: string }) {
         )
         if (!call.ok || !call.result) {
           flash(
-            call.status === 404
-              ? t('agent_orchestrator.evalSets.export.empty')
+            call.status === 422
+              ? t('agent_orchestrator.evalSets.export.notExportable')
               : t('agent_orchestrator.evalSets.export.error'),
             'error',
           )
