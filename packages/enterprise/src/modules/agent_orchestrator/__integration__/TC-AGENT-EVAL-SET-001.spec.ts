@@ -32,6 +32,8 @@ const EVAL_SET_FILE_INVALID = 'eval_set_file_invalid'
 const DOWNGRADED_HEADER = 'x-om-eval-set-downgraded'
 const DEFAULT_EVAL_SET_MAX_BYTES = 5242880
 const BUILTIN_RUBRIC_KEYS = ['appropriate_abstention', 'groundedness', 'rationale_quality']
+const FILE_RUBRIC_AGENT_ID = 'support.resolution_advisor'
+const FILE_RUBRIC_KEY = 'single_action'
 
 type ImportCounts = { cases?: number; assertions?: number }
 type ImportResponse = {
@@ -520,6 +522,42 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
       expect(typeof entry?.rubric?.promptTemplate, `${key} prompt`).toBe('string')
       expect(Array.isArray(entry?.rubric?.evaluationSteps), `${key} evaluation steps`).toBe(true)
       expect(entry?.rubric?.scoring?.kind, `${key} scoring`).toBe('choice')
+    }
+  })
+
+  test('a file agent rubric is listed with its text only for callers who may read the agent source', async ({ request }) => {
+    const adminToken = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
+    const path = `/api/agent_orchestrator/eval-scorers?agentDefinitionId=${encodeURIComponent(FILE_RUBRIC_AGENT_ID)}`
+    type ListedRubric = { key?: string; source?: string; rubric?: { promptTemplate?: unknown } }
+    const fileRubric = async (token: string): Promise<ListedRubric | undefined> => {
+      const response = await apiRequest(request, 'GET', path, { token })
+      expect(response.status(), await response.text()).toBe(200)
+      const body = await readJsonSafe<{ rubrics?: ListedRubric[] }>(response)
+      return (body?.rubrics ?? []).find((entry) => entry.key === FILE_RUBRIC_KEY)
+    }
+    let manageOnly: ScopedAgentUser | null = null
+    let manageAndView: ScopedAgentUser | null = null
+
+    try {
+      manageOnly = await createScopedAgentUser(request, adminToken, {
+        label: 'rubric-manage',
+        features: ['agent_orchestrator.eval.manage'],
+      })
+      manageAndView = await createScopedAgentUser(request, adminToken, {
+        label: 'rubric-view',
+        features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.agents.view'],
+      })
+
+      const withSource = await fileRubric(manageAndView.token)
+      expect(withSource?.source).toBe('agent')
+      expect(typeof withSource?.rubric?.promptTemplate, 'agents.view sees the rubric text').toBe('string')
+
+      const withoutSource = await fileRubric(manageOnly.token)
+      expect(withoutSource?.source, 'the key stays listed without agents.view').toBe('agent')
+      expect(withoutSource?.rubric, 'the rubric text is hidden without agents.view').toBeUndefined()
+    } finally {
+      await deleteScopedAgentUser(request, adminToken, manageOnly).catch(() => undefined)
+      await deleteScopedAgentUser(request, adminToken, manageAndView).catch(() => undefined)
     }
   })
 

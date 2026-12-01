@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { describeScorers } from '../../lib/eval/registry'
 import { ensureAgentRubricsLoaded, listRubrics, type RubricDescriptor } from '../../lib/eval/rubrics'
 import { agentOrchestratorTag } from '../openapi'
@@ -39,14 +40,20 @@ type FeatureChecker = {
   ) => Promise<boolean>
 }
 
-async function canReadAgentSource(req: Request): Promise<boolean> {
-  const auth = await getAuthFromRequest(req)
+async function canReadAgentSource(req: Request, auth: AuthContext | null | undefined): Promise<boolean> {
   if (!auth?.sub) return false
   const container = await createRequestContainer()
+  const featureContext = await resolveFeatureCheckContext({
+    container,
+    auth,
+    request: req,
+    requiredFeatures: [AGENT_SOURCE_FEATURE],
+  })
+  if (Array.isArray(featureContext.allowedOrganizationIds) && featureContext.allowedOrganizationIds.length === 0) return false
   const rbac = container.resolve('rbacService') as FeatureChecker
   return rbac.userHasAllFeatures(auth.sub, [AGENT_SOURCE_FEATURE], {
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,
+    organizationId: featureContext.organizationId,
   })
 }
 
@@ -62,9 +69,10 @@ function withoutAgentRubricText(entries: RubricDescriptor[]): RubricDescriptor[]
  * built-ins it does not shadow, each with its full rubric. Defined in code or
  * agent files, so no tenant data is involved. An agent's own rubric text is
  * agent source, so it is returned only to callers who may also read that source
- * through the Files endpoint (`agents.view`); others get the key and title.
+ * through the Files endpoint (`agents.view`, checked in the same organization
+ * scope the dispatcher uses); others get the key and title.
  */
-export async function GET(req: Request) {
+export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
   if (!cachedScorers) cachedScorers = describeScorers()
   const url = new URL(req.url)
   const query = querySchema.safeParse({ agentDefinitionId: url.searchParams.get('agentDefinitionId') ?? undefined })
@@ -72,7 +80,7 @@ export async function GET(req: Request) {
   if (!agentId) return NextResponse.json({ scorers: cachedScorers, rubrics: listRubrics(null) })
   await ensureAgentRubricsLoaded()
   const rubrics = listRubrics(agentId)
-  const visible = rubrics.some((entry) => entry.source === 'agent') && !(await canReadAgentSource(req))
+  const visible = rubrics.some((entry) => entry.source === 'agent') && !(await canReadAgentSource(req, ctx?.auth))
     ? withoutAgentRubricText(rubrics)
     : rubrics
   return NextResponse.json({ scorers: cachedScorers, rubrics: visible })
