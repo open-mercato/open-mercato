@@ -162,6 +162,10 @@ export const enabledModules: ModuleEntry[] = [
   // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
   // deliberate divergence, not drift.
   // { id: 'ledger', from: '@open-mercato/core' },
+  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
+  // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
+  // (scripts/template-sync.ts) as a deliberate divergence, not drift.
+  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -210,6 +214,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'channel_smtp', from: '@open-mercato/channel-smtp' },
   { id: 'channel_imap', from: '@open-mercato/channel-imap' },
   { id: 'channel_gmail', from: '@open-mercato/channel-gmail' },
+  { id: 'channel_ms365', from: '@open-mercato/channel-ms365' },
   // Mobile push providers for the push_notifications channel. Each registers a
   // `push` ChannelAdapter at import time; the push delivery strategy routes each
   // device to the channel whose providerKey matches its push_provider.
@@ -220,6 +225,12 @@ export const enabledModules: ModuleEntry[] = [
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
+  // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
+  // The package ships with the scaffold as an opt-in provider. Enabling it by
+  // default makes the scaffold ship the module's fact-sheet, which then needs an
+  // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
+  // so enabling is a maintainer call, not a one-line edit.
+  // { id: 'gus_regon', from: '@open-mercato/gus-regon' },
   { id: 'tillio', from: '@open-mercato/tillio' },
   { id: 'shipping_carriers', from: '@open-mercato/core' },
   // InPost shipping carrier provider for the shipping_carriers hub. It stays

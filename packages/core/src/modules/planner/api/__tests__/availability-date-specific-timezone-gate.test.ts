@@ -64,9 +64,8 @@ jest.mock('../access', () => {
   }
 })
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => ({ ok: true, shouldRunAfterSuccess: false })),
-  runCrudMutationGuardAfterSuccess: jest.fn(),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 import { POST as replaceDateSpecific } from '../availability-date-specific'

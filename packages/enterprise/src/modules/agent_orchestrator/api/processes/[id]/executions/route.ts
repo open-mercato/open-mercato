@@ -6,7 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -118,18 +118,28 @@ export async function POST(req: Request, ctx: RouteContext) {
     }
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.process_execution',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.process_execution',
+      resourceId: id,
+      operation: 'create',
+      mutationPayload: parsed.data,
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+
+  const guarded = processExecutionStartSchema.safeParse(guardResult.modifiedPayload ?? parsed.data)
+  if (!guarded.success) {
+    return NextResponse.json(
+      { error: 'Validation failed', fieldErrors: guarded.error.flatten().fieldErrors },
+      { status: 400 },
+    )
   }
 
   const commandBus = container.resolve('commandBus') as CommandBus
@@ -155,10 +165,10 @@ export async function POST(req: Request, ctx: RouteContext) {
           tenantId: auth.tenantId,
           organizationId,
           processDefinitionId: id,
-          input: parsed.data.input,
-          idempotencyKey: parsed.data.idempotencyKey ?? null,
-          sourceEntityType: parsed.data.sourceEntityType ?? null,
-          sourceEntityId: parsed.data.sourceEntityId ?? null,
+          input: guarded.data.input,
+          idempotencyKey: guarded.data.idempotencyKey ?? null,
+          sourceEntityType: guarded.data.sourceEntityType ?? null,
+          sourceEntityId: guarded.data.sourceEntityId ?? null,
           triggeredBy,
         },
         ctx: commandCtx,
@@ -170,19 +180,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     throw err
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.process_execution',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ executionId: result.executionId }, { status: 202 })
 }
