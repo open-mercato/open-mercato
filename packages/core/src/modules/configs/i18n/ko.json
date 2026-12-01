@@ -119,6 +119,7 @@
   "configs.modules.retry": "다시 시도",
   "configs.modules.title": "모듈",
   "configs.optionalRequires.attachments": "첨부 데이터 업그레이드 작업",
+  "configs.optionalRequires.audit_logs": "작업 검사기 접근 감사",
   "configs.optionalRequires.cart": "장바구니 업그레이드 작업",
   "configs.optionalRequires.customers": "CRM 데이터 업그레이드 작업",
   "configs.optionalRequires.devices": "기기 데이터 업그레이드 작업",

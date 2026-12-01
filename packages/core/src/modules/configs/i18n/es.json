@@ -119,6 +119,7 @@
   "configs.modules.retry": "Reintentar",
   "configs.modules.title": "Módulos",
   "configs.optionalRequires.attachments": "Acciones de actualización de datos adjuntos",
+  "configs.optionalRequires.audit_logs": "Auditoría de acceso del inspector de trabajos",
   "configs.optionalRequires.cart": "Acciones de actualización del carrito",
   "configs.optionalRequires.customers": "Acciones de actualización de datos de CRM",
   "configs.optionalRequires.devices": "Acciones de actualización de datos de dispositivos",

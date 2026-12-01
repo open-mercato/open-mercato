@@ -119,6 +119,7 @@
   "configs.modules.retry": "Spróbuj ponownie",
   "configs.modules.title": "Moduły",
   "configs.optionalRequires.attachments": "Działania aktualizujące dane załączników",
+  "configs.optionalRequires.audit_logs": "Audyt dostępu w inspektorze zadań",
   "configs.optionalRequires.cart": "Działania aktualizujące koszyk",
   "configs.optionalRequires.customers": "Działania aktualizujące dane CRM",
   "configs.optionalRequires.devices": "Działania aktualizujące dane urządzeń",

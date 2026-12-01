@@ -119,6 +119,7 @@
   "configs.modules.retry": "Try again",
   "configs.modules.title": "Modules",
   "configs.optionalRequires.attachments": "Attachment data upgrade actions",
+  "configs.optionalRequires.audit_logs": "Job Inspector access auditing",
   "configs.optionalRequires.cart": "Cart upgrade actions",
   "configs.optionalRequires.customers": "CRM data upgrade actions",
   "configs.optionalRequires.devices": "Device data upgrade actions",

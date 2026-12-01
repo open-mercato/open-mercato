@@ -119,6 +119,7 @@
   "configs.modules.retry": "Erneut versuchen",
   "configs.modules.title": "Module",
   "configs.optionalRequires.attachments": "Aktualisierungen für Anhangsdaten",
+  "configs.optionalRequires.audit_logs": "Zugriffsprotokollierung für den Job-Inspektor",
   "configs.optionalRequires.cart": "Aktualisierungsaktionen für Warenkörbe",
   "configs.optionalRequires.customers": "Aktualisierungen für CRM-Daten",
   "configs.optionalRequires.devices": "Aktualisierungen für Gerätedaten",
