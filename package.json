@@ -212,6 +212,7 @@
     "pkg-pr-new": "0.0.88",
     "storybook": "10.6.2",
     "ts-jest": "^29.4.12",
+    "ts-morph": "^28.0.0",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
     "tsx": "^4.23.12",

@@ -29993,6 +29993,7 @@ __metadata:
     storybook: "npm:10.6.2"
     tailwind-merge: "npm:^3.6.0"
     ts-jest: "npm:^29.4.12"
+    ts-morph: "npm:^28.0.0"
     ts-node: "npm:^10.9.2"
     ts-pattern: "npm:^5.9.0"
     tsconfig-paths: "npm:^4.2.0"
