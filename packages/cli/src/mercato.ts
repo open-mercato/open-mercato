@@ -27,7 +27,16 @@ import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
-import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
+import { createInitTranslator } from './lib/init-i18n'
+import {
+  decideExistingDatabase,
+  formatIncompleteInitializationMessage,
+  formatSkipIfInitializedMessage,
+  hasIncompleteInitialization,
+  openInitializationSession,
+  withInitializationClient,
+  type InitializationSession,
+} from './lib/init-existing-database'
 import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
@@ -1118,6 +1127,7 @@ export async function run(argv = process.argv) {
 
     console.log('🚀 Initializing Open Mercato app...\n')
 
+    let initializationSession: InitializationSession | undefined
     try {
       const initArgs = parts.slice(1).filter(Boolean)
       const reinstall = initArgs.includes('--reinstall') || initArgs.includes('-r')
@@ -1200,7 +1210,6 @@ export async function run(argv = process.argv) {
           throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
-        const { Client } = await import('pg')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1289,37 +1298,37 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const { Client } = await import('pg')
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            `SELECT to_regclass('public.users') AS regclass`,
+            `SELECT to_regclass('users') AS regclass`,
           )
-          const hasUsersTable = Boolean(tableCheck.rows?.[0]?.regclass)
-          if (hasUsersTable) {
-            const countResult = await client.query<{ count: string }>(
-              'SELECT COUNT(*)::text AS count FROM users',
+          const countResult = tableCheck.rows[0]?.regclass
+            ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
+            : null
+          const existingUsersCount = Number.parseInt(countResult?.rows[0]?.count ?? '0', 10)
+          if (existingUsersCount > 0 && await hasIncompleteInitialization(client)) {
+            console.error(formatIncompleteInitializationMessage(dbUrl))
+            return 1
+          }
+          const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
+          if (existingDatabase === 'skip') {
+            for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
+            return 0
+          }
+          if (existingDatabase === 'abort') {
+            console.error(
+              `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
             )
-            const existingUsersCount = Number.parseInt(countResult.rows?.[0]?.count ?? '0', 10)
-            const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
-            if (existingDatabase === 'skip') {
-              for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
-              return 0
-            }
-            if (existingDatabase === 'abort') {
-              console.error(
-                `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
-              )
-              console.error(
-                '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
-              )
-              console.error('   Standalone shortcut: yarn setup --reinstall')
-              console.error('   Shortcut script: yarn reinstall')
-              return 1
-            }
+            console.error(
+              '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
+            )
+            console.error('   Standalone shortcut: yarn setup --reinstall')
+            console.error('   Shortcut script: yarn reinstall')
+            return 1
           }
         } finally {
           try {
@@ -1364,10 +1373,26 @@ export async function run(argv = process.argv) {
       // Step 5: Build all modules for CLI commands
       const allModules = await buildAllModules()
 
+      const dbUrl = process.env.DATABASE_URL
+      if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
+      const session = await openInitializationSession(dbUrl)
+      initializationSession = session
+      if (session.clearedInterruptedAttempt) {
+        console.log(createInitTranslator(process.env)('cli.init.messages.interruptedAttemptCleared'))
+      }
+      const runBeforeUsersExist = async (action: () => Promise<unknown>) => {
+        try {
+          await action()
+        } catch (error) {
+          await session.cancelWithoutUsers()
+          throw error
+        }
+      }
+
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
         console.log('⚙️  Restoring module defaults...')
-        await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        await runBeforeUsersExist(() => runModuleCommand(allModules, 'configs', 'restore-defaults', []))
         console.log('✅ Module defaults restored\n')
       }
 
@@ -1436,20 +1461,17 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
-      await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
-      // Query DB to get tenant/org IDs using pg directly
-      const { Client } = await import('pg')
-      const dbUrl = process.env.DATABASE_URL
-      const pgClient = await createCliMaintenanceClient(dbUrl)
-      await pgClient.connect()
-      const orgResult = await pgClient.query(
-        `SELECT o.id as org_id, o.tenant_id FROM organizations o
-         JOIN users u ON u.organization_id = o.id
-         LIMIT 1`
-      )
-      await pgClient.end()
-      const tenantId = orgResult?.rows?.[0]?.tenant_id ?? null
-      const orgId = orgResult?.rows?.[0]?.org_id ?? null
+      await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
+      const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
+        const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
+          `SELECT o.id AS org_id, o.tenant_id FROM organizations o
+           JOIN users u ON u.organization_id = o.id
+           LIMIT 1`,
+        )
+        return orgResult.rows[0]
+      })
+      const tenantId = initializedOrganization?.tenant_id
+      const orgId = initializedOrganization?.org_id
       if (!tenantId || !orgId) {
         throw new Error('Auth setup failed to create a tenant/org. Aborting init.')
       }
@@ -1575,6 +1597,8 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
+      await session.complete()
+
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
       const createdUsers: Array<{ label: string; icon: string; email: string }> = []
@@ -1607,6 +1631,8 @@ export async function run(argv = process.argv) {
     } catch (error: unknown) {
       console.error('❌ Initialization failed:', formatInitFailureMessage(error))
       return 1
+    } finally {
+      await initializationSession?.close().catch(() => undefined)
     }
   }
 
