@@ -437,6 +437,39 @@ describe('createAgentFilesExtension', () => {
     expect(manifest).not.toContain('rubrics/notes.txt')
   })
 
+  it('emits a sub-agent rubric on the sub-agent descriptor only', () => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+    const agentDir = path.join(fixture.appBase, 'agents', 'deals_health_check')
+    const subDir = path.join(agentDir, 'sub-agents', 'company_researcher')
+    fs.mkdirSync(path.join(subDir, 'rubrics'), { recursive: true })
+    fs.writeFileSync(
+      path.join(subDir, 'AGENT.md'),
+      ['---', 'id: deals.company_researcher', 'label: Company researcher', 'description: Research a company.', '---', 'You research a company.'].join('\n'),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(subDir, 'OUTCOME.md'),
+      ['---', 'kind: research', '---', '```json', JSON.stringify({ type: 'object', properties: { summary: { type: 'string' } } }), '```'].join('\n'),
+      'utf8',
+    )
+    const rubric = { promptTemplate: 'Judge the research.', scoring: { kind: 'binary', passDescription: 'Good.', failDescription: 'Bad.' } }
+    fs.writeFileSync(path.join(subDir, 'rubrics', 'research_depth.json'), JSON.stringify(rubric), 'utf8')
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(
+      path.join(repoRoot, 'packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts'),
+      'utf8',
+    )
+    const rendered = `evalRubrics: ${JSON.stringify({ research_depth: rubric })}`
+    expect(manifest.split(rendered)).toHaveLength(2)
+    expect(manifest.indexOf(rendered)).toBeGreaterThan(manifest.indexOf('subAgentDescriptors: ['))
+    expect(manifest).toContain('"path":"sub-agents/company_researcher/rubrics/research_depth.json"')
+  })
+
   it('omits evalRubrics when the agent has no rubrics directory', () => {
     const fixture = makeRepoFixture()
     repoRoot = fixture.repoRoot

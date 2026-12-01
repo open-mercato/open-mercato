@@ -716,6 +716,7 @@
   "agent_orchestrator.evalRubrics.preview.scoring": "Bewertung",
   "agent_orchestrator.evalRubrics.preview.settings": "{samples} Stichprobe(n), Temperatur {temperature}, Bestehensschwelle {threshold}",
   "agent_orchestrator.evalRubrics.preview.steps": "Bewertungsschritte",
+  "agent_orchestrator.evalRubrics.preview.unknown": "Dieser Agent hat keine Rubrik mit diesem Schlüssel, daher wird das Speichern abgelehnt.",
   "agent_orchestrator.evalRubrics.source.agent": "Agenten-Rubrik",
   "agent_orchestrator.evalRubrics.source.builtin": "Integriert",
   "agent_orchestrator.evalRuns.caseStatus.error": "Mit Fehler",

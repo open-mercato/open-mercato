@@ -716,6 +716,7 @@
   "agent_orchestrator.evalRubrics.preview.scoring": "Puntuación",
   "agent_orchestrator.evalRubrics.preview.settings": "{samples} muestra(s), temperatura {temperature}, umbral de aprobación {threshold}",
   "agent_orchestrator.evalRubrics.preview.steps": "Pasos de evaluación",
+  "agent_orchestrator.evalRubrics.preview.unknown": "Este agente no tiene ninguna rúbrica con esta clave, por lo que se rechazará el guardado.",
   "agent_orchestrator.evalRubrics.source.agent": "Rúbrica del agente",
   "agent_orchestrator.evalRubrics.source.builtin": "Integrada",
   "agent_orchestrator.evalRuns.caseStatus.error": "Con error",

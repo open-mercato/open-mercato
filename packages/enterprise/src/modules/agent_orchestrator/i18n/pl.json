@@ -716,6 +716,7 @@
   "agent_orchestrator.evalRubrics.preview.scoring": "Punktacja",
   "agent_orchestrator.evalRubrics.preview.settings": "Próbki: {samples}, temperatura {temperature}, próg zaliczenia {threshold}",
   "agent_orchestrator.evalRubrics.preview.steps": "Kroki oceny",
+  "agent_orchestrator.evalRubrics.preview.unknown": "Ten agent nie ma rubryki o tym kluczu, więc zapis zostanie odrzucony.",
   "agent_orchestrator.evalRubrics.source.agent": "Rubryka agenta",
   "agent_orchestrator.evalRubrics.source.builtin": "Wbudowana",
   "agent_orchestrator.evalRuns.caseStatus.error": "Błąd",

@@ -716,6 +716,7 @@
   "agent_orchestrator.evalRubrics.preview.scoring": "Scoring",
   "agent_orchestrator.evalRubrics.preview.settings": "{samples} sample(s), temperature {temperature}, pass threshold {threshold}",
   "agent_orchestrator.evalRubrics.preview.steps": "Evaluation steps",
+  "agent_orchestrator.evalRubrics.preview.unknown": "This agent has no rubric with this key, so saving will be refused.",
   "agent_orchestrator.evalRubrics.source.agent": "Agent rubric",
   "agent_orchestrator.evalRubrics.source.builtin": "Built-in",
   "agent_orchestrator.evalRuns.caseStatus.error": "Errored",

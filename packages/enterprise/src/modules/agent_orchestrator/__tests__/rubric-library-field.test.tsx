@@ -34,9 +34,9 @@ const rubrics: RubricDescriptor[] = [
   },
 ]
 
-function renderField(value: string) {
+function renderField(value: string, wildcard = false) {
   return renderWithProviders(
-    <RubricLibraryField id="rubricRef" value={value} onChange={() => undefined} rubrics={rubrics} />,
+    <RubricLibraryField id="rubricRef" value={value} onChange={() => undefined} rubrics={rubrics} wildcard={wildcard} />,
     { dict },
   )
 }
@@ -66,9 +66,14 @@ describe('RubricLibraryField', () => {
     expect(preview.textContent).toContain('Breaks the style guide.')
   })
 
-  it('explains a key the agent’s library does not list', () => {
+  it('warns that an unlisted key will be refused for an agent-specific assertion', () => {
     renderField('other_agent_rubric')
     expect(screen.queryByTestId('rubric-preview')).toBeNull()
+    expect(screen.getByText(dict['agent_orchestrator.evalRubrics.preview.unknown'])).toBeTruthy()
+  })
+
+  it('explains that a wildcard assertion resolves an unlisted key per agent', () => {
+    renderField('other_agent_rubric', true)
     expect(screen.getByText(dict['agent_orchestrator.evalRubrics.preview.notListed'])).toBeTruthy()
   })
 })

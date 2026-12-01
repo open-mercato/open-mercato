@@ -151,6 +151,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
+    setRubrics([])
     const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
     void apiCall<{ scorers?: ScorerDescriptor[]; rubrics?: RubricDescriptor[] }>(
       `/api/agent_orchestrator/eval-scorers${query}`,
@@ -238,13 +239,14 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             return {
               ...base,
               type: 'custom',
-              component: ({ id: controlId, value, setValue, disabled }) => (
+              component: ({ id: controlId, value, setValue, disabled, values }) => (
                 <RubricLibraryField
                   id={controlId}
                   value={value}
                   onChange={setValue}
                   disabled={disabled}
                   rubrics={rubrics}
+                  wildcard={values?.appliesTo === '*'}
                 />
               ),
             }

@@ -114,17 +114,23 @@ export function RubricLibraryField({
   onChange,
   disabled,
   rubrics,
+  wildcard = false,
 }: {
   id: string
   value: unknown
   onChange: (next: string) => void
   disabled?: boolean
   rubrics: RubricDescriptor[]
+  wildcard?: boolean
 }) {
   const t = useT()
   const current = typeof value === 'string' ? value.trim() : ''
   const options = React.useMemo<ComboboxOption[]>(
-    () => rubrics.map((entry) => ({ value: entry.key, label: rubricTitle(entry, t), description: entry.key })),
+    () =>
+      rubrics.map((entry) => {
+        const label = rubricTitle(entry, t)
+        return { value: entry.key, label, description: label === entry.key ? null : entry.key }
+      }),
     [rubrics, t],
   )
   const selected = current ? rubrics.find((entry) => entry.key === current) : undefined
@@ -144,10 +150,15 @@ export function RubricLibraryField({
       {selected ? <RubricPreview entry={selected} /> : null}
       {current && !selected && rubrics.length > 0 ? (
         <p className="text-xs text-muted-foreground">
-          {t(
-            'agent_orchestrator.evalRubrics.preview.notListed',
-            'Not in this agent’s library. A wildcard assertion resolves it for each agent when the eval runs.',
-          )}
+          {wildcard
+            ? t(
+                'agent_orchestrator.evalRubrics.preview.notListed',
+                'Not in this agent’s library. A wildcard assertion resolves it for each agent when the eval runs.',
+              )
+            : t(
+                'agent_orchestrator.evalRubrics.preview.unknown',
+                'This agent has no rubric with this key, so saving will be refused.',
+              )}
         </p>
       ) : null}
     </div>

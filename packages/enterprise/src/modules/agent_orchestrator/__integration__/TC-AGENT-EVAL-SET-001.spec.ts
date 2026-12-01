@@ -523,6 +523,31 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     }
   })
 
+  test('the assertion form lists library rubrics by title and previews the chosen one', async ({ page, request }) => {
+    const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
+    const agentId = await firstRegisteredAgentId(request, token)
+
+    await loginAs(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+    await page.goto(`/backend/agents/${encodeURIComponent(agentId)}?tab=evaluation&section=assertions`, {
+      waitUntil: 'domcontentloaded',
+    })
+    await page.getByRole('button', { name: 'New assertion' }).click()
+    const drawer = page.getByRole('dialog')
+    await drawer.getByRole('combobox', { name: 'Scorer' }).click()
+    await page.getByRole('option', { name: 'LLM judge', exact: true }).click()
+
+    const rubricField = drawer.getByLabel('Library rubric')
+    await rubricField.fill('Groundedness')
+    await rubricField.press('Enter')
+
+    const preview = drawer.getByTestId('rubric-preview')
+    await expect(preview).toBeVisible({ timeout: 15_000 })
+    await expect(preview).toContainText('Groundedness')
+    await expect(preview).toContainText('Built-in')
+    await expect(preview).toContainText('Evaluation steps')
+    await expect(preview).toContainText('Every claim is traceable to the input or tool output.')
+  })
+
   test('the eval case page labels an imported case as an eval-set file case', async ({ page, request }) => {
     const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
     const agentId = uniqueAgentId('ui')

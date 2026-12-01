@@ -3,8 +3,10 @@
  * rubric library exactly as `defineAgent({ evalRubrics })` does, and an invalid
  * rubric keeps the agent from registering.
  */
+const NOT_REGISTERED_NATIVELY = 'rubrics.dropped'
+
 const registerRuntimeAiAgents = jest.fn(async (definitions: Array<{ id: string }>) =>
-  definitions.map((definition) => definition.id),
+  definitions.map((definition) => definition.id).filter((id) => id !== NOT_REGISTERED_NATIVELY),
 )
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry', () => ({
@@ -54,6 +56,14 @@ jest.mock('../generated/file-agents.generated', () => ({
     }),
     descriptor('rubrics.invalid', { evalRubrics: { broken: { promptTemplate: '', scoring: houseStyle.scoring } } }),
     descriptor('rubrics.none'),
+    descriptor('rubrics.dropped', {
+      evalRubrics: { dropped_style: houseStyle },
+      governance: { modelSettings: { temperature: 0 } },
+    }),
+    descriptor('rubrics.parent', {
+      subAgents: ['rubrics.child'],
+      subAgentDescriptors: [descriptor('rubrics.child', { moduleId: '', evalRubrics: { child_style: houseStyle } })],
+    }),
   ],
 }))
 
@@ -87,4 +97,15 @@ test('an agent with an invalid rubric is not registered and adds nothing to the 
 test('an agent without rubrics only sees the built-ins', () => {
   expect(getAgentEntry('rubrics.none')?.evalRubrics).toBeUndefined()
   expect(listRubrics('rubrics.none').every((entry) => entry.source === 'builtin')).toBe(true)
+})
+
+test('a sub-agent registers its own rubrics, not its parent', () => {
+  expect(resolveRubricRef('rubrics.child', 'child_style')?.source).toBe('agent')
+  expect(resolveRubricRef('rubrics.parent', 'child_style')).toBeNull()
+})
+
+test('an agent dropped after native registration fails takes its rubrics with it', () => {
+  expect(getAgentEntry(NOT_REGISTERED_NATIVELY)).toBeUndefined()
+  expect(resolveRubricRef(NOT_REGISTERED_NATIVELY, 'dropped_style')).toBeNull()
+  expect(isKnownRubricRef('*', 'dropped_style')).toBe(false)
 })
