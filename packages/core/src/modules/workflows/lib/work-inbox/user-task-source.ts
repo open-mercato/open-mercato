@@ -13,6 +13,8 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
 import { UserTask } from '../../data/entities'
 import { serializeUserTask, USER_TASK_INBOX_KIND } from '../../api/tasks/serialize'
+import { resolveTaskCompletionHref } from '../task-completion'
+import { resolveEntityRecordHref } from './entity-links'
 import {
   WORK_INBOX_TERMINAL_STATUSES,
   deriveWorkInboxOverdue,
@@ -82,7 +84,7 @@ function asBindings(value: unknown): WorkInboxEntityBinding[] {
     const entityId = record.entityId
     if (typeof entityType !== 'string' || typeof entityId !== 'string') continue
     const label = typeof record.label === 'string' ? record.label : null
-    bindings.push({ entityType, entityId, label })
+    bindings.push({ entityType, entityId, label, href: resolveEntityRecordHref(entityType, entityId) })
   }
   return bindings
 }
@@ -188,7 +190,8 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
     claimedBy: details.claimedBy ?? null,
     entityTypes: [...new Set(bindings.map((binding) => binding.entityType))],
     entityBindings: bindings,
-    detailHref: `/backend/tasks/${details.id}`,
+    // A host-owned task (issue #7179) deep-links to where the work happens.
+    detailHref: resolveTaskCompletionHref(details.completion) ?? `/backend/tasks/${details.id}`,
     actions: USER_TASK_WORK_INBOX_ACTIONS,
     details,
   }
