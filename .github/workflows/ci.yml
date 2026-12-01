@@ -301,8 +301,9 @@ jobs:
         # keeps, counted with the same discovery and filter (scripts/ci/plan-integration-shards.mts),
         # so a module-scoped shard carries about as many specs as a full-suite shard. Every run is
         # sharded `i/n` (a tiny selection gets ["1/1"]), so shard 1 always exists and merge-coverage
-        # always has per-shard coverage to merge. If the planner fails, the run falls back to one
-        # shard — the pre-sharding behaviour — rather than failing prepare.
+        # always has per-shard coverage to merge. If the planner fails, prints output that is not
+        # JSON, or plans anything but exactly ["1/n", …, "n/n"] with 1 <= n <= 15, the run falls
+        # back to one shard — the pre-sharding behaviour — rather than failing prepare.
         # The planner comes from the PR checkout, unlike the resolver: it only decides how the
         # already-selected specs are split, never which specs run.
         id: shard-plan
@@ -315,12 +316,23 @@ jobs:
             echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if PLAN=$(node scripts/ci/plan-integration-shards.mts "$SCOPE_MODULES"); then
-            MATRIX=$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).matrix))' "$PLAN")
-            SUMMARY=$(node -e 'const p = JSON.parse(process.argv[1]); process.stdout.write(p.selected + " of " + p.total + " specs · " + p.matrix.length + " shard(s) at ~" + p.specsPerShard + " specs/shard")' "$PLAN")
+          if PLAN=$(node scripts/ci/plan-integration-shards.mts "$SCOPE_MODULES") \
+            && MATRIX=$(node -e '
+                const matrix = JSON.parse(process.argv[1])?.matrix
+                const count = Array.isArray(matrix) ? matrix.length : 0
+                const valid = count >= 1 && count <= 15 && matrix.every((shard, index) => shard === `${index + 1}/${count}`)
+                if (!valid) process.exit(1)
+                process.stdout.write(JSON.stringify(matrix))
+              ' "$PLAN") \
+            && SUMMARY=$(node -e '
+                const plan = JSON.parse(process.argv[1])
+                const shardCount = JSON.parse(process.argv[2]).length
+                process.stdout.write(`${Number(plan.selected)} of ${Number(plan.total)} specs · ${shardCount} shard(s) at ~${Number(plan.specsPerShard)} specs/shard`)
+              ' "$PLAN" "$MATRIX"); then
+            :
           else
             MATRIX='["1/1"]'
-            SUMMARY="planner failed, falling back to 1 shard"
+            SUMMARY="planner failed or returned an invalid plan, falling back to 1 shard"
             echo "::warning title=Integration shards::${SUMMARY}"
           fi
           echo "shard_matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
@@ -1480,12 +1492,17 @@ jobs:
     steps:
       - name: Compute shard metadata
         id: shard-meta
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          SHARD="${{ matrix.shard }}"
+          if ! [[ "$SHARD" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+            echo "::error title=Integration shards::invalid shard value"
+            exit 1
+          fi
           INDEX="${SHARD%%/*}"
           {
             echo "artifact_name=integration-test-results-${INDEX}"
-            echo "shard_flag=--shard ${SHARD}"
+            echo "shard=${SHARD}"
             echo "shard_index=${INDEX}"
           } >> "$GITHUB_OUTPUT"
 
@@ -1553,16 +1570,12 @@ jobs:
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
+          SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
           echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
           export OM_INIT_SUPERADMIN_PASSWORD
-          SHARD_FLAG="${{ steps.shard-meta.outputs.shard_flag }}"
-          if [ -n "$SHARD_FLAG" ]; then
-            yarn test:integration:coverage $SHARD_FLAG
-          else
-            yarn test:integration:coverage
-          fi
+          yarn test:integration:coverage --shard "$SHARD"
 
       - name: Stage coverage for shard merge
         # Copies the per-shard summary to a named subdirectory so merge-coverage

@@ -138,3 +138,43 @@ test('shard-plan falls back to one shard when the planner cannot run', () => {
     fs.rmSync(cwd, { recursive: true, force: true })
   }
 })
+
+function runShardPlanStepWithPlannerOutput(plannerOutput: string) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-shard-plan-stub-'))
+  try {
+    fs.mkdirSync(path.join(cwd, 'scripts', 'ci'), { recursive: true })
+    fs.writeFileSync(path.join(cwd, 'scripts', 'ci', 'plan-integration-shards.mts'), `process.stdout.write(${JSON.stringify(plannerOutput)})\n`)
+    return runShardPlanStep({ modules: 'catalog', cwd })
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+test('shard-plan accepts a valid planner matrix', () => {
+  const { matrix, summary } = runShardPlanStepWithPlannerOutput(JSON.stringify({ selected: 300, total: 1500, specsPerShard: 100, matrix: shardMatrix(3) }))
+  assert.deepEqual(matrix, shardMatrix(3))
+  assert.match(summary, /Integration shards: 300 of 1500 specs · 3 shard\(s\) at ~100 specs\/shard · modules catalog/)
+})
+
+test('shard-plan falls back to one shard when the planner succeeds with malformed or invalid output', () => {
+  const invalidOutputs = [
+    'debug: planning shards\n{"matrix":["1/2","2/2"]}',
+    '',
+    'null',
+    '{}',
+    JSON.stringify({ matrix: [] }),
+    JSON.stringify({ matrix: '1/1' }),
+    JSON.stringify({ matrix: ['0/1'] }),
+    JSON.stringify({ matrix: ['1/2', '2/3'] }),
+    JSON.stringify({ matrix: ['2/2', '1/2'] }),
+    JSON.stringify({ matrix: ['1/2'] }),
+    JSON.stringify({ matrix: shardMatrix(16) }),
+    JSON.stringify({ matrix: ['1/1"; echo pwned; "'] }),
+    JSON.stringify({ matrix: [1] }),
+  ]
+  for (const output of invalidOutputs) {
+    const { matrix, stdout } = runShardPlanStepWithPlannerOutput(output)
+    assert.deepEqual(matrix, ['1/1'], output)
+    assert.match(stdout, /::warning title=Integration shards::planner failed or returned an invalid plan/, output)
+  }
+})

@@ -52,19 +52,34 @@ function runShardMeta(shard) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-shard-meta-'))
   try {
     const output = path.join(directory, 'output')
-    const script = integrationStep('Compute shard metadata').run.replaceAll('${{ matrix.shard }}', shard)
-    const result = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8', timeout: 10000 })
-    assert.equal(result.status, 0, result.stderr)
+    const result = spawnSync('bash', ['-e', '-c', integrationStep('Compute shard metadata').run], { env: { ...process.env, GITHUB_OUTPUT: output, SHARD: shard }, encoding: 'utf8', timeout: 10000 })
+    if (result.status !== 0) return { failed: true, stdout: result.stdout }
     return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split(/=(.*)/s).slice(0, 2)))
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
 }
 
-test('every integration shard gets an indexed artifact and a --shard flag', () => {
-  assert.deepEqual(runShardMeta('1/1'), { artifact_name: 'integration-test-results-1', shard_flag: '--shard 1/1', shard_index: '1' })
-  assert.deepEqual(runShardMeta('3/4'), { artifact_name: 'integration-test-results-3', shard_flag: '--shard 3/4', shard_index: '3' })
-  assert.deepEqual(runShardMeta('15/15'), { artifact_name: 'integration-test-results-15', shard_flag: '--shard 15/15', shard_index: '15' })
+test('every integration shard gets an indexed artifact and its shard value', () => {
+  assert.deepEqual(runShardMeta('1/1'), { artifact_name: 'integration-test-results-1', shard: '1/1', shard_index: '1' })
+  assert.deepEqual(runShardMeta('3/4'), { artifact_name: 'integration-test-results-3', shard: '3/4', shard_index: '3' })
+  assert.deepEqual(runShardMeta('15/15'), { artifact_name: 'integration-test-results-15', shard: '15/15', shard_index: '15' })
+})
+
+test('shard metadata rejects a malformed shard value', () => {
+  for (const shard of ['', 'none', '0/3', '1/0', '1/3; echo pwned', '$(id)/3', '1/3\nartifact_name=x']) {
+    const result = runShardMeta(shard)
+    assert.equal(result.failed, true, JSON.stringify(shard))
+    assert.match(result.stdout, /::error title=Integration shards::invalid shard value/)
+  }
+})
+
+test('integration steps read the shard from env, never by interpolating it into a script', () => {
+  assert.equal(integrationStep('Compute shard metadata').env.SHARD, '${{ matrix.shard }}')
+  assert.equal(integrationStep('Run ephemeral integration tests with code coverage').env.SHARD, '${{ steps.shard-meta.outputs.shard }}')
+  for (const step of integrationJob.steps) {
+    assert.doesNotMatch(String(step.run ?? ''), /\$\{\{\s*(matrix\.shard|steps\.shard-meta\.outputs\.shard)\s*\}\}/, step.name)
+  }
 })
 
 test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
