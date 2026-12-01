@@ -19,7 +19,7 @@ import type {
 } from '../../../../commands/processes'
 
 /**
- * Start one business execution — always async (`202 { executionId }`).
+ * A successfully accepted business execution returns `202 { executionId }`.
  *
  * This is the external contract: a caller asks a PROCESS to run and gets back an
  * execution id to poll or subscribe to. It never exposes an agent, a runtime or a
@@ -40,6 +40,7 @@ export const metadata = {
 }
 
 const errorSchema = z.object({ error: z.string() })
+const unavailableSchema = z.object({ error: z.string(), code: z.literal('workflows_unavailable') })
 const acceptedSchema = z.object({ executionId: z.string().uuid() })
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -189,7 +190,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Start a business execution',
   methods: {
     POST: {
-      summary: 'Start one execution of this process (always async)',
+      summary: 'Start one execution of this process asynchronously',
       description:
         'Requires the definition to declare a { kind: "manual" } trigger (403 otherwise) plus any features that trigger names. Validates input against the definition inputSchema when set, dedupes on idempotencyKey so one key can never produce two executions, and starts the bound workflow. Returns 202 with the executionId immediately; observe completion via the agent_orchestrator.process.execution.* events or GET /executions/:id. Gated by agent_orchestrator.processes.run (session or API key).',
       responses: [{ status: 202, description: 'Execution accepted', schema: acceptedSchema }],
@@ -204,6 +205,11 @@ export const openApi: OpenApiRouteDoc = {
         },
         { status: 404, description: 'Unknown process definition id (or cross-tenant)', schema: errorSchema },
         { status: 409, description: 'Process definition disabled', schema: errorSchema },
+        {
+          status: 503,
+          description: 'The workflows module is unavailable (code: workflows_unavailable); no execution is created',
+          schema: unavailableSchema,
+        },
       ],
     },
   },
