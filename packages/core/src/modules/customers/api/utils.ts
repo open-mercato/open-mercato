@@ -11,6 +11,9 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import { createSearchTokenAvailability, type SearchTokenProbeDb } from '@open-mercato/shared/lib/search/availability'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { compileTreeToWhere, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
@@ -21,6 +24,9 @@ const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
 })
 
 const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
+const CUSTOM_FIELD_SELECTOR = /(^|\.)cf[_:]/
+
+const logger = createLogger('customers')
 
 type SearchTokenMatchInput = {
   ctx: CrudCtx
@@ -224,7 +230,18 @@ async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Pro
     getDb: () => em.getKysely<SearchTokenDatabase>() as unknown as SearchTokenProbeDb,
     getConfig: resolveSearchConfig,
     applyOrganizationScope: (probe, column, scope) => probe.where(column, 'in', scope.ids),
-    logDebug: () => {},
+    logDebug: (event, payload) => {
+      if (event !== 'search:has-tokens-error') return
+      logger.warn('Search token probe failed; keeping the list text filter', {
+        entityType: payload.entity,
+        reason: payload.error,
+      })
+      getTelemetryRuntime()?.reportError(new Error('[internal] Search token probe failed'), {
+        module: 'customers',
+        code: 'customers.search_token_probe_failed',
+        attributes: { entityType: payload.entity },
+      })
+    },
   })
   return availability.hasTokens(
     entityType,
@@ -233,26 +250,52 @@ async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Pro
   )
 }
 
+function referencesCustomFields(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(referencesCustomFields)
+  if (!value || typeof value !== 'object') return false
+  return Object.entries(value).some(
+    ([key, nested]) => CUSTOM_FIELD_SELECTOR.test(key) || referencesCustomFields(nested),
+  )
+}
+
+function listRequestUsesCustomFields(
+  listQuery: Record<string, unknown>,
+  advancedFilterTree: AdvancedFilterTree | null,
+): boolean {
+  const sortField = listQuery.sortField ?? listQuery.sort
+  if (typeof sortField === 'string' && CUSTOM_FIELD_SELECTOR.test(sortField.trim())) return true
+  if (referencesCustomFields(listQuery)) return true
+  return advancedFilterTree !== null && referencesCustomFields(compileTreeToWhere(advancedFilterTree))
+}
+
 /**
- * Entity ids a list search can be restricted to. `null` means the token index
- * cannot answer, so the caller must run its text filter. An empty array means
- * that filter could not find anything either: it would resolve through the same
- * tokens, across the organizations the list covers.
+ * Entity ids a list search can be restricted to. `null` means the caller must
+ * run its text filter. An empty array means that filter could not find anything
+ * either: it would resolve through the same tokens, across the organizations the
+ * list covers. Requests that involve custom fields never get that answer, because
+ * the query engine may then hand them to an engine that runs the filter as ILIKE.
  */
 export async function resolveListSearchEntityIds({
   ctx,
   listEntityType,
+  listQuery,
+  advancedFilterTree,
   sources,
   query,
-}: SearchTokenSourcesInput & { listEntityType: string }): Promise<string[] | null> {
+}: SearchTokenSourcesInput & {
+  listEntityType: string
+  listQuery: Record<string, unknown>
+  advancedFilterTree: AdvancedFilterTree | null
+}): Promise<string[] | null> {
   const selected = await lookupSearchTokensAcrossSources({ ctx, sources, query })
   if (!selected.matched) return null
   if (selected.ids.length > 0) return selected.ids
   if (resolveSearchConfig().useIlikeForNonEncryptedFields) return null
+  if (listRequestUsesCustomFields(listQuery, advancedFilterTree)) return null
   if (listCoversMoreThanSelectedOrganization(ctx)) {
     const listWide = await lookupSearchTokensAcrossSources({
       ctx: { ...ctx, selectedOrganizationId: null },
-      sources,
+      sources: sources.map(({ entityType, fields }) => ({ entityType, fields })),
       query,
     })
     if (!listWide.matched || listWide.ids.length > 0) return null

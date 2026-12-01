@@ -6,6 +6,7 @@ import {
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
@@ -216,34 +217,40 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
 
 describe('customers api utils - resolveListSearchEntityIds', () => {
   const PERSON = 'customers:customer_entity'
+  const PROFILE = 'customers:customer_person_profile'
 
-  type TokenRow = { entity_id: string; organization_id: string }
+  type TokenRow = { entity_id: string; organization_id: string; entity_type?: string }
+  type IndexedScope = { organizationId: string; entityType?: string; tenantId?: string }
 
   function createScopedCtx(options: {
     matches?: TokenRow[]
-    indexedOrganizationIds?: string[]
+    indexed?: IndexedScope[]
     selectedOrganizationId?: string | null
     organizationIds?: string[] | null
+    probeError?: Error
   }) {
     const {
       matches = [],
-      indexedOrganizationIds = ['parent'],
+      indexed = [{ organizationId: 'parent' }],
       selectedOrganizationId = 'parent',
       organizationIds = ['parent'],
+      probeError,
     } = options
     const lookups: Array<unknown> = []
+    const mappings: string[] = []
     const db = {
       selectFrom(table: string) {
-        let organizations: unknown
+        const conditions: Record<string, unknown> = {}
         let isLookup = false
-        const matchesScope = (organizationId: string) => {
-          if (organizations === undefined) return true
-          return Array.isArray(organizations) ? organizations.includes(organizationId) : organizations === organizationId
+        const matchesOrganization = (organizationId: string) => {
+          const wanted = conditions.organization_id
+          if (wanted === undefined) return true
+          return Array.isArray(wanted) ? wanted.includes(organizationId) : wanted === organizationId
         }
         const builder = {
           select: () => builder,
           where(column: unknown, _operator?: unknown, value?: unknown) {
-            if (typeof column === 'string' && column.endsWith('organization_id')) organizations = value
+            if (typeof column === 'string') conditions[column.replace('search_tokens.', '')] = value
             return builder
           },
           groupBy() {
@@ -253,12 +260,22 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
           having: () => builder,
           limit: () => builder,
           async execute() {
+            if (table === 'customer_people') mappings.push(table)
             if (table !== 'search_tokens' || !isLookup) return []
-            lookups.push(organizations)
-            return matches.filter((row) => matchesScope(row.organization_id))
+            if (conditions.entity_type === PERSON) lookups.push(conditions.organization_id)
+            return matches.filter(
+              (row) => (row.entity_type ?? PERSON) === conditions.entity_type && matchesOrganization(row.organization_id),
+            )
           },
           async executeTakeFirst() {
-            return indexedOrganizationIds.some(matchesScope) ? { one: 1 } : undefined
+            if (probeError) throw probeError
+            const found = indexed.some(
+              (row) =>
+                (row.entityType ?? PERSON) === conditions.entity_type &&
+                (row.tenantId ?? 'tenant-1') === conditions.tenant_id &&
+                matchesOrganization(row.organizationId),
+            )
+            return found ? { one: 1 } : undefined
           },
         }
         return builder
@@ -270,15 +287,29 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
       organizationIds,
       container: { resolve: (key: string) => (key === 'em' ? { getKysely: () => db } : undefined) },
     } as any
-    return { ctx, lookups }
+    return { ctx, lookups, mappings }
   }
 
-  function resolve(ctx: any, query = 'ada') {
+  function resolve(
+    ctx: any,
+    query = 'ada',
+    listQuery: Record<string, unknown> = {},
+    advancedFilterTree: AdvancedFilterTree | null = null,
+  ) {
     return resolveListSearchEntityIds({
       ctx,
       query,
       listEntityType: PERSON,
-      sources: [{ entityType: PERSON, fields: ['display_name'] }],
+      listQuery,
+      advancedFilterTree,
+      sources: [
+        { entityType: PERSON, fields: ['display_name'] },
+        {
+          entityType: PROFILE,
+          fields: ['job_title'],
+          mapToEntityIds: { table: 'customer_people', targetColumn: 'entity_id' },
+        },
+      ],
     })
   }
 
@@ -320,10 +351,52 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     await expect(resolve(ctx, query)).resolves.toBeNull()
   })
 
-  it('keeps the text filter when the listed organizations have no tokens', async () => {
-    const { ctx } = createScopedCtx({ indexedOrganizationIds: ['elsewhere'] })
+  it.each([
+    ['a custom field sort', { sortField: 'cf_priority' }, null],
+    ['a custom field sort selector', { sort: 'cf:priority' }, null],
+    ['a custom field filter', { cf_priority: '3' }, null],
+    [
+      'an advanced custom field rule',
+      {},
+      makeRuleTree({ field: 'cf_priority', operator: 'equals', value: '3' }),
+    ],
+  ])('keeps the text filter for %s', async (_case, listQuery, tree) => {
+    const { ctx } = createScopedCtx({})
+
+    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toBeNull()
+  })
+
+  it('stays empty for a base field sort and advanced rule', async () => {
+    const { ctx } = createScopedCtx({})
+    const tree = makeRuleTree({ field: 'status', operator: 'equals', value: 'active' })
+
+    await expect(resolve(ctx, 'ada', { sortField: 'name', status: 'active' }, tree)).resolves.toEqual([])
+  })
+
+  it.each([
+    ['no tokens exist', []],
+    ['tokens exist only in an unlisted organization', [{ organizationId: 'elsewhere' }]],
+    ['tokens exist only for the profile entity', [{ organizationId: 'parent', entityType: PROFILE }]],
+    ['tokens exist only for another tenant', [{ organizationId: 'parent', tenantId: 'tenant-2' }]],
+  ])('keeps the text filter when %s', async (_case, indexed) => {
+    const { ctx } = createScopedCtx({ indexed })
 
     await expect(resolve(ctx)).resolves.toBeNull()
+  })
+
+  it('keeps the text filter when the token probe fails', async () => {
+    const { ctx } = createScopedCtx({ probeError: new Error('probe failed') })
+
+    await expect(resolve(ctx)).resolves.toBeNull()
+  })
+
+  it('accepts tokens held only by a descendant organization', async () => {
+    const { ctx } = createScopedCtx({
+      organizationIds: ['parent', 'child'],
+      indexed: [{ organizationId: 'child' }],
+    })
+
+    await expect(resolve(ctx)).resolves.toEqual([])
   })
 
   it('keeps the text filter when the list covers no organization', async () => {
@@ -340,6 +413,16 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
 
     await expect(resolve(ctx)).resolves.toBeNull()
     expect(lookups).toEqual(['parent', ['parent', 'child']])
+  })
+
+  it('keeps the text filter for a descendant profile match without mapping its ids', async () => {
+    const { ctx, mappings } = createScopedCtx({
+      matches: [{ entity_id: 'profile-child', organization_id: 'child', entity_type: PROFILE }],
+      organizationIds: ['parent', 'child'],
+    })
+
+    await expect(resolve(ctx)).resolves.toBeNull()
+    expect(mappings).toEqual([])
   })
 
   it('returns an empty list when no listed organization has a match', async () => {

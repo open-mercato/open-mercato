@@ -141,6 +141,8 @@ const crud = makeCrudRoute({
               ctx,
               query: query.search,
               listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
