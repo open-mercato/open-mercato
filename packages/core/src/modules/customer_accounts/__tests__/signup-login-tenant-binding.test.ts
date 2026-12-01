@@ -49,14 +49,15 @@ describe('customer_accounts signup — organization lookup must bind tenantId', 
     expect(existingBranch).not.toMatch(/resolvePortalLoginUrl\s*\(\s*baseUrl\s*,\s*orgRow\.slug/)
   })
 
-  test('existing-account branch pays the bcrypt floor so the 202 response is not a timing oracle', () => {
-    expect(signupSource).toMatch(/from\s+['"]bcryptjs['"]/)
-    expect(signupSource).toMatch(/TIMING_EQUALIZATION_HASH\s*=\s*['"]\$2[aby]\$10\$/)
+  test('new and existing account branches pay the same configured timing floor', () => {
+    expect(signupSource).toMatch(/from\s+['"]@open-mercato\/shared\/lib\/auth\/passwordHasher['"]/)
+    expect(signupSource).not.toMatch(/from\s+['"]bcryptjs['"]/)
+
+    expect(signupSource).toMatch(/await\s+getPasswordHasher\(\)\.equalizeTiming\(password\s*\?\?\s*''\)[\s\S]*?if\s*\(existing\)/)
 
     const existingBranchMatch = signupSource.match(/if\s*\(\s*existing\s*\)\s*\{([\s\S]*?)\n\s{2}\}/)
     expect(existingBranchMatch).not.toBeNull()
-    const existingBranch = existingBranchMatch?.[1] ?? ''
-    expect(existingBranch).toMatch(/await\s+bcryptCompare\s*\(\s*password\s*,\s*TIMING_EQUALIZATION_HASH\s*\)/)
+    expect(existingBranchMatch?.[1] ?? '').not.toMatch(/getPasswordHasher\(\)\.hash\(/)
   })
 })
 
@@ -90,15 +91,14 @@ describe('customer_accounts login — emailVerifiedAt gate blocks unverified acc
     expect(source).not.toMatch(/Please verify your email/i)
   })
 
-  test('inactive and locked branches pay the bcrypt floor so they are not a timing oracle (#2694)', () => {
-    expect(source).toMatch(/from\s+['"]bcryptjs['"]/)
-    expect(source).toMatch(/TIMING_EQUALIZATION_HASH\s*=\s*['"]\$2[aby]\$10\$/)
+  test('inactive and locked branches pay the password-hash floor so they are not a timing oracle (#2694)', () => {
+    expect(source).toMatch(/from\s+['"]@open-mercato\/shared\/lib\/auth\/passwordHasher['"]/)
 
     const inactiveBranch = source.match(/if\s*\(\s*!\s*user\.isActive\s*\)\s*\{([\s\S]*?)\n\s{2}\}/)?.[1] ?? ''
-    expect(inactiveBranch).toMatch(/await\s+bcryptCompare\s*\(\s*password\s*,\s*TIMING_EQUALIZATION_HASH\s*\)/)
+    expect(inactiveBranch).toMatch(/await\s+getPasswordHasher\(\)\.equalizeTiming\(\s*password\s*\)/)
 
     const lockoutBranch = source.match(/checkLockout\(user\)\s*\)\s*\{([\s\S]*?)\n\s{2}\}/)?.[1] ?? ''
-    expect(lockoutBranch).toMatch(/await\s+bcryptCompare\s*\(\s*password\s*,\s*TIMING_EQUALIZATION_HASH\s*\)/)
+    expect(lockoutBranch).toMatch(/await\s+getPasswordHasher\(\)\.equalizeTiming\(\s*password\s*\)/)
   })
 
   test('inactive and locked branches return the generic 401 body, never a distinct status or message (#2694)', () => {

@@ -1,10 +1,12 @@
 import { cookies } from 'next/headers.js'
+import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -86,6 +88,26 @@ export function attachTrustedAuthContext(
 ): Request {
   ;(request as unknown as Record<symbol, TrustedAuthContextEnvelope>)[TRUSTED_AUTH_CONTEXT_SYMBOL] = envelope
   return request
+}
+
+export function isDispatcherTrustedAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env.OM_DISPATCHER_TRUSTED_AUTH, true)
+}
+
+/**
+ * Hand the API dispatcher's auth resolution to the route handler it is about to call, so
+ * `getAuthFromRequest(req)` inside the handler (CRUD factory `ensureAuth`, hand-written routes)
+ * reuses it instead of building another request container and re-running the session-integrity
+ * queries (#2958). Only an `authenticated` resolution is shared: `missing`/`invalid` cost no
+ * session queries to recompute, and a transient `error` must stay retryable inside the handler.
+ * `OM_DISPATCHER_TRUSTED_AUTH=off` restores per-call re-resolution.
+ */
+export function shareDispatcherAuthResolution(request: Request, resolution: AuthResolution): boolean {
+  if (resolution.status !== 'authenticated' || !resolution.auth) return false
+  if (!isDispatcherTrustedAuthEnabled()) return false
+  if (readTrustedAuthContext(request)) return false
+  attachTrustedAuthContext(request, { auth: resolution.auth, status: resolution.status })
+  return true
 }
 
 function readTrustedAuthContext(request: Request): TrustedAuthContextEnvelope | null {
@@ -200,22 +222,38 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
   const cachedAuth = cached && !verifiedSessionKeyId && regularApiKeyAuthContexts.has(cached)
     ? cached as Exclude<AuthContext, null>
     : null
-  if (cachedAuth && !cachedAuth.tenantId) return cachedAuth
   try {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
-    if (cachedAuth?.tenantId) {
-      const tenant = await findOneWithDecryption(em, Tenant, { id: cachedAuth.tenantId, deletedAt: null, isActive: true })
-      if (!tenant) {
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    if (cachedAuth) {
+      if (cachedAuth.tenantId) {
+        const tenant = await findOneWithDecryption(em, Tenant, { id: cachedAuth.tenantId, deletedAt: null, isActive: true })
+        if (!tenant) {
+          cache.setMiss(secret)
+          return null
+        }
+      }
+      const liveKey = cachedAuth.keyId
+        ? await findOneWithDecryption(em, ApiKey, {
+          id: cachedAuth.keyId,
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+          deletedAt: null,
+        }, { fields: ['expiresAt'], disableIdentityMap: true }, {
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+        })
+        : null
+      if (!liveKey || (liveKey.expiresAt && liveKey.expiresAt.getTime() <= Date.now())) {
         cache.setMiss(secret)
         return null
       }
       return cachedAuth
     }
     const { findApiKeyBySecret } = await import('@open-mercato/core/modules/api_keys/services/apiKeyService')
-    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
     const { isSessionBoundApiKey, resolveApiKeyRoleIds } = await import('@open-mercato/core/modules/api_keys/services/sessionKeyRoles')
     const { Role, RoleAcl, User } = await import('@open-mercato/core/modules/auth/data/entities')
 
@@ -382,7 +420,7 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
     ])
     const container = await createRequestContainer()
     const em = container.resolve('em') as EntityManager
-    return await resolveCanonicalStaffAuthContext(em, auth)
+    return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
   } catch (err) {
     // A thrown error here means we could not check the token against the
     // database (DB down, pool exhausted, timeout). This is NOT the same as the
