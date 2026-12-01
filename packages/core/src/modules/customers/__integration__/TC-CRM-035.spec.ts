@@ -3,6 +3,8 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 test.describe('TC-CRM-035: Company changelog tab filters, export, and pagination', () => {
   test('should show filtered company changes and export them as CSV', async ({ page, request }) => {
     test.slow()

@@ -44,6 +44,7 @@ const customerRbacService = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return { validateMutation: validateMutationMock, afterMutationSuccess: afterMutationSuccessMock }
     if (name === 'em') return em
     if (name === 'rbacService') return rbacService
     if (name === 'customerRbacService') return customerRbacService
@@ -51,8 +52,8 @@ const container = {
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn(async () => null as unknown)
-const runCrudMutationGuardAfterSuccessMock = jest.fn(async () => undefined)
+const validateMutationMock = jest.fn(async () => null as unknown)
+const afterMutationSuccessMock = jest.fn(async () => undefined)
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -60,11 +61,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: userId, tenantId, orgId: organizationId })),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/data/entities', () => ({
@@ -100,7 +96,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       }
       return null
     })
-    validateCrudMutationGuardMock.mockResolvedValue(null)
+    validateMutationMock.mockResolvedValue(null)
   })
 
   afterAll(() => {
@@ -161,7 +157,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
   })
 
   it('blocks the write when the generic mutation guard rejects it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    validateMutationMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(423)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
@@ -169,11 +165,10 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
   })
 
   it('runs the mutation-guard after-success hook when the guard requests it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
+    validateMutationMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(200)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(afterMutationSuccessMock).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'customer_accounts.role',
         resourceId: roleId,
@@ -213,7 +208,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       organizationId,
       deletedAt: null,
     })
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(validateMutationMock).not.toHaveBeenCalled()
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })
