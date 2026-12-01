@@ -18,7 +18,8 @@ const logger = createLogger('agent_orchestrator').child({ worker: 'llm-judge' })
  * trace ingest command for a sampled subset of runs; scores each run's output
  * against the tenant's enabled llm_judge assertions and appends warn results.
  * Never on the critical path — a model/provider failure only logs (the run's
- * gate verdict already stands).
+ * gate verdict already stands). Judge results usually land after the run's
+ * OTel export, so a job that wrote any result re-enqueues that export.
  */
 export const metadata: WorkerMeta = {
   queue: AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE,
@@ -43,8 +44,6 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
       error: error instanceof Error ? error.message : String(error),
     })
   }
-  // Judge scores usually land after the run was exported; re-export so the
-  // trace carries them as `gen_ai.evaluation.result` events.
   if (judged > 0) {
     await enqueueOtelExportForRunEvent({ id: runId, tenantId: scope.tenantId }, container, {
       enqueue: (exportJob, options) => getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(exportJob, options),
