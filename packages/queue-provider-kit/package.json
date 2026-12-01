@@ -26,6 +26,10 @@
       "types": "./src/tracing.ts",
       "default": "./dist/tracing.js"
     },
+    "./introspection": {
+      "types": "./src/introspection.ts",
+      "default": "./dist/introspection.js"
+    },
     "./stock": {
       "types": "./src/stock.ts",
       "default": "./dist/stock.js"

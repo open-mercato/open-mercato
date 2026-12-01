@@ -4,6 +4,7 @@ import { createAsyncQueue } from './strategies/async'
 import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { QueueDriverError } from './driver'
+import { QueueIntrospectionUnavailableError } from './introspection'
 import {
   createExternalQueueProducer,
   getRegisteredStockQueueProvider,
@@ -68,6 +69,34 @@ function createLazyStockQueue<T, Strategy extends QueueStrategyType>(
       return closing
     },
     getJobCounts: () => use((queue) => queue.getJobCounts()),
+    get getFailedJobsSummary() {
+      if (resolved ? !resolved.getFailedJobsSummary : strategy === 'local') return undefined
+      return (limit: number, offset?: number, opts?: { type?: string }) => use(async (queue) => {
+        if (!queue.getFailedJobsSummary) throw new QueueIntrospectionUnavailableError()
+        return queue.getFailedJobsSummary(limit, offset, opts)
+      })
+    },
+    get getProcessingStats() {
+      if (resolved && !resolved.getProcessingStats) return undefined
+      return (opts?: Parameters<NonNullable<Queue<T>['getProcessingStats']>>[0]) => use(async (queue) => {
+        if (!queue.getProcessingStats) throw new QueueIntrospectionUnavailableError()
+        return queue.getProcessingStats(opts)
+      })
+    },
+    get getInFlightJobsSummary() {
+      if (resolved && !resolved.getInFlightJobsSummary) return undefined
+      return (opts: Parameters<NonNullable<Queue<T>['getInFlightJobsSummary']>>[0]) => use(async (queue) => {
+        if (!queue.getInFlightJobsSummary) throw new QueueIntrospectionUnavailableError()
+        return queue.getInFlightJobsSummary(opts)
+      })
+    },
+    get getRecentJobs() {
+      if (resolved && !resolved.getRecentJobs) return undefined
+      return (opts: Parameters<NonNullable<Queue<T>['getRecentJobs']>>[0]) => use(async (queue) => {
+        if (!queue.getRecentJobs) throw new QueueIntrospectionUnavailableError()
+        return queue.getRecentJobs(opts)
+      })
+    },
   }
 }
 
