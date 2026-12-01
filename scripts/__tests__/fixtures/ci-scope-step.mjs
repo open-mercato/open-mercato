@@ -203,7 +203,7 @@ export function turboLsOutput(packageNames) {
 export function runJobScopeStep({
   eventName = 'pull_request',
   level = 'scoped',
-  specOnly = false,
+  areaModules = [],
   changedFiles = [],
   affectedPackages = [],
   turboOutput,
@@ -237,7 +237,7 @@ export function runJobScopeStep({
         GITHUB_STEP_SUMMARY: summary,
         EVENT_NAME: eventName,
         SCOPE_LEVEL: level,
-        SCOPE_SPEC_ONLY: String(specOnly),
+        SCOPE_AREA_MODULES: areaModules.join(','),
         NM_CACHE_HIT: nmCacheHit,
         STUB_CALLS: calls,
         STUB_BASE_COMMIT_PRESENT: String(baseCommitPresent),
