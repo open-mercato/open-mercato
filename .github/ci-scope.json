@@ -29,6 +29,7 @@
       "gateway_autopay",
       "gateway_stripe",
       "gateway_tpay",
+      "gus_regon",
       "storage_s3",
       "sync_akeneo",
       "sync_excel"
