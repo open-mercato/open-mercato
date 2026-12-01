@@ -6,10 +6,10 @@ import { spawn } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { listPublishablePackages } from '../registry/publish.mjs'
-import { createStandaloneIntegrationEnvironment } from '../lib/standalone-integration-env.mjs'
+import { createStandaloneIntegrationEnvironment, writeStandaloneIntegrationEnv } from '../lib/standalone-integration-env.mjs'
 import { assertStandaloneSmokeCoverage, pinStandalonePackages, prepareStandaloneLocalPackages, verifyStandalonePackages } from '../lib/standalone-pr-gate.mjs'
 import { assertProductionBuildArtifacts } from '../lib/standalone-build-artifacts.mjs'
-import { createStandaloneCommandRunner } from '../lib/standalone-command.mjs'
+import { createStandaloneCommandRunner, stopStandaloneChild } from '../lib/standalone-command.mjs'
 import { createStandaloneCleanup, registerStandaloneCleanup } from '../lib/standalone-local-cleanup.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -17,6 +17,7 @@ const { values } = parseArgs({ options: {
   source: { type: 'string', default: 'local' },
   version: { type: 'string' },
   'app-dir': { type: 'string' },
+  'canary-dir': { type: 'string' },
   suite: { type: 'string' },
   'base-ref': { type: 'string' },
 } })
@@ -28,11 +29,16 @@ if (source === 'published' && !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(values.versio
   throw new Error('Published source requires an exact --version')
 }
 if (suite === 'affected' && !values['base-ref']) throw new Error('Affected suite requires --base-ref')
+if (values['canary-dir'] && source !== 'published') throw new Error('The clean-scaffold canary requires published packages')
 const databaseUrl = process.env.STANDALONE_DATABASE_URL
 if (!databaseUrl) throw new Error('STANDALONE_DATABASE_URL must explicitly identify a disposable integration database')
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-standalone-gate-'))
 const appDir = path.resolve(values['app-dir'] ?? path.join(scratchDir, 'app'))
 if (fs.existsSync(appDir)) throw new Error(`Standalone app directory already exists: ${appDir}`)
+const canaryDir = values['canary-dir'] ? path.resolve(values['canary-dir']) : null
+if (canaryDir && (canaryDir === appDir || canaryDir.startsWith(`${appDir}${path.sep}`) || fs.existsSync(canaryDir))) {
+  throw new Error('The standalone canary requires a new directory outside the integration app')
+}
 const appUrl = 'http://localhost:3001'
 const { appEnv, testEnv } = createStandaloneIntegrationEnvironment({ appDir, repoRoot, baseUrl: appUrl, databaseUrl })
 const installEnv = {
@@ -49,7 +55,11 @@ const commandRunner = createStandaloneCommandRunner({
   defaultCwd: repoRoot,
   retryScript: path.join(repoRoot, 'scripts', 'ci', 'npm-retry-on-quarantine.sh'),
 })
-const cleanupRuntime = createStandaloneCleanup({ stopCommand: commandRunner.stop, stopServer, stopDatabase: () => {} })
+const cleanupRuntime = createStandaloneCleanup({
+  stopCommand: commandRunner.stop,
+  stopServer: () => stopStandaloneChild(server),
+  stopDatabase: () => {},
+})
 const removeSignalHandlers = registerStandaloneCleanup(cleanupRuntime)
 const run = commandRunner.run
 
@@ -78,9 +88,10 @@ async function startServer() {
   fs.closeSync(logFd)
   let spawnError = null
   server.once('error', (error) => { spawnError = error })
-  for (let attempt = 0; attempt < 180; attempt += 1) {
+  const deadline = Date.now() + 180_000
+  while (Date.now() < deadline) {
     if (spawnError) throw spawnError
-    if (server.exitCode !== null) throw new Error(`Standalone app exited before readiness: ${logPath}`)
+    if (server.exitCode !== null || server.signalCode !== null) throw new Error(`Standalone app exited before readiness: ${logPath}`)
     try {
       const response = await fetch(`${appUrl}/login`, { signal: AbortSignal.timeout(2_000) })
       if (response.ok) return
@@ -88,21 +99,6 @@ async function startServer() {
     await delay(1_000)
   }
   throw new Error(`Standalone app did not become ready: ${logPath}`)
-}
-
-async function stopServer() {
-  if (!server?.pid) return
-  const exited = new Promise((resolve) => server.once('close', resolve))
-  function signal(signalName) {
-    try {
-      process.kill(process.platform === 'win32' ? server.pid : -server.pid, signalName)
-    } catch (error) {
-      if (error.code !== 'ESRCH') throw error
-    }
-  }
-  signal('SIGTERM')
-  await Promise.race([exited, delay(10_000)])
-  signal('SIGKILL')
 }
 
 try {
@@ -114,15 +110,20 @@ try {
   if (!scaffoldPackage) throw new Error('create-mercato-app was not packed')
   await run('npm', ['exec', '--yes', '--package', scaffoldPackage, '--', 'create-mercato-app', appDir,
     '--preset', 'classic', '--skip-agentic-setup', '--no-init-git'], { retry: source === 'published' })
-  const manifestPath = path.join(appDir, 'package.json')
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-  const installedManifest = source === 'local'
-    ? pinStandalonePackages(manifest, packages)
-    : { ...manifest, dependencies: { ...manifest.dependencies, '@open-mercato/enterprise': values.version } }
-  fs.writeFileSync(manifestPath, `${JSON.stringify(installedManifest, null, 2)}\n`)
-  const exampleEnv = fs.readFileSync(path.join(appDir, '.env.example'), 'utf8')
-  fs.writeFileSync(path.join(appDir, '.env'), `${exampleEnv.trimEnd()}\n${Object.entries(appEnv).map(([key, value]) => `${key}=${value}`).join('\n')}\n`)
+  if (source === 'local') {
+    const manifestPath = path.join(appDir, 'package.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    fs.writeFileSync(manifestPath, `${JSON.stringify(pinStandalonePackages(manifest, packages), null, 2)}\n`)
+  }
   await run('yarn', ['install'], { cwd: appDir, env: installEnv, retry: source === 'published' })
+  if (canaryDir) {
+    await run('cp', ['-a', appDir, canaryDir])
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, 'canary-ready=true\n')
+  }
+  writeStandaloneIntegrationEnv(appDir, appEnv)
+  if (source === 'published') {
+    await run('yarn', ['add', `@open-mercato/enterprise@${values.version}`], { cwd: appDir, env: installEnv, retry: true })
+  }
   if (source === 'local') console.log(`Verified PR package contents: ${verifyStandalonePackages(appDir, packages).join(', ')}`)
   await run('yarn', ['generate'], { cwd: appDir, env: appEnv })
   await run('yarn', ['tsx', 'scripts/prepare-standalone-example-integration.ts', appDir], { env: appEnv })
@@ -134,10 +135,11 @@ try {
   })
   assertProductionBuildArtifacts(appDir)
   await startServer()
-  await run('yarn', ['tsx', 'scripts/ci/select-standalone-tests.ts', suite, values['base-ref'] ?? '', selectionPath], { env: testEnv })
+  const selectionEnv = { ...testEnv, OM_INTEGRATION_MODULES: '' }
+  await run('yarn', ['tsx', 'scripts/ci/select-standalone-tests.ts', suite, values['base-ref'] ?? '', selectionPath], { env: selectionEnv })
   const selection = JSON.parse(fs.readFileSync(selectionPath, 'utf8'))
   if (!selection.selected.length) throw new Error('Standalone gate selected no tests')
-  await run('yarn', ['test:integration', ...selection.selected], { env: { ...testEnv, OM_INTEGRATION_MODULES: '' } })
+  await run('yarn', ['test:integration', ...(suite === 'full' ? [] : selection.selected)], { env: selectionEnv })
   assertStandaloneSmokeCoverage(JSON.parse(fs.readFileSync(path.join(repoRoot, '.ai', 'qa', 'test-results', 'results.json'), 'utf8')), { executed: true })
 } catch (error) {
   console.error(error.message)

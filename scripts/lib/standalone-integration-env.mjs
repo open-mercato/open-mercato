@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { assertStandaloneIntegrationEnvironment } from './standalone-integration-contract.mjs'
 
@@ -10,6 +11,7 @@ export function createStandaloneIntegrationEnvironment({ appDir, repoRoot, baseU
     AUTH_SECRET: 'ci-standalone-test-auth-secret',
     JWT_SECRET: 'ci-standalone-test-jwt-secret-32-chars-min',
     OM_SECURITY_MFA_SETUP_SECRET: 'ci-standalone-test-mfa-setup-secret',
+    OM_INIT_SUPERADMIN_PASSWORD: 'StandaloneSmokeTest-Only-1!',
     TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'ci-standalone-test-fallback-key',
     NODE_ENV: 'test',
     OM_TEST_MODE: '1',
@@ -45,4 +47,14 @@ export function createStandaloneIntegrationEnvironment({ appDir, repoRoot, baseU
   }
   assertStandaloneIntegrationEnvironment(environment)
   return environment
+}
+
+export function writeStandaloneIntegrationEnv(appDir, appEnv) {
+  const example = fs.readFileSync(path.join(appDir, '.env.example'), 'utf8')
+  const preserved = example.split(/\r?\n/).filter((line) => {
+    const assignment = /^\s*(?:export\s+)?([A-Za-z_][\w]*)\s*=/.exec(line)
+    return !assignment || !Object.hasOwn(appEnv, assignment[1])
+  }).join('\n').trimEnd()
+  const managed = Object.entries(appEnv).map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+  fs.writeFileSync(path.join(appDir, '.env'), [preserved, ...managed, ''].join('\n'), { mode: 0o600 })
 }

@@ -236,8 +236,34 @@ test('develop snapshot standalone initialization replaces the scaffold database 
   const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
   assert.match(workflow, /STANDALONE_DATABASE_URL: postgres:\/\/mercato:secret@localhost:5432\/mercato_test/)
   assert.match(runner, /process\.env\.STANDALONE_DATABASE_URL/)
-  assert.match(runner, /Object\.entries\(appEnv\)/)
+  assert.match(runner, /writeStandaloneIntegrationEnv\(appDir, appEnv\)/)
   assert.match(runner, /run\('yarn', \['initialize'\], \{ cwd: appDir, env: appEnv \}\)/)
+})
+
+test('develop snapshot standalone post-publish canary runs on a clean copy and never skips the integration suite', () => {
+  const workflow = readText(snapshotWorkflowPath)
+  const integrationIndex = stepIndex(workflow, 'Run published standalone integration suite')
+  const canaryIndex = stepIndex(workflow, 'Post-publish canary - yarn ci on a clean scaffold (7 GB cap)')
+  assert.ok(integrationIndex < canaryIndex, 'A canary failure must not skip the integration suite')
+  assert.match(workflow.slice(integrationIndex, canaryIndex), /--canary-dir \/tmp\/standalone-app-canary/)
+
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  const installIndex = runner.indexOf("await run('yarn', ['install']")
+  const copyIndex = runner.indexOf("await run('cp', ['-a', appDir, canaryDir])")
+  const readyIndex = runner.indexOf('canary-ready=true')
+  const configureIndex = runner.indexOf('writeStandaloneIntegrationEnv(appDir, appEnv)')
+  const enterpriseIndex = runner.indexOf("await run('yarn', ['add',")
+  const activationIndex = runner.indexOf('scripts/prepare-standalone-example-integration.ts')
+  assert.ok(installIndex >= 0 && installIndex < copyIndex)
+  assert.ok(copyIndex < readyIndex && readyIndex < configureIndex)
+  assert.ok(configureIndex < enterpriseIndex && enterpriseIndex < activationIndex)
+
+  const canaryStep = workflow.slice(canaryIndex)
+  assert.match(canaryStep, /if: \$\{\{ !cancelled\(\) && steps\.standalone\.outputs\.canary-ready == 'true' \}\}/)
+  assert.match(canaryStep, /\byarn ci\b/)
+  assert.match(canaryStep, /docker run --rm --memory=7g --memory-swap=7g --cpus=2/)
+  assert.match(canaryStep, /-e CIRCLE_NODE_TOTAL=2\b/, 'Next must start one build worker, as on a real 2-vCPU runner')
+  assert.match(canaryStep, /-w \/tmp\/standalone-app-canary/)
 })
 
 test('standalone example activation helper is executable through the workflow CJS entrypoint', () => {

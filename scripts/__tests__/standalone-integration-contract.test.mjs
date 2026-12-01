@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { createStandaloneIntegrationEnvironment } from '../lib/standalone-integration-env.mjs'
+import { parseEnv } from 'node:util'
+import { createStandaloneIntegrationEnvironment, writeStandaloneIntegrationEnv } from '../lib/standalone-integration-env.mjs'
 import { assertStandaloneIntegrationEnvironment } from '../lib/standalone-integration-contract.mjs'
 
 function environment() {
@@ -15,6 +18,17 @@ function environment() {
 
 test('standalone environment keeps server and drain processes on the same stores', () => {
   assert.doesNotThrow(() => assertStandaloneIntegrationEnvironment(environment()))
+})
+
+test('materializing the app environment replaces managed template defaults exactly once', (context) => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'standalone-env-'))
+  context.after(() => fs.rmSync(appDir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(appDir, '.env.example'), 'export DATABASE_URL = placeholder\r\nUNRELATED=value\r\n')
+  const { appEnv } = environment()
+  writeStandaloneIntegrationEnv(appDir, appEnv)
+  const env = fs.readFileSync(path.join(appDir, '.env'), 'utf8')
+  assert.equal(env.match(/DATABASE_URL\s*=/g)?.length, 1)
+  assert.deepEqual(parseEnv(env), { UNRELATED: 'value', ...appEnv })
 })
 
 test('a cache path changed on only the app side fails before building', () => {

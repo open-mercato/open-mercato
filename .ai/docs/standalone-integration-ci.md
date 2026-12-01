@@ -2,6 +2,8 @@
 
 The existing snapshot job installs the exact published snapshot into a disposable scaffold, production-builds and starts the app, then runs repository integration specs against it. Its push trigger and frequency are unchanged. No standalone integration job runs automatically on pull requests.
 
+The runner copies the installed scaffold for the post-publish canary before writing the integration environment or adding enterprise and fixture modules. The workflow runs `yarn ci` on that clean copy under the existing 7 GB and 2 vCPU limits, even if a subsequent integration step fails.
+
 ## Shared runtime configuration
 
 `scripts/lib/standalone-integration-env.mjs` owns the app and test-process settings. `scripts/ci/standalone-integration.mjs` consumes it for both package sources; `scripts/test-create-app-integration.ts` uses it for the local parity flow.

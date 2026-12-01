@@ -1,6 +1,27 @@
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 
+export async function stopStandaloneChild(child) {
+  const pid = child?.pid
+  if (!pid) return
+  const closed = child.exitCode !== null || child.signalCode !== null
+    ? Promise.resolve()
+    : new Promise((resolve) => child.once('close', resolve))
+  const signalGroup = (signal) => {
+    try {
+      process.kill(process.platform === 'win32' ? pid : -pid, signal)
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
+  }
+  signalGroup('SIGTERM')
+  await Promise.race([closed, delay(5_000, undefined, { ref: false })])
+  if (process.platform !== 'win32' || (child.exitCode === null && child.signalCode === null)) {
+    signalGroup('SIGKILL')
+  }
+  await closed
+}
+
 export function createStandaloneCommandRunner({ defaultCwd, retryScript } = {}) {
   let activeChild = null
 
@@ -31,23 +52,5 @@ export function createStandaloneCommandRunner({ defaultCwd, retryScript } = {}) 
     }
   }
 
-  async function stop() {
-    const child = activeChild
-    if (!child?.pid) return
-    const closed = child.exitCode !== null || child.signalCode !== null
-      ? Promise.resolve(true)
-      : new Promise((resolve) => child.once('close', () => resolve(true)))
-    const signal = (signalName) => {
-      try {
-        process.kill(process.platform === 'win32' ? child.pid : -child.pid, signalName)
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error
-      }
-    }
-    signal('SIGTERM')
-    const closedGracefully = await Promise.race([closed, delay(5_000).then(() => false)])
-    if (!closedGracefully) signal('SIGKILL')
-  }
-
-  return { run, stop }
+  return { run, stop: () => stopStandaloneChild(activeChild) }
 }

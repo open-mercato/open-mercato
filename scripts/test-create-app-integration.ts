@@ -5,18 +5,22 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createServer } from 'node:net'
+import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '@playwright/test'
-import { createAppBin, createStandaloneInstallEnv, VERDACCIO_URL } from './lib/verdaccio'
+import { createAppBin, createStandaloneInstallEnv, ensureVerdaccioPublished, VERDACCIO_URL } from './lib/verdaccio'
 import { assertProductionBuildArtifacts } from './lib/standalone-build-artifacts.mjs'
-import { createStandaloneCommandRunner } from './lib/standalone-command.mjs'
-import { createStandaloneIntegrationEnvironment } from './lib/standalone-integration-env.mjs'
+import { createStandaloneCommandRunner, stopStandaloneChild } from './lib/standalone-command.mjs'
+import { createStandaloneIntegrationEnvironment, writeStandaloneIntegrationEnv } from './lib/standalone-integration-env.mjs'
 import { startStandaloneDatabase } from './lib/standalone-local-database.mjs'
 import { createStandaloneCleanup, registerStandaloneCleanup } from './lib/standalone-local-cleanup.mjs'
 import { findChromiumPreflightFailure, PLAYWRIGHT_BROWSERS_DOCS_URL } from './lib/playwright-browsers.mjs'
+import { withPackedStandaloneRegistry } from './lib/packed-kernel-boot'
+import { parsePresetBootArgs, runPresetBoot } from './lib/standalone-preset-boot'
+import { runStandalonePresetInitialization } from './lib/standalone-preset-initialization'
 import {
   EXAMPLE_ACTIVATION_ENTRY,
   assertExampleActivation,
@@ -73,14 +77,6 @@ function withStandaloneBuildNodeOptions(value: string | undefined): string {
   return `${normalized} ${STANDALONE_BUILD_NODE_OPTIONS}`
 }
 
-function writeStandaloneEnv(appDir: string, appEnv: Record<string, string>): void {
-  const envExamplePath = path.join(appDir, '.env.example')
-  const envPath = path.join(appDir, '.env')
-  const example = fs.existsSync(envExamplePath) ? fs.readFileSync(envExamplePath, 'utf8') : ''
-  const managed = Object.entries(appEnv).map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-  fs.writeFileSync(envPath, `${example.trimEnd()}\n${managed.join('\n')}\n`)
-}
-
 function rootIntegrationArgs(): string[] {
   const separator = process.argv.indexOf('--')
   const rawArgs = separator === -1 ? process.argv.slice(2) : process.argv.slice(separator + 1)
@@ -123,7 +119,7 @@ async function waitForStandaloneApp(params: {
     const deadline = Date.now() + 180_000
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError
-      if (child.exitCode !== null) throw new Error('Standalone production server exited before readiness')
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Standalone production server exited before readiness')
       try {
         const response = await fetch(`${params.env.APP_URL}/login`, { signal: AbortSignal.timeout(2_000) })
         if (response.ok) return child
@@ -132,26 +128,9 @@ async function waitForStandaloneApp(params: {
     }
     throw new Error('Standalone production server did not become ready')
   } catch (error) {
-    await stopStandaloneEphemeralApp(child)
+    await stopStandaloneChild(child)
     throw error
   }
-}
-
-async function stopStandaloneEphemeralApp(child: ChildProcessWithoutNullStreams | null): Promise<void> {
-  if (!child?.pid) return
-  const closed = child.exitCode !== null || child.signalCode !== null
-    ? Promise.resolve()
-    : new Promise<void>((resolve) => child.once('close', () => resolve()))
-  const signal = (signalName: NodeJS.Signals): void => {
-    try {
-      process.kill(process.platform === 'win32' ? child.pid! : -child.pid!, signalName)
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error
-    }
-  }
-  signal('SIGTERM')
-  await Promise.race([closed, delay(5_000, undefined, { ref: false })])
-  signal('SIGKILL')
 }
 
 // --template case (spec .ai/specs/2026-11-04-create-app-template-flag.md, "Integration test"). The scaffolded app
@@ -364,7 +343,22 @@ function ensurePlaywrightBrowsersInstalled(): void {
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === '--kernel-boot') {
+    await withPackedStandaloneRegistry(ROOT, (registryUrl) => runStandalonePresetInitialization(ROOT, { kernelOnly: true, registryUrl }))
+    return
+  }
+  if (process.argv[2] === '--presets-init-only') {
+    await ensureVerdaccioPublished(ROOT)
+    await runStandalonePresetInitialization(ROOT)
+    return
+  }
+
+  const presetBoot = parsePresetBootArgs(rootIntegrationArgs())
   ensurePlaywrightBrowsersInstalled()
+  if (presetBoot) {
+    await runPresetBoot(ROOT, presetBoot, withStandaloneBuildNodeOptions(process.env.NODE_OPTIONS))
+    return
+  }
 
   const cleanup = process.argv.includes('--cleanup')
   const testArgs = rootIntegrationArgs()
@@ -372,13 +366,20 @@ async function main(): Promise<void> {
   const appDir = path.join(tempRoot, 'standalone-app')
   const standaloneInstallEnv = createStandaloneInstallEnv(tempRoot)
   let standaloneProcess: ChildProcessWithoutNullStreams | null = null
+  let outboxWorker: ReturnType<typeof spawn> | null = null
 
   let database: Awaited<ReturnType<typeof startStandaloneDatabase>> | null = null
   let stopDatabase: (() => void) | null = null
   const commandRunner = createStandaloneCommandRunner({ defaultCwd: ROOT })
   const cleanupRuntime = createStandaloneCleanup({
     stopCommand: commandRunner.stop,
-    stopServer: () => stopStandaloneEphemeralApp(standaloneProcess),
+    stopServer: async () => {
+      try {
+        await stopStandaloneChild(outboxWorker)
+      } finally {
+        await stopStandaloneChild(standaloneProcess)
+      }
+    },
     stopDatabase: () => stopDatabase?.(),
   })
   const removeSignalHandlers = registerStandaloneCleanup(cleanupRuntime)
@@ -422,7 +423,7 @@ async function main(): Promise<void> {
       run: commandRunner.run,
     })
 
-    writeStandaloneEnv(appDir, appEnv)
+    writeStandaloneIntegrationEnv(appDir, appEnv)
     ensureEnterpriseDependency(appDir)
     await commandRunner.run('yarn', ['install'], {
       cwd: appDir,
@@ -435,10 +436,24 @@ async function main(): Promise<void> {
       env: { ...appRuntimeEnv, NODE_ENV: 'production' },
     })
     assertProductionBuildArtifacts(appDir, { onSuccess: (label) => console.log(green(`✔ ${label}`)) })
-    await assertModulesUnregistered(appDir, ['example', 'example_customers_sync', 'design_system'])
+    const useSectionFixtures = process.env.OM_TEST_CRUD_FORM_POLICY_FIXTURES === '1'
+    await assertModulesUnregistered(appDir, [
+      'example', 'example_customers_sync', 'design_system', ...(useSectionFixtures ? ['form_policy_fixture'] : []),
+    ])
     console.log(green('✔ Runtime-disabled scaffold baseline contains no reference-module output'))
 
-    enableModuleEntry(modulesConfigPath(appDir), EXAMPLE_ACTIVATION_ENTRY)
+    if (useSectionFixtures) {
+      const fixtureModule = 'form_policy_fixture'
+      const fixtureRoot = path.join(ROOT, '.ai', 'qa', 'fixtures', 'crudform-section-policy', 'src', 'modules', fixtureModule)
+      const target = path.join(appDir, 'src', 'modules', fixtureModule)
+      if (fs.existsSync(target)) throw new Error('Section policy fixture already exists in scaffold')
+      fs.cpSync(fixtureRoot, target, { recursive: true, errorOnExist: true, force: false })
+      enableModuleEntry(modulesConfigPath(appDir), { id: fixtureModule, from: '@app' })
+    }
+    enableModuleEntry(modulesConfigPath(appDir), useSectionFixtures ? {
+      ...EXAMPLE_ACTIVATION_ENTRY,
+      additionalPropertiesSource: "overrides: { forms: { sections: { 'example.todo/showcase/update/observer': null } } },",
+    } : EXAMPLE_ACTIVATION_ENTRY)
     console.log(cyan('Building the explicitly activated example fixture in production mode'))
     await commandRunner.run('yarn', ['build'], {
       cwd: appDir,
@@ -459,17 +474,16 @@ async function main(): Promise<void> {
     if (testArgs.length > 0) {
       console.log(cyan(`Playwright args: ${testArgs.join(' ')}`))
     }
-    await commandRunner.run('yarn', ['test:integration', ...testArgs], {
-      cwd: ROOT,
-      env: {
-        ...integrationEnv,
-        BASE_URL: baseUrl,
-        APP_URL: baseUrl,
-        NEXT_PUBLIC_APP_URL: baseUrl,
-        DATABASE_URL: database.databaseUrl,
-        OM_TEST_APP_ROOT: appDir,
-      },
-    })
+    if (useSectionFixtures) {
+      outboxWorker = spawn(process.execPath, [path.join(appDir, 'scripts/mercato-cli.mjs'), 'queue', 'worker', 'crud-form-section-outbox'], {
+        cwd: appDir,
+        env: { ...process.env, ...appRuntimeEnv, NODE_ENV: 'production' },
+        stdio: 'inherit',
+        detached: process.platform !== 'win32',
+      })
+      await once(outboxWorker, 'spawn')
+    }
+    await commandRunner.run('yarn', ['test:integration', ...testArgs], { env: integrationEnv })
 
     assertExists(
       path.join(ROOT, '.ai', 'qa', 'test-results', 'results.json'),
@@ -481,8 +495,7 @@ async function main(): Promise<void> {
     console.log(yellow(`Standalone app dependencies were installed from Verdaccio at ${VERDACCIO_URL}.`))
 
     if (cleanup) {
-      await stopStandaloneEphemeralApp(standaloneProcess)
-      standaloneProcess = null
+      await cleanupRuntime()
       fs.rmSync(tempRoot, { recursive: true, force: true })
       console.log(yellow(`Cleaned up ${tempRoot}`))
     } else {

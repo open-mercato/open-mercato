@@ -37,7 +37,7 @@ test('snapshot workflow cannot reintroduce independent app and test settings', (
 test('local standalone parity runner consumes shared settings instead of an independent profile', () => {
   const source = read('scripts/test-create-app-integration.ts')
   assert.match(source, /createStandaloneIntegrationEnvironment\(\{/)
-  assert.match(source, /writeStandaloneEnv\(appDir, appEnv\)/)
+  assert.match(source, /writeStandaloneIntegrationEnv\(appDir, appEnv\)/)
   assert.match(source, /\.\.\.testEnv/)
   assert.match(source, /\.\.\.appEnv/)
   assert.equal(source.match(/env: \{ \.\.\.appRuntimeEnv, NODE_ENV: 'production' \}/g)?.length, 2)
@@ -55,7 +55,8 @@ test('local standalone parity runner consumes shared settings instead of an inde
 
 test('the shared CI lifecycle also cleans detached app servers on interruption', () => {
   const source = read('scripts/ci/standalone-integration.mjs')
-  assert.match(source, /createStandaloneCleanup\(\{ stopCommand: commandRunner\.stop, stopServer,/)
+  assert.match(source, /stopCommand: commandRunner\.stop/)
+  assert.match(source, /stopServer: \(\) => stopStandaloneChild\(server\)/)
   assert.match(source, /registerStandaloneCleanup\(cleanupRuntime\)/)
   assert.match(source, /await cleanupRuntime\(\)/)
   assert.match(source, /removeSignalHandlers\(\)/)
