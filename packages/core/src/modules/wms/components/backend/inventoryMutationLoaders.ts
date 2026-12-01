@@ -793,6 +793,7 @@ export type ScopeQueueItem = {
   locationCode: string
   catalogVariantId: string
   lotId: string | null
+  serialNumber: string | null
   expectedOnHand: number
 }
 
@@ -832,6 +833,7 @@ export async function buildCycleCountScopeQueue(input: {
     catalog_variant_id?: string | null
     location_id?: string | null
     lot_id?: string | null
+    serial_number?: string | null
     quantity_on_hand?: string | number | null
   }
 
@@ -853,6 +855,7 @@ export async function buildCycleCountScopeQueue(input: {
       const locationId = row.location_id?.trim()
       const variantId = row.catalog_variant_id?.trim()
       const lotId = row.lot_id?.trim() || null
+      const serialNumber = row.serial_number?.trim() || null
       const onHand = Number(row.quantity_on_hand ?? 0)
 
       if (!locationId || !variantId) continue
@@ -865,6 +868,7 @@ export async function buildCycleCountScopeQueue(input: {
         locationCode: bin?.code?.trim() ?? locationId,
         catalogVariantId: variantId,
         lotId,
+        serialNumber,
         expectedOnHand: onHand,
       })
     }
@@ -974,6 +978,7 @@ export async function fetchBalanceOnHand(input: {
   locationId: string
   catalogVariantId: string
   lotId?: string | null
+  serialNumber?: string | null
 }): Promise<number> {
   const params = buildQuery({
     page: 1,
@@ -982,6 +987,7 @@ export async function fetchBalanceOnHand(input: {
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
+    serialNumber: input.serialNumber?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,
@@ -989,7 +995,10 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  const items = call.result?.items ?? []
+  const row = input.serialNumber?.trim()
+    ? items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizeBalanceLotId(input.lotId)) ?? null
+    : selectBalanceLookupRow(items, input.lotId)
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0

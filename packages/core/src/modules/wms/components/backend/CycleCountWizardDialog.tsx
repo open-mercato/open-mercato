@@ -29,6 +29,7 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
@@ -48,6 +49,7 @@ import {
   loadAssigneeOptions,
   loadBinLocationOptions,
   loadCatalogVariantOptions,
+  loadInventoryProfileForVariant,
   loadLocationOptions,
   loadLotOptionsByIds,
   loadLotOptionsForBalanceLocation,
@@ -89,6 +91,7 @@ type CycleCountFormState = {
   locationId: string
   catalogVariantId: string
   lotId: string
+  serialNumber: string
   countedQuantity: number
   setupNotes: string
   countNotes: string
@@ -106,6 +109,7 @@ const EMPTY_FORM: CycleCountFormState = {
   locationId: '',
   catalogVariantId: '',
   lotId: '',
+  serialNumber: '',
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
@@ -211,6 +215,7 @@ export function CycleCountWizardDialog({
   const [expectedSkusTouched, setExpectedSkusTouched] = React.useState(false)
   const [zoneSuggestions, setZoneSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
   const [lotSuggestions, setLotSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
+  const [trackSerial, setTrackSerial] = React.useState(false)
   const [assigneeCanListUsers, setAssigneeCanListUsers] = React.useState(true)
   const [scopeEstimateError, setScopeEstimateError] = React.useState<string | null>(null)
   const [balanceError, setBalanceError] = React.useState<string | null>(null)
@@ -306,6 +311,7 @@ export function CycleCountWizardDialog({
         locationId: z.string().uuid(),
         catalogVariantId: z.string().uuid(),
         lotId: z.string().uuid().optional().or(z.literal('')),
+        serialNumber: z.string().trim().max(120).optional(),
         countedQuantity: z.coerce.number().min(0),
         countNotes: z.string().trim().max(500).optional(),
       }),
@@ -368,6 +374,7 @@ export function CycleCountWizardDialog({
         locationId: nextItem.locationId,
         catalogVariantId: nextItem.catalogVariantId,
         lotId: nextItem.lotId ?? '',
+        serialNumber: nextItem.serialNumber ?? '',
         countedQuantity: 0,
         countNotes: '',
         reason: '',
@@ -378,6 +385,7 @@ export function CycleCountWizardDialog({
         locationId: '',
         catalogVariantId: '',
         lotId: '',
+        serialNumber: '',
         countedQuantity: 0,
         countNotes: '',
         reason: '',
@@ -639,6 +647,7 @@ export function CycleCountWizardDialog({
       locationId,
       catalogVariantId,
       lotId: form.lotId.trim() || null,
+      serialNumber: form.serialNumber.trim() || null,
     })
       .then((value) => {
         if (!cancelled) {
@@ -681,12 +690,30 @@ export function CycleCountWizardDialog({
     form.catalogVariantId,
     form.locationId,
     form.lotId,
+    form.serialNumber,
     form.warehouseId,
     open,
     seedLotSuggestionsFromCandidates,
     step,
     t,
   ])
+
+  React.useEffect(() => {
+    const catalogVariantId = form.catalogVariantId.trim()
+    setTrackSerial(false)
+    if (!open || !catalogVariantId) return
+    let cancelled = false
+    void loadInventoryProfileForVariant(catalogVariantId)
+      .then((profile) => {
+        if (!cancelled) setTrackSerial(profile?.track_serial === true)
+      })
+      .catch((error: unknown) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'wms', code: 'wms.cycle_count_profile_load_failed' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [form.catalogVariantId, open])
 
   const applyValidationErrors = React.useCallback((issues: z.ZodIssue[]) => {
     const nextErrors: Record<string, string> = {}
@@ -763,6 +790,7 @@ export function CycleCountWizardDialog({
               locationId: first.locationId,
               catalogVariantId: first.catalogVariantId,
               lotId: first.lotId ?? '',
+              serialNumber: first.serialNumber ?? '',
             }))
           }
         })
@@ -813,6 +841,7 @@ export function CycleCountWizardDialog({
     const parsed = countSchema.safeParse({
       ...form,
       lotId: form.lotId.trim() || undefined,
+      serialNumber: form.serialNumber.trim() || undefined,
       countNotes: form.countNotes.trim() || undefined,
     })
     if (!parsed.success) {
@@ -827,6 +856,7 @@ export function CycleCountWizardDialog({
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
         lotId: parsed.data.lotId ?? null,
+        serialNumber: parsed.data.serialNumber || null,
       })
       setSystemOnHand(onHand)
       setStep(3)
@@ -912,6 +942,7 @@ export function CycleCountWizardDialog({
         performedBy: form.assigneeId.trim() || access.userId,
       }
       if (form.lotId.trim()) payload.lotId = form.lotId.trim()
+      if (form.serialNumber.trim()) payload.serialNumber = form.serialNumber.trim()
       if (notes || Object.values(setupMetadata).some((value) => value !== null && value !== 0)) {
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
@@ -1590,6 +1621,7 @@ export function CycleCountWizardDialog({
                           patchForm({
                             catalogVariantId: next.trim(),
                             lotId: '',
+                            serialNumber: '',
                           })
                           setLotSuggestions([])
                         }}
@@ -1621,7 +1653,7 @@ export function CycleCountWizardDialog({
                         <ComboboxInput
                           value={form.locationId}
                           onChange={(next) => {
-                            patchForm({ locationId: next.trim(), lotId: '' })
+                            patchForm({ locationId: next.trim(), lotId: '', serialNumber: '' })
                             setLotSuggestions([])
                           }}
                           loadSuggestions={loadRangeFilteredLocationOptions}
@@ -1659,6 +1691,24 @@ export function CycleCountWizardDialog({
                         />
                       </FormField>
                     </div>
+
+                    {trackSerial || form.serialNumber ? (
+                      <FormField
+                        label={t('wms.backend.inventory.cycleCount.form.serial', 'Serial number')}
+                        error={fieldErrors.serialNumber}
+                      >
+                        <Input
+                          value={form.serialNumber}
+                          onChange={(event) => patchForm({ serialNumber: event.target.value })}
+                          placeholder={t(
+                            'wms.backend.inventory.cycleCount.form.serialPlaceholder',
+                            'Optional — for serial-tracked variants',
+                          )}
+                          maxLength={120}
+                          disabled={submitting || !form.catalogVariantId || !form.locationId}
+                        />
+                      </FormField>
+                    ) : null}
 
                     <FormField
                       label={t('wms.backend.inventory.cycleCount.form.counted', 'Counted')}
@@ -1819,6 +1869,7 @@ export function CycleCountWizardDialog({
                       <p className="text-xs text-muted-foreground">
                         {locationLabel} · {variantLabel}
                         {form.lotId ? ` · ${lotLabel}` : ''}
+                        {form.serialNumber.trim() ? ` · ${form.serialNumber.trim()}` : ''}
                       </p>
                       <div className="rounded-md border bg-background px-3 py-2.5 text-sm text-foreground">
                         {t(

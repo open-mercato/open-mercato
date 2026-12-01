@@ -469,6 +469,8 @@
   "wms.backend.inventory.cycleCount.form.schedule": "Zeitplan",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "Sofortiger Start",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "Wählen Sie Datum und Uhrzeit",
+  "wms.backend.inventory.cycleCount.form.serial": "Seriennummer",
+  "wms.backend.inventory.cycleCount.form.serialPlaceholder": "Optional – für seriengeführte Varianten",
   "wms.backend.inventory.cycleCount.form.setupNotes": "Notizen",
   "wms.backend.inventory.cycleCount.form.setupNotesPlaceholder": "Optional – Anweisungen zur Vorzählung",
   "wms.backend.inventory.cycleCount.form.toBin": "An bin",

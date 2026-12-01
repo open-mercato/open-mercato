@@ -469,6 +469,8 @@
   "wms.backend.inventory.cycleCount.form.schedule": "일정",
   "wms.backend.inventory.cycleCount.form.scheduleImmediate": "즉시 시작",
   "wms.backend.inventory.cycleCount.form.schedulePlaceholder": "날짜 및 시간 선택",
+  "wms.backend.inventory.cycleCount.form.serial": "일련번호",
+  "wms.backend.inventory.cycleCount.form.serialPlaceholder": "선택 사항 — 일련번호를 추적하는 변형용",
   "wms.backend.inventory.cycleCount.form.setupNotes": "메모",
   "wms.backend.inventory.cycleCount.form.setupNotesPlaceholder": "선택 사항 - 사전 계산 지침",
   "wms.backend.inventory.cycleCount.form.toBin": "빈으로",
