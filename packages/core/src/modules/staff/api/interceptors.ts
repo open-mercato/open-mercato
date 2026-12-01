@@ -1,6 +1,8 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
+import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
 type RbacServiceLike = {
   userHasAllFeatures: (
@@ -37,6 +39,38 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
     ['staff.timesheets.manage_all'],
     { grantedFeatures: context.userFeatures ?? [] },
   )
+}
+
+export async function scopeTimeEntryList(
+  query: Record<string, unknown> | undefined,
+  context: InterceptorContext,
+) {
+  if (await hasManageAllFeature(context)) {
+    return { ok: true }
+  }
+
+  const staffMember = await getStaffMemberByUserId(
+    context.em,
+    context.userId,
+    context.tenantId ?? null,
+    context.organizationId ?? null,
+  )
+
+  if (!staffMember) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'User is not a staff member.',
+    }
+  }
+
+  return {
+    ok: true,
+    query: {
+      ...(query ?? {}),
+      staffMemberId: staffMember.id,
+    },
+  }
 }
 
 export const interceptors: ApiInterceptor[] = [
@@ -93,32 +127,21 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['GET'],
     priority: 70,
     async before(request, context) {
-      if (await hasManageAllFeature(context)) {
+      return scopeTimeEntryList(request.query, context)
+    },
+  },
+  {
+    id: 'staff.timesheets.reports-money-sort',
+    targetRoute: 'staff/timesheets/reports',
+    methods: ['GET'],
+    async before(request, context) {
+      const query = request.query
+      if (!query || !hasReportMoneySort(query)) return { ok: true }
+      const { container, userId, tenantId, organizationId } = context
+      if (tenantId && organizationId && await resolveMoneyVisibility(container, userId, { tenantId, organizationId })) {
         return { ok: true }
       }
-
-      const staffMember = await getStaffMemberByUserId(
-        context.em,
-        context.userId,
-        context.tenantId ?? null,
-        context.organizationId ?? null,
-      )
-
-      if (!staffMember) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: 'User is not a staff member.',
-        }
-      }
-
-      return {
-        ok: true,
-        query: {
-          ...(request.query ?? {}),
-          staffMemberId: staffMember.id,
-        },
-      }
+      return { ok: true, query: { ...query, sortField: 'createdAt', sortDir: 'desc' } }
     },
   },
 ]
