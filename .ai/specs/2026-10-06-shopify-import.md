@@ -43,7 +43,7 @@ packages/sync-shopify/src/modules/sync_shopify/
   lib/preset.ts     OM_INTEGRATION_SHOPIFY_* env bootstrap
 ```
 
-Credentials: `shopDomain`, `clientId`, `clientSecret`, optional `apiVersion` (default `2026-07`). A stored `accessToken` is still accepted when the client credentials are absent, so an older saved row keeps working until it is replaced.
+Credentials: `shopDomain`, `clientId`, `clientSecret`, optional `apiVersion` (default `2026-07`). A stored `accessToken` is still accepted when the client credentials are absent, so an older saved row keeps working until it is replaced. The credentials API treats this legacy value as write-only, using the same masking and save semantics as the client secret.
 
 Env preset, applied from `setup.ts` and `yarn mercato sync_shopify configure-from-env`:
 

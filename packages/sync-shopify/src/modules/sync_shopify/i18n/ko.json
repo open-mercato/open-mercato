@@ -1,4 +1,5 @@
 {
+  "sync_shopify.credentials.accessToken.label": "레거시 액세스 토큰",
   "sync_shopify.credentials.apiVersion.defaultOption": "{version} (기본값)",
   "sync_shopify.credentials.apiVersion.help": "GraphQL에 사용할 Shopify Admin API 버전입니다. 기본값은 2026-07입니다.",
   "sync_shopify.credentials.apiVersion.label": "API 버전",
