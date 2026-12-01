@@ -34,7 +34,7 @@ No schema, stored-byte, partition, migration or entity changes.
 
 - Runner tests: no read grant, forged token grants, exact/module/global wildcard grants, live/revoked superadmin, global private, public bypass, missing context, scope and owner denial.
 - Route API tests: original/forced download/inline and warm thumbnail denied before cache/storage; authorized bytes use `private, no-store` on original/download/fresh-image/warm-thumbnail responses; public behavior retained.
-- Self-contained `TC-ATT-028`: create a fresh role/users, grant distinct ACLs before login, upload a synthetic PNG into a private partition; verify all three byte paths for denied, exact and wildcard users and clean up fixtures. Existing API regressions retain scope and owner-provider coverage.
+- Self-contained `TC-ATT-032`: create a fresh role/users, grant distinct ACLs before login, upload a synthetic PNG into a private partition; verify all three byte paths for denied, exact and wildcard users and clean up fixtures. Existing API regressions retain scope and owner-provider coverage.
 - No UI code changes. Manual QA should open a private image/download with a reader and repeat with a same-org user lacking `attachments.view`.
 
 ## Migration & Backward Compatibility
@@ -56,7 +56,7 @@ Human maintainer @pkarw explicitly approved the steps 1–3 security waiver in t
 
 ## Final Compliance Report
 
-Private byte routes and their regression tests are implemented. The original five TC-ATT-028 HTTP scenarios passed in GitHub Actions; the old environment-blocked authoring report is historical. The 2026-11-12 cache correction passes all 47 attachment suites / 533 tests locally, and TC-ATT-028 now also asserts no-store on freshly generated and warm thumbnails and successful file/download reads. Current-head CI and human QA must validate the updated HTTP assertions. Detailed evidence is recorded in `packages/core/src/modules/attachments/__integration__/issue-8760-validation.md`. The existing input contract gains only an optional trusted runner property; identifiers, route metadata, generated contracts, production dependencies and database structure remain unchanged. Required CI, independent re-review and manual QA remain merge gates.
+Private byte routes and their regression tests are implemented. The original five TC-ATT-028 HTTP scenarios passed in GitHub Actions; the old environment-blocked authoring report is historical. The 2026-11-12 cache correction passes all 47 attachment suites / 533 tests locally, and TC-ATT-032 now also asserts no-store on freshly generated and warm thumbnails and successful file/download reads. Current-head CI and human QA must validate the updated HTTP assertions. Detailed evidence is recorded in `packages/core/src/modules/attachments/__integration__/issue-8760-validation.md`. The existing input contract gains only an optional trusted runner property; identifiers, route metadata, generated contracts, production dependencies and database structure remain unchanged. Required CI, independent re-review and manual QA remain merge gates.
 
 ## Changelog
 

@@ -13,6 +13,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   runMutationGuards,
   bridgeLegacyGuard,
@@ -81,7 +82,14 @@ import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
 import { createLogger } from '../logger'
-import { getForeignKeyViolationConstraint, isForeignKeyViolation, isTransientDbError, readPgSqlState } from '../db/pg-errors'
+import {
+  getForeignKeyViolationConstraint,
+  getUniqueViolationConstraint,
+  isForeignKeyViolation,
+  isTransientDbError,
+  isUniqueViolation,
+  readPgSqlState,
+} from '../db/pg-errors'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -658,8 +666,8 @@ function resolveRequestId(request?: Request): string {
  *
  * - `DATABASE_UNAVAILABLE` — `isTransientDbError` matched (503 branch).
  * - `DATABASE_ERROR` — a Postgres SQLSTATE is present (via `readPgSqlState`)
- *   but was not already classified as transient (503) or a foreign-key
- *   violation (409).
+ *   but was not already classified as transient (503), foreign-key (409), or
+ *   unique-constraint (409) violation.
  * - `PERSISTENCE_ERROR` — a MikroORM `ValidationError`/`NotFoundError` that
  *   was not already handled by a more specific branch.
  * - `INTERNAL_ERROR` — default fallback for anything else.
@@ -673,6 +681,24 @@ function classifyCrudError(err: unknown): { code: CrudErrorCode; pgSqlState: str
     return { code: 'PERSISTENCE_ERROR', pgSqlState: null }
   }
   return { code: 'INTERNAL_ERROR', pgSqlState: null }
+}
+
+/**
+ * Translates a `z.ZodError`'s `issues` before they reach the client. Every other error path
+ * in this factory (CrudHttpError, the interceptor rejection, the DB-error branches below)
+ * already routes its message through `translate()` — this covers a `.refine()`/`superRefine`
+ * issue whose `params` opts in via `i18nKey`/`i18nFallback`. An issue with no `i18nKey` (zod's
+ * own built-in messages included) is left exactly as it was. See "Zod .refine()/superRefine
+ * messages" in `packages/shared/AGENTS.md` for the full convention and rationale.
+ */
+function translateZodIssues(issues: z.ZodIssue[], translate: TranslateWithFallbackFn): z.ZodIssue[] {
+  return issues.map((issue) => {
+    const params = (issue as { params?: unknown }).params as Record<string, unknown> | undefined
+    const i18nKey = typeof params?.i18nKey === 'string' ? params.i18nKey : undefined
+    if (!i18nKey) return issue
+    const fallback = typeof params?.i18nFallback === 'string' ? params.i18nFallback : issue.message
+    return { ...issue, message: translate(i18nKey, fallback) }
+  })
 }
 
 async function handleError(err: unknown, request?: Request): Promise<Response> {
@@ -690,7 +716,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
   }
   const { translate } = await resolveTranslations()
   if (err instanceof z.ZodError) {
-    return json({ error: translate('errors.invalid_input', 'Invalid input'), details: err.issues }, { status: 400 })
+    return json({ error: translate('errors.invalid_input', 'Invalid input'), details: translateZodIssues(err.issues, translate) }, { status: 400 })
   }
   if (isTransientDbError(err)) {
     // Transient DB unavailability (pool exhausted, `max_connections` reached, DB
@@ -725,6 +751,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
     })
     getTelemetryRuntime()?.reportError(err, {
       module: 'crud',
+      code: 'crud.foreign_key_violation',
       attributes: { requestId, errorName: 'ForeignKeyViolation', constraint: constraint ?? undefined },
     })
     return json(
@@ -734,6 +761,35 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
           'The record is still referenced by other data, or references a record that does not exist',
         ),
         code: 'FOREIGN_KEY_VIOLATION',
+        requestId,
+      },
+      { status: 409, headers: { 'x-request-id': requestId } },
+    )
+  }
+
+  if (isUniqueViolation(err)) {
+    // SQLSTATE 23505: insert/update collided with an existing unique key (or
+    // partial unique index). Same data-state conflict shape as FK — answer 409
+    // instead of a raw 500 (issue #6467: relocating an email interaction onto a
+    // CRM record that already has the same external_message_id). Constraint
+    // names stay in the log/telemetry only.
+    const requestId = resolveRequestId(request)
+    const constraint = getUniqueViolationConstraint(err)
+    logger.warn('Unique constraint violation during CRUD handler', {
+      message: err instanceof Error ? err.message : undefined,
+      constraint,
+      requestId,
+    })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'crud',
+      code: 'crud.unique_violation',
+      attributes: { requestId, errorName: 'UniqueViolation', constraint: constraint ?? undefined },
+    })
+    const { translate } = await resolveTranslations()
+    return json(
+      {
+        error: translate('errors.unique_violation', 'A record with the same unique values already exists'),
+        code: 'UNIQUE_VIOLATION',
         requestId,
       },
       { status: 409, headers: { 'x-request-id': requestId } },
@@ -1185,7 +1241,7 @@ function buildCrudCacheKey(
     `deletedPolicy:${allowWithDeleted ? 'allowed' : 'hidden'}`,
   ]
   if (Array.from(url.searchParams.keys()).some((key) => key.startsWith('filter['))) {
-    segments.push('advancedFilters:intersection-v1')
+    segments.push('advancedFilters:intersection-v2')
   }
   // The cached list payload already embeds enricher output (enrichment runs before
   // the cache store), so the cache key MUST partition by the set of enrichers a
@@ -2523,7 +2579,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       return response
     } catch (e) {
       finishProfile({ result: 'error' })
-      return handleError(e, request)
+      return await handleError(e, request)
     }
   }
 
@@ -2841,7 +2897,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       payload = await enrichSingleRecord(payload, ctx)
       return json(payload, { status: 201 })
     } catch (e) {
-      return handleError(e, request)
+      return await handleError(e, request)
     }
   }
 
@@ -3183,7 +3239,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return handleError(e, request)
+      return await handleError(e, request)
     }
   }
 
@@ -3476,7 +3532,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return handleError(e, request)
+      return await handleError(e, request)
     }
   }
 

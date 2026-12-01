@@ -1,75 +1,104 @@
-import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
-import sharp from 'sharp'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import {
-  createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
-} from '@open-mercato/core/helpers/integration/authFixtures'
-import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
+  deleteAttachmentIfExists,
+  uploadAttachmentFixture,
+} from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
 
-export const integrationMeta = { dependsOnModules: ['auth', 'attachments'] }
+const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..', '..')
+const MAX_SEARCH_DEPTH = 5
 
-const cases = [
-  { name: 'no read feature', features: [], status: 403 },
-  { name: 'manage without read', features: ['attachments.manage'], status: 403 },
-  { name: 'exact read', features: ['attachments.view'], status: 200 },
-  { name: 'module wildcard', features: ['attachments.*'], status: 200 },
-  { name: 'global wildcard', features: ['*'], status: 200 },
-]
+function candidateStorageRoots(): string[] {
+  const configured = process.env.ATTACHMENTS_STORAGE_ROOT?.trim()
+  return [
+    ...(configured ? [configured] : []),
+    path.join(PROJECT_ROOT, 'apps', 'mercato', 'storage', 'attachments'),
+    path.join(PROJECT_ROOT, 'storage', 'attachments'),
+  ]
+}
 
-test.describe('TC-ATT-028: private byte routes enforce current read capability (#8760)', () => {
-  for (const scenario of cases) {
-    test(scenario.name, async ({ request }) => {
-      const adminToken = await getAuthToken(request, 'superadmin')
-      const { organizationId } = getTokenContext(adminToken)
-      const stamp = randomUUID()
-      const email = `tc-att-028-${stamp}@example.com`
-      const password = `Fixture-${randomUUID()}-1!`
-      let roleId: string | null = null
-      let userId: string | null = null
-      let attachmentId: string | null = null
-      try {
-        roleId = await createRoleFixture(request, adminToken, { name: `tc-att-028-${stamp}` })
-        await setRoleAclFeatures(request, adminToken, { roleId, features: scenario.features, organizations: [organizationId] })
-        userId = await createUserFixture(request, adminToken, { email, password, organizationId, roles: [roleId] })
-        const token = await getAuthToken(request, email, password)
-        const buffer = await sharp({
-          create: { width: 2, height: 2, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
-        }).png().toBuffer()
-        const uploaded = await uploadAttachmentFixture(request, adminToken, {
-          entityId: 'attachments:library', recordId: stamp, partitionCode: 'privateAttachments',
-          fileName: `tc-att-028-${stamp}.png`, mimeType: 'image/png', buffer,
-        })
-        attachmentId = uploaded.id
-        const paths = [
-          `/api/attachments/file/${attachmentId}`,
-          `/api/attachments/file/${attachmentId}?download=1`,
-          `/api/attachments/image/${attachmentId}?width=1`,
-        ]
-        const warm = await apiRequest(request, 'GET', paths[2], { token: adminToken })
-        expect(warm.status()).toBe(200)
-        expect(warm.headers()['cache-control']).toBe('private, no-store')
-        for (const path of paths) {
-          const response = await apiRequest(request, 'GET', path, { token })
-          expect(response.status(), path).toBe(scenario.status)
-          if (scenario.status === 200) {
-            expect(response.headers()['cache-control'], path).toBe('private, no-store')
-            const body = await response.body()
-            expect(body.length).toBeGreaterThan(0)
-            if (!path.includes('/image/')) expect(body).toEqual(buffer)
-          } else {
-            expect(response.headers()['content-type']).toContain('application/json')
-            expect(response.headers()['cache-control'] ?? '').not.toContain('public')
-          }
-          const anonymous = await apiRequest(request, 'GET', path, { token: '', headers: { Authorization: '' } })
-          expect(anonymous.status()).toBe(401)
-        }
-      } finally {
-        await deleteAttachmentIfExists(request, adminToken, attachmentId)
-        await deleteUserIfExists(request, adminToken, userId)
-        await deleteRoleIfExists(request, adminToken, roleId)
-      }
-    })
+async function findStoredFile(directory: string, storedNameSuffix: string, depth = 0): Promise<string | null> {
+  if (depth > MAX_SEARCH_DEPTH) return null
+  const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    const entryPath = path.join(directory, entry.name)
+    if (entry.isFile() && entry.name.endsWith(storedNameSuffix)) return entryPath
+    if (entry.isDirectory()) {
+      const found = await findStoredFile(entryPath, storedNameSuffix, depth + 1)
+      if (found) return found
+    }
   }
+  return null
+}
+
+async function locateStoredFile(storedNameSuffix: string): Promise<string | null> {
+  for (const root of candidateStorageRoots()) {
+    const found = await findStoredFile(root, storedNameSuffix)
+    if (found) return found
+  }
+  return null
+}
+
+async function fetchAttachmentFile(request: APIRequestContext, token: string, attachmentId: string) {
+  return request.fetch(`${BASE_URL}/api/attachments/file/${encodeURIComponent(attachmentId)}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  })
+}
+
+test.describe('TC-ATT-028: file route distinguishes missing files from failed storage reads', () => {
+  test('returns 404 STORAGE_FILE_MISSING for a removed file and 500 STORAGE_READ_FAILED for an unreadable one', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const uniqueName = `qa_att_028_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.txt`
+    const originalContent = Buffer.from(`TC-ATT-028 ${uniqueName}`, 'utf8')
+    let attachmentId: string | null = null
+    let storedFilePath: string | null = null
+
+    try {
+      const uploaded = await uploadAttachmentFixture(request, token, {
+        entityId: 'attachments:library',
+        recordId: `qa-att-028-${Date.now()}`,
+        fileName: uniqueName,
+        mimeType: 'text/plain',
+        buffer: originalContent,
+      })
+      attachmentId = uploaded.id
+
+      const okResponse = await fetchAttachmentFile(request, token, attachmentId)
+      expect(okResponse.status()).toBe(200)
+
+      storedFilePath = await locateStoredFile(`_${uniqueName}`)
+      test.skip(
+        !storedFilePath,
+        'Stored file is not reachable from the test runner (remote app or non-local storage driver); this scenario needs a shared filesystem.',
+      )
+      const filePath = storedFilePath as string
+
+      await fs.rm(filePath)
+      const missingResponse = await fetchAttachmentFile(request, token, attachmentId)
+      expect(missingResponse.status()).toBe(404)
+      const missingBody = await readJsonSafe<Record<string, unknown>>(missingResponse)
+      expect(missingBody).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+
+      await fs.mkdir(filePath)
+      const failedResponse = await fetchAttachmentFile(request, token, attachmentId)
+      expect(failedResponse.status()).toBe(500)
+      const failedBody = await readJsonSafe<Record<string, unknown>>(failedResponse)
+      expect(failedBody).toEqual({ error: 'File not available', code: 'STORAGE_READ_FAILED' })
+      const rawFailedBody = JSON.stringify(failedBody)
+      expect(rawFailedBody).not.toContain(uniqueName)
+      expect(rawFailedBody).not.toContain('EISDIR')
+    } finally {
+      if (storedFilePath) {
+        await fs.rm(storedFilePath, { recursive: true, force: true }).catch(() => undefined)
+        await fs.writeFile(storedFilePath, originalContent).catch(() => undefined)
+      }
+      await deleteAttachmentIfExists(request, token, attachmentId)
+    }
+  })
 })
