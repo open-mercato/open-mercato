@@ -137,11 +137,15 @@ test('TC-AI-MCP-SERVER-019: real MCP HTTP server filters tools per principal and
     if (user) await deleteSessionKeysInDb([user.userId], tenantId);
     await deleteDeal(request, adminToken, dealId);
     await deleteScopedUser(request, adminToken, user);
-    if (serverKeyId) {
-      await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(serverKeyId)}`, {
-        token: adminToken,
-      }).catch(() => undefined);
+    try {
+      if (serverKeyId) {
+        const response = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(serverKeyId)}`, {
+          token: adminToken,
+        });
+        expect(response.ok(), `server API key cleanup failed: ${response.status()}`).toBeTruthy();
+      }
+    } finally {
+      await deleteRoleIfExists(request, adminToken, serverRoleId);
     }
-    await deleteRoleIfExists(request, adminToken, serverRoleId);
   }
 });
