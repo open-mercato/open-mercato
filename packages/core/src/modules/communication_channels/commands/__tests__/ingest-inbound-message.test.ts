@@ -218,7 +218,10 @@ describe('ingestInboundMessageCommand email admission', () => {
   it('retries a concurrent conversation insert before composing the message', async () => {
     const { entityManager, execute, lookup, context } = setup()
     lookup.mockResolvedValue('crm-person')
-    entityManager.flush.mockRejectedValueOnce(Object.assign(new Error('conversation already exists'), { code: '23505' }))
+    entityManager.flush.mockRejectedValueOnce(Object.assign(new Error('conversation already exists'), {
+      code: '23505',
+      constraint: 'external_conversations_channel_external_uq',
+    }))
 
     await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
     expect(execute).not.toHaveBeenCalled()
@@ -540,7 +543,12 @@ describe('ingestInboundMessageCommand — concurrent-insert race (M3)', () => {
       .mockResolvedValueOnce(null as never) // existingExternal — we lost the race, no row yet
       .mockResolvedValueOnce({ id: 'ch-1', isActive: true, providerKey: 'gmail', channelType: 'email', userId: 'u-1' } as never) // channel
       .mockResolvedValueOnce(null as never) // conversation → create
-      .mockResolvedValueOnce(null as never) // mapping → create
+      .mockResolvedValueOnce({
+        id: 'ext-row-winner',
+        conversationId: 'conv-row-1',
+        direction: 'inbound',
+        organizationId: '550e8400-e29b-41d4-a716-446655440030',
+      } as never) // re-read after the 23505 → the winner's row
       .mockResolvedValue(null as never) // any further lookups
 
     const dupErr = Object.assign(
@@ -575,6 +583,8 @@ describe('ingestInboundMessageCommand — concurrent-insert race (M3)', () => {
 
     const result = await ingestInboundMessageCommand.execute(input as never, ctx)
     expect(result.status).toBe('duplicate')
+    expect(result.conversationId).toBe('conv-row-1')
+    expect(result.existingDirection).toBe('inbound')
   })
 })
 describe('ingestInboundMessageCommand — non-email sender identity (#4975)', () => {

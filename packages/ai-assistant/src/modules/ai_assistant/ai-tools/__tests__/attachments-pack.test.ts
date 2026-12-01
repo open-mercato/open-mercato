@@ -9,12 +9,14 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
+  findWithDecryption: (em: unknown, entity: { name?: string }, ...args: unknown[]) =>
+    entity.name === 'AttachmentPartition' ? Promise.resolve([]) : findWithDecryptionMock(em, entity, ...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
   Attachment: class AttachmentStub {},
+  AttachmentPartition: class AttachmentPartition {},
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/lib/metadata', () => ({
@@ -276,19 +278,20 @@ describe('attachments.transfer_record_attachments', () => {
       ctx as any,
     )) as Record<string, unknown>
     expect(result.transferred).toBe(1)
-    const metadata = (row as Record<string, unknown>).storageMetadata as {
-      assignments: Array<{ type: string; id: string }>
-    }
-    expect(metadata.assignments[0]).toMatchObject({
-      type: 'customers:customer_person_profile',
-      id: 'person-9',
-    })
     expect(reassignScopedAttachments).toHaveBeenCalledWith(expect.objectContaining({
       attachmentIds: ['att-1'],
       expectedOwner: { entityId: 'customers:customer_person_profile', recordId: 'draft-1' },
       destination: { entityId: 'customers:customer_person_profile', recordId: 'person-9' },
+      moveAssignments: true,
     }), em)
-    expect(em.flush).toHaveBeenCalled()
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
+      expect.anything(),
+    )
   })
 
   it('returns transferred: 0 when no matching attachments exist', async () => {

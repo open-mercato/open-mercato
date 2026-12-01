@@ -24,9 +24,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => undefined),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -175,6 +174,41 @@ describe('POST /api/agent_orchestrator/agents/:id/run — structured output and 
   it('keeps an ordinary provider 400 unclassified', async () => {
     await mockAuthAndScope()
     await setupContainerThrowing(apiCallError(400, 'messages: text content blocks must be non-empty'))
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(500)
+    expect((await res.json()).code).toBe('agent_run_failed')
+  })
+})
+
+/** `AgentPolicyError('runtime_override_disabled')` as it reaches the route: name and code, no prototype. */
+function prototypeLessRuntimeOverrideDisabledError() {
+  const error = new Error('Agent "deals.health_check" has runtime override disabled (allowRuntimeOverride: false).')
+  error.name = 'AgentPolicyError'
+  ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
+  return error
+}
+
+describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRuntimeOverride: false', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('answers 400 runtime_override_disabled instead of an unclassified 500', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(prototypeLessRuntimeOverrideDisabledError())
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
+  })
+
+  it('leaves other AgentPolicyError codes to the unclassified 500', async () => {
+    await mockAuthAndScope()
+    const error = new Error('policy denied')
+    error.name = 'AgentPolicyError'
+    ;(error as Error & { code?: string }).code = 'agent_features_denied'
+    await setupContainerThrowing(error)
 
     const res = await POST(makeRequest(), { params })
     expect(res.status).toBe(500)

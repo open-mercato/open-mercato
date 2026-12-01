@@ -8,10 +8,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
@@ -143,38 +140,32 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {},
     )
     assertImportScope(ctx, parsed, translate)
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: auth.tenantId,
-      organizationId: ctx.selectedOrganizationId,
-      userId: auth.sub,
-      resourceKind: 'wms.inventory',
-      resourceId: parsed.importBatchId,
-      operation: 'custom',
-      requestMethod: options.request.method,
-      requestHeaders: options.request.headers,
-      mutationPayload: parsed as Record<string, unknown>,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
-
-    const result = await applyInventoryImport(ctx, {
-      ...parsed,
-      performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub,
-    })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: auth.tenantId,
-        organizationId: ctx.selectedOrganizationId,
-        userId: auth.sub,
+    const guard = await runRouteMutationGuards({
+      container: ctx.container,
+      req: options.request,
+      auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: ctx.selectedOrganizationId },
+      legacyOperation: 'custom',
+      input: {
         resourceKind: 'wms.inventory',
         resourceId: parsed.importBatchId,
         operation: 'custom',
-        requestMethod: options.request.method,
-        requestHeaders: options.request.headers,
-        metadata: guardResult.metadata ?? null,
+        mutationPayload: parsed,
+      },
+    })
+    if (!guard.ok) return guard.response
+    const input = guard.modifiedPayload
+      ? inventoryImportApplySchema.parse({
+        ...guard.modifiedPayload,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        importBatchId: parsed.importBatchId,
       })
-    }
+      : parsed
+    const result = await applyInventoryImport(ctx, {
+      ...input,
+      performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub,
+    })
+    await guard.runAfterSuccess()
 
     const intercepted = await runCustomRouteAfterInterceptors({
       routePath: options.routePath,
@@ -182,7 +173,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       request: {
         method: 'POST',
         url: options.request.url,
-        body: parsed as Record<string, unknown>,
+        body: input as Record<string, unknown>,
         headers: Object.fromEntries(options.request.headers.entries()),
       },
       response: {
