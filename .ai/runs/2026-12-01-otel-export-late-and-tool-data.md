@@ -43,17 +43,19 @@ Close gap C-7 of the PR #9648 coverage audit (feature row 20, "OTLP over JSON an
 
 ## Progress
 
+PR: #11378
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Re-export triggers
 
-- [ ] 1.1 proposal.disposed re-export subscriber
-- [ ] 1.2 llm-judge worker re-export
+- [x] 1.1 proposal.disposed re-export subscriber — 24608c8858
+- [x] 1.2 llm-judge worker re-export — 2a458480e3
 
 ### Phase 2: Native tool call id
 
-- [ ] 2.1 Native tool spans record gen_ai.tool.call.id
+- [x] 2.1 Native tool spans record gen_ai.tool.call.id — 3d5fa7fcfe
 
 ### Phase 3: Docs and spec
 
-- [ ] 3.1 Update docs and spec notes
+- [x] 3.1 Update docs and spec notes — 843fd73dbb
