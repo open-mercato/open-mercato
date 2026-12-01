@@ -365,13 +365,14 @@ describe('post-run trace capture', () => {
 
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     expect(traceInput.steps[0].toolCalls).toEqual([
-      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0 },
+      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0, toolCallId: 'call-1' },
       {
         toolName: 'customers.list_people',
         args: { query: 'acme' },
         result: undefined,
         error: { code: 'Error', message: 'search down' },
         durationMs: 0,
+        toolCallId: 'call-2',
       },
     ])
   })
