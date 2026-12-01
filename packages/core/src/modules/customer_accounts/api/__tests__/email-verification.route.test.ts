@@ -81,10 +81,10 @@ test('email verification without a new password clears the prior digest and sess
 })
 
 test('email verification installs the credential chosen by the token holder', async () => {
-  const response = await verifyEmail(request('email/verify', 'password-chosen-after-proof'))
+  const response = await verifyEmail(request('email/verify', 'Password-chosen-after-proof1'))
 
   expect(response.status).toBe(200)
-  expect(mockUpdatePassword).toHaveBeenCalledWith(expect.objectContaining(scope), 'password-chosen-after-proof', mockTx)
+  expect(mockUpdatePassword).toHaveBeenCalledWith(expect.objectContaining(scope), 'Password-chosen-after-proof1', mockTx)
   expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
 })
 
