@@ -34,7 +34,11 @@ export const integrationMeta = { dependsOnModules: ['staff', 'auth', 'api_keys',
  *   the widget when none is, and a refusal (not an arbitrary membership) on the
  *   single-organization time-entry list when none is selected;
  * - an isolated staff member sees only their own entry, even when the request asks
- *   for someone else's staff member.
+ *   for someone else's staff member;
+ * - a user linked to two staff records in the selected organization owns both: the
+ *   list and the widget show the entries of both records (never a colleague's), and
+ *   the user can edit an entry and add a segment under their second record, while a
+ *   colleague's entry stays refused.
  *
  * Self-contained: the second organization, the roles, users, API keys, staff
  * members and entries are created here and removed in `finally`. The spec uses DB
@@ -62,7 +66,7 @@ function buildHeaders(credential: Credential, selectedOrgId?: string): Record<st
 async function call(
   request: APIRequestContext,
   credential: Credential,
-  method: 'GET' | 'POST' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   options: { data?: unknown; selectedOrgId?: string } = {},
 ) {
@@ -308,6 +312,127 @@ test.describe('TC-STAFF-10188: staff self-scope without a single organization', 
         for (const roleId of roleIds) await deleteRoleIfExists(cleanup, superadminToken, roleId)
       })
       await deleteOrganizationInDb(secondOrgId).catch(() => undefined)
+    }
+  })
+
+  test('treats every staff record linked to the user in the selected organization as their own', async ({ request }) => {
+    test.slow()
+    const stamp = randomUUID().slice(0, 8)
+    const password = `QA-${randomUUID()}!aA1`
+    const email = `qa-10188-same-org-${stamp}@example.com`
+    const adminToken = await getAuthToken(request, 'admin')
+    const admin: Credential = { kind: 'bearer', token: adminToken }
+    const { tenantId, organizationId: homeOrgId } = getTokenContext(adminToken)
+
+    const roleIds: string[] = []
+    const userIds: string[] = []
+    const createdEntryIds: string[] = []
+    const createdMemberIds: string[] = []
+
+    const createMember = async (displayName: string, userId: string): Promise<string> => {
+      const response = await call(request, admin, 'POST', MEMBERS_PATH, {
+        selectedOrgId: homeOrgId,
+        data: { displayName, userId },
+      })
+      const body = await readJsonSafe<{ id?: string }>(response)
+      expect(response.status(), `POST ${MEMBERS_PATH} should create the member: ${JSON.stringify(body)}`).toBe(201)
+      const id = expectId(body?.id, 'member id')
+      createdMemberIds.push(id)
+      return id
+    }
+
+    const createEntry = async (staffMemberId: string, date: string): Promise<string> => {
+      const response = await call(request, admin, 'POST', ENTRIES_PATH, {
+        selectedOrgId: homeOrgId,
+        data: { staffMemberId, date, durationMinutes: 30, source: 'manual', notes: `QA10188 same org ${stamp}` },
+      })
+      const body = await readJsonSafe<{ id?: string }>(response)
+      expect(response.status(), `POST ${ENTRIES_PATH} should create the entry: ${JSON.stringify(body)}`).toBe(201)
+      const id = expectId(body?.id, 'entry id')
+      createdEntryIds.push(id)
+      return id
+    }
+
+    try {
+      const { userId, colleagueUserId } = await withCredentialIsolatedRequest(async (provision) => {
+        const superadminToken = await getAuthToken(provision, 'superadmin')
+        const roleId = await createRoleFixture(provision, superadminToken, { name: `qa-10188-same-org-${stamp}`, tenantId })
+        roleIds.push(roleId)
+        await setRoleAclFeatures(provision, superadminToken, {
+          roleId,
+          features: ['staff.timesheets.view', 'staff.timesheets.manage_own', 'analytics.view'],
+          organizations: null,
+        })
+        const user = await createUserFixture(provision, superadminToken, {
+          email, password, organizationId: homeOrgId, roles: [roleId],
+        })
+        userIds.push(user)
+        const colleague = await createUserFixture(provision, superadminToken, {
+          email: `qa-10188-same-org-colleague-${stamp}@example.com`, password, organizationId: homeOrgId, roles: [roleId],
+        })
+        userIds.push(colleague)
+        return { userId: user, colleagueUserId: colleague }
+      })
+
+      const firstMember = await createMember(`QA10188 same org first ${stamp}`, userId)
+      const secondMember = await createMember(`QA10188 same org second ${stamp}`, userId)
+      const colleagueMember = await createMember(`QA10188 same org colleague ${stamp}`, colleagueUserId)
+
+      const firstEntry = await createEntry(firstMember, '2031-04-01')
+      const secondEntry = await createEntry(secondMember, '2031-04-02')
+      const colleagueEntry = await createEntry(colleagueMember, '2031-04-03')
+      const allEntries = [firstEntry, secondEntry, colleagueEntry]
+
+      await withCredentialIsolatedRequest(async (userRequest) => {
+        const user: Credential = { kind: 'bearer', token: await getAuthToken(userRequest, email, password) }
+
+        const list = await listEntryIds(userRequest, user, allEntries, { selectedOrgId: homeOrgId })
+        expect(list.status, `two records in one organization, list: ${JSON.stringify(list.body)}`).toBe(200)
+        expect(list.ids).toEqual([firstEntry, secondEntry].sort())
+
+        const widget = await countWidgetEntries(userRequest, user, allEntries, { selectedOrgId: homeOrgId })
+        expect(widget.status, `two records in one organization, widget: ${JSON.stringify(widget.body)}`).toBe(200)
+        expect(widget.value).toBe(2)
+
+        const editOwn = await call(userRequest, user, 'PUT', ENTRIES_PATH, {
+          selectedOrgId: homeOrgId,
+          data: { id: secondEntry, durationMinutes: 45 },
+        })
+        expect(editOwn.status(), `edit under the second record: ${JSON.stringify(await readJsonSafe(editOwn))}`).toBe(200)
+
+        const segmentStart = new Date(Date.now() - 3_600_000)
+        const addSegment = await call(userRequest, user, 'POST', `${ENTRIES_PATH}/${secondEntry}/segments`, {
+          selectedOrgId: homeOrgId,
+          data: {
+            startedAt: segmentStart.toISOString(),
+            endedAt: new Date(segmentStart.getTime() + 1_800_000).toISOString(),
+            segmentType: 'work',
+          },
+        })
+        expect(addSegment.ok(), `segment under the second record: ${addSegment.status()} ${JSON.stringify(await readJsonSafe(addSegment))}`).toBe(true)
+
+        const editColleague = await call(userRequest, user, 'PUT', ENTRIES_PATH, {
+          selectedOrgId: homeOrgId,
+          data: { id: colleagueEntry, durationMinutes: 45 },
+        })
+        expect(editColleague.status(), 'a colleague\'s entry stays refused').toBe(403)
+      })
+    } finally {
+      for (const entryId of createdEntryIds) {
+        await call(request, admin, 'DELETE', `${ENTRIES_PATH}?id=${encodeURIComponent(entryId)}`, {
+          selectedOrgId: homeOrgId,
+        }).catch(() => undefined)
+      }
+      for (const memberId of createdMemberIds) {
+        await call(request, admin, 'DELETE', `${MEMBERS_PATH}?id=${encodeURIComponent(memberId)}`, {
+          selectedOrgId: homeOrgId,
+        }).catch(() => undefined)
+      }
+      await withCredentialIsolatedRequest(async (cleanup) => {
+        const superadminToken = await getAuthToken(cleanup, 'superadmin').catch(() => null)
+        for (const userId of userIds) await deleteUserIfExists(cleanup, superadminToken, userId)
+        for (const roleId of roleIds) await deleteRoleIfExists(cleanup, superadminToken, roleId)
+      })
     }
   })
 })

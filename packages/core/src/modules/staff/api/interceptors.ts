@@ -1,6 +1,6 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { getStaffMembersByUserId } from '../lib/staffMemberResolver'
+import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
@@ -51,8 +51,10 @@ const AMBIGUOUS_STAFF_MEMBER_MESSAGE = 'Select a single organization to view you
  * `StaffTeamMember` row each, and every lookup below is bound to the trusted
  * tenant. The time-entries list answers for one organization (the selected one,
  * else the caller's home organization), so it is narrowed to the caller's staff
- * member in that organization. With no organization in scope a user with several
- * memberships is refused rather than narrowed to an arbitrary one of them.
+ * members in that organization: every staff record linked to the user there is
+ * their own, so a user with several records in one organization sees the entries
+ * of all of them. With no organization in scope a user whose records span several
+ * organizations is refused rather than narrowed to an arbitrary one of them.
  * Dashboard widget data aggregates over every organization the request may read,
  * so it is narrowed to the set of all the caller's own staff members in the
  * tenant; the widget service bounds that set to the readable organizations.
@@ -80,7 +82,7 @@ export async function scopeTimeEntryList(
     }
   }
 
-  if (staffMembers.length > 1) {
+  if (spansSeveralOrganizations(staffMembers)) {
     return {
       ok: false,
       statusCode: 403,
@@ -92,7 +94,7 @@ export async function scopeTimeEntryList(
     ok: true,
     query: {
       ...(query ?? {}),
-      staffMemberId: staffMembers[0].id,
+      staffMemberId: staffMembers.map((member) => member.id).join(','),
     },
   }
 }

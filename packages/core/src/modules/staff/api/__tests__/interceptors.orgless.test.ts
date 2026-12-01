@@ -19,6 +19,7 @@ const orgB = '00000000-0000-4000-8000-00000000000b'
 const userId = '00000000-0000-4000-8000-000000000001'
 const memberInOrgA = { id: '00000000-0000-4000-8000-0000000000aa', userId, tenantId, organizationId: orgA }
 const memberInOrgB = { id: '00000000-0000-4000-8000-0000000000bb', userId, tenantId, organizationId: orgB }
+const secondMemberInOrgA = { id: '00000000-0000-4000-8000-0000000000a2', userId, tenantId, organizationId: orgA }
 
 type StaffRow = typeof memberInOrgA
 type MemberFilter = { userId?: unknown; tenantId?: unknown; organizationId?: unknown }
@@ -129,6 +130,17 @@ describe('staff self-scope interceptors (#10188)', () => {
       })
     })
 
+    it('scopes time entries to all records of a staff user whose records are all in one organization', async () => {
+      useStaffRows([memberInOrgA, secondMemberInOrgA])
+      const { context } = buildContext()
+
+      const result = await runTimeEntriesBefore(context)
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.request.query).toMatchObject({ staffMemberId: `${memberInOrgA.id},${secondMemberInOrgA.id}` })
+    })
+
     it('answers 403 for an org-less API key without manage_all instead of failing with 500', async () => {
       const { context } = buildContext({ userId: 'api_key:00000000-0000-4000-8000-0000000000cc' })
 
@@ -186,6 +198,17 @@ describe('staff self-scope interceptors (#10188)', () => {
         expect.anything(),
         { tenantId, organizationId: orgB },
       )
+    })
+
+    it('scopes time entries to every staff member linked to the user in that organization', async () => {
+      useStaffRows([memberInOrgA, secondMemberInOrgA, memberInOrgB])
+      const { context } = buildContext({ organizationId: orgA })
+
+      const result = await runTimeEntriesBefore(context, { staffMemberId: memberInOrgB.id })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.request.query).toMatchObject({ staffMemberId: `${memberInOrgA.id},${secondMemberInOrgA.id}` })
     })
 
     it('answers 403 when the user is not staff in the selected organization', async () => {

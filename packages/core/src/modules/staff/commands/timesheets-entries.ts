@@ -74,7 +74,7 @@ import {
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
 } from './shared'
-import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { restoreSegmentsForEntry, softDeleteSegmentsForEntry } from '../lib/timesheets/timeEntrySegmentCascade'
 import { lockStaffMemberTimers } from '../lib/timesheets/staffTimerLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -124,20 +124,32 @@ async function callerHasManageAll(ctx: {
 }
 
 /**
- * The caller's own staff member in the organization the entry lives in. A user
- * who is staff in several organizations has one row per organization, so the
- * lookup is bound to the entry's tenant and organization, not to the caller's
- * home organization.
+ * The caller's own staff members in the organization the entry lives in, the
+ * primary (oldest) first. A user who is staff in several organizations has one
+ * row per organization, so the lookup is bound to the entry's tenant and
+ * organization, not to the caller's home organization. Inside one organization
+ * every row linked to the user is theirs (staff-member create and update allow
+ * several), so ownership checks accept any of them.
  */
-async function resolveCallerStaffMemberId(
+async function resolveCallerStaffMemberIds(
   em: EntityManager,
   ctx: { auth?: { sub?: string | null } | null },
   scope: { tenantId: string; organizationId: string },
-): Promise<string | null> {
+): Promise<string[]> {
   const userId = ctx.auth?.sub
-  if (!userId) return null
-  const member = await getStaffMemberByUserId(em, userId, scope.tenantId, scope.organizationId)
-  return member?.id ?? null
+  if (!userId) return []
+  return getOwnStaffMemberIds(em, userId, scope.tenantId, scope.organizationId)
+}
+
+/**
+ * The staff member a new entry or timer is attributed to for a caller without
+ * `staff.timesheets.manage_all`: the requested one when it is one of the
+ * caller's own, otherwise the caller's primary member. Null when the caller has
+ * no staff member in the organization.
+ */
+function pickCallerStaffMemberId(ownIds: string[], requestedId: string | null | undefined): string | null {
+  if (requestedId && ownIds.includes(requestedId)) return requestedId
+  return ownIds[0] ?? null
 }
 
 /**
@@ -419,7 +431,8 @@ export function resolveTimeEntryWriteDenial(
     if (!write.access.projectIds.includes(target.projectId)) return 'notAssigned'
     return isProjectAccessibleOnDate(write.access, target.projectId, target.date) ? null : 'outsideAssignmentWindow'
   }
-  if (write.access.staffMemberId && write.access.staffMemberId === target.entryStaffMemberId) return null
+  const ownMemberIds = write.access.staffMemberIds ?? (write.access.staffMemberId ? [write.access.staffMemberId] : [])
+  if (target.entryStaffMemberId && ownMemberIds.includes(target.entryStaffMemberId)) return null
   return 'notOwner'
 }
 
@@ -950,7 +963,10 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     // can't forge an entry under a colleague's identity.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
+      const callerStaffMemberId = pickCallerStaffMemberId(
+        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        parsed.staffMemberId,
+      )
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -1146,7 +1162,10 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     // request body's staffMemberId can't start a timer under a colleague's id.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
+      const callerStaffMemberId = pickCallerStaffMemberId(
+        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        parsed.staffMemberId,
+      )
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -1389,10 +1408,10 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
     // new ability — stopping a colleague's running timer — which is an RBAC
     // behavior change, not a refactor. Do not "fix" this inconsistency here.
     const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const callerStaffMemberIds = callerUserId
+      ? await getOwnStaffMemberIds(em, callerUserId, parsed.tenantId, parsed.organizationId)
+      : []
+    if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, {
         error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -1687,10 +1706,10 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // startTimerCommand is NOT copied: it would newly permit starting a
     // colleague's timer, which is an RBAC change rather than a refactor.
     const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const callerStaffMemberIds = callerUserId
+      ? await getOwnStaffMemberIds(em, callerUserId, parsed.tenantId, parsed.organizationId)
+      : []
+    if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, {
         error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -1704,7 +1723,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // timer lock is taken before the row lock, in the order every timer-opening
     // path uses, so that re-check cannot interleave with another start or undo.
     const { startedAt, undoState } = await em.transactional(async (trx) => {
-      await lockStaffMemberTimers(trx, scopeCtx, staffMember.id)
+      await lockStaffMemberTimers(trx, scopeCtx, entry.staffMemberId)
       const lockedEntry = await findOneWithDecryption(
         trx,
         StaffTimeEntry,
@@ -1946,8 +1965,8 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     // can only update entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -2231,8 +2250,8 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
     // can only delete entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),

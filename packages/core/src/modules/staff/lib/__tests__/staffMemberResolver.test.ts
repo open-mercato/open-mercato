@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getStaffMemberByUserId, getStaffMembersByUserId } from '../staffMemberResolver'
+import { getOwnStaffMemberIds, getStaffMemberByUserId, getStaffMembersByUserId } from '../staffMemberResolver'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -10,9 +10,11 @@ const mockedFind = jest.mocked(findWithDecryption)
 const em = {} as EntityManager
 const tenantId = '123e4567-e89b-12d3-a456-426614174000'
 const orgA = '00000000-0000-4000-8000-00000000000a'
+const orgB = '00000000-0000-4000-8000-00000000000b'
 const userId = '00000000-0000-4000-8000-000000000001'
-const memberA = { id: '00000000-0000-4000-8000-0000000000aa' }
-const memberB = { id: '00000000-0000-4000-8000-0000000000bb' }
+const memberA = { id: '00000000-0000-4000-8000-0000000000aa', organizationId: orgA }
+const memberB = { id: '00000000-0000-4000-8000-0000000000bb', organizationId: orgB }
+const memberA2 = { id: '00000000-0000-4000-8000-0000000000a2', organizationId: orgA }
 
 describe('staffMemberResolver (#10188)', () => {
   beforeEach(() => {
@@ -29,6 +31,7 @@ describe('staffMemberResolver (#10188)', () => {
       expect.anything(),
       { tenantId, organizationId: orgA },
     )
+    expect(mockedFind.mock.calls[0][3]).toEqual({ orderBy: { organizationId: 'asc', createdAt: 'asc', id: 'asc' } })
   })
 
   it('looks up tenant-wide when no organization is in scope and reads the empty sentinel as missing', async () => {
@@ -47,6 +50,21 @@ describe('staffMemberResolver (#10188)', () => {
 
     await expect(getStaffMemberByUserId(em, userId, tenantId, null)).resolves.toBeNull()
     await expect(getStaffMembersByUserId(em, userId, tenantId, null)).resolves.toEqual([memberA, memberB])
+    await expect(getOwnStaffMemberIds(em, userId, tenantId, null)).resolves.toEqual([])
+  })
+
+  it('treats every member linked in one organization as the user\'s own and the oldest as the primary one', async () => {
+    mockedFind.mockResolvedValue([memberA, memberA2] as never)
+
+    await expect(getStaffMemberByUserId(em, userId, tenantId, orgA)).resolves.toBe(memberA)
+    await expect(getOwnStaffMemberIds(em, userId, tenantId, orgA)).resolves.toEqual([memberA.id, memberA2.id])
+  })
+
+  it('resolves several members of a single organization without a selected organization', async () => {
+    mockedFind.mockResolvedValue([memberA, memberA2] as never)
+
+    await expect(getStaffMemberByUserId(em, userId, tenantId, null)).resolves.toBe(memberA)
+    await expect(getOwnStaffMemberIds(em, userId, tenantId, null)).resolves.toEqual([memberA.id, memberA2.id])
   })
 
   it.each([
@@ -57,6 +75,7 @@ describe('staffMemberResolver (#10188)', () => {
   ])('never queries for %s', async (_label, principal, tenant, organization) => {
     await expect(getStaffMemberByUserId(em, principal, tenant, organization)).resolves.toBeNull()
     await expect(getStaffMembersByUserId(em, principal, tenant, organization)).resolves.toEqual([])
+    await expect(getOwnStaffMemberIds(em, principal, tenant, organization)).resolves.toEqual([])
     expect(mockedFind).not.toHaveBeenCalled()
   })
 })
