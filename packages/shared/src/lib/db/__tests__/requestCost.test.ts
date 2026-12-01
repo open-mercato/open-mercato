@@ -138,6 +138,10 @@ describe('attachRequestCostHeaders', () => {
     expect(original.headers.get(REQUEST_COST_HEADER)).toBeNull()
   })
 
+  it('rejects a blank counter in the cost header', () => {
+    expect(parseRequestCost('statements=;containers=1;schemaProbes=0')).toBeNull()
+  })
+
   it('caps the tables header without cutting an entry', () => {
     const byTable = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`table_with_a_long_name_${index}`, 1]))
     const formatted = formatRequestCostTables(byTable)

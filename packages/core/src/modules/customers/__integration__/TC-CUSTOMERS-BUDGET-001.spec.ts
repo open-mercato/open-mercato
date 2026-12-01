@@ -1,4 +1,5 @@
 import { test, type APIRequestContext } from '@playwright/test';
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
@@ -17,7 +18,8 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
  * Each budget caps what one request may cost: SQL statements, encryption-policy reads
  * (`encryption_maps`, budgeted apart because their count varies by one between runs), DI
  * containers, and `information_schema` probes (none, unless noted). The server reports the cost
- * only in integration mode (`OM_INTEGRATION_TEST`), so the spec skips against any other server.
+ * only in integration mode (`OM_INTEGRATION_TEST`). The spec requires it when that mode is enabled
+ * in the runner.
  *
  * Ratchet rule: when a change makes a route cheaper, lower its budget in the same PR. Raise a
  * budget only on purpose, in a reviewed diff that says why the extra statements are needed.
@@ -44,7 +46,9 @@ async function measureOrSkip(label: string, send: Parameters<typeof measureReque
   try {
     return await measureRequest(label, send);
   } catch (error) {
-    if (error instanceof RequestCostUnavailableError) test.skip(true, error.message);
+    if (error instanceof RequestCostUnavailableError && parseBooleanToken(process.env.OM_INTEGRATION_TEST) !== true) {
+      test.skip(true, error.message);
+    }
     throw error;
   }
 }

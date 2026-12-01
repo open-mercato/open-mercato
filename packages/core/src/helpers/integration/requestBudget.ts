@@ -36,13 +36,10 @@ export type MeasuredRequestCost = {
   byTable: Record<string, number>;
 };
 
-/**
- * Thrown when the server did not report a request cost: it was not started with
- * `OM_INTEGRATION_TEST`, so a budget cannot be checked. Specs skip on it instead of failing.
- */
+/** Thrown when the server omits the request cost or reports an invalid value. */
 export class RequestCostUnavailableError extends Error {
   constructor(label: string) {
-    super(`[internal] ${label}: the response carries no ${REQUEST_COST_HEADER} header (server not in integration mode)`);
+    super(`[internal] ${label}: the response carries no valid ${REQUEST_COST_HEADER} header`);
   }
 }
 
@@ -57,9 +54,9 @@ function splitPolicyReads(cost: RequestCost) {
 }
 
 /**
- * Send a request once to warm caches, then `runs` more times, and keep the cheapest value of each
- * measure. A real regression costs the same on every run, while a cache that happens to expire
- * mid-test costs extra on only one, so the minimum keeps the budget stable without hiding regressions.
+ * Send a request once to warm caches, then sample it `runs` more times. Keep the lowest
+ * non-policy statement count to account for cache expiry, and the highest policy-read,
+ * container, and schema-probe counts to enforce their ceilings across the samples.
  */
 export async function measureRequest(
   label: string,
@@ -83,9 +80,9 @@ export async function measureRequest(
       cheapest.statements = split.statements;
       cheapest.byTable = cost.byTable;
     }
-    cheapest.encryptionPolicyReads = Math.min(cheapest.encryptionPolicyReads, split.encryptionPolicyReads);
-    cheapest.containers = Math.min(cheapest.containers, cost.containers);
-    cheapest.schemaProbes = Math.min(cheapest.schemaProbes, cost.schemaProbes);
+    cheapest.encryptionPolicyReads = Math.max(cheapest.encryptionPolicyReads, split.encryptionPolicyReads);
+    cheapest.containers = Math.max(cheapest.containers, cost.containers);
+    cheapest.schemaProbes = Math.max(cheapest.schemaProbes, cost.schemaProbes);
   }
   return cheapest as MeasuredRequestCost;
 }

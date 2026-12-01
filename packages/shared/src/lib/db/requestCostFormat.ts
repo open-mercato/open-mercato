@@ -32,8 +32,10 @@ export function formatRequestCostTables(byTable: Record<string, number>): string
 }
 
 function readCount(fields: Map<string, string>, name: string): number | null {
-  const value = Number(fields.get(name))
-  return Number.isInteger(value) && value >= 0 ? value : null
+  const field = fields.get(name)
+  if (field === undefined || !/^\d+$/.test(field)) return null
+  const value = Number(field)
+  return Number.isSafeInteger(value) ? value : null
 }
 
 /** Parse the cost headers an integration-mode server attaches; `null` when they are absent or malformed. */
