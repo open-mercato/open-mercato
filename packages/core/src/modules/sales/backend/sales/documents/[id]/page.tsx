@@ -2088,6 +2088,8 @@ export default function SalesDocumentDetailPage({
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
   const { data: currencyDictionary } = useCurrencyDictionary()
   const scopeVersion = useOrganizationScopeVersion()
+  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
+  const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
     if (typeof value === 'number' && Number.isFinite(value)) return value
     if (typeof value === 'string' && value.trim().length) {
@@ -3818,7 +3820,7 @@ export default function SalesDocumentDetailPage({
   }, [detailInjectionContext, kind, record, router, runMutation, t])
 
   const handleSendQuote = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || !canSendQuote) return
     const committedCc = commitPendingCc(sendCc, sendCcDraft)
     if (!committedCc.ok) {
       setSendCcError(
@@ -3866,7 +3868,7 @@ export default function SalesDocumentDetailPage({
     } finally {
       setSending(false)
     }
-  }, [kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
+  }, [canSendQuote, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
 
   const handleSwitchToComputedAmounts = React.useCallback(async () => {
     if (!record || kind !== 'order') return
@@ -4155,7 +4157,6 @@ export default function SalesDocumentDetailPage({
     []
   )
 
-  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canComposeMessages = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'messages.compose')
 
   const tabInjectionSpotId = React.useMemo(
@@ -4845,7 +4846,7 @@ export default function SalesDocumentDetailPage({
           menuActions={kind === 'quote' ? ([
             { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
             { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setValidForDays(resolveDefaultValidForDays(record.validUntil)); setSendCc(resolveStoredCc(record.metadata)); setSendCcDraft(''); setSendCcError(null); setSendOpen(true) }, disabled: !contactEmail || sending, loading: sending },
-          ] satisfies ActionItem[]) : undefined}
+          ] satisfies ActionItem[]).filter((action) => action.id !== 'send' || canSendQuote) : undefined}
           onDelete={() => void handleDelete()}
           isDeleting={deleting}
           deleteLabel={t('sales.documents.detail.delete', 'Delete')}
@@ -5130,7 +5131,7 @@ export default function SalesDocumentDetailPage({
         </div>
       </PageBody>
 
-      <Dialog open={sendOpen} onOpenChange={setSendOpen}>
+      <Dialog open={canSendQuote && sendOpen} onOpenChange={setSendOpen}>
         <DialogContent
           onKeyDownCapture={(event) => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {

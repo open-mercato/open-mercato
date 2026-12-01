@@ -8,6 +8,13 @@ import {
 import { createSalesQuoteFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
   seedSystemEmailChannel,
@@ -138,6 +145,52 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
   })
 })
 
+test('a quote viewer can open the detail page but cannot send the quote', async ({ page, request }) => {
+  const admin = await getAuthToken(request, 'admin')
+  const { organizationId } = getTokenScope(admin)
+  expect(organizationId).toBeTruthy()
+  const fixture = crypto.randomUUID()
+  const email = `qa-quote-viewer-${fixture}@example.test`
+  const password = `QaViewer1!${fixture}`
+  let quoteId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    quoteId = await createSalesQuoteFixture(request, admin)
+    const prepare = await apiRequest(request, 'PUT', '/api/sales/quotes', {
+      token: admin,
+      data: { id: quoteId, metadata: { customerEmail: `qa-quote-${fixture}@example.test` } },
+    })
+    expect(prepare.status()).toBe(200)
+    roleId = await createRoleFixture(request, admin, { name: `QA Quote Viewer ${fixture}` })
+    await setRoleAclFeatures(request, admin, {
+      roleId,
+      organizations: [organizationId!],
+      features: ['sales.quotes.view'],
+    })
+    userId = await createUserFixture(request, admin, { email, password, organizationId: organizationId!, roles: [roleId] })
+    const viewer = await getAuthToken(request, email, password)
+    const denied = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
+      token: viewer,
+      data: { quoteId, validForDays: 14 },
+    })
+    expect(denied.status()).toBe(403)
+
+    await page.goto('/login', { waitUntil: 'networkidle' })
+    await page.getByLabel('Email', { exact: true }).fill(email)
+    await page.getByLabel('Password', { exact: true }).fill(password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL(/\/backend(?:\/.*)?$/)
+    await page.goto(`/backend/sales/quotes/${quoteId}`)
+    await page.getByRole('button', { name: 'Actions', exact: true }).press('Enter')
+    await expect(page.getByRole('menuitem', { name: 'Convert to order', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Send to customer', exact: true })).toHaveCount(0)
+  } finally {
+    await deleteSalesEntityIfExists(request, admin, '/api/sales/quotes', quoteId)
+    await deleteUserIfExists(request, admin, userId)
+    await deleteRoleIfExists(request, admin, roleId)
+  }
+})
 
 test('a warmed quote detail can be edited with the version returned after sending', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')

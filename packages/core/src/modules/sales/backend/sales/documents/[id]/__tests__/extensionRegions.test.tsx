@@ -14,7 +14,7 @@ import type { SalesDocumentExtensionContext } from '../../../../../components/do
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 const mockRetry = jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
 const mockSearchParams = new URLSearchParams()
-const mockChromePayload = { grantedFeatures: [] }
+const mockChromePayload = { grantedFeatures: ['sales.quotes.manage'] }
 const mockDocument = {
   id: 'document-1',
   orderNumber: 'SO-1',
@@ -123,6 +123,7 @@ import SalesDocumentDetailPage from '../page'
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockChromePayload.grantedFeatures = ['sales.quotes.manage']
   mockReadApiResult.mockImplementation(async (url: string) => (
     /^\/api\/sales\/(orders|quotes)\?/.test(url) ? { items: [mockDocument] } : { items: [] }
   ))
@@ -199,6 +200,13 @@ describe.each(['order', 'quote'] as const)('sales %s detail page extension mount
 })
 
 describe('quote send refresh', () => {
+  it('hides sending from a user with only quote view access', async () => {
+    mockChromePayload.grantedFeatures = ['sales.quotes.view']
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="quote" />)
+    await view.findByTestId('document-header')
+    expect(view.queryByRole('button', { name: 'Send to customer' })).toBeNull()
+  })
+
   it.each([false, true])('refreshes the saved quote and uses its new version on resend (emailFailed=%s)', async (emailFailed) => {
     const { apiCall } = await import('@open-mercato/ui/backend/utils/apiCall')
     const { flash } = await import('@open-mercato/ui/backend/FlashMessages')
