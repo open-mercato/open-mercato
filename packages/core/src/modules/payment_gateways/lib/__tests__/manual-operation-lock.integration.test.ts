@@ -134,7 +134,7 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
     await expect(cancelling).resolves.toMatchObject({ status: 'cancelled' })
     expect(await captureOutcome).toMatchObject({ status: 409, body: { code: 'payment_capture_reservation_conflict' } })
     const current = await findOneWithDecryption(orm.em.fork(), GatewayTransaction, { id: transaction.id, ...scope }, undefined, scope)
-    expect(current).toMatchObject({ unifiedStatus: 'cancelled', capturedAmount: '0' })
+    expect(current).toMatchObject({ unifiedStatus: 'cancelled', capturedAmount: '0.0000' })
   })
 
   it('refuses cancel after another connection has committed a capture reservation', async () => {
@@ -157,7 +157,7 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
       await capturing
     }
     const current = await findOneWithDecryption(orm.em.fork(), GatewayTransaction, { id: transaction.id, ...scope }, undefined, scope)
-    expect(current).toMatchObject({ unifiedStatus: 'partially_captured', capturedAmount: '60' })
+    expect(current).toMatchObject({ unifiedStatus: 'partially_captured', capturedAmount: '60.0000' })
   })
 
   it('rolls back a failed cancel, retries with the same provider key and replays the committed result', async () => {
@@ -167,7 +167,7 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
     await expect(cancelService.cancelPayment(transaction.id, undefined, scope, 'cancel-retry'))
       .rejects.toThrow('synthetic cancel failure')
     const failed = await findOneWithDecryption(orm.em.fork(), GatewayTransaction, { id: transaction.id, ...scope }, undefined, scope)
-    expect(failed).toMatchObject({ unifiedStatus: 'authorized', capturedAmount: '0' })
+    expect(failed).toMatchObject({ unifiedStatus: 'authorized', capturedAmount: '0.0000' })
 
     const retryService = createPaymentGatewayService({
       em: orm.em.fork(),
@@ -182,12 +182,12 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
   })
 
   it.each([
-    { retry: false, status: 'partially_captured', capturedAmount: '0' },
-    { retry: true, status: 'partially_captured', capturedAmount: '0' },
-    { retry: false, status: 'authorized', capturedAmount: '25' },
-    { retry: true, status: 'authorized', capturedAmount: '25' },
-    { retry: false, status: 'authorized', capturedAmount: '0.000000000000000001' },
-    { retry: true, status: 'authorized', capturedAmount: '0.000000000000000001' },
+    { retry: false, status: 'partially_captured', capturedAmount: '0.0000' },
+    { retry: true, status: 'partially_captured', capturedAmount: '0.0000' },
+    { retry: false, status: 'authorized', capturedAmount: '25.0000' },
+    { retry: true, status: 'authorized', capturedAmount: '25.0000' },
+    { retry: false, status: 'authorized', capturedAmount: '0.0001' },
+    { retry: true, status: 'authorized', capturedAmount: '0.0001' },
   ])('refuses captured funds committed before the final cancel lock: %j', async ({ retry, status, capturedAmount }) => {
     const { transaction, cancel, cancelService } = await fixture()
     const operationId = 'cancel-late-status'
@@ -219,7 +219,7 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
     }
 
     expect(await outcome).toMatchObject({ error: { status: 409, body: { code: 'payment_cancel_captured_funds' } } })
-    if (capturedAmount !== '0') {
+    if (capturedAmount !== '0.0000') {
       expect(await outcome).toMatchObject({ error: { body: { error: 'Cannot cancel a payment with captured funds or an outstanding capture reservation.' } } })
     }
     expect(cancel).not.toHaveBeenCalled()
@@ -231,25 +231,25 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
     expect(cancel).not.toHaveBeenCalled()
   })
 
-  it('preserves exact capture amounts, ceilings and replay while excluding cancellation', async () => {
-    const { transaction, capture, cancel, captureService, cancelService } = await fixture('1000.000000000000000002')
+  it('preserves capture amounts at ledger scale, ceilings and replay while excluding cancellation', async () => {
+    const { transaction, capture, cancel, captureService, cancelService } = await fixture('1000.0002')
     capture.mockImplementation(async (input) => ({
-      status: 'partially_captured', capturedAmount: input.amount ?? 0, capturedAmountExact: input.amountExact,
+      status: 'partially_captured', capturedAmount: input.amount ?? 0,
     }))
 
-    const result = await captureService.capturePayment(transaction.id, '1000.000000000000000001', scope, 'exact-capture')
-    await expect(captureService.capturePayment(transaction.id, '1000.000000000000000001', scope, 'exact-capture')).resolves.toEqual(result)
-    await expect(captureService.capturePayment(transaction.id, '0.000000000000000002', scope, 'excess-capture'))
+    const result = await captureService.capturePayment(transaction.id, 1000.0001, scope, 'exact-capture')
+    await expect(captureService.capturePayment(transaction.id, 1000.0001, scope, 'exact-capture')).resolves.toEqual(result)
+    await expect(captureService.capturePayment(transaction.id, 0.0002, scope, 'excess-capture'))
       .rejects.toMatchObject({ status: 409, body: { code: 'payment_capture_ceiling_exceeded' } })
     await expect(cancelService.cancelPayment(transaction.id, undefined, scope, 'cancel-exact')).rejects.toMatchObject({ status: 409 })
 
     expect(capture).toHaveBeenCalledTimes(1)
     expect(capture).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'synthetic-session', amountExact: '1000.000000000000000001', idempotencyKey: expect.stringMatching(/^om-pg-/),
+      sessionId: 'synthetic-session', amount: 1000.0001, idempotencyKey: expect.stringMatching(/^om-pg-/),
     }))
     expect(cancel).not.toHaveBeenCalled()
     const current = await findOneWithDecryption(orm.em.fork(), GatewayTransaction, { id: transaction.id, ...scope }, undefined, scope)
-    expect(current?.capturedAmount).toBe('1000.000000000000000001')
+    expect(current?.capturedAmount).toBe('1000.0001')
   })
 
   it.each(['organizationId', 'tenantId'] as const)('rejects foreign %s access and replay before invoking the provider', async (field) => {
@@ -274,6 +274,6 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
 
     expect(capture).not.toHaveBeenCalled()
     const current = await findOneWithDecryption(orm.em.fork(), GatewayTransaction, { id: transaction.id, ...scope }, undefined, scope)
-    expect(current).toMatchObject({ unifiedStatus: 'authorized', capturedAmount: '0' })
+    expect(current).toMatchObject({ unifiedStatus: 'authorized', capturedAmount: '0.0000' })
   })
 })

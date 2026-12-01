@@ -317,6 +317,11 @@ curl -X POST "$BASE_URL/payment_gateways/cancel" \
 |--------|--------|---------|
 | 409 | `payment_cancel_captured_funds` | Part of the payment is already captured (`partially_captured`) or a capture is holding a reservation. Cancelling would leave the captured amount with no refund path; to return it to the customer, refund it. The uncaptured remainder of a partially captured authorization is not released by this endpoint: it lapses when the provider's authorization expires, or can be voided in the provider's dashboard. |
 
+Cancel holds a row lock on the transaction from its final eligibility check until the
+provider result is committed, so a concurrent capture either waits and is refused with
+`409 payment_capture_reservation_conflict`, or wins the reservation and the cancel is
+refused with `409 payment_cancel_captured_funds`.
+
 ## Get transaction status — `GET /payment_gateways/status`
 
 **Feature:** `payment_gateways.view`
