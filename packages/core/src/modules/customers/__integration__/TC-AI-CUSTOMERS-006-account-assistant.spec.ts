@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-CUSTOMERS-006: First production AI agent — customers.account_assistant
  * (Step 4.7 / Phase 2 WS-C).

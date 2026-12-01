@@ -49,6 +49,25 @@ describe('task proposal draft card', () => {
     expect(screen.getByRole('button', { name: /openTrace/ })).toBeTruthy()
   })
 
+  it('shows the proposed fields and reasoning of an encrypted payload delivered as a decrypted JSON string', async () => {
+    const payload = JSON.stringify({
+      options: [{ id: 'primary', actions: [{ type: 'set_stage', payload: { stage: 'Discovery' } }] }],
+      rationale: 'The deal looks stale.',
+    })
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { items: [{ ...PROPOSAL, payload }] },
+      response: {},
+      cacheStatus: null,
+    })
+    renderWidget({ taskId: 'task-1', formSchema: { proposalId: 'proposal-1' } })
+
+    await waitFor(() => expect(screen.getByTestId('task-proposal-draft')).toBeTruthy())
+    expect(screen.getByText('Discovery')).toBeTruthy()
+    expect(screen.getByText('The deal looks stale.')).toBeTruthy()
+  })
+
   it('renders nothing for a task with no proposal', async () => {
     renderWidget({ taskId: 'task-1', formSchema: { fields: [] } })
 

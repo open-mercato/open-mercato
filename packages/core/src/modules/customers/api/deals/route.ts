@@ -1,10 +1,12 @@
 import { z } from 'zod'
+import { NextResponse } from 'next/server'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
   applyEntityIdRestriction,
@@ -68,6 +70,7 @@ export const dealListQuerySchema = z
     isStuck: booleanQueryParam,
     isOverdue: booleanQueryParam,
     needsAttention: booleanQueryParam,
+    hasExpectedCloseAt: booleanQueryParam,
     valueCurrency: stringOrStringArray.optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
@@ -408,6 +411,16 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
     filters.expected_close_at = existingRange
   }
 
+  if (query.hasExpectedCloseAt === true && filters.expected_close_at === undefined) {
+    filters.expected_close_at = { $ne: null }
+  } else if (query.hasExpectedCloseAt === false) {
+    const existing = filters.expected_close_at
+    filters.expected_close_at =
+      existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>), $eq: null }
+        : { $eq: null }
+  }
+
   if (query.isStuck && !query.needsAttention && ctx) {
     const tenantId = ctx.auth?.tenantId
     // CrudCtx.auth carries `orgId` (not `organizationId`). The previous code referenced
@@ -516,6 +529,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       'probability',
       'expected_close_at',
       'owner_user_id',
+      'created_by_user_id',
       'source',
       'closure_outcome',
       'loss_reason_id',
@@ -535,6 +549,11 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       value: 'value_amount',
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
+      status: 'status',
+      pipelineStage: 'pipeline_stage',
+      pipelineId: 'pipeline_id',
+      valueAmount: 'value_amount',
+      ownerUserId: 'owner_user_id',
     },
     buildFilters: buildDealListFilters,
   },
@@ -698,6 +717,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
             const organizationId = organizationIdRaw && organizationIdRaw.trim().length ? organizationIdRaw.trim() : null
             return {
               ...data,
+              created_by_user_id: data.created_by_user_id ?? null,
               personIds: people.map((entry) => entry.id),
               people,
               companyIds: companies.map((entry) => entry.id),
@@ -721,6 +741,8 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           if (!item || typeof item !== 'object') return item
           return {
             ...(item as Record<string, unknown>),
+            created_by_user_id:
+              (item as Record<string, unknown>).created_by_user_id ?? null,
             _associations: {
               ok: false,
               reason: err instanceof Error ? err.message : 'unknown',
@@ -735,7 +757,43 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+
+export type DealListQueryContradiction = 'undated_with_close_date_range' | 'undated_with_overdue'
+
+const DEAL_LIST_CONTRADICTION_MESSAGES: Record<DealListQueryContradiction, { key: string; fallback: string }> = {
+  undated_with_close_date_range: {
+    key: 'customers.errors.deal_list_undated_with_close_date_range',
+    fallback: 'Deals without a close date cannot be filtered by a close date range.',
+  },
+  undated_with_overdue: {
+    key: 'customers.errors.deal_list_undated_with_overdue',
+    fallback: 'Deals without a close date cannot be filtered as overdue.',
+  },
+}
+
+export function findDealListQueryContradiction(searchParams: URLSearchParams): DealListQueryContradiction | null {
+  const hasExpectedCloseAt = parseBooleanFromUnknown(searchParams.get('hasExpectedCloseAt'))
+  if (hasExpectedCloseAt !== false) return null
+  if (parseDateInput(searchParams.get('expectedCloseAtFrom')) || parseDateInput(searchParams.get('expectedCloseAtTo'))) {
+    return 'undated_with_close_date_range'
+  }
+  const isOverdue = parseBooleanFromUnknown(searchParams.get('isOverdue'))
+  const needsAttention = parseBooleanFromUnknown(searchParams.get('needsAttention'))
+  if (isOverdue === true && needsAttention !== true) {
+    return 'undated_with_overdue'
+  }
+  return null
+}
+
+export async function GET(request: Request) {
+  const contradiction = findDealListQueryContradiction(new URL(request.url).searchParams)
+  if (contradiction) {
+    const { t } = await resolveTranslations()
+    const message = DEAL_LIST_CONTRADICTION_MESSAGES[contradiction]
+    return NextResponse.json({ error: t(message.key, message.fallback), code: contradiction }, { status: 400 })
+  }
+  return crud.GET(request)
+}
 
 const dealAssociationSchema = z.object({
   id: z.string().uuid(),
@@ -756,6 +814,12 @@ const dealListItemSchema = z
     probability: z.number().nullable().optional(),
     expected_close_at: z.string().nullable().optional(),
     owner_user_id: z.string().uuid().nullable().optional(),
+    created_by_user_id: z
+      .string()
+      .uuid()
+      .nullable()
+      .optional()
+      .describe('Read-only server-assigned creator attribution.'),
     source: z.string().nullable().optional(),
     organization_id: z.string().uuid().nullable().optional(),
     tenant_id: z.string().uuid().nullable().optional(),
@@ -774,7 +838,7 @@ const dealCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+const dealsCrudOpenApi = createCustomersCrudOpenApi({
   resourceName: 'Deal',
   querySchema: dealListQuerySchema,
   listResponseSchema: createPagedListResponseSchema(dealListItemSchema),
@@ -794,3 +858,31 @@ export const openApi = createCustomersCrudOpenApi({
     description: 'Deletes a deal by `id`. The identifier may be provided in the body or query parameters.',
   },
 })
+
+const dealListContradictionErrorSchema = z.object({
+  error: z.string(),
+  code: z.enum(['undated_with_close_date_range', 'undated_with_overdue']),
+})
+
+export const openApi: OpenApiRouteDoc = {
+  ...dealsCrudOpenApi,
+  methods: {
+    ...dealsCrudOpenApi.methods,
+    ...(dealsCrudOpenApi.methods?.GET
+      ? {
+          GET: {
+            ...dealsCrudOpenApi.methods.GET,
+            errors: [
+              ...(dealsCrudOpenApi.methods.GET.errors ?? []),
+              {
+                status: 400,
+                description:
+                  'Contradictory close-date filters: `hasExpectedCloseAt=false` combined with a close-date range, or with `isOverdue` while `needsAttention` is not `true`.',
+                schema: dealListContradictionErrorSchema,
+              },
+            ],
+          },
+        }
+      : {}),
+  },
+}
