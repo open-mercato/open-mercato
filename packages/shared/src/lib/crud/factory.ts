@@ -90,6 +90,7 @@ import {
   isUniqueViolation,
   readPgSqlState,
 } from '../db/pg-errors'
+import { isDatabaseRuntimeEnabled } from '../db/runtime'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -935,7 +936,7 @@ function resolveAccessLogService(container: AwilixContainer): AccessLogServiceLi
 }
 
 function shouldBlockAccessLogWrites(): boolean {
-  return process.env.OM_CRUD_ACCESS_LOG_BLOCKING === '1'
+  return isDatabaseRuntimeEnabled() || process.env.OM_CRUD_ACCESS_LOG_BLOCKING === '1'
 }
 
 const CRUD_ACCESS_LOG_TRACKER_KEY = Symbol.for('@open-mercato/shared.crudAccessLogPendingTracker')
@@ -1110,6 +1111,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
             Promise.resolve(service.log(payload)).catch((err) => {
               try {
                 logger.error('Failed to record access log', { err, payload })
+                getTelemetryRuntime()?.reportError(err, { module: 'shared', code: 'shared.crud_access_log_failed' })
               } catch {}
               return undefined
             }),
@@ -1119,6 +1121,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
     } catch (err) {
       try {
         logger.error('Failed to record access logs (batch)', { err, count: payloads.length })
+        getTelemetryRuntime()?.reportError(err, { module: 'shared', code: 'shared.crud_access_log_batch_failed' })
       } catch {}
     }
   }, [tenantId?.toLowerCase() ?? ''])

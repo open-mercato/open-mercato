@@ -7,11 +7,25 @@ import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { createCliMaintenanceClient } from './lib/db/maintenance-client'
+import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
-import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
+import { createInitTranslator } from './lib/init-i18n'
+import {
+  decideExistingDatabase,
+  formatIncompleteInitializationMessage,
+  formatSkipIfInitializedMessage,
+  hasIncompleteInitialization,
+  openInitializationSession,
+  withInitializationClient,
+  type InitializationSession,
+} from './lib/init-existing-database'
 import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
@@ -290,6 +304,7 @@ function formatInitFailureMessage(error: unknown): string {
 }
 
 async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+  if (isDatabaseRuntimeEnabled()) return true
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -814,7 +829,7 @@ async function runModuleCommand(
     }
   }
 
-  await resolved.command.run(args)
+  await runDatabaseCliCommand(resolved.command, args, `${moduleName}:${commandName}`)
   return true
 }
 
@@ -1080,6 +1095,7 @@ export async function run(argv = process.argv) {
 
     console.log('🚀 Initializing Open Mercato app...\n')
 
+    let initializationSession: InitializationSession | undefined
     try {
       const initArgs = parts.slice(1).filter(Boolean)
       const reinstall = initArgs.includes('--reinstall') || initArgs.includes('-r')
@@ -1158,7 +1174,6 @@ export async function run(argv = process.argv) {
         // Load env variables so DATABASE_URL is available
         await ensureEnvLoaded()
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
-        const { Client } = await import('pg')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1166,7 +1181,7 @@ export async function run(argv = process.argv) {
         }
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
-        const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
+        const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
           if (ephemeralDatabaseGuard) {
@@ -1247,37 +1262,37 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const { Client } = await import('pg')
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
-        const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
+        const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            `SELECT to_regclass('public.users') AS regclass`,
+            `SELECT to_regclass('users') AS regclass`,
           )
-          const hasUsersTable = Boolean(tableCheck.rows?.[0]?.regclass)
-          if (hasUsersTable) {
-            const countResult = await client.query<{ count: string }>(
-              'SELECT COUNT(*)::text AS count FROM users',
+          const countResult = tableCheck.rows[0]?.regclass
+            ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
+            : null
+          const existingUsersCount = Number.parseInt(countResult?.rows[0]?.count ?? '0', 10)
+          if (existingUsersCount > 0 && await hasIncompleteInitialization(client)) {
+            console.error(formatIncompleteInitializationMessage(dbUrl))
+            return 1
+          }
+          const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
+          if (existingDatabase === 'skip') {
+            for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
+            return 0
+          }
+          if (existingDatabase === 'abort') {
+            console.error(
+              `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
             )
-            const existingUsersCount = Number.parseInt(countResult.rows?.[0]?.count ?? '0', 10)
-            const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
-            if (existingDatabase === 'skip') {
-              for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
-              return 0
-            }
-            if (existingDatabase === 'abort') {
-              console.error(
-                `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
-              )
-              console.error(
-                '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
-              )
-              console.error('   Standalone shortcut: yarn setup --reinstall')
-              console.error('   Shortcut script: yarn reinstall')
-              return 1
-            }
+            console.error(
+              '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
+            )
+            console.error('   Standalone shortcut: yarn setup --reinstall')
+            console.error('   Shortcut script: yarn reinstall')
+            return 1
           }
         } finally {
           try {
@@ -1321,10 +1336,26 @@ export async function run(argv = process.argv) {
       // Step 5: Build all modules for CLI commands
       const allModules = await buildAllModules()
 
+      const dbUrl = process.env.DATABASE_URL
+      if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
+      const session = await openInitializationSession(dbUrl)
+      initializationSession = session
+      if (session.clearedInterruptedAttempt) {
+        console.log(createInitTranslator(process.env)('cli.init.messages.interruptedAttemptCleared'))
+      }
+      const runBeforeUsersExist = async (action: () => Promise<unknown>) => {
+        try {
+          await action()
+        } catch (error) {
+          await session.cancelWithoutUsers()
+          throw error
+        }
+      }
+
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
         console.log('⚙️  Restoring module defaults...')
-        await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        await runBeforeUsersExist(() => runModuleCommand(allModules, 'configs', 'restore-defaults', []))
         console.log('✅ Module defaults restored\n')
       }
 
@@ -1393,20 +1424,17 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
-      await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
-      // Query DB to get tenant/org IDs using pg directly
-      const { Client } = await import('pg')
-      const dbUrl = process.env.DATABASE_URL
-      const pgClient = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
-      await pgClient.connect()
-      const orgResult = await pgClient.query(
-        `SELECT o.id as org_id, o.tenant_id FROM organizations o
-         JOIN users u ON u.organization_id = o.id
-         LIMIT 1`
-      )
-      await pgClient.end()
-      const tenantId = orgResult?.rows?.[0]?.tenant_id ?? null
-      const orgId = orgResult?.rows?.[0]?.org_id ?? null
+      await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
+      const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
+        const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
+          `SELECT o.id AS org_id, o.tenant_id FROM organizations o
+           JOIN users u ON u.organization_id = o.id
+           LIMIT 1`,
+        )
+        return orgResult.rows[0]
+      })
+      const tenantId = initializedOrganization?.tenant_id
+      const orgId = initializedOrganization?.org_id
       if (!tenantId || !orgId) {
         throw new Error('Auth setup failed to create a tenant/org. Aborting init.')
       }
@@ -1447,13 +1475,13 @@ export async function run(argv = process.argv) {
         // Seed module defaults (structural data: dictionaries, tax rates, units, etc.)
         console.log('📚 Seeding module defaults...')
         const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-        const seedContainer = await createRequestContainer()
+        const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
         const seedEm = seedContainer.resolve('em') as any
         const seedCtx = { em: seedEm, tenantId, organizationId: orgId, container: seedContainer }
         for (const mod of allModules) {
           if (mod.setup?.seedDefaults) {
             console.log(`  📦 ${mod.id}...`)
-            await mod.setup.seedDefaults(seedCtx)
+            await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
         }
         console.log('✅ Module defaults seeded\n')
@@ -1462,7 +1490,7 @@ export async function run(argv = process.argv) {
         // ensureDefaultRoleAcls runs before seedDefaults (in setupTenantAndPrimaryUser),
         // so custom roles don't exist yet at that point. This second pass picks them up.
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
-        await ensureCustomRoleAcls(seedEm, tenantId, allModules)
+        await runDatabaseTenantSetup({ em: seedEm, tenantId, organizationId: orgId }, (context) => ensureCustomRoleAcls(context.em, tenantId, allModules))
 
         if (skipExamples) {
           console.log('🚫 Example data seeding skipped (--no-examples)\n')
@@ -1472,7 +1500,7 @@ export async function run(argv = process.argv) {
           for (const mod of allModules) {
             if (mod.setup?.seedExamples) {
               console.log(`  📦 ${mod.id}...`)
-              await mod.setup.seedExamples(seedCtx)
+              await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedExamples!(context))
             }
           }
           console.log('✅ Example data seeded\n')
@@ -1532,6 +1560,8 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
+      await session.complete()
+
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
       const createdUsers: Array<{ label: string; icon: string; email: string }> = []
@@ -1564,6 +1594,8 @@ export async function run(argv = process.argv) {
     } catch (error: unknown) {
       console.error('❌ Initialization failed:', formatInitFailureMessage(error))
       return 1
+    } finally {
+      await initializationSession?.close().catch(() => undefined)
     }
   }
 
@@ -1723,11 +1755,14 @@ export async function run(argv = process.argv) {
       }
 
       const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-      const seedContainer = await createRequestContainer()
+      const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
       const seedEm = seedContainer.resolve('em') as any
 
       const { Organization } = await import('@open-mercato/core/modules/directory/data/entities')
-      const orgs = await seedEm.find(Organization, { deletedAt: null }, { populate: ['tenant'] as const })
+      const orgs = !isDatabaseRuntimeEnabled() ? await seedEm.find(Organization, { deletedAt: null }, { populate: ['tenant'] as const }) : await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-discovery' }, async () => {
+        const discovery = await createRequestContainer()
+        try { return await discovery.resolve<import('@mikro-orm/postgresql').EntityManager>('em').find(Organization, { deletedAt: null }, { populate: ['tenant'] as const }) } finally { await discovery.dispose() }
+      })
 
       if (orgs.length === 0) {
         console.error('❌ No organizations found. Run yarn initialize first.')
@@ -1744,12 +1779,12 @@ export async function run(argv = process.argv) {
         for (const mod of modulesToSeed) {
           if (mod.setup?.seedDefaults) {
             console.log(`    📦 ${mod.id}...`)
-            await mod.setup.seedDefaults(seedCtx)
+            await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
         }
 
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
-        await ensureCustomRoleAcls(seedEm, tenantId, allModules)
+        await runDatabaseTenantSetup({ em: seedEm, tenantId, organizationId }, (context) => ensureCustomRoleAcls(context.em, tenantId, allModules))
       }
 
       console.log('\n✅ seed:defaults complete.')
@@ -2249,8 +2284,12 @@ export async function run(argv = process.argv) {
       },
       {
         command: 'migrate',
-        help: 'Applies every pending migration to the database DATABASE_URL points at.\nThis mutates the database — check .env before running it.',
+        databaseAccess: 'maintenance',
+        help: 'Applies every pending migration using the configured database connection.\nTenant boundaries use the maintenance login. This mutates the database — check .env before running it.',
         run: async () => {
+          if (requiresDatabaseRuntimeForMigration() && !isDatabaseRuntimeEnabled()) {
+            throw new Error('[internal] Tenant boundaries were requested but are not registered. Enable the tenant_boundaries module and run yarn generate before migrating.')
+          }
           const { createResolver } = await import('./lib/resolver')
           const { dbMigrate } = await import('./lib/db')
           const resolver = createResolver()
@@ -2887,6 +2926,12 @@ export async function run(argv = process.argv) {
           await (await lazyIntegration()).runIntegrationSpecCoverageReport(args)
         },
       },
+      {
+        command: 'record-build-env',
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).runRecordPrebuiltBuildEnvironment(args)
+        },
+      },
     ],
   } as any)
 
@@ -2971,7 +3016,7 @@ export async function run(argv = process.argv) {
   }
   try {
     const commandExitCode = await runWithCapturedExitCode(async () => {
-      await cmd.run(rest)
+      await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
     if (!quietGeneration && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
