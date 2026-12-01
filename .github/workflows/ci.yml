@@ -293,6 +293,7 @@ jobs:
                   changedModules: Array.isArray(result.changedModules) ? result.changedModules : [],
                   areaModules,
                   integrationSpecs: existingSpecs,
+                  reasons: Array.isArray(result.reasons) ? result.reasons : undefined,
                 }, config)
               : {
                   runFullUnitTests: true,
@@ -1188,7 +1189,7 @@ jobs:
           RUN_FULL_UNIT_TESTS: ${{ needs.prepare.outputs.run_full_unit_tests }}
           AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ] || [ "$RUN_FULL_UNIT_TESTS" = "true" ]; then
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ] || [ "$RUN_FULL_UNIT_TESTS" != "false" ]; then
             yarn test
           elif ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
             echo "::warning::PR base commit HEAD^1 is not in the checkout; running the full unit suite"
@@ -1200,9 +1201,8 @@ jobs:
           fi
 
       - name: Test scripts
-        # Turbo never picks up root-level scripts — run explicitly on full-suite runs
-        # (scoped PRs run `yarn test:scripts` via run-related-unit-tests.mts when scripts/ or .github/ change).
-        if: needs.prepare.outputs.run_full_unit_tests != 'false'
+        # Turbo never picks up root-level scripts — run unconditionally on every PR
+        # as a cheap repo-wide guard.
         run: yarn test:scripts
 
       - name: Check DS token snapshot drift (always, unfiltered)

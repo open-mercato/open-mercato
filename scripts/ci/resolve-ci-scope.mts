@@ -386,6 +386,7 @@ export type StepScopeInput = {
   changedModules: readonly string[]
   areaModules: readonly string[]
   integrationSpecs: readonly string[]
+  reasons?: readonly string[]
 }
 
 export type StepScopeResult = {
@@ -402,12 +403,33 @@ export type StepScopeResult = {
   runConfigsOmitted: boolean
 }
 
-const TYPECHECK_FILE_PATTERN =
-  /(?:\.(?:[cm]?[tj]sx?)|(?:^|\/)(?:package\.json|tsconfig(?:\.[^/]+)?\.json|turbo\.json|yarn\.lock|\.yarnrc\.yml))$/
-const UNIT_TEST_FILE_PATTERN = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[tj]sx?$/
 const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
+export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
+  'package.json',
+  'yarn.lock',
+  '.yarnrc.yml',
+  'turbo.json',
+  'jest.config.base.cjs',
+  'jest.setup.ts',
+  'jest.dom.setup.ts',
+  'scripts/jest-mikroorm-transformer.cjs',
+  'scripts/jest-typescript-resolver.cjs',
+  ROOT_TSCONFIG_PATTERN,
+]
+const TYPECHECK_FILE_PATTERN =
+  /(?:\.(?:[cm]?[tj]sx?|json|css|sql)|(?:^|\/)(?:yarn\.lock|\.yarnrc\.yml))$/i
+const UNIT_TEST_FILE_PATTERN = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[tj]sx?$/
 const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
 const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
+
+function isRootUnitTestInfraPath(file: string): boolean {
+  return ROOT_UNIT_TEST_INFRA_PATHS.some((entry) => (typeof entry === 'string' ? file === entry : entry.test(file)))
+}
+
+export function isTypecheckRelevantPath(file: string): boolean {
+  if (file.startsWith('apps/docs/')) return false
+  return TYPECHECK_FILE_PATTERN.test(file)
+}
 
 export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): StepScopeResult {
   const fullLevel = fullLevelName(config)
@@ -415,15 +437,20 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
   const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
   const nonIntegrationFiles = input.changedFiles.filter((file) => !isIntegrationSpecPath(file))
 
+  const hasNonAreaElevation =
+    input.level !== DEFAULT_LEVEL &&
+    (!input.reasons || input.reasons.some((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`)))
+
   const runFullUnitTests =
     input.level === fullLevel ||
-    (input.level !== DEFAULT_LEVEL && input.areaModules.length === 0) ||
-    input.changedFiles.length === 0
+    hasNonAreaElevation ||
+    input.changedFiles.length === 0 ||
+    input.changedFiles.some(isRootUnitTestInfraPath)
 
   const runTypecheck =
     runFullUnitTests ||
     input.areaModules.length > 0 ||
-    nonIntegrationFiles.some((file) => !isDocsFile(file) && TYPECHECK_FILE_PATTERN.test(file))
+    input.changedFiles.some((file) => !isDocsFile(file) && isTypecheckRelevantPath(file))
 
   const runRedisTests =
     runFullUnitTests ||

@@ -6,11 +6,13 @@ import path from 'node:path'
 import test from 'node:test'
 import {
   CiScopeError,
+  ROOT_UNIT_TEST_INFRA_PATHS,
   SCOPE_CONTROL_PATHS,
   extractChangedModules,
   globToRegExp,
   isIntegrationSpecPath,
   isScopeLabel,
+  isTypecheckRelevantPath,
   parseCiScopeConfig,
   resolveCiScope,
   resolveJobScope,
@@ -1101,7 +1103,7 @@ test('resolveStepScope disables heavy gates for integration-spec-only and docs-o
   )
   assert.deepEqual(specOnly, {
     runFullUnitTests: false,
-    runTypecheck: false,
+    runTypecheck: true,
     runRedisTests: false,
     runMarkitdown: false,
     runPackedKernel: false,
@@ -1114,7 +1116,7 @@ test('resolveStepScope disables heavy gates for integration-spec-only and docs-o
   })
 
   const docsOnly = resolveStepScope(
-    { level: 'scoped', changedFiles: ['README.md', 'apps/docs/docs/intro.mdx'], changedModules: [], areaModules: [], integrationSpecs: [] },
+    { level: 'scoped', changedFiles: ['README.md', 'apps/docs/docs/intro.mdx', '.ai/specs/2026-11-25-example.md'], changedModules: [], areaModules: [], integrationSpecs: [] },
     config,
   )
   assert.equal(docsOnly.runFullUnitTests, false)
@@ -1145,6 +1147,75 @@ test('resolveStepScope disables heavy gates for integration-spec-only and docs-o
   assert.equal(salesUnitTestOnly.runDockerBuild, false)
 })
 
+test('isTypecheckRelevantPath covers code, i18n json, css, sql, and integration specs while excluding docs', () => {
+  for (const file of [
+    'packages/core/src/modules/sales/api/orders.ts',
+    'packages/ui/src/button.tsx',
+    'scripts/ci/resolve-ci-scope.mts',
+    'scripts/helper.cts',
+    'scripts/helper.js',
+    'packages/ui/src/legacy.jsx',
+    'scripts/helper.mjs',
+    'scripts/helper.cjs',
+    'packages/core/src/types.d.ts',
+    'packages/core/src/modules/sales/i18n/en.json',
+    'apps/mercato/src/app/globals.css',
+    'packages/core/src/modules/sales/migrations/001.sql',
+    'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts',
+  ]) {
+    assert.equal(isTypecheckRelevantPath(file), true, file)
+    const result = resolveStepScope(
+      { level: 'scoped', changedFiles: [file], changedModules: [], areaModules: [], integrationSpecs: [] },
+      config,
+    )
+    assert.equal(result.runTypecheck, true, `resolveStepScope.runTypecheck for ${file}`)
+  }
+
+  for (const file of [
+    'README.md',
+    'apps/docs/docs/intro.mdx',
+    'apps/docs/docusaurus.config.ts',
+    '.ai/specs/2026-11-25-example.md',
+  ]) {
+    assert.equal(isTypecheckRelevantPath(file), false, file)
+    const result = resolveStepScope(
+      { level: 'scoped', changedFiles: [file], changedModules: [], areaModules: [], integrationSpecs: [] },
+      config,
+    )
+    assert.equal(result.runTypecheck, false, `resolveStepScope.runTypecheck for ${file}`)
+  }
+})
+
+test('resolveStepScope forces full unit tests when root test infrastructure changes', () => {
+  assert.ok(ROOT_UNIT_TEST_INFRA_PATHS.length >= 10)
+  for (const file of [
+    'package.json',
+    'yarn.lock',
+    '.yarnrc.yml',
+    'turbo.json',
+    'jest.config.base.cjs',
+    'jest.setup.ts',
+    'jest.dom.setup.ts',
+    'scripts/jest-mikroorm-transformer.cjs',
+    'scripts/jest-typescript-resolver.cjs',
+    'tsconfig.json',
+    'tsconfig.base.json',
+  ]) {
+    const result = resolveStepScope(
+      { level: 'scoped', changedFiles: [file], changedModules: [], areaModules: [], integrationSpecs: [] },
+      config,
+    )
+    assert.equal(result.runFullUnitTests, true, file)
+  }
+  assert.equal(
+    resolveStepScope(
+      { level: 'scoped', changedFiles: ['packages/core/tsconfig.json'], changedModules: [], areaModules: [], integrationSpecs: [] },
+      config,
+    ).runFullUnitTests,
+    false,
+  )
+})
+
 test('resolveStepScope triggers each specialized gate on its matching paths, modules, areas, or full level', () => {
   const check = (overrides: Partial<Parameters<typeof resolveStepScope>[0]>) =>
     resolveStepScope(
@@ -1154,8 +1225,21 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
 
   assert.equal(check({ level: 'full' }).runFullUnitTests, true)
   assert.equal(check({ level: 'targeted', areaModules: [] }).runFullUnitTests, true)
-  assert.equal(check({ level: 'targeted', areaModules: ['sales'] }).runFullUnitTests, false)
-  assert.equal(check({ level: 'targeted', areaModules: ['sales'] }).runTypecheck, true)
+  assert.equal(check({ level: 'targeted', areaModules: ['sales'] }).runFullUnitTests, true)
+  assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runFullUnitTests, false)
+  assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runTypecheck, true)
+  assert.equal(
+    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label risk-high implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
+    true,
+  )
+  assert.equal(
+    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label security implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
+    true,
+  )
+  assert.equal(
+    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label backport release/v1 implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
+    true,
+  )
   assert.equal(check({ changedFiles: [] }).runFullUnitTests, true)
 
   assert.equal(check({ changedFiles: ['packages/cache/src/index.ts'] }).runRedisTests, true)
@@ -1214,7 +1298,7 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
   assert.equal(existing.values.skip, 'false')
   assert.equal(existing.full, false)
   for (const key of STEP_FLAG_OUTPUTS) {
-    assert.equal(existing.values[key], 'false', key)
+    assert.equal(existing.values[key], key === 'run_typecheck' ? 'true' : 'false', key)
   }
 
   const withArea = runCiScopeStep({
@@ -1226,6 +1310,24 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
   assert.equal(withArea.values.run_full_unit_tests, 'false')
   assert.equal(withArea.values.run_typecheck, 'true')
   assert.equal(withArea.values.run_auth_rate_limit, 'true')
+
+  for (const label of ['risk-high', 'security', 'backport release/v1']) {
+    const elevatedWithArea = runCiScopeStep({
+      changedFiles: ['packages/core/src/modules/sales/a.ts'],
+      labels: [label, 'ci-area:commerce'],
+    })
+    assert.equal(elevatedWithArea.status, 0, elevatedWithArea.stderr)
+    assert.equal(elevatedWithArea.values.level, 'targeted', label)
+    assert.equal(elevatedWithArea.values.run_full_unit_tests, 'true', `${label} + ci-area:commerce`)
+  }
+
+  const areaAlone = runCiScopeStep({
+    changedFiles: ['packages/core/src/modules/sales/a.ts'],
+    labels: ['ci-area:commerce'],
+  })
+  assert.equal(areaAlone.status, 0, areaAlone.stderr)
+  assert.equal(areaAlone.values.level, 'targeted')
+  assert.equal(areaAlone.values.run_full_unit_tests, 'false')
 
   const outsideModules = runCiScopeStep({
     changedFiles: ['packages/core/__integration__/smoke.spec.ts'],
@@ -1309,6 +1411,7 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
     'Check for time-bomb test literals',
     'Run repo-wide audit guards (always, unfiltered)',
     'Test',
+    'Test scripts',
   ]
   for (const name of unconditionalTestSteps) {
     const step = testJob.steps.find((candidate) => candidate.name === name)
@@ -1319,6 +1422,7 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const testStep = testJob.steps.find((candidate) => candidate.name === 'Test')!
   assert.equal(testStep.env?.RUN_FULL_UNIT_TESTS, '${{ needs.prepare.outputs.run_full_unit_tests }}')
   assert.equal(testStep.env?.AREA_MODULES, '${{ needs.prepare.outputs.area_modules }}')
+  assert.match(String(testStep.run), /\[\s*"\$RUN_FULL_UNIT_TESTS"\s*!=\s*"false"\s*\]/)
   assert.match(String(testStep.run), /node scripts\/ci\/run-related-unit-tests\.mts --area-modules "\$AREA_MODULES"/)
 
   const gatedTestSteps: Array<[string, string]> = [
@@ -1328,7 +1432,6 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
     ['Boot packed standalone kernel', 'run_packed_kernel'],
     ['Checking types', 'run_typecheck'],
     ['Test Redis cache against real Redis', 'run_redis_tests'],
-    ['Test scripts', 'run_full_unit_tests'],
     ['Check create-app template parity (always, unfiltered)', 'run_create_app_parity'],
     ['Scaffold-and-lint DS module UI (always, unfiltered)', 'run_ds_scaffold'],
   ]
