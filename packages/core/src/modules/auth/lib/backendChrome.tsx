@@ -437,21 +437,16 @@ export async function resolveBackendChromePayload({
     }
   }
 
-  const isInstallationSuperAdmin = allowNavigation
-    && auth.isSuperAdmin === true
-    && auth.isApiKey !== true
-    && modules.some((module) => module.id === 'database_usage' && module.backendRoutes?.some(
-      (route) => route.pattern === '/backend/config/database-usage' && !route.navHidden,
-    ))
-    ? await isLiveInstallationSuperAdmin(em, auth)
-    : false
+  let installationSuperAdminCheck: Promise<boolean> | undefined
   const ctxAuth = {
     roles: auth.roles || [],
     sub: auth.sub,
     tenantId: scopedTenantId,
     orgId: scopedOrganizationId,
-    isSuperAdmin: isInstallationSuperAdmin,
-    isApiKey: auth.isApiKey === true,
+    canAccessInstallationAdmin: () => {
+      if (auth.isSuperAdmin !== true || auth.isApiKey === true) return Promise.resolve(false)
+      return installationSuperAdminCheck ??= isLiveInstallationSuperAdmin(em, auth)
+    },
   }
   const entries = allowNavigation
     ? await buildAdminNav(

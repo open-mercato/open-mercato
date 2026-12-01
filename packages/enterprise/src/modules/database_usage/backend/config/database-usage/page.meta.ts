@@ -20,8 +20,8 @@ const databaseIcon = React.createElement(
 export const metadata = {
   requireAuth: true,
   requireFeatures: ['database_usage.view'],
-  visible: (ctx?: { auth?: { isSuperAdmin?: boolean; isApiKey?: boolean } }) =>
-    Boolean(ctx?.auth?.isSuperAdmin === true && !ctx?.auth?.isApiKey),
+  visible: (ctx?: { auth?: { canAccessInstallationAdmin?: () => Promise<boolean> } }) =>
+    ctx?.auth?.canAccessInstallationAdmin?.() ?? false,
   pageTitle: 'Database Usage',
   pageTitleKey: 'database_usage.nav.title',
   pageGroup: 'System',

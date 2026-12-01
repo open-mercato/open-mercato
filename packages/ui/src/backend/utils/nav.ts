@@ -319,6 +319,7 @@ export async function buildAdminNav(
       tenantId?: string | null
       isSuperAdmin?: boolean
       isApiKey?: boolean
+      canAccessInstallationAdmin?: () => Promise<boolean>
     }
     path?: string
   },

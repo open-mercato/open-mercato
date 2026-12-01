@@ -80,6 +80,7 @@ jest.mock('../installationSuperAdmin', () => ({
   isLiveInstallationSuperAdmin: jest.fn(async () => true),
 }))
 
+import { buildAdminNav } from '@open-mercato/ui/backend/utils/nav'
 import { isLiveInstallationSuperAdmin } from '../installationSuperAdmin'
 import { resolveBackendChromePayload } from '../backendChrome'
 
@@ -275,40 +276,29 @@ describe('resolveBackendChromePayload — currentOrganization', () => {
 })
 
 describe('installation superadmin navigation lookup', () => {
-  const dashboardModule = {
-    id: 'database_usage',
-    backendRoutes: [{
-      moduleId: 'database_usage',
-      pattern: '/backend/config/database-usage',
-      load: jest.fn(),
-    }],
-  }
-
-  it.each([
-    { isSuperAdmin: true, modules: [] },
-    { isSuperAdmin: true, modules: [{ id: 'database_usage' }] },
-    { isSuperAdmin: false, modules: [dashboardModule] },
-  ])('skips the live lookup without an eligible dashboard candidate (%j)', async ({ isSuperAdmin, modules }) => {
+  async function resolveNavigationCheck(isSuperAdmin: boolean, isApiKey = false) {
     jest.mocked(isLiveInstallationSuperAdmin).mockClear()
     mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
     await resolveBackendChromePayload({
-      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin },
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin, isApiKey },
       locale: 'en',
-      modules,
+      modules: [],
       translate: (_key, fallback) => fallback,
     })
     expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
+    const [, context] = jest.mocked(buildAdminNav).mock.lastCall!
+    return context.auth?.canAccessInstallationAdmin
+  }
+
+  it.each([[false, false], [true, true]])('skips the live lookup for ineligible actors (%j, %j)', async (isSuperAdmin, isApiKey) => {
+    const canAccess = await resolveNavigationCheck(isSuperAdmin, isApiKey)
+    expect(await canAccess?.()).toBe(false)
+    expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
   })
 
-  it('checks a superadmin candidate when the dashboard route is enabled', async () => {
-    jest.mocked(isLiveInstallationSuperAdmin).mockClear()
-    mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
-    await resolveBackendChromePayload({
-      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin: true },
-      locale: 'en',
-      modules: [dashboardModule],
-      translate: (_key, fallback) => fallback,
-    })
+  it('only checks an eligible actor on demand and shares the lookup', async () => {
+    const canAccess = await resolveNavigationCheck(true)
+    expect(await Promise.all([canAccess?.(), canAccess?.()])).toEqual([true, true])
     expect(isLiveInstallationSuperAdmin).toHaveBeenCalledTimes(1)
   })
 })
