@@ -53,10 +53,10 @@ describe('Local queue payload encryption', () => {
     const writer = openQueue()
     const invalidOrganization = { ...routingScope, organizationId: { detail: 'invalid org value' } }
     try {
-      await reader.enqueue(legacy)
+      const legacyId = await reader.enqueue(legacy)
       await writer.enqueue(event)
       await writer.enqueue(webhook)
-      await writer.enqueue({ ...routingScope, detail: 'scoped data' })
+      const scopedId = await writer.enqueue({ ...routingScope, detail: 'scoped data' })
       await writer.enqueue(invalidOrganization)
 
       const file = await readFile(queueFile(), 'utf8')
@@ -74,6 +74,13 @@ describe('Local queue payload encryption', () => {
           payload: { ...routingScope, organizationId: false },
           sealedPayload: expect.any(String),
         }),
+      ])
+
+      await expect(reader.getRecentJobs?.({ id: legacyId, limit: 1 })).resolves.toEqual([
+        expect.objectContaining({ id: legacyId, data: legacy }),
+      ])
+      await expect(reader.getRecentJobs?.({ id: scopedId, limit: 1 })).resolves.toEqual([
+        expect.objectContaining({ id: scopedId, type: 'import', data: undefined }),
       ])
 
       await expect(reader.removeQueuedJobsByScope({
@@ -201,6 +208,12 @@ testWithRedis('Redis stores sealed event and webhook data through failure while 
     const eventId = await writer.enqueue(event)
     const webhookId = await writer.enqueue(webhook)
     const scopedId = await writer.enqueue({ ...routingScope, detail: 'scoped data' })
+    const conflictingScope = {
+      ...routingScope,
+      organizationId: 'organization-2',
+      scope: { tenantId: 'another-tenant', organizationId: null },
+    }
+    const retainedId = await writer.enqueue(conflictingScope)
     const rawData = (id: string) => rawRedis.hget(rawQueue.toKey(id), 'data')
 
     await expect(rawData(legacyId)).resolves.toContain('"source":"legacy"')
@@ -212,6 +225,12 @@ testWithRedis('Redis stores sealed event and webhook data through failure while 
     expect(storedWebhook).not.toContain('sender@example.test')
     expect(storedWebhook).not.toContain('Private message')
     await expect(rawData(scopedId)).resolves.toContain('"jobType":"import"')
+    await expect(reader.getRecentJobs?.({ id: legacyId, limit: 1 })).resolves.toEqual([
+      expect.objectContaining({ id: legacyId, data: legacy }),
+    ])
+    await expect(reader.getRecentJobs?.({ id: retainedId, limit: 1 })).resolves.toEqual([
+      expect.objectContaining({ id: retainedId, type: 'import', data: undefined }),
+    ])
     await expect(reader.removeQueuedJobsByScope({
       tenantId: 'tenant-1',
       organizationId: null,
@@ -221,17 +240,25 @@ testWithRedis('Redis stores sealed event and webhook data through failure while 
 
     const handled: unknown[] = []
     const failedJob = await rawQueue.getJob(webhookId)
-    if (!failedJob) throw new Error('[internal] Webhook job was not queued')
+    const retainedJob = await rawQueue.getJob(retainedId)
+    if (!failedJob || !retainedJob) throw new Error('[internal] Validation jobs were not queued')
     await events.waitUntilReady()
     await Promise.all([
       expect(failedJob.waitUntilFinished(events, 10_000)).rejects.toThrow('Expected job failure'),
+      retainedJob.waitUntilFinished(events, 10_000),
       reader.process((job, context) => {
         handled.push(job.payload)
         if (context.jobId === webhookId) throw new Error('[internal] Expected job failure')
       }),
     ])
-    expect(handled).toEqual([legacy, event, webhook])
+    expect(handled).toEqual([legacy, event, webhook, conflictingScope])
     await expect(rawData(webhookId)).resolves.toBe(storedWebhook)
+    await reader.close()
+    const completedData = await rawData(retainedId)
+    if (!completedData) throw new Error('[internal] Completed fixture was not retained')
+    const completed = JSON.parse(completedData) as Record<string, unknown>
+    expect(completed.payload).toEqual({ jobType: 'import' })
+    expect(completed).not.toHaveProperty('sealedPayload')
   } finally {
     await reader.close()
     await events.close()
