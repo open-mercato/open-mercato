@@ -5,7 +5,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { type Kysely, sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { emitTranslationsEvent } from '../events'
+import { emitTranslationsEvent, type TranslationsEventId } from '../events'
 import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
 
 type TranslationSnapshot = {
@@ -67,6 +67,18 @@ async function loadTranslationSnapshot(
     organizationId: row.organization_id ?? null,
     tenantId: row.tenant_id,
   }
+}
+
+async function emitTranslationChange(
+  eventId: TranslationsEventId,
+  target: Pick<TranslationSnapshot, 'entityType' | 'entityId' | 'organizationId' | 'tenantId'>,
+): Promise<void> {
+  await emitTranslationsEvent(eventId, {
+    entityType: target.entityType,
+    entityId: target.entityId,
+    organizationId: target.organizationId,
+    tenantId: target.tenantId,
+  }, { persistent: true }).catch(() => undefined)
 }
 
 async function dropTranslatedListCache(
@@ -140,12 +152,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string }> = {
     })
 
     // Emit AFTER the write commits — never announce a change that rolled back.
-    await emitTranslationsEvent('translations.translation.updated', {
-      entityType: input.entityType,
-      entityId: input.entityId,
-      organizationId: input.organizationId,
-      tenantId: input.tenantId,
-    }, { persistent: true }).catch(() => undefined)
+    await emitTranslationChange('translations.translation.updated', input)
     await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
     return { rowId }
@@ -191,49 +198,62 @@ async function undoSaveTranslation(
   before: TranslationSnapshot | null,
   ctx: CommandRuntimeContext,
 ): Promise<void> {
-  const db = resolveDb(ctx) as any
+  const db = resolveDb(ctx)
 
   if (!before || !before.translations) {
     // Was a create — delete the record
     const resourceId = logEntry?.resourceId
-    if (resourceId) {
-      await db.deleteFrom('entity_translations').where('id', '=', resourceId).execute()
+    if (!resourceId) return
+    const deleted = await db.deleteFrom('entity_translations')
+      .where('id', '=', resourceId)
+      .returning(['entity_type', 'entity_id', 'organization_id', 'tenant_id'])
+      .executeTakeFirst()
+    if (deleted) {
+      await emitTranslationChange('translations.translation.deleted', {
+        entityType: deleted.entity_type,
+        entityId: deleted.entity_id,
+        organizationId: deleted.organization_id,
+        tenantId: deleted.tenant_id,
+      })
     }
-  } else {
-    // Was an update — restore previous translations
-    const existing = await db
-      .selectFrom('entity_translations')
-      .select(['id'])
-      .where('entity_type', '=', before.entityType)
-      .where('entity_id', '=', before.entityId)
-      .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
-      .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
-      .executeTakeFirst() as { id: string } | undefined
-
-    if (existing) {
-      await db
-        .updateTable('entity_translations')
-        .set({
-          translations: sql`${JSON.stringify(before.translations)}::jsonb`,
-          updated_at: sql`now()`,
-        } as any)
-        .where('id', '=', existing.id)
-        .execute()
-    } else {
-      await db
-        .insertInto('entity_translations')
-        .values({
-          entity_type: before.entityType,
-          entity_id: before.entityId,
-          organization_id: before.organizationId,
-          tenant_id: before.tenantId,
-          translations: sql`${JSON.stringify(before.translations)}::jsonb`,
-          created_at: sql`now()`,
-          updated_at: sql`now()`,
-        } as any)
-        .execute()
-    }
+    return
   }
+
+  // Was an update — restore previous translations
+  const existing = await db
+    .selectFrom('entity_translations')
+    .select(['id'])
+    .where('entity_type', '=', before.entityType)
+    .where('entity_id', '=', before.entityId)
+    .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
+    .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
+    .executeTakeFirst() as { id: string } | undefined
+
+  if (existing) {
+    const result = await db
+      .updateTable('entity_translations')
+      .set({
+        translations: sql`${JSON.stringify(before.translations)}::jsonb`,
+        updated_at: sql`now()`,
+      })
+      .where('id', '=', existing.id)
+      .executeTakeFirst()
+    if (result.numUpdatedRows === 0n) return
+  } else {
+    await db
+      .insertInto('entity_translations')
+      .values({
+        entity_type: before.entityType,
+        entity_id: before.entityId,
+        organization_id: before.organizationId,
+        tenant_id: before.tenantId,
+        translations: sql`${JSON.stringify(before.translations)}::jsonb`,
+        created_at: sql`now()`,
+        updated_at: sql`now()`,
+      })
+      .execute()
+  }
+  await emitTranslationChange('translations.translation.updated', before)
 }
 
 const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean }> = {
@@ -257,12 +277,7 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean }
       .executeTakeFirst() as { numDeletedRows?: bigint | number } | undefined
     const count = Number(result?.numDeletedRows ?? 0)
 
-    await emitTranslationsEvent('translations.translation.deleted', {
-      entityType: input.entityType,
-      entityId: input.entityId,
-      organizationId: input.organizationId,
-      tenantId: input.tenantId,
-    }, { persistent: true }).catch(() => undefined)
+    await emitTranslationChange('translations.translation.deleted', input)
     await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
     return { deleted: count > 0 }
@@ -298,31 +313,31 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean }
 }
 
 async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<void> {
-    const db = resolveDb(ctx) as any
+  const db = resolveDb(ctx)
 
-    const existing = await db
-      .selectFrom('entity_translations')
-      .select(['id'])
-      .where('entity_type', '=', before.entityType)
-      .where('entity_id', '=', before.entityId)
-      .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
-      .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
-      .executeTakeFirst() as { id: string } | undefined
+  const existing = await db
+    .selectFrom('entity_translations')
+    .select(['id'])
+    .where('entity_type', '=', before.entityType)
+    .where('entity_id', '=', before.entityId)
+    .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
+    .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
+    .executeTakeFirst() as { id: string } | undefined
 
-    if (!existing) {
-    await db
-      .insertInto('entity_translations')
-      .values({
-        entity_type: before.entityType,
-        entity_id: before.entityId,
-        organization_id: before.organizationId,
-        tenant_id: before.tenantId,
-        translations: sql`${JSON.stringify(before.translations)}::jsonb`,
-        created_at: sql`now()`,
-        updated_at: sql`now()`,
-      } as any)
-      .execute()
-  }
+  if (existing) return
+  await db
+    .insertInto('entity_translations')
+    .values({
+      entity_type: before.entityType,
+      entity_id: before.entityId,
+      organization_id: before.organizationId,
+      tenant_id: before.tenantId,
+      translations: sql`${JSON.stringify(before.translations)}::jsonb`,
+      created_at: sql`now()`,
+      updated_at: sql`now()`,
+    })
+    .execute()
+  await emitTranslationChange('translations.translation.updated', before)
 }
 
 registerCommand(saveTranslationCommand)
