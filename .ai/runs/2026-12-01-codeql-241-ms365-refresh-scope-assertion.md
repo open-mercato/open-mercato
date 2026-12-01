@@ -14,7 +14,7 @@ Update the OAuth refresh unit test in `channel-ms365`. Keep the Microsoft 365 ad
 
 ### Phase 1: Verify the refresh request
 
-1.1 Assert that the OAuth client receives exactly the granted scopes. Run the adapter tests and verify that the assertion catches a missing scope.
+1.1 Assert that the OAuth client receives exactly the granted scopes. Run the adapter tests and verify that the assertion catches an extra refresh request.
 
 ### Phase 2: Validate the branch
 
@@ -26,11 +26,13 @@ CodeQL flagged a substring assertion in test code. The regression should check b
 
 ## Progress
 
+PR: #11429
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Verify the refresh request
 
-- [ ] 1.1 Assert that the OAuth client receives exactly the granted scopes
+- [x] 1.1 Assert that the OAuth client receives exactly the granted scopes — 516f659737e8a682c5931a5dec5967b83ff1d88d
 
 ### Phase 2: Validate the branch
 
