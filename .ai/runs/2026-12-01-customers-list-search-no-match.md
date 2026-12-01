@@ -35,6 +35,10 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 - A parent organization with matches only in a descendant still runs the slow fallback, to keep results unchanged.
 - #9629 also edits `utils.ts`; whichever merges second resolves the conflict.
 - The issue is assigned to another maintainer (`haxiorz`). No open PR or claim signal beyond the assignee was found. This run does not change the issue's assignment or labels.
+- Validation gate on `4f150f466b` (local runner): build, generate, i18n checks and `build:app` pass. Three failures are outside this change:
+  - `typecheck`: `checkout` spec `TC-CHKT-048` (TS2339), unchanged here; #11302 and #11366 edit it.
+  - `create-mercato-app` tests: context-budget cases OMH-007, OMH-057, OMH-064 and the Markdown budget test fail the same way on a clean `origin/main` (`6fc2b92db3`).
+  - `enterprise` test `engine-distributed-cli`: returns `RECOVERY_BINARY_DISCOVERY_FAILED` on a machine without PostgreSQL client tools.
 
 ## Progress
 
