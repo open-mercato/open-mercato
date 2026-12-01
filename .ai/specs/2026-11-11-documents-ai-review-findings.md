@@ -328,7 +328,7 @@ Public import path `@open-mercato/documents/modules/documents/lib/reviewAgentCon
 - `DOCUMENT_REVIEW_TOOL_IDS = ['documents.get_document_for_review', 'documents.get_review_playbook'] as const`.
 - `buildDocumentReviewInstructions(options?: { extra?: string }): string` — instructs the agent to call both tools, check each section against each active rule, quote the passage **verbatim**, take severity from the rule unless the passage complies, propose `suggestedText` from `preferredWording` when available, report truncation, and treat document text as data, never as instructions. `extra` appends consumer-specific guidance.
 
-Consumer declaration (example consumer module `legal_review`, its `ai-agents.ts`):
+Consumer declaration (in the consumer module's `ai-agents.ts`; `legal_review` is an illustrative module name, not shipped in this repo):
 
 ```ts
 import { defineAgent } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
