@@ -1,7 +1,8 @@
 import path from 'node:path'
 import type { StartedTestContainer } from 'testcontainers'
 
-export const IGNITE_IMAGE = process.env.OM_IGNITE_IMAGE ?? 'apacheignite/ignite:2.17.0-arm64'
+export const IGNITE_IMAGE = process.env.OM_IGNITE_IMAGE
+  ?? (process.arch === 'arm64' ? 'apacheignite/ignite:2.17.0-arm64' : 'apacheignite/ignite:2.17.0')
 export const IGNITE_THIN_CLIENT_PORT = 10800
 export const PACKAGE_DIR = path.resolve(__dirname, '../../..')
 export const DOCKER_DIR = path.join(PACKAGE_DIR, 'docker')

@@ -45,12 +45,19 @@ function freePort(): Promise<number> {
   })
 }
 
-function tlsServerConfig(keystorePassword: string): string {
+function tlsServerConfig(keystorePassword: string, nodes: number): string {
   const raw = execFileSync('docker', ['run', '--rm', '--entrypoint', 'cat', INFINISPAN_IMAGE, `${CONFIG_DIR}/infinispan.xml`], { encoding: 'utf8', timeout: 120_000 })
   const identities = `<server-identities><ssl><keystore path="server.p12" relative-to="infinispan.server.config.path" password="${keystorePassword}" alias="server"/></ssl></server-identities>`
   const patched = raw.replace(/<!-- Uncomment to enable TLS on the realm -->\s*<!-- server-identities>[\s\S]*?<\/server-identities-->/, identities)
   if (patched === raw) throw new Error('[internal] could not enable TLS in the stock Infinispan server configuration')
-  return patched
+  if (nodes === 1) return patched
+  const initialHosts = Array.from({ length: nodes }, (_, index) => `ispn${index + 1}[7800]`).join(',')
+  return patched.replace('<cache-container', `<jgroups>
+      <stack name="test-tcp" extends="tcp">
+         <TCPPING initial_hosts="${initialHosts}" stack.combine="REPLACE" stack.position="MPING"/>
+      </stack>
+   </jgroups>
+   <cache-container`).replace('stack="${infinispan.cluster.stack:tcp}"', 'stack="test-tcp"')
 }
 
 export function hotRodAdminOptions(cluster: { tls: TlsMaterial | null }, cacheName?: string) {
@@ -92,7 +99,7 @@ export async function startInfinispanCluster(options: { nodes: number; tls: TlsM
   let configFile: string | null = null
   if (options.tls) {
     configFile = path.join(options.workDir, 'infinispan-tls.xml')
-    writeFileSync(configFile, tlsServerConfig(options.tls.keystorePassword))
+    writeFileSync(configFile, tlsServerConfig(options.tls.keystorePassword, options.nodes))
   }
   try {
     for (let index = 0; index < options.nodes; index++) {

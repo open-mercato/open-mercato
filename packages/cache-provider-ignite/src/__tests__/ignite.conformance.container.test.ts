@@ -3,7 +3,7 @@ import IgniteClient from 'apache-ignite-client'
 import { defineCacheProviderConformance } from '@open-mercato/cache/testing/conformance'
 import { igniteCacheName, type IgniteCacheProviderSettingsInput } from '../index'
 import { buildConformanceChild } from './support/build-child'
-import { containerTestsEnabled, startIgnite, type StartedIgnite } from './support/ignite-container'
+import { IGNITE_IMAGE, containerTestsEnabled, startIgnite, type StartedIgnite } from './support/ignite-container'
 import { createIgniteService, spawnIgniteChild } from './support/service'
 
 const describeContainer = containerTestsEnabled ? describe : describe.skip
@@ -40,7 +40,7 @@ describeContainer('Apache Ignite 2.x cache provider (container)', () => {
   }, 60_000)
 
   defineCacheProviderConformance({
-    name: 'open-mercato/ignite (apacheignite/ignite:2.17.0-arm64, single node, no auth)',
+    name: `open-mercato/ignite (${IGNITE_IMAGE}, single node, no auth)`,
     createService: (namespace, options) => createIgniteService(namespace, settings(), options),
     createIndependentProcess: (namespace) => spawnIgniteChild(childModule, namespace, settings()),
     corrupt: async ({ namespace, physicalKey }) => writeRaw(namespace, physicalKey, '{"v":1,"n":'),
