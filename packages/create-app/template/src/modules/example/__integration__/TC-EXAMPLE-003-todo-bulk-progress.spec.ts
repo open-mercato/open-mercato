@@ -176,7 +176,7 @@ async function settleWithSeparateWorker(
         }).toBe('completed')
         await expect.poll(() => queue.getJobCounts(), {
           message: 'The selected provider must record the worker acknowledgement',
-        }).toMatchObject({ waiting: 0, active: 0, completed: queue.strategy === 'local' ? 1 : 0, failed: 0 })
+        }).toMatchObject({ waiting: 0, active: 0, completed: 1, failed: 0 })
         return await loadOperation(idempotencyKey)
       })(),
     ])
