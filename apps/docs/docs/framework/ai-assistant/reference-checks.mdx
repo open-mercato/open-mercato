@@ -103,7 +103,9 @@ export function register(container: AppContainer) {
   container.register({
     [agentReferenceResolverDiKey('compliance.rule')]: asFunction(({ em }: { em: EntityManager }) =>
       createComplianceRuleResolver(em),
-    ).scoped(),
+    )
+      .scoped()
+      .proxy(),
   })
 }
 ```

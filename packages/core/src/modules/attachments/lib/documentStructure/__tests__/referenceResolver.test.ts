@@ -172,7 +172,7 @@ describe('attachments.document_section reference resolver', () => {
 
   it('is registered in the attachments DI under the agent reference resolver key', async () => {
     const { em } = createFakeEm()
-    const container = createContainer({ injectionMode: InjectionMode.PROXY })
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({ em: asValue(em) })
     register(container as unknown as AppContainer)
     const resolver = container
