@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
-import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingTimeout } from '../modules/onboarding/lib/tenant-continuation'
+import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning } from '../modules/onboarding/lib/tenant-continuation'
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
 const validateBinding = jest.fn()
@@ -70,23 +70,36 @@ it('constructs each continuation container under its own live tenant invocation'
   expect(containers[0]).not.toBe(containers[1])
 })
 
-it('revokes timed-out seed authority before its delayed continuation resumes', async () => {
+it('keeps tenant authority for a slow seed hook until it finishes and only warns past the threshold', async () => {
   jest.useFakeTimers()
-  let resume: () => void = () => {}
-  let lateAuthority: boolean | undefined
-  const delayed = new Promise<void>((resolve) => { resume = resolve })
-  const result = runOnboardingTenant('tenant-a', async () => withOnboardingTimeout('seedExamples', 15_000, async () => {
-    await delayed
-    lateAuthority = storage.getStore()?.active
-  }))
-  const rejected = expect(result).rejects.toThrow('timed out')
-  await jest.advanceTimersByTimeAsync(15_000)
-  await rejected
-  resume()
-  await Promise.resolve()
-  expect(lateAuthority).toBe(false)
-  expect(jest.getTimerCount()).toBe(0)
-  jest.useRealTimers()
+  try {
+    let resume: () => void = () => {}
+    let lateAuthority: boolean | undefined
+    const onSlow = jest.fn()
+    const delayed = new Promise<void>((resolve) => { resume = resolve })
+    const result = runOnboardingTenant('tenant-a', async () => withOnboardingSlowStepWarning(15_000, async () => {
+      await delayed
+      lateAuthority = storage.getStore()?.active
+      return 'seeded'
+    }, onSlow))
+    await jest.advanceTimersByTimeAsync(60_000)
+    expect(onSlow).toHaveBeenCalledTimes(1)
+    expect(containers).toHaveLength(1)
+    expect((containers[0] as { dispose: jest.Mock }).dispose).not.toHaveBeenCalled()
+    resume()
+    await expect(result).resolves.toBe('seeded')
+    expect(lateAuthority).toBe(true)
+    expect((containers[0] as { dispose: jest.Mock }).dispose).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it('does not warn when a seed hook finishes before the threshold', async () => {
+  const onSlow = jest.fn()
+  await expect(withOnboardingSlowStepWarning(15_000, async () => 'fast', onSlow)).resolves.toBe('fast')
+  expect(onSlow).not.toHaveBeenCalled()
 })
 
 test.each(['success', 'failure'])('awaits disposal before ending the %s invocation', async (outcome) => {

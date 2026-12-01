@@ -1,4 +1,4 @@
-import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingTimeout } from './tenant-continuation'
+import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning, withOnboardingTimeout } from './tenant-continuation'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SearchIndexer } from '@open-mercato/search'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -15,7 +15,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 const logger = createLogger('onboarding').child({ component: 'verify' })
 
 const VECTOR_REINDEX_ENQUEUE_TIMEOUT_MS = 5_000
-const SEED_EXAMPLES_TIMEOUT_MS = 15_000
+const SEED_EXAMPLES_SLOW_AFTER_MS = 15_000
 // Steady lease-renewal cadence while the chain works. Must stay well below
 // PREPARATION_CLAIM_STALE_MS so a live runner is never mistaken for a crashed
 // one, regardless of how long any single module's seedExamples takes.
@@ -33,17 +33,23 @@ export function resolveProvisioningIds(request: OnboardingRequest) {
 async function runModuleSetupHook(args: {
   moduleId: string
   phase: 'seedExamples'
-  timeoutMs: number
+  slowAfterMs: number
   run: () => Promise<void>
 }) {
   const startedAt = Date.now()
   logger.info('Module hook started', {
     moduleId: args.moduleId,
     phase: args.phase,
-    timeoutMs: args.timeoutMs,
+    slowAfterMs: args.slowAfterMs,
   })
   try {
-    await withOnboardingTimeout(`module ${args.moduleId} ${args.phase}`, args.timeoutMs, args.run)
+    await withOnboardingSlowStepWarning(args.slowAfterMs, args.run, () => {
+      logger.warn('Module hook still running', {
+        moduleId: args.moduleId,
+        phase: args.phase,
+        slowAfterMs: args.slowAfterMs,
+      })
+    })
     logger.info('Module hook completed', {
       moduleId: args.moduleId,
       phase: args.phase,
@@ -67,7 +73,6 @@ async function runModuleSetupHook(args: {
         moduleId: args.moduleId,
         phase: args.phase,
         durationMs: Math.max(0, Date.now() - startedAt),
-        timeoutMs: args.timeoutMs,
         err: error,
       })
     }
@@ -257,7 +262,7 @@ export async function runDeferredProvisioning(args: {
           await runOnboardingTenant(args.tenantId, async (seedContainer) => runModuleSetupHook({
             moduleId: mod.id,
             phase: 'seedExamples',
-            timeoutMs: SEED_EXAMPLES_TIMEOUT_MS,
+            slowAfterMs: SEED_EXAMPLES_SLOW_AFTER_MS,
             run: () => mod.setup!.seedExamples!({
               em: seedContainer.resolve('em') as EntityManager,
               tenantId: args.tenantId,

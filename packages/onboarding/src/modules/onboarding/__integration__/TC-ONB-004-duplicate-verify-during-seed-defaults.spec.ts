@@ -21,7 +21,7 @@ type RequestState = {
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const ONBOARDING_PASSWORD = 'DuplicateVerify123!';
 const PREPARATION_DEADLINE_MS = 180_000;
-const SEED_DEFAULTS_HOOK_TIMEOUT_MS = 15_000;
+const MID_FLIGHT_CHECK_BUDGET_MS = 15_000;
 const BACKGROUND_SETTLE_DEADLINE_MS = 240_000;
 
 function hashToken(token: string): string {
@@ -186,8 +186,8 @@ test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running'
         expect(midFlight.preparation_started_at, 'seedExamples must not start before seedDefaults finish').toBeNull();
         expect(
           Date.now() - blockedAt,
-          'mid-flight checks must finish before the stalled seedDefaults hook times out',
-        ).toBeLessThan(SEED_DEFAULTS_HOOK_TIMEOUT_MS);
+          'mid-flight checks must finish while the seedDefaults hook is still blocked',
+        ).toBeLessThan(MID_FLIGHT_CHECK_BUDGET_MS);
 
         await lock.release();
         lockReleased = true;

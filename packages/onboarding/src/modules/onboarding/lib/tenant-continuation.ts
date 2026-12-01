@@ -43,3 +43,13 @@ export async function withOnboardingTimeout<Result>(label: string, timeoutMs: nu
     clearTimeout(timeout)
   }
 }
+
+export async function withOnboardingSlowStepWarning<Result>(slowAfterMs: number, run: () => Promise<Result>, onSlow: () => void): Promise<Result> {
+  const slowTimer = setTimeout(onSlow, slowAfterMs)
+  if (typeof slowTimer.unref === 'function') slowTimer.unref()
+  try {
+    return await run()
+  } finally {
+    clearTimeout(slowTimer)
+  }
+}

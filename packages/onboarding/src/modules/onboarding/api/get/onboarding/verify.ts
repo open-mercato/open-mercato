@@ -1,4 +1,4 @@
-import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingTimeout } from '../../../lib/tenant-continuation'
+import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning } from '../../../lib/tenant-continuation'
 import { after, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -43,22 +43,28 @@ export const metadata = {
   },
 }
 
-const SEED_DEFAULTS_TIMEOUT_MS = 15_000
+const SEED_DEFAULTS_SLOW_AFTER_MS = 15_000
 
 async function runModuleSetupHook(args: {
   moduleId: string
   phase: 'seedDefaults' | 'seedExamples'
-  timeoutMs: number
+  slowAfterMs: number
   run: () => Promise<void>
 }) {
   const startedAt = Date.now()
   logger.info('Module hook started', {
     moduleId: args.moduleId,
     phase: args.phase,
-    timeoutMs: args.timeoutMs,
+    slowAfterMs: args.slowAfterMs,
   })
   try {
-    await withOnboardingTimeout(`module ${args.moduleId} ${args.phase}`, args.timeoutMs, args.run)
+    await withOnboardingSlowStepWarning(args.slowAfterMs, args.run, () => {
+      logger.warn('Module hook still running', {
+        moduleId: args.moduleId,
+        phase: args.phase,
+        slowAfterMs: args.slowAfterMs,
+      })
+    })
     logger.info('Module hook completed', {
       moduleId: args.moduleId,
       phase: args.phase,
@@ -80,7 +86,6 @@ async function runModuleSetupHook(args: {
         moduleId: args.moduleId,
         phase: args.phase,
         durationMs: Math.max(0, Date.now() - startedAt),
-        timeoutMs: args.timeoutMs,
         err: error,
       })
     }
@@ -306,7 +311,7 @@ async function handleGet(req: Request) {
       }
 
       // Call module seedDefaults hooks. Each hook is best-effort and runs on its
-      // own isolated EM fork: a single module's throw or 15s timeout must not
+      // own isolated EM fork: a single module's throw must not
       // strand the freshly provisioned workspace — the tenant/org/user already
       // exist and the request must still reach markCompleted so the user can sign
       // in. A per-module fork also keeps a failed module's unflushed unit of work
@@ -321,7 +326,7 @@ async function handleGet(req: Request) {
           runOnboardingTenant(resolvedTenantId, async (seedContainer) => runModuleSetupHook({
             moduleId: mod.id,
             phase: 'seedDefaults',
-            timeoutMs: SEED_DEFAULTS_TIMEOUT_MS,
+            slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
             run: () => mod.setup!.seedDefaults!({
               em: seedContainer.resolve('em') as EntityManager,
               tenantId: resolvedTenantId,
