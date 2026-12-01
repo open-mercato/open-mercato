@@ -23,10 +23,19 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeFilter', () => ({
+  resolveSingleOrganizationIdOrDeny: () => 'org-1',
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.findOne(...args),
+}))
+
 jest.mock('../../lib/workflow-executor', () => ({
   updateWorkflowContext: jest.fn(),
   executeWorkflow: jest.fn(),
   getWorkflowInstance: jest.fn(),
+  findReservedContextKeys: jest.fn(() => []),
 }))
 
 jest.mock('../../lib/step-handler', () => ({}))
@@ -44,12 +53,22 @@ const instanceId = '11111111-1111-4111-8111-111111111111'
 
 test.each(['COMPLETED', 'CANCELLED', 'FAILED', 'COMPENSATED'])('refuses a %s run without touching it', async (status) => {
   const instance = { id: instanceId, status, tenantId: 'tenant-1', organizationId: 'org-1', currentStepId: 'review' }
-  const em = { findOne: jest.fn().mockResolvedValue(instance), flush: jest.fn() }
+  const em = {
+    findOne: jest.fn().mockResolvedValue(instance),
+    flush: jest.fn(),
+    transactional: jest.fn(async (work: (transaction: unknown) => Promise<unknown>) => work(em)),
+  }
   const rbac = { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
 
   const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
   createRequestContainer.mockResolvedValue({
-    resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbac : null),
+    resolve: (name: string) => {
+      if (name === 'em') return em
+      if (name === 'rbacService') return rbac
+      if (name === 'workflowExecutor') return require('../../lib/workflow-executor')
+      if (name === 'transitionHandler') return { findValidTransitions, executeTransition }
+      return null
+    },
   })
   const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')
   getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
