@@ -18,6 +18,8 @@ import {
 } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { expectOperation, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 const CYCLE_CODE = 'directory.organizations.errors.replayCycle';
 const CYCLE_MESSAGE =
   "The organization hierarchy changed since this action, so it can't be reverted without making an organization its own ancestor.";
