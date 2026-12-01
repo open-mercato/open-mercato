@@ -19,12 +19,204 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 }))
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
+import { createCrudFormError } from '../utils/serverErrors'
 
 describe('CrudForm validation state', () => {
+  it('submits only the originating form when a nested dialog is portaled', async () => {
+    const submitDocument = jest.fn()
+    const submitLine = jest.fn()
+    const fields: CrudField[] = [{
+      id: 'lines',
+      label: 'Lines',
+      type: 'custom',
+      component: () => createPortal(
+        <CrudForm embedded formId="line-form" fields={[]} onSubmit={submitLine} disableInitialFocus />,
+        document.body,
+      ),
+    }]
+    renderWithProviders(
+      <CrudForm formId="document-form" fields={fields} onSubmit={submitDocument} disableInitialFocus />,
+    )
+
+    await act(async () => {
+      fireEvent.submit(document.getElementById('line-form')!)
+    })
+
+    await waitFor(() => expect(submitLine).toHaveBeenCalledTimes(1))
+    expect(submitDocument).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.submit(document.getElementById('document-form')!)
+    })
+
+    await waitFor(() => expect(submitDocument).toHaveBeenCalledTimes(1))
+  })
+
+  it.each(['corrected', 'hidden'])('clears the summary when its only field error is %s', async (resolution) => {
+    const message = 'Add at least one line item.'
+    const fields: CrudField[] = [{ id: 'lines', label: 'Lines', type: 'text' }]
+    const props = {
+      fields,
+      groups: [{ id: 'lines', title: 'Order lines', fields: ['lines'] }],
+      onSubmit: () => { throw createCrudFormError(message, { lines: message }) },
+    }
+    const { container, getByLabelText, getByText, rerender } = renderWithProviders(<CrudForm {...props} />, {
+      dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' },
+    })
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Please fix the highlighted errors.'))
+    expect(getByText(message)).toBeInTheDocument()
+
+    if (resolution === 'corrected') {
+      fireEvent.change(getByLabelText('Lines'), { target: { value: 'A new line' } })
+    } else {
+      rerender(<CrudForm {...props} hiddenGroupIds={['lines']} />)
+    }
+
+    expect(container.querySelector('[data-crud-form-error]')).toBeNull()
+  })
+
+  it('names the field error in the summary when no control displays it', async () => {
+    const message = 'The selected line has expired.'
+    const { container } = renderWithProviders(
+      <CrudForm fields={[]} onSubmit={() => { throw createCrudFormError(message, { 'lines.0': message }) }} />,
+      { dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+  })
+
+  it.each(['hidden', 'unplaced'])('names a fresh rejection on an already %s field', async (placement) => {
+    const message = 'Line items need attention.'
+    const fields: CrudField[] = [
+      { id: 'name', label: 'Name', type: 'text' },
+      { id: 'lines', label: 'Lines', type: 'text' },
+    ]
+    const groups = [{ id: 'details', fields: ['name'] }]
+    if (placement === 'hidden') groups.push({ id: 'lines', fields: ['lines'] })
+    const { container, queryByLabelText } = renderWithProviders(
+      <CrudForm
+        fields={fields}
+        groups={groups}
+        hiddenGroupIds={placement === 'hidden' ? ['lines'] : undefined}
+        onSubmit={() => { throw createCrudFormError(message, { lines: message }) }}
+      />,
+      { dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    expect(queryByLabelText('Lines')).toBeNull()
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+  })
+
+  it('renders field and option translation keys and uses declarative field visibility', () => {
+    const fields: CrudField[] = [
+      { id: 'visible', type: 'checkbox', label: 'Show', labelKey: 'form.show' },
+      {
+        id: 'material', type: 'select', label: 'Material', labelKey: 'form.material',
+        options: [{ value: 'wood', label: 'Wood', labelKey: 'form.wood' }],
+        visibleWhen: { field: 'visible', operator: 'eq', value: true },
+      },
+      { id: 'legacyHidden', type: 'text', label: 'Legacy hidden', visibleWhen: { field: 'visible', equals: false } },
+    ]
+    const { getByRole, queryByLabelText } = renderWithProviders(
+      <CrudForm title="Form" fields={fields} initialValues={{ visible: true, material: 'wood' }} onSubmit={() => {}} />,
+      { dict: { 'form.show': 'Translated switch', 'form.material': 'Translated material', 'form.wood': 'Translated wood' } },
+    )
+    expect(getByRole('checkbox', { name: 'Translated switch' })).toBeChecked()
+    expect(getByRole('combobox', { name: 'Translated material' })).toHaveTextContent('Translated wood')
+    expect(queryByLabelText('Legacy hidden')).toBeNull()
+  })
+
+  it.each(['submit', 'blur'])('localizes structured client schema errors on %s', async (validationTrigger) => {
+    const onSubmit = jest.fn()
+    const { container, getByLabelText, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        schema={z.object({ description: z.string().max(20) })}
+        fields={[{ id: 'description', label: 'Description', type: 'text' }]}
+        initialValues={{ description: '' }}
+        onSubmit={onSubmit}
+      />,
+      { dict: { 'ui.forms.errors.tooBig': 'Wartość przekracza maksimum {{maximum}}.' } },
+    )
+
+    await act(async () => {
+      fireEvent.change(getByLabelText('Description'), { target: { value: 'A description exceeding twenty characters' } })
+    })
+    await act(async () => {
+      if (validationTrigger === 'blur') fireEvent.blur(getByLabelText('Description'))
+      else fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+    })
+
+    await waitFor(() => expect(container.querySelector('[data-crud-field-id="description"]')).toHaveTextContent('Wartość przekracza maksimum 20.'))
+    if (validationTrigger === 'submit') {
+      expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Wartość przekracza maksimum 20.')
+    } else {
+      expect(container.querySelector('[data-crud-form-error]')).toBeNull()
+    }
+    expect(queryByText('Too big: expected string to have <=20 characters')).toBeNull()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('localizes nested client schema errors without losing their complete paths', async () => {
+    const { container, getByTestId } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        schema={z.object({ labels: z.array(z.object({ value: z.string().max(3) })) })}
+        fields={[]}
+        initialValues={{ labels: [{ value: 'Long label' }] }}
+        groups={[{ id: 'labels', component: ({ errors }) => <div data-testid="nested-label-error">{errors['labels.0.value']}</div> }]}
+        onSubmit={jest.fn()}
+      />,
+      { dict: { 'ui.forms.errors.tooBig': 'Value exceeds {{maximum}}.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+    })
+
+    await waitFor(() => expect(getByTestId('nested-label-error')).toHaveTextContent('Value exceeds 3.'))
+    expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Value exceeds 3.')
+  })
+
+  it('preserves explicit client schema messages that start with default wording', async () => {
+    const message = 'Too big: use a shorter description'
+    const { container, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        schema={z.object({ description: z.string().max(3, message) })}
+        fields={[{ id: 'description', label: 'Description', type: 'text' }]}
+        initialValues={{ description: 'Long description' }}
+        onSubmit={jest.fn()}
+      />,
+      { dict: { 'ui.forms.errors.tooBig': 'Value exceeds {{maximum}}.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+    })
+
+    await waitFor(() => expect(container.querySelector('[data-crud-field-id="description"]')).toHaveTextContent(message))
+    expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message)
+    expect(queryByText('Value exceeds 3.')).toBeNull()
+  })
+
   it('renders each custom field error through exactly one declared owner', async () => {
     const fields: CrudField[] = [
       {
@@ -139,7 +331,7 @@ describe('CrudForm validation state', () => {
       ),
     })
 
-    const { container, getByText } = renderWithProviders(
+    const { container, getByTestId } = renderWithProviders(
       <CrudForm
         title="Form"
         schema={schema}
@@ -148,7 +340,7 @@ describe('CrudForm validation state', () => {
           {
             id: 'customer-fields',
             component: ({ errors }) => (
-              <div>{errors['customerFieldsSchema.0.key'] ?? 'missing'}</div>
+              <div data-testid="nested-schema-error">{errors['customerFieldsSchema.0.key'] ?? 'missing'}</div>
             ),
           },
         ]}
@@ -171,7 +363,7 @@ describe('CrudForm validation state', () => {
     })
 
     await waitFor(() => {
-      expect(getByText('Use camelCase starting with a letter.')).toBeInTheDocument()
+      expect(getByTestId('nested-schema-error')).toHaveTextContent('Use camelCase starting with a letter.')
     })
   })
 
@@ -250,6 +442,117 @@ describe('CrudForm validation state', () => {
     })
 
     expect(await findByText('This field is required')).toBeInTheDocument()
+  })
+
+  it('shows a top-level banner and a localized field message when the server rejects with field details', async () => {
+    const fields: CrudField[] = [
+      { id: 'lastName', label: 'Last name', type: 'text' },
+    ]
+
+    const serverError = createCrudFormError('Invalid input', undefined, {
+      status: 400,
+      details: [
+        {
+          origin: 'string',
+          code: 'too_big',
+          maximum: 120,
+          path: ['lastName'],
+          message: 'Too big: expected string to have <=120 characters',
+        },
+      ],
+    })
+
+    const { container, getByText, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        onSubmit={() => {
+          throw serverError
+        }}
+      />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.errors.highlighted': 'Please fix the highlighted errors.',
+          'ui.forms.errors.tooBig': 'Value exceeds the maximum of {{maximum}}.',
+          'ui.forms.flash.saveError': 'Save failed',
+        },
+      },
+    )
+
+    const form = container.querySelector('form')
+    expect(form).not.toBeNull()
+
+    await act(async () => {
+      fireEvent.submit(form as HTMLFormElement)
+    })
+
+    // The banner stays visible even though a field error exists — it must not
+    // be hidden by `formError && !Object.keys(errors).length`.
+    await waitFor(() => {
+      expect(container.querySelector('[data-crud-form-error] [role="alert"]')).toHaveTextContent(
+        'Please fix the highlighted errors.',
+      )
+    })
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveFocus())
+    expect(getByText('Value exceeds the maximum of 120.')).toBeInTheDocument()
+    // The raw, untranslatable Zod message must not leak to the UI.
+    expect(queryByText('Too big: expected string to have <=120 characters')).toBeNull()
+  })
+
+  it.each([
+    {
+      name: 'a module translation key',
+      message: 'availability.policies.errors.integerTooLarge',
+      expected: 'Value is too large for this policy.',
+    },
+    {
+      name: 'custom validator text with a default-message prefix',
+      message: 'Too big: use a shorter person name',
+      expected: 'Too big: use a shorter person name',
+    },
+    {
+      name: 'custom validator text',
+      message: 'Last name is far too long for our records',
+      expected: 'Last name is far too long for our records',
+    },
+  ])('preserves $name supplied on a known Zod code instead of the generic message', async ({ message, expected }) => {
+    const fields: CrudField[] = [
+      { id: 'lastName', label: 'Last name', type: 'text' },
+    ]
+
+    const serverError = createCrudFormError('Invalid input', undefined, {
+      status: 400,
+      details: [{ origin: 'number', code: 'too_big', maximum: 120, path: ['lastName'], message }],
+    })
+
+    const { container, getByText, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        onSubmit={() => {
+          throw serverError
+        }}
+      />,
+      {
+        dict: {
+          'availability.policies.errors.integerTooLarge': 'Value is too large for this policy.',
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.errors.highlighted': 'Please fix the highlighted errors.',
+          'ui.forms.errors.tooBig': 'Value exceeds the maximum of {{maximum}}.',
+          'ui.forms.flash.saveError': 'Save failed',
+        },
+      },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+    })
+
+    await waitFor(() => {
+      expect(getByText(expected)).toBeInTheDocument()
+    })
+    expect(queryByText('Value exceeds the maximum of 120.')).toBeNull()
   })
 
   it('does not validate date picker fields when the trigger blurs', async () => {

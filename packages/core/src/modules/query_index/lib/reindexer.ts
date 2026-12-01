@@ -1,6 +1,8 @@
+import { isDatabaseRuntimeEnabled, currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { runQueryIndexTenantContinuation } from './reindex-scopes'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
-import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
+import { DIRECTORY_ORGANIZATION_ENTITY_TYPE, resolveQueryIndexSourceTableMetadata, resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import {
@@ -11,6 +13,7 @@ import {
   QueryIndexBatchWriteError,
   type AnyRow,
 } from './batch'
+import { createSearchTokenGateQueryEngine } from './search-entity-policy'
 import {
   refreshCoverageSnapshot,
   writeCoverageCounts,
@@ -20,7 +23,7 @@ import {
 import { prepareJob, updateJobProgress, finalizeJob, type JobScope } from './jobs'
 import { purgeOrphans, retireScopedCatalogueRows } from './stale'
 import type { VectorIndexService } from '@open-mercato/search/vector'
-import { isSearchDebugEnabled } from './search-tokens'
+import { isSearchDebugEnabled, resolveCiphertextGuard } from './search-tokens'
 import { isTenantGlobalEntityType } from './tenant-global'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -82,7 +85,6 @@ const DEFAULT_BATCH_SIZE = 500
  * deletes index entries the run failed to rebuild.
  */
 const MAX_PURGE_EXCLUSIONS = 1000
-const deriveOrgFromId = new Set<string>(['directory:organization'])
 const COVERAGE_REFRESH_THROTTLE_MS = 5 * 60 * 1000
 const lastCoverageReset = new Map<string, number>()
 
@@ -279,7 +281,7 @@ export async function reindexEntity(
   // here: doing so would let a principal with `query_index.reindex` point the
   // reindexer at arbitrary tables (e.g. `auth_users`, `users`) and read their
   // rows into the index, bypassing tenant scoping and entity-level encryption.
-  const source = resolveQueryIndexSourceTableMetadata(em, entityType)
+  const source = isDatabaseRuntimeEnabled() ? resolveQueryIndexSourceMetadata(em, entityType) : resolveQueryIndexSourceTableMetadata(em, entityType)
   const table = source?.table
   if (!table || entityType === 'query_index:search_token' || table === 'search_tokens') {
     if (!table) {
@@ -311,6 +313,34 @@ export async function reindexEntity(
   const hasOrgCol = columns.has('organization_id')
   const hasTenantCol = columns.has('tenant_id')
   const hasDeletedCol = columns.has('deleted_at')
+
+  if (isDatabaseRuntimeEnabled() && tenantId == null && hasTenantCol) {
+    if (currentDatabaseExecutionContext()?.kind !== 'maintenance') {
+      throw new Error('[internal] Global reindex requires a classified maintenance context')
+    }
+    let tenantQuery = db.selectFrom(table).select('tenant_id').distinct().where('tenant_id', 'is not', null)
+    if (hasOrgCol && organizationId != null) tenantQuery = tenantQuery.where('organization_id', '=', organizationId)
+    const tenantRows = await tenantQuery.execute() as Array<{ tenant_id: unknown }>
+    const aggregate: ReindexJobResult = { processed: 0, total: 0, tenantScopes: [], scopes: [] }
+    for (const row of tenantRows) {
+      const result = await runQueryIndexTenantContinuation(row.tenant_id, organizationId, async (container, scopedTenantId) => {
+        let scopedVectorService: VectorIndexService | null = null
+        try { scopedVectorService = container.resolve<VectorIndexService>('vectorIndexService') } catch { scopedVectorService = null }
+        return reindexEntity(container.resolve<EntityManager>('em'), {
+          ...options, tenantId: scopedTenantId, eventBus: container.resolve('eventBus'), vectorService: scopedVectorService,
+        })
+      })
+      if (result === null) {
+        logger.warn('Skipping global reindex for an unavailable tenant binding', { entityType, tenantId: row.tenant_id, organizationId })
+        continue
+      }
+      aggregate.processed += result.processed
+      aggregate.total += result.total
+      aggregate.tenantScopes.push(...result.tenantScopes)
+      aggregate.scopes.push(...result.scopes)
+    }
+    return aggregate
+  }
 
   // `applyBaseWhere()` below can only apply the tenant predicate when the source
   // table HAS a `tenant_id` column; when it does not, it silently drops the
@@ -373,7 +403,7 @@ export async function reindexEntity(
   // through would silently drop the tenant predicate and stamp the caller's tenant - the
   // exact defect the guard exists for - while the author believes the declaration took
   // effect. Fail closed and name it, in the spirit of the allowlist itself.
-  const tenantlessRefusal = tenantId != null ? resolveTenantlessRefusal(entityType, columns, source) : null
+  const tenantlessRefusal = tenantId != null || isDatabaseRuntimeEnabled() ? resolveTenantlessRefusal(entityType, columns, source) : null
   if (tenantlessRefusal) {
     logger.warn(
       tenantlessRefusal === 'declared-global-but-org-scoped'
@@ -501,7 +531,7 @@ export async function reindexEntity(
     .orderBy('started_at' as any, 'desc')
     .executeTakeFirst() as { started_at: Date | string } | undefined
   const jobStartedAt = jobRow?.started_at ? new Date(jobRow.started_at) : new Date()
-  const deriveOrg = deriveOrgFromId.has(entityType)
+  const deriveOrg = entityType === DIRECTORY_ORGANIZATION_ENTITY_TYPE
     ? (row: AnyRow) => String(row.id)
     : undefined
 
@@ -525,8 +555,6 @@ export async function reindexEntity(
   let lastId: string | null = null
   let jobFailed = false
   const writeTotals = createEmptyUpsertIndexBatchResult()
-
-  options?.onProgress?.({ processed, total, chunkSize: 0 })
 
   // Partitions run concurrently, so a scope-wide purge here would delete rows a sibling
   // partition has already written and never rebuild them (the run still reports success
@@ -618,6 +646,7 @@ export async function reindexEntity(
   }
 
   try {
+    await options?.onProgress?.({ processed, total, chunkSize: 0 })
     while (true) {
       let query = applyBaseWhere(
         db
@@ -633,6 +662,7 @@ export async function reindexEntity(
       if (!rows.length) break
 
       const encryption = resolveTenantEncryptionService(em as any)
+      const searchTokenGateQueryEngine = createSearchTokenGateQueryEngine(em)
       const dekKeyCache = new Map<string | null, string | null>()
       const encryptDoc = async (
         targetEntity: string,
@@ -651,10 +681,12 @@ export async function reindexEntity(
         doc: Record<string, unknown>,
         scope: { organizationId: string | null; tenantId: string | null },
       ) => {
+        const tenantId = scope.tenantId ?? null
+        if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
         const result = await decryptIndexDocForSearch(
           targetEntity,
           doc,
-          { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+          { tenantId, organizationId: scope.organizationId ?? null },
           encryption,
           dekKeyCache,
         )
@@ -664,7 +696,13 @@ export async function reindexEntity(
         return result
       }
 
-      const batchResult = await upsertIndexBatch(db, entityType, rows, scopeOverrides, { deriveOrganizationId: deriveOrg, encryptDoc, decryptDoc })
+      const batchResult = await upsertIndexBatch(db, entityType, rows, scopeOverrides, {
+        deriveOrganizationId: deriveOrg,
+        encryptDoc,
+        decryptDoc,
+        searchTokenGateQueryEngine,
+        ciphertextGuard: () => resolveCiphertextGuard(encryption),
+      })
       mergeUpsertIndexBatchResults(writeTotals, batchResult)
 
       // A whole batch failing is infrastructural (pool exhausted, disk full, KMS down),
@@ -732,7 +770,7 @@ export async function reindexEntity(
 
       processed += batchResult.written
       lastId = String(rows[rows.length - 1]!.id)
-      options?.onProgress?.({ processed, total, chunkSize: batchResult.written })
+      await options?.onProgress?.({ processed, total, chunkSize: batchResult.written })
       await updateJobProgress(db, jobScope, batchResult.written)
     }
 

@@ -69,6 +69,10 @@ describe('getCustomerAuthFromRequest — session revocation', () => {
     })
     findOneWithDecryption.mockResolvedValue({
       id: userId,
+      tenantId,
+      organizationId: orgId,
+      customerEntityId: null,
+      personEntityId: null,
       sessionsRevokedAt: null,
       deletedAt: null,
       isActive: true,
@@ -80,6 +84,90 @@ describe('getCustomerAuthFromRequest — session revocation', () => {
       deletedAt: null,
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     })
+  })
+
+  it('enters verified customer identity bootstrap before creating the session container', async () => {
+    const { registerDatabaseRuntimeAdapter } = await import('@open-mercato/shared/lib/db/runtime')
+    const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const globals = globalThis as Record<symbol, unknown>
+    let entered = false
+    delete globals[runtimeKey]
+    registerDatabaseRuntimeAdapter({
+      id: 'portal-auth-test', version: '1', configurationKey: 'portal-auth-test',
+      configurePool: () => { throw new Error('[internal] No pool in this fixture') },
+      run: (context, callback) => {
+        entered = true
+        expect(context).toMatchObject({ kind: 'identity', tenantId, operation: 'customer-session-authentication' })
+        return callback()
+      },
+    })
+    createRequestContainer.mockImplementationOnce(async () => {
+      expect(entered).toBe(true)
+      return { resolve: (name: string) => containerResolve(name) }
+    })
+    try {
+      const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload())
+      const request = new Request('https://example.test/api/portal', { headers: { cookie: buildCustomerCookieHeader(token) } })
+      expect(await getCustomerAuthFromRequest(request)).toMatchObject({ tenantId })
+    } finally { delete globals[runtimeKey] }
+  })
+
+  it('distinguishes unavailable identity storage from an unauthenticated customer', async () => {
+    const { resolveCustomerAuthFromRequestDetailed } = await import('../lib/customerAuth')
+    findActiveSessionForClaims.mockRejectedValue(new Error('[internal] identity store unavailable'))
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload())
+    const request = new Request('https://example.test/api/portal', { headers: { cookie: buildCustomerCookieHeader(token) } })
+    expect(await resolveCustomerAuthFromRequestDetailed(request)).toEqual({ auth: null, status: 'error' })
+    expect(await getCustomerAuthFromRequest(request)).toBeNull()
+  })
+
+  it.each(['cookie', 'bearer'])('accepts a post-reset session created within the same JWT second via %s', async (credential) => {
+    const second = Math.floor(Date.now() / 1000)
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId: orgId, customerEntityId: null, personEntityId: null,
+      sessionsRevokedAt: new Date(second * 1000 + 100), deletedAt: null, isActive: true,
+    })
+    findActiveSessionForClaims.mockResolvedValueOnce({ id: sessionId, createdAt: new Date(second * 1000 + 200) })
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload({ iat: second }))
+    const headers: Record<string, string> = credential === 'cookie' ? { cookie: buildCustomerCookieHeader(token) } : { authorization: `Bearer ${token}` }
+
+    await expect(getCustomerAuthFromRequest(new Request('http://localhost/api/customer/me', { headers }))).resolves.toMatchObject({ sub: userId, sid: sessionId })
+  })
+
+  it('rejects a pre-reset session even when its refreshed JWT has a later issued-at', async () => {
+    const second = Math.floor(Date.now() / 1000)
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId: orgId, customerEntityId: null, personEntityId: null,
+      sessionsRevokedAt: new Date(second * 1000 + 100), deletedAt: null, isActive: true,
+    })
+    findActiveSessionForClaims.mockResolvedValueOnce({ id: sessionId, createdAt: new Date(second * 1000 - 100) })
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload({ iat: second + 1 }))
+
+    await expect(getCustomerAuthFromRequest(new Request('http://localhost/api/customer/me', {
+      headers: { cookie: buildCustomerCookieHeader(token) },
+    }))).resolves.toBeNull()
+    expect(loadAcl).not.toHaveBeenCalled()
+  })
+
+  it.each([[-100, false], [100, true]])('checks session creation at millisecond precision after bulk revocation (%s ms)', async (offset, authorized) => {
+    const revokedAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 500)
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload())
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId,
+      tenantId,
+      organizationId: orgId,
+      sessionsRevokedAt: revokedAt,
+      isActive: true,
+    })
+    findActiveSessionForClaims.mockResolvedValueOnce({
+      id: sessionId,
+      createdAt: new Date(revokedAt.getTime() + offset),
+    })
+
+    const auth = await getCustomerAuthFromRequest(new Request('http://localhost/api/customer/me', {
+      headers: { cookie: buildCustomerCookieHeader(token) },
+    }))
+    expect(Boolean(auth)).toBe(authorized)
   })
 
   it('accepts a valid customer token and looks up the referenced session', async () => {
@@ -173,6 +261,10 @@ describe('getCustomerAuthFromRequest — session revocation', () => {
   it('rejects tokens for soft-deleted users', async () => {
     findOneWithDecryption.mockResolvedValueOnce({
       id: userId,
+      tenantId,
+      organizationId: orgId,
+      customerEntityId: null,
+      personEntityId: null,
       sessionsRevokedAt: null,
       deletedAt: new Date(),
       isActive: true,
@@ -188,6 +280,10 @@ describe('getCustomerAuthFromRequest — session revocation', () => {
   it('rejects tokens for deactivated users', async () => {
     findOneWithDecryption.mockResolvedValueOnce({
       id: userId,
+      tenantId,
+      organizationId: orgId,
+      customerEntityId: null,
+      personEntityId: null,
       sessionsRevokedAt: null,
       deletedAt: null,
       isActive: false,
@@ -232,6 +328,59 @@ describe('getCustomerAuthFromRequest — session revocation', () => {
     expect(result!.resolvedFeatures).toEqual(['portal.orders.view'])
     expect(result!.isPortalAdmin).toBe(true)
   })
+
+  it('re-derives tenantId/customerEntityId/personEntityId from the DB record, not the token (#2244)', async () => {
+    const dbCustomerEntityId = 'dbdbdbdb-dbdb-4dbd-8dbd-dbdbdbdbdbdb'
+    const dbPersonEntityId = 'ebebebeb-ebeb-4beb-8beb-ebebebebebeb'
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId,
+      tenantId,
+      organizationId: orgId,
+      customerEntityId: dbCustomerEntityId,
+      personEntityId: dbPersonEntityId,
+      sessionsRevokedAt: null,
+      deletedAt: null,
+      isActive: true,
+    })
+    // The token claims a different (stale/forged) company than the one on the DB record.
+    const forgedCustomerEntityId = 'fafafafa-fafa-4afa-8afa-fafafafafafa'
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload({
+      customerEntityId: forgedCustomerEntityId,
+      personEntityId: 'fbfbfbfb-fbfb-4bfb-8bfb-fbfbfbfbfbfb',
+    }))
+    const req = new Request('http://localhost/api/customer/me', {
+      headers: { cookie: buildCustomerCookieHeader(token) },
+    })
+
+    const result = await getCustomerAuthFromRequest(req)
+
+    expect(result).not.toBeNull()
+    expect(result!.customerEntityId).toBe(dbCustomerEntityId)
+    expect(result!.personEntityId).toBe(dbPersonEntityId)
+    expect(result!.customerEntityId).not.toBe(forgedCustomerEntityId)
+  })
+
+  it.each(['tenantId', 'organizationId'] as const)('rejects a token whose %s no longer matches the persisted record (#2244)', async (field) => {
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId,
+      tenantId,
+      organizationId: orgId,
+      [field]: 'ssssssss-ssss-4sss-8sss-ssssssssssss',
+      customerEntityId: null,
+      personEntityId: null,
+      sessionsRevokedAt: null,
+      deletedAt: null,
+      isActive: true,
+    })
+    const token = signAudienceJwt(CUSTOMER_AUDIENCE, buildCustomerPayload())
+    const req = new Request('http://localhost/api/customer/me', {
+      headers: { cookie: buildCustomerCookieHeader(token) },
+    })
+
+    await expect(getCustomerAuthFromRequest(req)).resolves.toBeNull()
+    expect(loadAcl).not.toHaveBeenCalled()
+    expect(getEffectiveFeatures).not.toHaveBeenCalled()
+  })
 })
 
 describe('getCustomerAuthFromRequest — legacy raw-secret tokens', () => {
@@ -252,6 +401,10 @@ describe('getCustomerAuthFromRequest — legacy raw-secret tokens', () => {
     hasActiveSessionForUser.mockResolvedValue(true)
     findOneWithDecryption.mockResolvedValue({
       id: userId,
+      tenantId,
+      organizationId: orgId,
+      customerEntityId: null,
+      personEntityId: null,
       sessionsRevokedAt: null,
       deletedAt: null,
       isActive: true,

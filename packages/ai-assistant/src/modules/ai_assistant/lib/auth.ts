@@ -14,9 +14,13 @@ export type McpAuthSuccess = {
   success: true
   keyId: string
   keyName: string
+  keySessionUserId?: string | null
+  keyCreatedBy?: string | null
   tenantId: string | null
   organizationId: string | null
   userId: string
+  /** The verified user a session-bound key acts for; absent for regular keys. */
+  apiKeyUserId?: string
   features: string[]
   isSuperAdmin: boolean
 }
@@ -67,6 +71,9 @@ export async function authenticateMcpRequest(
     const { findApiKeyBySecret } = await import(
       '@open-mercato/core/modules/api_keys/services/apiKeyService'
     )
+    const { resolveVerifiedSessionKeyUserId } = await import(
+      '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
+    )
 
     const apiKey = await findApiKeyBySecret(em, trimmedSecret)
 
@@ -92,6 +99,8 @@ export async function authenticateMcpRequest(
       organizationId: apiKey.organizationId ?? null,
     })
 
+    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, apiKey)
+
     try {
       apiKey.lastUsedAt = new Date()
       await em.persist(apiKey).flush()
@@ -103,9 +112,12 @@ export async function authenticateMcpRequest(
       success: true,
       keyId: apiKey.id,
       keyName: apiKey.name,
+      keySessionUserId: apiKey.sessionUserId ?? null,
+      keyCreatedBy: apiKey.createdBy ?? null,
       tenantId: apiKey.tenantId ?? null,
       organizationId: apiKey.organizationId ?? null,
       userId,
+      ...(apiKeyUserId ? { apiKeyUserId } : {}),
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
     }

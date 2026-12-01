@@ -1,15 +1,17 @@
 import type { ServerResponse } from 'node:http'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant').child({ component: 'http-api-key-auth' })
 
 export async function authenticateHttpApiKey(em: EntityManager, secret: string, response: ServerResponse) {
   try {
-    const record = await findApiKeyBySecret(em, secret)
+    let record = await findApiKeyBySecret(em, secret)
+    if (record && !await isStaffTenantActive(em, record.tenantId)) record = null
     if (record) return record
     response.writeHead(401, { 'Content-Type': 'application/json' })
     response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
@@ -22,12 +24,14 @@ export async function authenticateHttpApiKey(em: EntityManager, secret: string, 
       })
       response.end(JSON.stringify({ error: 'API-key verification is temporarily rate limited' }))
     } else {
-      logger.error('MCP API-key verification failed', { err: error })
-      try {
-        getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.api_key_verification_unavailable' })
-      } catch {}
+      logger.error('MCP transport authentication lookup failed', { err: error })
+      reportAiAssistantError(error, 'ai_assistant.mcp_transport_auth_lookup_failed')
       response.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
-      response.end(JSON.stringify({ error: 'Authentication temporarily unavailable' }))
+      response.end(JSON.stringify({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Service temporarily unavailable' },
+        id: null,
+      }))
     }
   }
   return null
