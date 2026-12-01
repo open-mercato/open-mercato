@@ -1,5 +1,7 @@
 # Module-owned upgrade actions
 
+The [runtime extraction spec](2026-11-30-optional-upgrade-actions-runtime.md) supersedes the Configs implementation details and CLI namespace below.
+
 Extends: .ai/specs/implemented/SPEC-013-2026-01-27-decouple-module-setup.md
 
 ## 📝 TLDR

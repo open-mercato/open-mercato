@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { compare as bcryptCompare } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -42,6 +42,10 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
 
+  if (process.env.NODE_ENV?.trim().toLowerCase() === 'production') {
+    return NextResponse.json({ ok: true, items: [] })
+  }
+
   const em = container.resolve('em') as EntityManager
 
   // Emails are stored encrypted, so the seeded addresses are matched through the
@@ -72,7 +76,7 @@ export async function GET(req: Request) {
   for (const user of seededUsers) {
     const account = accountByHash.get(user.emailHash as string)
     if (!account || !user.passwordHash) continue
-    if (await bcryptCompare(account.password, user.passwordHash)) loginableUsers.push(user)
+    if (await getPasswordHasher().verify(account.password, user.passwordHash)) loginableUsers.push(user)
   }
 
   if (loginableUsers.length === 0) {
@@ -128,7 +132,7 @@ const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'List seeded demo portal accounts (admin)',
   description:
-    'Returns the example-data portal accounts that exist in the caller’s organization and can still be logged into with the credentials the seeding hook created them with. Accounts that were deactivated, left unverified, soft-deleted, or had their password changed are omitted, as is every account when example data was not seeded.',
+    'Returns the example-data portal accounts that exist in the caller’s organization and can still be logged into with the credentials the seeding hook created them with. Accounts that were deactivated, left unverified, soft-deleted, or had their password changed are omitted. Production and installations without seeded example data return an empty list.',
   tags: ['Customer Accounts Admin'],
   responses: [{
     status: 200,
