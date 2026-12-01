@@ -16,11 +16,24 @@ import {
   writeSelectionFile,
   type CatalogSelection,
 } from './selection.js'
+import {
+  formatCatalogModuleRow,
+  indexCatalogModules,
+  SearchablePickerUnavailableError,
+} from './searchable-picker.js'
 import type { CatalogModule } from './types.js'
 
 export const MODULES_SITE_URL = 'https://modules.openmercato.com'
 
 export type CatalogAsk = (question: string) => Promise<string>
+
+export type SearchableCatalogPrompt = (context: {
+  selectable: readonly CatalogModule[]
+  line: string
+  log: (line: string) => void
+  alreadyInAppCount: number
+  warningFor: (entry: CatalogModule) => string | null
+}) => Promise<CatalogModule[]>
 
 export type CatalogStepOptions = {
   targetDir: string
@@ -31,6 +44,8 @@ export type CatalogStepOptions = {
   /** Modules of a preset other than classic, with their packages; absent or null for classic. */
   presetModules?: { id: string; from: string }[] | null
   ask: CatalogAsk | null
+  /** Interactive searchable picker used when the terminal supports raw mode; falls back to `ask` when absent or unavailable. */
+  searchablePrompt?: SearchableCatalogPrompt | null
   log: (line: string) => void
   warn: (line: string) => void
   env?: NodeJS.ProcessEnv
@@ -94,15 +109,13 @@ export async function promptCatalogModules(
   log(`🧩  Modules from the Open Mercato Modules catalog (verified on ${line})`)
   log('')
   const idWidth = Math.max(...selectable.map((entry) => entry.id.length))
-  // Two packages may publish the same module id; their npm names tell the rows apart.
-  const shared = (entry: CatalogModule) => selectable.filter((other) => other.id === entry.id).length > 1
-  selectable.forEach((entry, index) => {
-    const number = String(index + 1).padStart(String(selectable.length).length)
-    const from = shared(entry) ? `${entry.from} · ` : ''
-    log(`   ${number}. ${entry.id.padEnd(idWidth)}  ${entry.title}  (${from}${describeModule(entry, line)})`)
-    const warning = warningFor(entry)
-    if (warning) warn(`   ${' '.repeat(number.length)}  Warning: ${warning}`)
-  })
+  const indexed = indexCatalogModules(selectable)
+  const numWidth = String(selectable.length).length
+  for (const item of indexed) {
+    log(`   ${formatCatalogModuleRow(item, selectable.length, idWidth, line)}`)
+    const warning = warningFor(item.entry)
+    if (warning) warn(`   ${' '.repeat(numWidth)}  Warning: ${warning}`)
+  }
   if (alreadyInAppCount > 0) {
     log(`   Not listed: ${alreadyInAppCount} catalog module${alreadyInAppCount === 1 ? '' : 's'} the app already registers in src/modules.ts.`)
   }
@@ -250,7 +263,8 @@ function reportSelection(selection: CatalogSelection, context: CatalogContext, o
 const PICKER_NEEDS_TERMINAL = '--module-picker needs an interactive terminal; skipped. Use --modules <list> instead.'
 
 export async function runCatalogStep(options: CatalogStepOptions): Promise<CatalogStepResult> {
-  if ((options.requested ?? []).length === 0 && !(options.picker && options.ask)) {
+  const canPrompt = Boolean(options.ask || options.searchablePrompt)
+  if ((options.requested ?? []).length === 0 && !(options.picker && canPrompt)) {
     if (options.picker) options.warn(PICKER_NEEDS_TERMINAL)
     return EMPTY_RESULT
   }
@@ -277,7 +291,7 @@ export async function runCatalogStep(options: CatalogStepOptions): Promise<Catal
   const requests = [...(options.requested ?? [])]
   let picked: CatalogModule[] = []
   if (options.picker) {
-    if (!options.ask) {
+    if (!canPrompt) {
       options.warn(PICKER_NEEDS_TERMINAL)
     } else {
       const inClassic = withoutLineInstall.filter((entry) => entry.inPresets.includes(line))
@@ -296,7 +310,31 @@ export async function runCatalogStep(options: CatalogStepOptions): Promise<Catal
         if (withoutLineInstall.length === 0 && inApp.length > 0) {
           options.log(`Nothing to add from the module catalog: the app already registers the modules verified on ${line}.`)
         } else if (withoutLineInstall.length === 0) options.warn(`No catalog modules are verified on ${line} yet.`)
-      } else {
+      } else if (options.searchablePrompt) {
+        try {
+          picked = await options.searchablePrompt({
+            selectable,
+            line,
+            log: options.log,
+            alreadyInAppCount: inApp.length,
+            warningFor,
+          })
+        } catch (error: unknown) {
+          if (error instanceof SearchablePickerUnavailableError && options.ask) {
+            picked = await promptCatalogModules(
+              options.ask,
+              selectable,
+              line,
+              options.log,
+              options.warn,
+              inApp.length,
+              warningFor,
+            )
+          } else {
+            throw error
+          }
+        }
+      } else if (options.ask) {
         picked = await promptCatalogModules(
           options.ask,
           selectable,

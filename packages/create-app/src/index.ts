@@ -16,6 +16,11 @@ import {
 import { applyStarterPreset, resolvePreset } from './lib/apply-starter-preset.js'
 import type { PresetInactiveCapability, PresetInventory } from './lib/preset-inventory.js'
 import { runCatalogStep, type CatalogStepOptions, type CatalogStepResult } from './lib/catalog/catalog-step.js'
+import {
+  canUseSearchablePicker,
+  CatalogPickerCancelledError,
+  promptSearchableCatalogModules,
+} from './lib/catalog/searchable-picker.js'
 import { parseModulesFlag } from './lib/catalog/selection.js'
 import { DEFAULT_PRESET_ID, VALID_PRESET_IDS } from './lib/starter-presets.js'
 import { resolveTemplatesUrl } from './lib/templates/fetch-templates.js'
@@ -803,6 +808,10 @@ export async function maybeRunCatalogStep(
         return new Promise<string>((resolveAnswer) => rl.question(question, (answer) => resolveAnswer(answer.trim())))
       }
     : null
+  const searchablePrompt =
+    interactive && canUseSearchablePicker(process.stdin, process.stdout, process.env)
+      ? (context: Parameters<typeof promptSearchableCatalogModules>[0]) => promptSearchableCatalogModules(context)
+      : null
 
   try {
     const result = await run({
@@ -813,6 +822,7 @@ export async function maybeRunCatalogStep(
       presetModuleIds,
       presetModules: preset.isClassic ? null : preset.modules,
       ask,
+      searchablePrompt,
       log: (line) => console.log(line),
       warn: (line) => console.log(pc.yellow(line)),
     })
@@ -977,6 +987,9 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   main().catch((error) => {
+    if (error instanceof CatalogPickerCancelledError) {
+      process.exit(130)
+    }
     const message = error instanceof Error ? error.message : String(error)
     console.error(pc.red('Error creating app:'), message)
     process.exit(1)
