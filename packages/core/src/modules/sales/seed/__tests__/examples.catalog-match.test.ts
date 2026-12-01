@@ -1,5 +1,5 @@
 import { isMissingCatalogMatch, listExampleCatalogReferences } from '../examples'
-import { listCatalogExampleKeys } from '../../../catalog/seed/examples'
+import { listCatalogExampleKeys } from '@open-mercato/core/modules/catalog/seed/examples'
 
 describe('sales example seed catalog references', () => {
   const catalog = listCatalogExampleKeys()
