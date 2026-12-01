@@ -23,6 +23,11 @@ import {
   createAttachmentDocumentStructureService,
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import {
+  createDocumentSectionReferenceResolver,
+  DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
+} from './lib/documentStructure/referenceResolver'
 
 const attachmentRelationAccess: RelationOptionAccess = async ({ auth, container, tenantId, organizationId }) => {
   const em = container.resolve<EntityManager>('em')
@@ -61,6 +66,11 @@ export function register(container: AppContainer) {
     )
       .scoped()
       .proxy()).resolve(container)),
+    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asFunction(({ em }: { em: EntityManager }) =>
+      createDocumentSectionReferenceResolver(em),
+    )
+      .scoped()
+      .proxy(),
     attachmentQuotaService: asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>
       createAttachmentQuotaService(em),
     )
