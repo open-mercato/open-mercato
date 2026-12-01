@@ -3,10 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -89,7 +86,7 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
-    const body = bodySchema.parse(await req.json())
+    let body = bodySchema.parse(await req.json())
 
     const configService = tryResolve<ModuleConfigService>(context.container, 'moduleConfigService')
     if (!configService) {
@@ -105,19 +102,27 @@ async function PUT(req: Request) {
       )
     }
 
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: context.actorId,
-      resourceKind: 'catalog.settings',
-      resourceId: UNIT_PRICE_DISPLAY_ENABLED_KEY,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { unitPriceDisplayEnabled: body.unitPriceDisplayEnabled },
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: context.actorId,
+      },
+      input: {
+        resourceKind: 'catalog.settings',
+        resourceId: UNIT_PRICE_DISPLAY_ENABLED_KEY,
+        operation: 'custom',
+        mutationPayload: { unitPriceDisplayEnabled: body.unitPriceDisplayEnabled },
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      body = bodySchema.parse(guardResult.modifiedPayload)
     }
 
     await configService.setValue(
@@ -127,19 +132,7 @@ async function PUT(req: Request) {
       { tenantId: context.tenantId },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: context.actorId,
-        resourceKind: 'catalog.settings',
-        resourceId: UNIT_PRICE_DISPLAY_ENABLED_KEY,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ unitPriceDisplayEnabled: body.unitPriceDisplayEnabled })
   } catch (err) {

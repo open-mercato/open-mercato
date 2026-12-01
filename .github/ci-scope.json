@@ -23,12 +23,14 @@
       "channel_fcm",
       "channel_gmail",
       "channel_imap",
+      "channel_ms365",
       "channel_resend",
       "channel_ses",
       "channel_smtp",
       "gateway_autopay",
       "gateway_stripe",
       "gateway_tpay",
+      "gus_regon",
       "storage_s3",
       "sync_akeneo",
       "sync_excel"
@@ -36,7 +38,7 @@
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
     "ai": ["ai_assistant", "agent_orchestrator"],
-    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups"]
+    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance"]
   },
   "ignoredLabels": ["ci-monitoring"],
   "fullSuitePatterns": [
@@ -52,7 +54,8 @@
     "^packages/core/src/lib/",
     "^packages/enterprise/src/lib/",
     "^packages/cli/src/lib/testing/",
-    "^apps/mercato/src/(app|lib|components|layout\\.|page\\.)"
+    "^apps/mercato/src/(app|lib|components|layout\\.|page\\.)",
+    "^scripts/ci/test-configs-omitted\\.sh$"
   ],
   "docsOnly": [
     ".ai/specs/**/*.md",
@@ -62,5 +65,47 @@
     "CONTRIBUTING.md",
     "AGENTS.md",
     "CLAUDE.md"
-  ]
+  ],
+  "packageScopedJobs": {
+    "core-timezone": {
+      "packages": ["@open-mercato/core"],
+      "paths": [
+        "package.json",
+        "turbo.json",
+        ".yarnrc.yml",
+        "yarn.lock",
+        "jest.config.base.cjs",
+        "jest.setup.ts",
+        "jest.dom.setup.ts",
+        "scripts/jest-typescript-resolver.cjs",
+        "scripts/jest-mikroorm-transformer.cjs",
+        "scripts/ci/yarn-retry-on-install-crash.sh"
+      ]
+    },
+    "documents-multi-instance": {
+      "packages": [
+        "@open-mercato/documents",
+        "@open-mercato/shared",
+        "@open-mercato/core",
+        "@open-mercato/channel-discord",
+        "@open-mercato/checkout",
+        "@open-mercato/webhooks",
+        "@open-mercato/queue"
+      ],
+      "paths": [
+        "package.json",
+        "turbo.json",
+        ".yarnrc.yml",
+        "yarn.lock",
+        "jest.config.base.cjs",
+        "jest.setup.ts",
+        "jest.dom.setup.ts",
+        "scripts/jest-typescript-resolver.cjs",
+        "scripts/jest-mikroorm-transformer.cjs",
+        "scripts/check-oauth-publish-shape.mjs",
+        "scripts/ci/check-webhook-durability-results.mjs",
+        "scripts/ci/yarn-retry-on-install-crash.sh"
+      ]
+    }
+  }
 }
