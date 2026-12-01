@@ -348,7 +348,7 @@ export async function promptSearchableCatalogModules(
       stdout.write(`\x1b[${previousRows}A\r\x1b[J`)
     }
     stdout.write(`${lines.join('\n')}\n`)
-    previousRows = countWrappedRows(plainLines, columns)
+    previousRows = Math.min(countWrappedRows(plainLines, columns), Math.max(1, terminalRows - 1))
   }
 
   emitKeypressEvents(stdin)
