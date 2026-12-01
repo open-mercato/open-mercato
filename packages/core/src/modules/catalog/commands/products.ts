@@ -820,16 +820,30 @@ async function restoreOffersFromSnapshot(
     offer: CatalogOffer | undefined,
     expected: OfferSnapshot,
   ) => !!offer && offerSnapshotsEqual(serializeOffer(offer), expected);
-  const remaining: CatalogOffer[] = [];
-  for (const offer of existing) {
+  const removalCandidates = existing.filter((offer) => {
     const expected = baselineById.get(offer.id);
-    if (expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected)) {
-      em.remove(offer);
-    } else {
-      remaining.push(offer);
-    }
+    return expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected);
+  });
+  const attachedPrices = removalCandidates.length
+    ? await findWithDecryption(
+        em,
+        CatalogProductPrice,
+        { ...scope, offer: { $in: removalCandidates.map((offer) => offer.id) } },
+        { fields: ["offer", "organizationId", "tenantId"], refresh: true },
+        scope,
+      )
+    : [];
+  const pricedOfferIds = new Set(attachedPrices.map(({ offer }) =>
+    typeof offer === "string" ? offer : offer?.id,
+  ));
+  const removedIds = new Set<string>();
+  for (const offer of removalCandidates) {
+    if (pricedOfferIds.has(offer.id)) continue;
+    em.remove(offer);
+    removedIds.add(offer.id);
   }
-  if (remaining.length < existing.length) await em.flush();
+  if (removedIds.size) await em.flush();
+  const remaining = existing.filter((offer) => !removedIds.has(offer.id));
   const findRemaining = (id: string) =>
     remaining.find((entry) => entry.id === id);
   const restorable = list.filter((snap) => {

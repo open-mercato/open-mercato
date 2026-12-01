@@ -100,7 +100,7 @@ function loadUpdateCommand(): ProductUpdateHandler {
   return command
 }
 
-function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
+function createHarness(current: OfferRow[], elsewhere: OfferRow[] = [], pricedOffers: OfferRow[] = []) {
   const rows: OfferRow[] = current.map((entry) => ({ ...entry }))
   const removed: OfferRow[] = []
   const created: OfferRow[] = []
@@ -151,8 +151,11 @@ function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
     organizationIds: null,
   }
   findOneWithDecryption.mockResolvedValue(record)
-  findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: { $in?: string[] } }) => {
+  findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: { $in?: string[] }; offer?: { $in?: string[] } }) => {
     const name = typeof entity === 'function' ? (entity as { name: string }).name : String(entity)
+    if (name === 'CatalogProductPrice') {
+      return pricedOffers.filter((row) => where.offer?.$in?.includes(row.id)).map((row) => ({ offer: row }))
+    }
     if (name !== 'CatalogOffer') return []
     const ids = where?.id?.$in ?? []
     return [...rows, ...elsewhere].filter((row) => ids.includes(row.id))
@@ -376,6 +379,26 @@ describe('catalog.products.update redo — offers', () => {
     expect(harness.removed.map((row) => row.id)).toEqual(['deleted'])
     expect(harness.created.map((row) => row.id)).toEqual(['added'])
     expect(result).toEqual({ productId, updatedAt: expect.any(String) })
+  })
+
+  it('keeps restored offers with independently attached prices and removes unpriced offers', async () => {
+    const unpriced = offer('unpriced', '77777777-7777-4777-8777-777777777777')
+    const harness = createHarness([editedBefore, deletedByUpdate, unpriced], [], [deletedByUpdate, editedBefore])
+    await redoUpdate(harness, {
+      snapshotBefore: productSnapshot([editedBefore, deletedByUpdate, unpriced]),
+      snapshotAfter: productSnapshot([editedAfter, addedByUpdate], 'New title'),
+    })
+    expect(harness.removed.map((row) => row.id)).toEqual([unpriced.id])
+    expect(harness.byId(deletedByUpdate.id)).toEqual(deletedByUpdate)
+    expect(harness.byId(editedBefore.id)?.title).toBe(editedAfter.title)
+    expect(harness.created.map((row) => row.id)).toEqual([addedByUpdate.id])
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      harness.em,
+      expect.any(Function),
+      { tenantId, organizationId, offer: { $in: [deletedByUpdate.id, unpriced.id] } },
+      expect.any(Object),
+      { tenantId, organizationId },
+    )
   })
 
   it('preserves later edits and offers whose channels have since been taken', async () => {
