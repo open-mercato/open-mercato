@@ -580,6 +580,16 @@ export async function resolveTrustedBuyerIdentity(
   container: BuyerContextContainer,
   input: ResolveTrustedBuyerIdentityInput,
 ): Promise<BuyerIdentity> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: input.tenantId, source: 'api', operation: 'storefront-trusted-buyer-identity' },
+    () => resolveTrustedBuyerIdentityInTenant(container, input),
+  )
+}
+
+async function resolveTrustedBuyerIdentityInTenant(
+  container: BuyerContextContainer,
+  input: ResolveTrustedBuyerIdentityInput,
+): Promise<BuyerIdentity> {
   const { tenantId, organizationId, customerUserId = null, customerId = null } = input
   const scope = { tenantId, organizationId }
   const em = requireService<EntityManager>(container, 'em')
@@ -632,6 +642,16 @@ export type ComposeTrustedBuyerInput = {
  * referenced here.
  */
 export async function composeTrustedBuyer(
+  container: BuyerContextContainer,
+  input: ComposeTrustedBuyerInput,
+): Promise<TrustedBuyerComposition> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: input.tenantId, source: 'api', operation: 'storefront-trusted-buyer' },
+    () => composeTrustedBuyerInTenant(container, input),
+  )
+}
+
+async function composeTrustedBuyerInTenant(
   container: BuyerContextContainer,
   input: ComposeTrustedBuyerInput,
 ): Promise<TrustedBuyerComposition> {
