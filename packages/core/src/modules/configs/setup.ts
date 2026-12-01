@@ -9,6 +9,7 @@ export const setup: ModuleSetupConfig = {
       'configs.cache.view',
       'configs.cache.manage',
       'configs.manage',
+      'configs.modules.view',
       'configs.queues_status.view',
       'configs.queues_status.inspect_payloads',
     ],

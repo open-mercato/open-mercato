@@ -25,6 +25,7 @@ import {
   resolveOffset,
   resolveWindowSize,
 } from '../introspection'
+import { publishWithTimeout, validateEnqueueOptions } from '../publication'
 
 const packageLogger = createLogger('queue')
 
@@ -645,6 +646,11 @@ export function createLocalQueue<T = unknown>(
   // -------------------------------------------------------------------------
 
   async function enqueue(data: T, options?: EnqueueOptions): Promise<string> {
+    validateEnqueueOptions(options)
+    return publishWithTimeout(() => publish(data, options), options?.timeoutMs)
+  }
+
+  async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const delayMs = options?.delayMs && options.delayMs > 0 ? options.delayMs : undefined
     const availableAt = delayMs ? new Date(Date.now() + delayMs).toISOString() : undefined
     const traceMetadata = attachTraceMetadata(undefined)
@@ -653,7 +659,7 @@ export function createLocalQueue<T = unknown>(
     const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
     const job: StoredJob<T> = {
-      id: generateId(),
+      id: options?.jobId ?? generateId(),
       payload: data,
       createdAt: new Date().toISOString(),
       ...(availableAt ? { availableAt } : {}),
@@ -664,6 +670,7 @@ export function createLocalQueue<T = unknown>(
     if (!coalesceKey) {
       await withFileLock(async () => {
         const jobs = await readQueue()
+        if (options?.jobId && jobs.some((existing) => existing.id === job.id)) return
         jobs.push(job)
         await writeQueue(jobs)
       })
@@ -675,6 +682,7 @@ export function createLocalQueue<T = unknown>(
     // examined halfway through.
     return withFileLock(async () => {
       const jobs = await readQueue()
+      if (options?.jobId && jobs.some((existing) => existing.id === job.id)) return job.id
       const current = jobs.find((candidate) => candidate.coalesceKey === coalesceKey)
       if (!current) {
         jobs.push(job)

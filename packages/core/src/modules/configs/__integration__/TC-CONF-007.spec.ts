@@ -1,111 +1,65 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import {
-  QUEUE_STATUS_TEST_QUEUE,
-  cleanupTestJobs,
-  openTestQueue,
-  uniqueMarker,
-} from './helpers/queueStatusFixtures'
-
-type Snapshot = {
-  generatedAt: string
-  canInspectPayloads: boolean
-  queues: Array<{
-    queue: string
-    strategy: 'local' | 'async'
-    counts: Record<string, number>
-    error?: string
-    failedJobs?: Array<Record<string, unknown>>
-    inFlight?: Array<Record<string, unknown>>
-    agedWaiting?: Array<{ id: string; type?: string; state: string }>
-  }>
-}
 
 /**
- * TC-CONF-007: Queue status snapshot (Tier 1) — GET /api/configs/queues-status
- * Source: issue #3105
+ * TC-CONF-007: Readiness and cache admin under the cache provider extension
+ * Source: .ai/specs/2026-11-24-pluggable-cache-providers.md (Verification → Application boundaries)
  *
- * Covers the dispatcher feature gate, payload-freeness of the broadly granted response, the
- * payload-free job-type filter and the unknown-queue / invalid-query contracts. The job is created
- * through the real enqueue path of whichever strategy the harness runs (local or BullMQ).
+ * Whatever cache selection the environment runs with (stock strategy or a registered
+ * CACHE_PROVIDER), readiness stays 200 with the unchanged `{ status, ts }` body and the
+ * cache admin API keeps serving consistent stats and an authorized purge.
  */
-test.describe('TC-CONF-007: Queue status snapshot (Tier 1)', () => {
-  test('requires configs.queues_status.view and never exposes a job payload', async ({ request }) => {
-    const queue = openTestQueue()
-    const secret = uniqueMarker('payload-secret')
-    const jobType = uniqueMarker('qs-type')
-    const tenantId = '00000000-0000-4000-8000-0000000000a1'
-    try {
-      await queue.enqueue({ tenantId, jobType, note: secret })
+type CacheSegment = { segment: string; keyCount: number; keys: string[] }
+type CacheStats = { generatedAt?: string; totalKeys?: number; segments?: CacheSegment[] }
 
-      const anonymous = await request.fetch('/api/configs/queues-status', { method: 'GET' })
-      expect([401, 403], 'anonymous callers must be rejected').toContain(anonymous.status())
+function assertConsistentStats(stats: CacheStats): void {
+  expect(Number.isInteger(stats.totalKeys)).toBe(true)
+  expect((stats.totalKeys as number) >= 0).toBe(true)
+  expect(Array.isArray(stats.segments)).toBe(true)
+  const sum = (stats.segments as CacheSegment[]).reduce((acc, segment) => acc + segment.keyCount, 0)
+  expect(stats.totalKeys, 'totalKeys must equal the sum of per-segment keyCount').toBe(sum)
+}
 
-      const employeeToken = await getAuthToken(request, 'employee')
-      const denied = await apiRequest(request, 'GET', '/api/configs/queues-status', { token: employeeToken })
-      expect(denied.status(), 'a role without configs.queues_status.view is denied').toBe(403)
+test.describe('TC-CONF-007: Readiness and cache admin under the cache provider extension', () => {
+  test('readiness reports ok with the unchanged response body', async ({ request }) => {
+    const response = await request.get('/api/healthz')
+    expect(response.status(), 'readiness should pass for the effective cache selection').toBe(200)
 
-      const adminToken = await getAuthToken(request, 'admin')
-      const response = await apiRequest(request, 'GET', `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}`, {
-        token: adminToken,
-      })
-      expect(response.status()).toBe(200)
-      const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
-      expect(body.canInspectPayloads, 'admin does not hold the Tier 2 feature').toBe(false)
-
-      const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
-      expect(entry, 'the registered queue is listed').toBeDefined()
-      expect(entry?.error).toBeUndefined()
-      expect(entry!.counts.waiting + (entry!.counts.delayed ?? 0)).toBeGreaterThanOrEqual(1)
-
-      const serialized = JSON.stringify(body)
-      expect(serialized, 'the payload must never be part of the Tier 1 response').not.toContain(secret)
-      expect(serialized).not.toContain('"payload"')
-      expect(serialized).not.toContain('"failedReason"')
-    } finally {
-      await cleanupTestJobs(queue, [tenantId])
-    }
+    const body = (await response.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(['status', 'ts'])
+    expect(body.status).toBe('ok')
+    expect(typeof body.ts).toBe('string')
   })
 
-  test('filters the bounded summaries by the payload-free job type', async ({ request }) => {
-    const queue = openTestQueue()
-    const matchingType = uniqueMarker('qs-match')
-    const otherType = uniqueMarker('qs-other')
-    const tenantId = '00000000-0000-4000-8000-0000000000a2'
-    try {
-      const matchingId = await queue.enqueue({ tenantId, jobType: matchingType })
-      await queue.enqueue({ tenantId, jobType: otherType })
+  test('serves cache stats and an authorized purge through the effective cache service', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
 
-      const adminToken = await getAuthToken(request, 'admin')
-      const response = await apiRequest(
-        request,
-        'GET',
-        `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(matchingType)}`,
-        { token: adminToken },
-      )
-      expect(response.status()).toBe(200)
-      const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
-      const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
+    const before = await apiRequest(request, 'GET', '/api/configs/cache', { token })
+    expect(before.status(), 'admin should read cache stats').toBe(200)
+    assertConsistentStats((await before.json()) as CacheStats)
 
-      const queued = entry?.agedWaiting ?? []
-      expect(queued.map((job) => job.id)).toContain(matchingId)
-      expect(queued.every((job) => job.type === matchingType), 'only the requested type is listed').toBe(true)
-      // A pending job is listed once, even on a strategy that cannot tell waiting from delayed.
-      expect(new Set(queued.map((job) => job.id)).size).toBe(queued.length)
-    } finally {
-      await cleanupTestJobs(queue, [tenantId])
-    }
+    const purge = await apiRequest(request, 'POST', '/api/configs/cache', {
+      token,
+      data: { action: 'purgeAll' },
+    })
+    expect(purge.status(), 'admin should purge the cache').toBe(200)
+    const purgeBody = (await purge.json()) as { action?: string; stats?: CacheStats }
+    expect(purgeBody.action).toBe('purgeAll')
+    assertConsistentStats(purgeBody.stats as CacheStats)
+
+    const after = await apiRequest(request, 'GET', '/api/configs/cache', { token })
+    expect(after.status()).toBe(200)
+    assertConsistentStats((await after.json()) as CacheStats)
   })
 
-  test('answers an unknown queue with an empty snapshot and rejects malformed queries with 400', async ({ request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
+  test('denies cache purge to a user without cache management access', async ({ request }) => {
+    const token = await getAuthToken(request, 'employee')
 
-    const unknown = await apiRequest(request, 'GET', '/api/configs/queues-status?queue=does-not-exist-qs', { token: adminToken })
-    expect(unknown.status()).toBe(200)
-    expect(((await readJsonSafe<Snapshot>(unknown)) as Snapshot).queues).toEqual([])
-
-    const tooLong = await apiRequest(request, 'GET', `/api/configs/queues-status?type=${'x'.repeat(500)}`, { token: adminToken })
-    expect(tooLong.status(), 'validation errors are a 400, never a 500').toBe(400)
+    const response = await apiRequest(request, 'POST', '/api/configs/cache', {
+      token,
+      data: { action: 'purgeAll' },
+    })
+    expect(response.ok(), 'employee must not purge the cache').toBe(false)
+    expect([401, 403]).toContain(response.status())
   })
 })

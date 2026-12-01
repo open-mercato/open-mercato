@@ -25,6 +25,7 @@ import {
   resolveOffset,
   resolveWindowSize,
 } from '../introspection'
+import { publishWithTimeout, validateEnqueueOptions } from '../publication'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const packageLogger = createLogger('queue')
@@ -66,6 +67,7 @@ interface BullQueueInterface<T> {
     name: string,
     data: T,
     opts?: {
+      jobId?: string
       removeOnComplete?: boolean | { count: number }
       removeOnFail?: number
       delay?: number
@@ -268,6 +270,7 @@ export function createAsyncQueue<T = unknown>(
   }
 
   let bullQueue: BullQueueInterface<QueuedJob<T>> | null = null
+  let bullQueuePromise: Promise<BullQueueInterface<QueuedJob<T>>> | null = null
   let bullWorker: BullWorkerInterface | null = null
   let bullmqModule: BullMQModule | null = null
   let abandonedSweepTimer: ReturnType<typeof setInterval> | null = null
@@ -438,12 +441,19 @@ export function createAsyncQueue<T = unknown>(
   }
 
   async function getQueue(): Promise<BullQueueInterface<QueuedJob<T>>> {
-    if (!bullQueue) {
-      const { Queue: BullQueueClass } = await getBullMQ()
-      const telemetry = await getQueueTelemetry()
-      bullQueue = new BullQueueClass<QueuedJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+    if (bullQueue) return bullQueue
+    if (!bullQueuePromise) {
+      bullQueuePromise = (async () => {
+        const { Queue: BullQueueClass } = await getBullMQ()
+        const telemetry = await getQueueTelemetry()
+        bullQueue = new BullQueueClass<QueuedJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+        return bullQueue
+      })().catch((error: unknown) => {
+        bullQueuePromise = null
+        throw error
+      })
     }
-    return bullQueue
+    return bullQueuePromise
   }
 
   // -------------------------------------------------------------------------
@@ -451,6 +461,11 @@ export function createAsyncQueue<T = unknown>(
   // -------------------------------------------------------------------------
 
   async function enqueue(data: T, options?: EnqueueOptions): Promise<string> {
+    validateEnqueueOptions(options)
+    return publishWithTimeout(() => publish(data, options), options?.timeoutMs)
+  }
+
+  async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
@@ -461,13 +476,14 @@ export function createAsyncQueue<T = unknown>(
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
     const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
     const jobData: QueuedJob<T> = {
-      id: crypto.randomUUID(),
+      id: options?.jobId ?? crypto.randomUUID(),
       payload: data,
       createdAt: new Date().toISOString(),
       ...(metadata ? { metadata } : {}),
     }
 
     const job = await queue.add(jobData.id, jobData, {
+      ...(options?.jobId ? { jobId: options.jobId } : {}),
       delay: options?.delayMs && options.delayMs > 0 ? options.delayMs : undefined,
       // Bounded completed-job retention: the dashboard's processing-time metrics need a recent
       // sample, and `removeOnComplete: true` leaves none. The worker's `completed` listener
@@ -672,6 +688,7 @@ export function createAsyncQueue<T = unknown>(
     if (bullQueue) {
       await bullQueue.close()
       bullQueue = null
+      bullQueuePromise = null
     }
   }
 
