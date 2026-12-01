@@ -1,6 +1,6 @@
 # OTel export: re-export after late decisions and judge results, native tool call ids
 
-Status: in-progress
+Status: complete
 
 ## Goal
 
