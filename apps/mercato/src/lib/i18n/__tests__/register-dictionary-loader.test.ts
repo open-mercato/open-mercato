@@ -4,17 +4,20 @@ import type { Module } from '@open-mercato/shared/modules/registry'
 const loadI18nModulesMock = jest.fn<Promise<Module[]>, [string]>()
 const registerModulesMock = jest.fn()
 const loadBaseDictionaryMock = jest.fn<Promise<Record<string, unknown>>, [Locale]>()
+const restrictLocalesMock = jest.fn()
 let createAppDictionaryLoader: typeof import('../register-dictionary-loader').createAppDictionaryLoader
 
 describe('register-dictionary-loader', () => {
   beforeEach(async () => {
     jest.resetModules()
     registerModulesMock.mockReset()
+    restrictLocalesMock.mockReset()
     loadI18nModulesMock.mockReset()
     loadBaseDictionaryMock.mockReset()
     loadBaseDictionaryMock.mockImplementation(async (locale) => ({ locale }))
     jest.doMock('@open-mercato/shared/lib/i18n/server', () => ({
       registerAppDictionaryLoader: jest.fn(),
+      restrictLocales: restrictLocalesMock,
     }))
 
     ;({ createAppDictionaryLoader } = await import('../register-dictionary-loader'))
@@ -76,5 +79,42 @@ describe('register-dictionary-loader', () => {
 
     expect(dictionary['api.errors.notFound']).toBe('Nicht gefunden')
     expect(registerModulesMock).not.toHaveBeenCalled()
+  })
+
+  describe('integration locale allow-list', () => {
+    const originalEnv = { ...process.env }
+
+    afterEach(() => {
+      process.env = { ...originalEnv }
+    })
+
+    async function loadModuleWith(env: Record<string, string | undefined>) {
+      jest.resetModules()
+      process.env = { ...originalEnv, ...env }
+      jest.doMock('@open-mercato/shared/lib/i18n/server', () => ({
+        registerAppDictionaryLoader: jest.fn(),
+        restrictLocales: restrictLocalesMock,
+      }))
+      return import('../register-dictionary-loader')
+    }
+
+    it('narrows the served locales when the integration runtime asks for it', async () => {
+      await loadModuleWith({ OM_INTEGRATION_TEST: 'true', OM_INTEGRATION_RESTRICT_LOCALES: ' en, pl ' })
+
+      expect(restrictLocalesMock).toHaveBeenCalledWith(['en', 'pl'])
+    })
+
+    it('ignores the allow-list outside the integration runtime', async () => {
+      await loadModuleWith({ OM_INTEGRATION_TEST: undefined, OM_INTEGRATION_RESTRICT_LOCALES: 'en,pl' })
+
+      expect(restrictLocalesMock).not.toHaveBeenCalled()
+    })
+
+    it('leaves the locale set alone when no allow-list is given', async () => {
+      const loaded = await loadModuleWith({ OM_INTEGRATION_TEST: 'true', OM_INTEGRATION_RESTRICT_LOCALES: ' , ' })
+
+      expect(restrictLocalesMock).not.toHaveBeenCalled()
+      expect(loaded.resolveIntegrationLocaleAllowList({ OM_INTEGRATION_TEST: 'false', OM_INTEGRATION_RESTRICT_LOCALES: 'en' })).toBeNull()
+    })
   })
 })
