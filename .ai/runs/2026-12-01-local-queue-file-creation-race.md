@@ -78,3 +78,4 @@ PR: #11426
 
 - [x] 2.1 Repeat the concurrency tests in a loop — 68eaf2a626
 - [x] 2.2 Run the validation gate — 68eaf2a626
+- [x] Post-review fix: type the new test mocks instead of using `any` — 5382366f77
