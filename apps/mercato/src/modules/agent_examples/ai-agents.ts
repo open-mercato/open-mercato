@@ -1,5 +1,6 @@
-import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
+import { defineAiAgent, type AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { defineAgent } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { policyCheckResult, ticketTriageResult, triageBatchResult } from './data/validators'
 import { GET_SUPPORT_POLICY_TOOL_ID, policyCheckIntegrity } from './lib/policyCheckIntegrity'
 import { SUPPORT_POLICY_SET_VERSION } from './lib/supportPolicies'
@@ -116,5 +117,28 @@ export const aiAgents: AiAgentDefinition[] = [
     },
   }),
 ]
+
+if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+  aiAgents.push(defineAgent({
+    id: 'support.integration_pinned_triage',
+    moduleId: 'agent_examples',
+    label: 'Integration test: pinned triage',
+    description: 'Exercise the orchestrator runtime override policy.',
+    instructions: 'Classify the support ticket.',
+    result: { kind: 'research', schema: ticketTriageResult },
+    allowRuntimeOverride: false,
+  }))
+  aiAgents.push(defineAiAgent({
+    id: 'agent_examples.integration_runtime_precedence',
+    moduleId: 'agent_examples',
+    label: 'Integration test: runtime override precedence',
+    description: 'Exercise the chat route runtime override policy.',
+    systemPrompt: 'Answer the user question.',
+    allowedTools: [],
+    executionMode: 'chat',
+    allowRuntimeOverride: true,
+    allowRuntimeModelOverride: false,
+  }))
+}
 
 export default aiAgents
