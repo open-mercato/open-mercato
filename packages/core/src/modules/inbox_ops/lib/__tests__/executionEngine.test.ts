@@ -613,7 +613,7 @@ describe('executionEngine', () => {
       expect(em.flush).not.toHaveBeenCalled()
     })
 
-    it('leaves the stored execution error to the claim and the release', async () => {
+    it('never writes executionError when claiming or releasing', async () => {
       grantFeatures(PEOPLE_FEATURE)
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
