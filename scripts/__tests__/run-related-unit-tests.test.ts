@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import {
   findDiskScanningGuardTests,
   isIgnoredForUnitTests,
+  isTestMatchAnchoredToRootDir,
   isRootUnitTestInfraPath,
   isWorkspaceFullTestTrigger,
   planRelatedUnitTests,
@@ -221,6 +222,7 @@ test('planRelatedUnitTests runs related mode with absolute file paths and skips 
           files: [path.resolve(root, 'packages/core/src/modules/configs/index.ts')],
           areaModulePaths: [],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
       ],
@@ -258,7 +260,12 @@ test('planRelatedUnitTests propagates changed files to direct and transitive con
     writeFile(
       root,
       'packages/checkout/jest.config.cjs',
-      "module.exports = { moduleNameMapper: { '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1' } }\n",
+      "module.exports = {\n  moduleNameMapper: { '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1' },\n  testMatch: [\n    // anchored to this package\n    '<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)',\n  ],\n}\n",
+    )
+    writeFile(
+      root,
+      'packages/core/jest.config.cjs',
+      "module.exports = { testMatch: ['<rootDir>/src/**/__tests__/**/*.test.ts'] }\n",
     )
 
     // packages/channel-demo references @open-mercato/checkout in peerDependencies
@@ -296,9 +303,28 @@ test('planRelatedUnitTests propagates changed files to direct and transitive con
         'packages/shared',
       ],
     )
-    for (const run of plan.jestRuns) {
-      assert.equal(run.mode, 'related')
-      assert.deepEqual(run.files, expectedFiles)
+    const runsByWorkspace = new Map(plan.jestRuns.map((run) => [run.workspaceDir, run]))
+
+    const sharedRun = runsByWorkspace.get('packages/shared')!
+    assert.equal(sharedRun.mode, 'related')
+    assert.deepEqual(sharedRun.files, expectedFiles)
+    assert.deepEqual(sharedRun.extraRoots, [])
+
+    const coreRun = runsByWorkspace.get('packages/core')!
+    assert.equal(coreRun.mode, 'related')
+    assert.deepEqual(coreRun.files, expectedFiles)
+    assert.deepEqual(coreRun.extraRoots, ['packages/shared/src'])
+
+    const checkoutRun = runsByWorkspace.get('packages/checkout')!
+    assert.equal(checkoutRun.mode, 'related')
+    assert.deepEqual(checkoutRun.files, expectedFiles)
+    assert.deepEqual(checkoutRun.extraRoots, ['packages/core/src', 'packages/shared/src'])
+
+    for (const workspaceDir of ['apps/mercato', 'packages/channel-demo']) {
+      const run = runsByWorkspace.get(workspaceDir)!
+      assert.equal(run.mode, 'full', `${workspaceDir} has no <rootDir>-anchored testMatch, so it falls back to its full suite`)
+      assert.deepEqual(run.files, [])
+      assert.deepEqual(run.extraRoots, [])
     }
 
     // Verify cycles in consumer graph do not hang
@@ -319,7 +345,16 @@ test('planRelatedUnitTests propagates changed files to direct and transitive con
   }
 })
 
-test('findDiskScanningGuardTests discovers package-root and changed-module guards, excludes mkdtempSync and REPO_WIDE_GUARDS', () => {
+test('isTestMatchAnchoredToRootDir accepts only testMatch entries anchored to <rootDir>/', () => {
+  assert.equal(isTestMatchAnchoredToRootDir("module.exports = { testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'] }"), true)
+  assert.equal(isTestMatchAnchoredToRootDir("module.exports = { testMatch: ['**/__tests__/**/*.test.ts', '**/__tests__/**/*.test.tsx'] }"), false)
+  assert.equal(isTestMatchAnchoredToRootDir("module.exports = { testMatch: ['<rootDir>/src/**/*.test.ts', '**/*.spec.ts'] }"), false)
+  assert.equal(isTestMatchAnchoredToRootDir("module.exports = { testRegex: '.*\\.test\\.ts$' }"), false)
+  assert.equal(isTestMatchAnchoredToRootDir('module.exports = {}'), false)
+  assert.equal(isTestMatchAnchoredToRootDir(null), false)
+})
+
+test('findDiskScanningGuardTests discovers package-root and changed-module guards, detects async scanners, excludes temp-dir-only tests and REPO_WIDE_GUARDS', () => {
   const root = createFixtureRepo()
   try {
     // Package-root disk-scanning guard (should be included)
@@ -339,6 +374,24 @@ test('findDiskScanningGuardTests discovers package-root and changed-module guard
       root,
       'packages/core/src/__tests__/temp-fixture.test.ts',
       "import fs from 'node:fs'\nconst dir = fs.mkdtempSync('x')\nfs.readFileSync(dir, 'utf8')\n",
+    )
+    // Package-root test using mkdtempSync that also scans the repo via __dirname (should be included)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/temp-and-repo.test.ts',
+      "import fs from 'node:fs'\nimport path from 'node:path'\nconst dir = fs.mkdtempSync('x')\nfs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8')\n",
+    )
+    // Package-root async fs/promises scanner (should be included)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/async-scan.test.ts',
+      "import { readFile } from 'node:fs/promises'\nawait readFile('a.ts', 'utf8')\n",
+    )
+    // Package-root fs.promises.readdir scanner (should be included)
+    writeFile(
+      root,
+      'packages/core/src/__tests__/promises-readdir.test.ts',
+      "import fs from 'node:fs'\nawait fs.promises.readdir('src')\n",
     )
     // Package-root regular test (should be excluded)
     writeFile(
@@ -396,8 +449,11 @@ export const CROSS_PACKAGE_EXCEPTIONS = []
       'src/modules/configs/index.ts',
     ])
     assert.deepEqual(coreGuards, [
+      'src/__tests__/async-scan.test.ts',
       'src/__tests__/local-audit.test.ts',
       'src/__tests__/naming.guard.test.ts',
+      'src/__tests__/promises-readdir.test.ts',
+      'src/__tests__/temp-and-repo.test.ts',
       'src/modules/__tests__/modules-check.test.tsx',
       'src/modules/configs/lib/__tests__/configs-scan.test.ts',
     ])
@@ -445,6 +501,7 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
           files: [],
           areaModulePaths: [],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
         {
@@ -457,6 +514,7 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
           ],
           areaModulePaths: [],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
       ],
@@ -522,6 +580,7 @@ test('planRelatedUnitTests expands ci-area:* areaModules to existing src/modules
           files: [],
           areaModulePaths: ['src/modules/catalog/', 'src/modules/customers/'],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
         {
@@ -531,6 +590,7 @@ test('planRelatedUnitTests expands ci-area:* areaModules to existing src/modules
           files: [path.resolve(root, 'packages/ui/src/Button.tsx')],
           areaModulePaths: [],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
       ],
@@ -558,6 +618,7 @@ test('planRelatedUnitTests sets forceExit for packages/ai-assistant', () => {
           files: [path.resolve(root, 'packages/ai-assistant/src/tools/index.ts')],
           areaModulePaths: [],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: true,
         },
       ],
@@ -568,26 +629,23 @@ test('planRelatedUnitTests sets forceExit for packages/ai-assistant', () => {
   }
 })
 
-test('planRelatedUnitTests includes non-Jest workspaces create-app and eslint-plugin-ds appropriately', () => {
+test('planRelatedUnitTests leaves create-app to the ci.yml parity step and runs eslint-plugin-ds as non-Jest', () => {
   const root = createFixtureRepo()
   try {
     const createAppDirect = planRelatedUnitTests({
       repoRoot: root,
       changedFiles: [
         'packages/create-app/template/src/modules/example/__integration__/TC-EX-001.spec.ts',
+        'packages/create-app/src/index.ts',
       ],
     })
-    assert.deepEqual(createAppDirect.nonJestWorkspaces, [
-      { workspaceDir: 'packages/create-app', packageName: 'create-mercato-app' },
-    ])
+    assert.deepEqual(createAppDirect.nonJestWorkspaces, [])
 
     const appMercatoChange = planRelatedUnitTests({
       repoRoot: root,
       changedFiles: ['apps/mercato/src/app/page.tsx'],
     })
-    assert.deepEqual(appMercatoChange.nonJestWorkspaces, [
-      { workspaceDir: 'packages/create-app', packageName: 'create-mercato-app' },
-    ])
+    assert.deepEqual(appMercatoChange.nonJestWorkspaces, [])
     assert.equal(appMercatoChange.jestRuns.length, 1)
     assert.equal(appMercatoChange.jestRuns[0].workspaceDir, 'apps/mercato')
 
@@ -660,6 +718,7 @@ test('CLI --dry-run prints JSON plan and exits 0 when no runs are planned', () =
           files: [path.resolve(root, 'packages/core/src/modules/configs/index.ts')],
           areaModulePaths: ['src/modules/catalog/'],
           guardTestPaths: [],
+          extraRoots: [],
           forceExit: false,
         },
       ],

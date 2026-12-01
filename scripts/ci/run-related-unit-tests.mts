@@ -8,8 +8,10 @@ const INTEGRATION_DIR_PATTERN = /(?:^|\/)__integration__\//
 const WORKSPACE_DIR_PATTERN = /^(packages|apps)\/([^/]+)(?:\/|$)/
 const TEST_FILE_PATTERN = /\.test\.tsx?$/
 const GUARD_TEST_FILE_PATTERN = /\.guard\.test\.tsx?$/
-const DISK_SCAN_PATTERN = /(?:readFileSync|readdirSync|globSync)\s*\(/
-const MKDTEMP_PATTERN = /\bmkdtempSync\b/
+const DISK_SCAN_PATTERN =
+  /\b(?:readFileSync|readdirSync|globSync|readFile|readdir|opendir|glob)\s*\(|\bfs\.promises\b|['"](?:node:)?fs\/promises['"]/
+const MKDTEMP_PATTERN = /\bmkdtemp(?:Sync)?\b/
+const REPO_ANCHOR_PATTERN = /\b__dirname\b|\bimport\.meta\.(?:url|dirname)\b|\bprocess\.cwd\(\)/
 const MODULE_PATH_PATTERN = /^src\/modules\/([^/]+)\//
 const IGNORED_SCAN_DIRS = new Set(['node_modules', 'dist', 'generated', '.turbo', '__integration__'])
 
@@ -40,6 +42,7 @@ export type JestWorkspaceRun = {
   files: string[]
   areaModulePaths: string[]
   guardTestPaths: string[]
+  extraRoots: string[]
   forceExit: boolean
 }
 
@@ -66,6 +69,58 @@ type DiscoveredWorkspace = {
   hasJestConfig: boolean
   packageDeps: string[]
   jestConfigContent: string | null
+}
+
+const TEST_MATCH_BLOCK_PATTERN = /\btestMatch\s*:\s*\[([\s\S]*?)\]/
+const QUOTED_STRING_PATTERN = /'([^']*)'|"([^"]*)"|`([^`]*)`/g
+
+export function isTestMatchAnchoredToRootDir(jestConfigContent: string | null): boolean {
+  if (!jestConfigContent) return false
+  if (/\btestRegex\s*:/.test(jestConfigContent)) return false
+  const block = TEST_MATCH_BLOCK_PATTERN.exec(jestConfigContent)
+  if (!block) return false
+  const withoutComments = block[1].replace(/\/\/[^\n]*/g, '')
+  const entries: string[] = []
+  QUOTED_STRING_PATTERN.lastIndex = 0
+  let match = QUOTED_STRING_PATTERN.exec(withoutComments)
+  while (match) {
+    entries.push(match[1] ?? match[2] ?? match[3] ?? '')
+    match = QUOTED_STRING_PATTERN.exec(withoutComments)
+  }
+  return entries.length > 0 && entries.every((entry) => entry.startsWith('<rootDir>/'))
+}
+
+function collectTransitiveDependencies(
+  workspaceDir: string,
+  consumersByWorkspace: Map<string, Set<string>>,
+): Set<string> {
+  const dependenciesByWorkspace = new Map<string, Set<string>>()
+  for (const [dependencyDir, consumers] of consumersByWorkspace) {
+    for (const consumerDir of consumers) {
+      let dependencies = dependenciesByWorkspace.get(consumerDir)
+      if (!dependencies) {
+        dependencies = new Set<string>()
+        dependenciesByWorkspace.set(consumerDir, dependencies)
+      }
+      dependencies.add(dependencyDir)
+    }
+  }
+  const visited = new Set<string>()
+  const queue = [workspaceDir]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    for (const dependencyDir of dependenciesByWorkspace.get(current) ?? []) {
+      if (dependencyDir === workspaceDir || visited.has(dependencyDir)) continue
+      visited.add(dependencyDir)
+      queue.push(dependencyDir)
+    }
+  }
+  return visited
+}
+
+function sourceRootFor(repoRoot: string, workspaceDir: string): string {
+  const srcDir = path.join(repoRoot, workspaceDir, 'src')
+  return fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory() ? `${workspaceDir}/src` : workspaceDir
 }
 
 function compareStrings(a: string, b: string): number {
@@ -400,7 +455,9 @@ export function findDiskScanningGuardTests(
       continue
     }
 
-    if (DISK_SCAN_PATTERN.test(source) && !MKDTEMP_PATTERN.test(source)) {
+    const scansDisk = DISK_SCAN_PATTERN.test(source)
+    const onlyScansTempDirs = MKDTEMP_PATTERN.test(source) && !REPO_ANCHOR_PATTERN.test(source)
+    if (scansDisk && !onlyScansTempDirs) {
       guardTests.add(relPath)
     }
   }
@@ -495,7 +552,16 @@ export function planRelatedUnitTests({
 
     const wsChangedFiles = groupedByWorkspace.get(workspaceDir) ?? []
     const triggersFull = wsChangedFiles.some((rel) => isWorkspaceFullTestTrigger(rel))
-    const mode: 'full' | 'related' = triggersFull ? 'full' : 'related'
+
+    const affectedDependencies = affectedWorkspaces.has(workspaceDir)
+      ? [...collectTransitiveDependencies(workspaceDir, consumersByWorkspace)]
+          .filter((dependencyDir) => affectedWorkspaces.has(dependencyDir))
+          .sort(compareStrings)
+      : []
+    const needsWidenedRoots = affectedDependencies.length > 0
+    const canWidenRoots = isTestMatchAnchoredToRootDir(workspace.jestConfigContent)
+    const mode: 'full' | 'related' =
+      triggersFull || (needsWidenedRoots && !canWidenRoots) ? 'full' : 'related'
 
     const files =
       mode === 'full'
@@ -503,6 +569,11 @@ export function planRelatedUnitTests({
         : affectedWorkspaces.has(workspaceDir)
           ? [...allExistingChangedFiles]
           : []
+
+    const extraRoots =
+      mode === 'full' || files.length === 0
+        ? []
+        : affectedDependencies.map((dependencyDir) => sourceRootFor(repoRoot, dependencyDir))
 
     const guardTestPaths =
       mode === 'full'
@@ -532,25 +603,13 @@ export function planRelatedUnitTests({
         files,
         areaModulePaths,
         guardTestPaths,
+        extraRoots,
         forceExit,
       })
     }
   }
 
   const nonJestWorkspaces: NonJestWorkspaceRun[] = []
-  const createAppWorkspace = workspaces.get('packages/create-app')
-  if (
-    createAppWorkspace &&
-    activeFiles.some(
-      (file) => file.startsWith('packages/create-app/') || file.startsWith('apps/mercato/'),
-    )
-  ) {
-    nonJestWorkspaces.push({
-      workspaceDir: createAppWorkspace.workspaceDir,
-      packageName: createAppWorkspace.packageName,
-    })
-  }
-
   const eslintPluginDsWorkspace = workspaces.get('packages/eslint-plugin-ds')
   if (
     eslintPluginDsWorkspace &&
@@ -715,6 +774,12 @@ function runCli(): void {
         [
           '--config',
           'jest.config.cjs',
+          ...(run.extraRoots.length > 0
+            ? [
+                `--roots=${cwd}`,
+                ...run.extraRoots.map((root) => `--roots=${path.join(options.repoRoot, root)}`),
+              ]
+            : []),
           '--findRelatedTests',
           '--passWithNoTests',
           ...forceExitArgs,
