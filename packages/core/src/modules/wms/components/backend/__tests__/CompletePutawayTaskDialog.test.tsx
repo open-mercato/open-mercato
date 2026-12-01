@@ -100,6 +100,59 @@ describe('CompletePutawayTaskDialog', () => {
     expect(screen.getByTestId('complete-putaway-qty')).toBeTruthy()
   })
 
+  it('shows a translatable error instead of the raw zod message when the target location is empty', async () => {
+    render(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={{ ...task, targetLocationId: null }}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+
+    expect(await screen.findByText('wms.backend.putaway.complete.errors.targetRequired')).toBeTruthy()
+    expect(screen.queryByText('Invalid UUID')).toBeNull()
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('shows a translatable error instead of the raw zod message when the confirmed quantity is not positive', async () => {
+    render(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={task}
+      />,
+    )
+
+    const quantityInput = screen.getByTestId('complete-putaway-qty')
+    fireEvent.change(quantityInput, { target: { value: '0' } })
+    fireEvent.submit(quantityInput.closest('form') as HTMLFormElement)
+
+    expect(await screen.findByText('wms.backend.putaway.complete.errors.quantityPositive')).toBeTruthy()
+    expect(screen.queryByText(/Too small/)).toBeNull()
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('rejects quantities above the task and submits the corrected fractional boundary', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, result: { ok: true } })
+    render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={{ ...task, quantity: 1.234567 }} />,
+    )
+    const input = screen.getByTestId('complete-putaway-qty')
+    fireEvent.change(input, { target: { value: '1.234569' } })
+    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    expect(mockApiCall).not.toHaveBeenCalled()
+    expect(screen.getByText('Confirmed quantity cannot exceed the task quantity.')).toBeTruthy()
+
+    fireEvent.change(input, { target: { value: '1.234567' } })
+    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body).confirmedQuantity).toBe(1.234567)
+  })
+
   it('refreshes the optimistic-lock token from a 409 so retry sends a fresh If-Match', async () => {
     const freshUpdatedAt = '2026-08-22T10:05:00.000Z'
     mockApiCall
@@ -201,6 +254,7 @@ describe('CompletePutawayTaskDialog', () => {
       />,
     )
 
+    expect(screen.getByTestId('complete-putaway-qty')).toHaveAttribute('readonly')
     const serialInput = screen.getByRole('textbox', { name: 'Confirm serial' })
     expect(serialInput).toBe(screen.getByTestId('complete-putaway-serial'))
     expect(serialInput).toHaveAttribute('aria-required', 'true')
