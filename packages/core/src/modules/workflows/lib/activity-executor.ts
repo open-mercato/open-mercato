@@ -283,6 +283,27 @@ export class ActivityExecutionError extends Error {
 }
 
 /**
+ * An activity refusal that no retry can change: the code, the tenant's command
+ * policy, or the workflow user's identity or permissions forbid the activity.
+ * `executeActivity` fails it on the first attempt instead of sleeping through
+ * the retry backoff — synchronous activities run inside the workflow execution
+ * transaction, so every backoff kept a database connection idle in that
+ * transaction (#11272).
+ */
+export class ActivityRefusalError extends Error {
+  readonly retryable = false
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityRefusalError'
+  }
+}
+
+function isActivityRefusal(error: unknown): error is ActivityRefusalError {
+  return error instanceof ActivityRefusalError
+}
+
+/**
  * Thrown by `interpolateVariables` in strict mode when a token cannot be
  * resolved (unresolved context path, env-allowlist miss, unknown workflow.*
  * key, failed or unparseable transform pipeline). Activity call sites rethrow
@@ -626,6 +647,7 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
+      if (isActivityRefusal(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -1086,7 +1108,7 @@ export async function executeUpdateEntity(
   // Gate 1 — the CODE declares this command possible.
   const workflowSafeCommand = getWorkflowSafeCommand(commandId)
   if (!workflowSafeCommand) {
-    throw new Error('UPDATE_ENTITY command is not allowed')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not allowed')
   }
 
   // Gate 2 — this TENANT switched it on. A tenant that never saved the setting
@@ -1098,7 +1120,7 @@ export async function executeUpdateEntity(
   )
   throwIfAborted(signal)
   if (!isWorkflowCommandEnabled(workflowSafeCommand, commandPolicy)) {
-    throw new Error('UPDATE_ENTITY command is not enabled for this tenant')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not enabled for this tenant')
   }
 
   if (!input || typeof input !== 'object') {
@@ -1107,7 +1129,7 @@ export async function executeUpdateEntity(
 
   const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
   if (!actorUserId) {
-    throw new Error('UPDATE_ENTITY requires an authenticated workflow user')
+    throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
 
   const authorized = await workflowUserHasAllFeatures(
@@ -1119,7 +1141,7 @@ export async function executeUpdateEntity(
   )
   throwIfAborted(signal)
   if (!authorized) {
-    throw new Error('UPDATE_ENTITY command is not authorized')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not authorized')
   }
 
   // Resolve CommandBus from container
