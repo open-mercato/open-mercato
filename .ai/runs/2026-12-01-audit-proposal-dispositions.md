@@ -41,6 +41,8 @@ Every verdict on an agent proposal (approve, edit, reject, auto-approve) and eve
 
 ## Progress
 
+PR: #11380
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Audit log for dispositions and corrections
@@ -51,4 +53,4 @@ Every verdict on an agent proposal (approve, edit, reject, auto-approve) and eve
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Run the validation gate
+- [x] 2.1 Run the validation gate
