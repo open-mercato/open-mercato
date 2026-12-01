@@ -35,6 +35,8 @@ The final delta contains only integration fixtures and this plan. No production 
 - Review evidence, validation results and label rationale are published on PR #11366. The PR returned to draft and `automerge` was removed when the final-head rerun exposed a further fixture race. The automated-verification exemption applies to this test/documentation-only delta; native GitHub review requirements remain enforced.
 - The plan-only checkpoint a4ac1f7cdf exposed a further race in run46704327130, shard6: the notes composer became disabled during a list refresh between fill and keyboard submission, so `press` completed without sending a POST. Use the observed submit button whose click waits for enabled state; retain inline-save hotkey, version-header and conflict assertions. The updated head must pass fresh full CI and the same independent reviewer before automerge is restored.
 
+- Full run46714145320 confirms the note-submit correction passes all three TC-CRM-020 scenarios. A different TC-CRM-10328 case exceeds the shared20s budget by chaining the editor round-trip and three views: trace assertions pass on V2 by14.2s, on deal by19.14s, then legacy navigation starts at19.23s. Split that chain into independently provisioned V2 editing, deal projection and legacy-person projection tests; preserve every rendering/entity/version assertion, the observed serialized Markdown fixture, legacy fallback stub, cleanup and shared timeout. Follow-up proof and exact reviewed head are maintained on the PR.
+
 ## Progress
 PR: #11366
 
@@ -43,7 +45,7 @@ PR: #11366
 ### Phase 1: Diagnosis and fixes
 
 - [x] 1.1 Independently diagnose failed integration shards — read-only child 19f4fa29
-- [x] 1.2 Implement minimal root-cause corrections and regression coverage — 7e651bcc59
+- [x] 1.2 Implement minimal root-cause corrections and regression coverage — 7e651bcc59, a7929c97dc, 57fcb36aaa
 
 ### Phase 2: Verification and review
 
