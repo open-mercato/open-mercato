@@ -176,7 +176,7 @@ const strategies = [
   ['async stripe worker', 'async'],
 ] as const
 
-describe.each(strategies)('Stripe refund webhooks through the %s and the real payment service', (_label, queueStrategy) => {
+describe.each(strategies)('Stripe webhooks through the %s and the real payment service', (_label, queueStrategy) => {
   const originalQueueStrategy = process.env.QUEUE_STRATEGY
 
   async function deliver(request: Request): Promise<number> {
@@ -226,6 +226,20 @@ describe.each(strategies)('Stripe refund webhooks through the %s and the real pa
     else process.env.QUEUE_STRATEGY = originalQueueStrategy
   })
 
+  it('keeps a declined PaymentIntent pending and records a later success exactly once', async () => {
+    const transaction = seedTransaction('pending')
+
+    expect(await deliver(stripeEvent('payment_intent.payment_failed', paymentIntent('requires_payment_method')).request)).toBe(202)
+    expect(transaction.unifiedStatus).toBe('pending')
+    expect(emitted).toEqual([])
+
+    expect(await deliver(stripeEvent('payment_intent.succeeded', paymentIntent('succeeded')).request)).toBe(202)
+    expect(await deliver(stripeEvent('payment_intent.payment_failed', paymentIntent('requires_payment_method')).request)).toBe(202)
+
+    expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '10' })
+    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.captured', previousStatus: 'pending' }])
+  })
+
   it('moves a captured payment through a partial, a second partial and a full refund', async () => {
     const transaction = seedTransaction('captured')
 
@@ -262,11 +276,17 @@ describe.each(strategies)('Stripe refund webhooks through the %s and the real pa
     expect(store.claims).toHaveLength(1)
   })
 
-  it.each(['pending', 'authorized'])(
+  it.each(['pending', 'authorized', 'failed'])(
     'records a refund that arrives before the capture of a %s payment, and ignores the late capture',
     async (initialStatus) => {
-      const transaction = seedTransaction(initialStatus)
+      const transaction = seedTransaction(initialStatus, initialStatus === 'failed' ? {
+        gatewayStatus: 'payment_intent.payment_failed',
+        gatewayMetadata: paymentIntent('requires_payment_method'),
+      } : {})
 
+      expect(await deliver(stripeEvent('charge.refund.updated', {
+        id: 're_reorder', object: 'refund', payment_intent: 'pi_reorder', status: 'succeeded',
+      }).request)).toBe(202)
       expect(await deliver(stripeEvent('charge.refunded', charge({ amount_refunded: 400 })).request)).toBe(202)
       expect(transaction.unifiedStatus).toBe('partially_refunded')
       expect(transaction.capturedAmount).toBe('10')
