@@ -4,7 +4,8 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CatalogProductCategory } from '../data/entities'
 import type { CategoryBulkCreateRow } from '../data/validators'
-import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
+import type { ProgressServiceContext } from '../../progress/lib/progressService'
+import { requireCatalogProgressService } from './bulkProgress'
 import { lockCategoryHierarchyForOrganization, rebuildCategoryHierarchyForOrganization } from './categoryHierarchy'
 import {
   MAX_CHECKPOINTED_FAILURES,
@@ -109,7 +110,7 @@ export async function createCatalogCategoriesWithProgress(params: {
 }): Promise<CatalogCategoryBulkCreateSummary> {
   const { container, progressJobId, items, scope } = params
   const commandBus = container.resolve('commandBus') as CommandBus
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = requireCatalogProgressService(container, 'category bulk create')
   const em = container.resolve('em') as EntityManager
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,

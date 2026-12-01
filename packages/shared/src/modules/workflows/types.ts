@@ -114,6 +114,10 @@ export interface CodeStepDefinition<TStepId extends string = string> {
       style?: 'primary' | 'secondary' | 'destructive'
     }>
     editablePrefilled?: string[]
+    completion?: {
+      surface: 'core' | 'host'
+      href?: string
+    }
   }
   subWorkflowConfig?: {
     subWorkflowId: string
