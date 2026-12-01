@@ -6,12 +6,6 @@ import path from 'node:path'
 import test from 'node:test'
 import { parse } from 'yaml'
 
-// Regression coverage for the preset-boot failure on #9424 (run 46666097676): the
-// Ubuntu apt mirrors timed out while `playwright install --with-deps chromium` fetched
-// font packages, Playwright exited 100 and the job died before any test ran. These
-// tests pin the wrapper's contract — retry an apt mirror fetch failure, fail fast on
-// anything else — and that every workflow browser install goes through it.
-
 const RETRY_SCRIPT = path.resolve('scripts/ci/playwright-install-with-retry.sh')
 const WORKFLOWS_DIR = path.resolve('.github/workflows')
 
@@ -109,6 +103,17 @@ test('a failure without an apt fetch signature fails fast with its own exit code
 
     assert.equal(result.status, 7, 'a real install error must keep the command exit code')
     assert.equal(readAttempts(), 1, 'a non-network failure is deterministic and must not be retried')
+  })
+})
+
+test('an invalid attempt limit falls back to the default instead of retrying forever', () => {
+  withStub((dir) => {
+    const { stubPath, readAttempts } = writeStub(dir, { lines: APT_FETCH_FAILURE_OUTPUT, exitCode: 1 })
+
+    const result = runRetryScript(stubPath, { PLAYWRIGHT_INSTALL_MAX_ATTEMPTS: 'abc' })
+
+    assert.equal(result.status, 1, 'a persistent mirror outage must still fail the job')
+    assert.equal(readAttempts(), 3, 'a non-numeric PLAYWRIGHT_INSTALL_MAX_ATTEMPTS must fall back to the default of 3')
   })
 })
 

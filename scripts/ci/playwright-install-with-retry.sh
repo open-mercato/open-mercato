@@ -23,8 +23,15 @@
 #   PLAYWRIGHT_INSTALL_SKIP_APT_REFRESH=1 to skip the apt refresh (tests).
 set -uo pipefail
 
-MAX_ATTEMPTS="${PLAYWRIGHT_INSTALL_MAX_ATTEMPTS:-3}"
-SLEEP_SECONDS="${PLAYWRIGHT_INSTALL_RETRY_SLEEP:-15}"
+integer_at_least_or_default() {
+  case "$1" in
+    ''|*[!0-9]*) echo "$2" ;;
+    *) if [ "$1" -ge "$3" ]; then echo "$1"; else echo "$2"; fi ;;
+  esac
+}
+
+MAX_ATTEMPTS="$(integer_at_least_or_default "${PLAYWRIGHT_INSTALL_MAX_ATTEMPTS:-}" 3 1)"
+SLEEP_SECONDS="$(integer_at_least_or_default "${PLAYWRIGHT_INSTALL_RETRY_SLEEP:-}" 15 0)"
 SKIP_APT_REFRESH="${PLAYWRIGHT_INSTALL_SKIP_APT_REFRESH:-0}"
 
 APT_FETCH_FAILURE_PATTERN='Unable to fetch some archives|E: Failed to fetch|Could not wait for server fd|Temporary failure resolving|Could not connect to|Connection timed out \[IP:|Unable to connect to'
