@@ -45,17 +45,17 @@ Every rule has an `onViolation`:
 | Value | Effect |
 |-------|--------|
 | `drop` | Removes the offending array item from the output. The output is re-validated against the result schema; a drop that makes it invalid blocks the run. |
-| `repair` | Rewrites the item to the verified value. Only `evidence_quote` supports it. |
+| `repair` | Only `evidence_quote` accepts it. A quote that cannot be found in the source cannot be repaired, so it is kept and flagged, as with `flag`. Quotes that are found are corrected whatever the `onViolation` (see [`evidence_quote`](#evidence_quote)). |
 | `flag` | Keeps the item and records a `warn` with `holdsAutoApproval`, which holds auto-approval of a proposal (`auto_disposition_block = 'guardrail'`). |
 | `block` | Fails the run. Nothing is stored as the run output. |
 
-Each rule writes one guardrail check row per run, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact.
+Each rule that runs writes one guardrail check row, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. A rule that blocks ends the run, so the rules after it write no row. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact.
 
 ## Rule kinds
 
 ### `evidence_quote`
 
-Each quote at `items[*].<quote>` must appear in the input field named by `source.input`. Whitespace and typography are normalised by default; case is not folded. The platform recomputes the `start`/`end` offsets, writes them back, and replaces the quote with the exact source text. A quote that is not in the source, or is shorter than `minChars` (default 3), is a violation. Default `onViolation`: `drop`.
+Each quote at `items[*].<quote>` must appear in the input field named by `source.input`. Whitespace and typography are normalised by default; case is not folded. For a quote that is found, the platform recomputes the `start`/`end` offsets and writes them back (when `offsets` is declared), and replaces the quote with the exact source text (when `repairQuote` is on, the default). A quote that is not in the source, or is shorter than `minChars` (default 3), is a violation. Default `onViolation`: `drop`.
 
 ### `reference_exists`
 
