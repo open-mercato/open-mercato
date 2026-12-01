@@ -89,16 +89,6 @@ const deleteByTags = jest.fn(async (_tags: string[]) => {})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-<<<<<<< HEAD
-    resolve: (_: string) => createTransactionalEntityManagerDouble({
-      findOne,
-      find,
-      create,
-      persist,
-      persistAndFlush,
-      flush,
-    }),
-=======
     resolve: (name: string) => {
       if (name === 'rbacService') return { invalidateTenantCache }
       if (name === 'customerRbacService') return { invalidateTenantCache: invalidateCustomerTenantCache }
@@ -110,12 +100,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
         persist,
         persistAndFlush,
         flush,
-        clear,
-        getMetadata,
       })
     },
->>>>>>> a8da94ce74 (fix(auth): invalidate RBAC caches after sync-role-acls (#11309))
   }),
+}))
+
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

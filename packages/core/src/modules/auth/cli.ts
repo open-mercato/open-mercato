@@ -23,6 +23,7 @@ import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/
 import crypto from 'node:crypto'
 import { formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimit, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 
@@ -952,39 +953,15 @@ const syncRoleAcls: ModuleCli = {
     }
 
     for (const tenantId of targetTenantIds) {
-<<<<<<< HEAD
       await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
       await ensureCustomRoleAcls(em, tenantId, modules)
       const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+      await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
       console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
       if (portal && portal.addedFeatures.length) {
         console.log(
           `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
         )
-=======
-      try {
-        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-        await ensureCustomRoleAcls(em, tenantId, modules)
-        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-        // `portal` is null only when customer_accounts is disabled.
-        await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
-        console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
-        if (portal && portal.addedFeatures.length) {
-          console.log(
-            `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
-          )
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        failedTenants.push({ tenantId, message })
-        console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
-        getTelemetryRuntime()?.reportError(error, {
-          module: 'auth',
-          code: 'auth.sync_role_acls_tenant_failed',
-          attributes: { tenantId },
-        })
-        em.clear()
->>>>>>> a8da94ce74 (fix(auth): invalidate RBAC caches after sync-role-acls (#11309))
       }
     }
   },
