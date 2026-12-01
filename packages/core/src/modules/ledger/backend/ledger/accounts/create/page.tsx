@@ -66,8 +66,8 @@ export default function CreateLedgerAccountPage() {
           cancelHref="/backend/ledger/accounts"
           onSubmit={async (values) => {
             const payload = {
-              organizationId,
-              tenantId,
+              organizationId: organizationId ?? undefined,
+              tenantId: tenantId ?? undefined,
               number: String(values.number || '').trim(),
               accountTypeId: String(values.accountTypeId || ''),
               description: values.description ? String(values.description).trim() : null,

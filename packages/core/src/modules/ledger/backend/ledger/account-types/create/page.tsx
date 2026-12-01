@@ -82,8 +82,8 @@ export default function CreateLedgerAccountTypePage() {
           cancelHref="/backend/ledger/account-types"
           onSubmit={async (values) => {
             const payload = {
-              organizationId,
-              tenantId,
+              organizationId: organizationId ?? undefined,
+              tenantId: tenantId ?? undefined,
               number: String(values.number || '').trim(),
               name: String(values.name || '').trim(),
               normalBalance: values.normalBalance === 'CREDIT' ? 'CREDIT' : 'DEBIT',
