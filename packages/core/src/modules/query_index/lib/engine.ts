@@ -2125,9 +2125,11 @@ export class HybridQueryEngine implements QueryEngine {
               arrContains(value),
             ]))
       case 'ne':
+        // Same membership test as buildCfFilterExpression: a multi-value field holding the
+        // value is excluded, not compared as its serialized array text (#10168).
         return value === null
           ? q.where(sql<boolean>`${textExpr} is not null`)
-          : q.where(sql<boolean>`${textExpr} <> ${value}`)
+          : q.where(sql<boolean>`not (${textExpr} = ${value} or ${arrContains(value)})`)
       case 'in': {
         const vals = this.toArray(value)
         if (!vals.length) return q.where(sql<boolean>`false`)
@@ -2157,7 +2159,10 @@ export class HybridQueryEngine implements QueryEngine {
         // A null in the list adds nothing beyond "the field is set" (#10168); see buildCfFilterExpression.
         const nonNullVals = vals.filter((v) => v != null)
         if (nonNullVals.length === 0) return q.where(sql<boolean>`${textExpr} is not null`)
-        return q.where(sql<boolean>`${textExpr} not in (${sql.join(nonNullVals.map((v) => sql`${v}`), sql`, `)})`)
+        // Scalar-or-array membership, as in buildCfFilterExpression: `not in` on the text
+        // value would compare a multi-value field's serialized array and let it through.
+        const matches = nonNullVals.map((v) => sql<boolean>`${textExpr} = ${v} or ${arrContains(v)}`)
+        return q.where(sql<boolean>`not (${sql.join(matches, sql` or `)})`)
       }
       case 'like':
         return q.where(sql<boolean>`${textExpr} like ${value}`)

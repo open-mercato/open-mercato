@@ -104,10 +104,17 @@ maybe('HybridQueryEngine.buildCfFilterExpression ne/nin against PostgreSQL', () 
     expect(await run('nin', [null])).toEqual(await run('ne', null))
   })
 
-  test('the custom-entity alias path applies the same null rule to a nin list', async () => {
-    const scalarOnly = (ids: string[]) => ids.filter((id) => !id.startsWith('array_'))
-    expect(scalarOnly(await runCustomEntity('nin', [null, 'a']))).toEqual(['scalar_c'])
-    expect(scalarOnly(await runCustomEntity('nin', [null]))).toEqual(['scalar_a', 'scalar_c'])
-    expect(scalarOnly(await runCustomEntity('nin', [null]))).toEqual(scalarOnly(await runCustomEntity('ne', null)))
+  test('the custom-entity alias path excludes multi-value rows like the other indexed path', async () => {
+    expect(await runCustomEntity('ne', 'a')).toEqual(['array_b', 'scalar_c'])
+    expect(await runCustomEntity('nin', ['a', 'c'])).toEqual(['array_b'])
+    expect(await runCustomEntity('ne', 'a')).toEqual(await run('ne', 'a'))
+    expect(await runCustomEntity('nin', ['a', 'c'])).toEqual(await run('nin', ['a', 'c']))
+  })
+
+  test('the custom-entity alias path applies the same null rule to a nin list (#10168)', async () => {
+    expect(await runCustomEntity('nin', [null, 'a'])).toEqual(['array_b', 'scalar_c'])
+    expect(await runCustomEntity('nin', [null])).toEqual(['array_a_b', 'array_b', 'scalar_a', 'scalar_c'])
+    expect(await runCustomEntity('nin', [null, 'a'])).toEqual(await run('nin', [null, 'a']))
+    expect(await runCustomEntity('nin', [null])).toEqual(await runCustomEntity('ne', null))
   })
 })
