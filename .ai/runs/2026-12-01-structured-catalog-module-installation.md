@@ -59,9 +59,9 @@ Implement the consumer-side capabilities defined in `.ai/specs/2026-11-05-struct
 
 ### Phase 2: Structured recipes and disabled-core advice
 
-- [ ] 2.1 Add typed installationByLine reader, exact parity gate, and publisher parity checker
-- [ ] 2.2 Render disabled-core advice locally with shared module-ID validation
-- [ ] 2.3 Add structured recipe, disabled-core, live-catalog, and CLI arg-parity tests
+- [x] 2.1 Add typed installationByLine reader, exact parity gate, and publisher parity checker — 2c6ac251a1
+- [x] 2.2 Render disabled-core advice locally with shared module-ID validation — 2c6ac251a1
+- [x] 2.3 Add structured recipe, disabled-core, live-catalog, and CLI arg-parity tests — 2c6ac251a1
 
 ### Phase 3: Spec update, validation, and review
 
