@@ -694,6 +694,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -701,6 +702,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav')) {
+        await navResponseReady
         return new Response(JSON.stringify({
           groups: [
             {
@@ -745,10 +747,12 @@ describe('AppShell', () => {
 
       expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'false')
 
-      await waitFor(() => {
-        expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
-        expect(screen.getByText('Users List')).toBeInTheDocument()
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+      expect(screen.getByText('Users List')).toBeInTheDocument()
     } finally {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch

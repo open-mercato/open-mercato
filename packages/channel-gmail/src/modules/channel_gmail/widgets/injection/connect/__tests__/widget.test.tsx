@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import ConnectGmailWidget from '../widget.client'
 
@@ -52,11 +52,15 @@ describe('Connect Gmail provider readiness', () => {
     mockApiCall.mockRejectedValueOnce(new Error('Network unavailable'))
       .mockResolvedValueOnce({ ok: true, result: { configured: true } })
 
-    renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    await act(async () => {
+      renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    })
 
-    expect(await screen.findByText('Could not check provider setup.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled())
+    expect(screen.getByText('Could not check provider setup.')).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled()
   })
 
   it('uses guarded OAuth and gives mailbox owners guidance when setup disappears before initiation', async () => {
