@@ -28,6 +28,16 @@ test('shared infrastructure changes conservatively run every discovered test', (
   assert.equal(result.fullSuite, true)
 })
 
+test('full selection records scaffold template mirrors as excluded from the monorepo run', () => {
+  const templateSpec = 'packages/create-app/template/src/modules/example/__integration__/fixture.spec.ts'
+  const selection = selectStandaloneSpecs([...discovered, { path: templateSpec }], [], 'full')
+  assert.equal(selection.selected.length, discovered.length)
+  assert.deepEqual(selection.excluded, [{
+    path: templateSpec,
+    reason: 'Scaffold template mirror excluded by the monorepo Playwright configuration',
+  }])
+})
+
 test('missing smoke prerequisites and missing affected diff fail closed', () => {
   assert.throws(() => selectStandaloneSpecs(discovered.slice(1), [], 'smoke'), /Required standalone smoke spec/)
   assert.throws(() => selectStandaloneSpecs(discovered, [], 'affected'), /requires changed files/)

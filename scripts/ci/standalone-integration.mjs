@@ -139,7 +139,7 @@ try {
   await run('yarn', ['tsx', 'scripts/ci/select-standalone-tests.ts', suite, values['base-ref'] ?? '', selectionPath], { env: selectionEnv })
   const selection = JSON.parse(fs.readFileSync(selectionPath, 'utf8'))
   if (!selection.selected.length) throw new Error('Standalone gate selected no tests')
-  await run('yarn', ['test:integration', ...(suite === 'full' ? [] : selection.selected)], { env: selectionEnv })
+  await run('yarn', ['test:integration', ...(selection.fullSuite ? [] : selection.selected)], { env: selectionEnv })
   assertStandaloneSmokeCoverage(JSON.parse(fs.readFileSync(path.join(repoRoot, '.ai', 'qa', 'test-results', 'results.json'), 'utf8')), { executed: true })
 } catch (error) {
   console.error(error.message)

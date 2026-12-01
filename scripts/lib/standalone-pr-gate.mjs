@@ -45,7 +45,9 @@ export function assertStandaloneSmokeCoverage(report, { executed = false } = {})
 }
 
 export function selectStandaloneSpecs(discovered, changedPaths, suite) {
-  const available = new Set(discovered.map((spec) => spec.path))
+  const isTemplateMirror = (spec) => spec.path.startsWith('packages/create-app/template/')
+  const eligible = discovered.filter((spec) => !isTemplateMirror(spec))
+  const available = new Set(eligible.map((spec) => spec.path))
   for (const smokePath of STANDALONE_SMOKE_SPECS) {
     if (!available.has(smokePath)) throw new Error(`Required standalone smoke spec was not discovered: ${smokePath}`)
   }
@@ -60,8 +62,8 @@ export function selectStandaloneSpecs(discovered, changedPaths, suite) {
       else if (!/^(?:\.ai\/(?:runs|specs)\/|apps\/docs\/|.*\.md$)/.test(changedPath)) fullSuite = true
     }
   }
-  const selected = discovered.filter((spec) => fullSuite
-    || available.has(spec.path) && STANDALONE_SMOKE_SPECS.includes(spec.path)
+  const selected = eligible.filter((spec) => fullSuite
+    || STANDALONE_SMOKE_SPECS.includes(spec.path)
     || suite === 'affected' && (changedModules.has(spec.moduleName)
       || spec.requiredModules.some((moduleId) => changedModules.has(moduleId))))
   return {
@@ -71,7 +73,9 @@ export function selectStandaloneSpecs(discovered, changedPaths, suite) {
     selected: selected.map((spec) => spec.path),
     excluded: discovered.filter((spec) => !selected.includes(spec)).map((spec) => ({
       path: spec.path,
-      reason: 'Outside the fixed smoke suite and changed module dependencies',
+      reason: isTemplateMirror(spec)
+        ? 'Scaffold template mirror excluded by the monorepo Playwright configuration'
+        : 'Outside the fixed smoke suite and changed module dependencies',
     })),
   }
 }
