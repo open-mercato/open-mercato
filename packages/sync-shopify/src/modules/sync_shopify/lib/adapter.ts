@@ -1,3 +1,4 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, StreamImportInput, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createShopifyClient, type ShopifyClient } from './client'
@@ -195,6 +196,10 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
 
     async *streamImport(input): AsyncIterable<ImportBatch> {
       const entityType = assertEntityType(input.entityType)
+      if (entityType === 'inventory' && !isModuleEnabled('wms')) {
+        const { translate } = await resolveTranslations()
+        throw new Error(translate('sync_shopify.inventory.wms_required'))
+      }
       const client = createClient(input.credentials)
       const importer = await openImporter(input.scope, { runId: input.runId })
       if (entityType === 'inventory') {

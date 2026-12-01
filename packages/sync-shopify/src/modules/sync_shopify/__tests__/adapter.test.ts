@@ -1,8 +1,14 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { metadata } from '../index'
 import type { ImportItem } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import { createShopifyDataSyncAdapter } from '../lib/adapter'
 import type { ShopifyClient } from '../lib/client'
 import type { ShopifyImporter } from '../lib/importer'
 import type { ShopifyInventoryItemNode, ShopifyLocationNode, ShopifyProductNode } from '../lib/types'
+
+jest.mock('../lib/importer', () => ({ createShopifyImporter: jest.fn() }))
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({ isModuleEnabled: jest.fn(() => true) }))
 
 const product: ShopifyProductNode = {
   id: 'gid://shopify/Product/1',
@@ -35,7 +41,23 @@ function client(pages: Array<{ endCursor: string | null; hasNextPage: boolean }>
 }
 
 describe('shopify data sync adapter', () => {
-  it('walks pages and stops when the source is drained', async () => {
+  beforeEach(() => jest.mocked(isModuleEnabled).mockReturnValue(true))
+
+  it('keeps WMS optional and refuses inventory before opening an importer when disabled', async () => {
+    jest.mocked(isModuleEnabled).mockReturnValue(false)
+    expect(metadata.requires).not.toContain('wms')
+    expect(metadata.optionalRequires).toContain('wms')
+    const openImporter = jest.fn()
+    const adapter = createShopifyDataSyncAdapter({ createImporter: openImporter })
+    const stream = adapter.streamImport({
+      entityType: 'inventory', scope, credentials: {},
+      mapping: await adapter.getMapping({ entityType: 'inventory', scope }),
+    })
+    await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow()
+    expect(openImporter).not.toHaveBeenCalled()
+  })
+  it('walks pages and stops when the source is drained without WMS', async () => {
+    jest.mocked(isModuleEnabled).mockReturnValue(false)
     const seen: string[] = []
     const importer: ShopifyImporter = {
       upsertProduct: async (node) => {

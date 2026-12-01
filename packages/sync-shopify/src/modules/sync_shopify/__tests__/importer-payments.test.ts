@@ -1,3 +1,4 @@
+import { Warehouse, WarehouseLocation } from '@open-mercato/core/modules/wms/data/entities'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrder } from '@open-mercato/core/modules/sales/data/entities'
@@ -22,6 +23,11 @@ jest.mock('@open-mercato/core/modules/sales/data/entities', () => ({ SalesOrder:
 jest.mock('@open-mercato/core/modules/dictionaries/data/entities', () => ({
   Dictionary: class Dictionary {},
   DictionaryEntry: class DictionaryEntry {},
+}))
+
+jest.mock('@open-mercato/core/modules/wms/data/entities', () => ({
+  Warehouse: class Warehouse {},
+  WarehouseLocation: class WarehouseLocation {},
 }))
 
 const scope = { organizationId: 'org', tenantId: 'tenant' }
@@ -131,5 +137,46 @@ describe('Shopify imported payments', () => {
     expect(execute).toHaveBeenCalledWith('sales.payments.create', expect.objectContaining({
       input: expect.objectContaining({ amount: 100, capturedAmount: 100, refundedAmount: 0 }),
     }))
+  })
+})
+
+
+describe('Shopify location recovery ownership', () => {
+  const location = { id: 'gid://shopify/Location/9001', name: 'Shop', isActive: true }
+
+  it.each([
+    [false, null],
+    [false, { source: 'sync_shopify', shopifyLocationGid: 'gid://shopify/Location/other' }],
+    [true, null],
+    [true, { source: 'sync_shopify', shopifyLocationGid: 'gid://shopify/Location/other' }],
+    [false, { source: 'sync_shopify', shopifyLocationGid: location.id }],
+    [true, { source: 'sync_shopify', shopifyLocationGid: location.id }],
+  ])('checks ownership when recovering a bin=%s with metadata=%j', async (recoverBin, metadata) => {
+    const execute = jest.fn(async () => ({ result: { locationId: 'new-bin' } }))
+    const storeExternalIdMapping = jest.fn()
+    const em = { fork: () => em }
+    const mapping = {
+      lookupLocalId: jest.fn(async (_integration: string, entity: string) => (
+        recoverBin && entity === 'wms_warehouse' ? 'warehouse' : null
+      )),
+      storeExternalIdMapping,
+    }
+    const services: Record<string, unknown> = { em, externalIdMappingService: mapping, commandBus: { execute } }
+    jest.mocked(createRequestContainer).mockResolvedValue({ resolve: (key: string) => services[key] } as never)
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, filter) => {
+      expect(filter).toMatchObject({ tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null })
+      if (entity === (recoverBin ? WarehouseLocation : Warehouse)) return { id: recoverBin ? 'bin' : 'warehouse', metadata } as never
+      return null
+    })
+    const importer = await createShopifyImporter(scope)
+    const result = await importer.upsertLocation(location)
+    if (metadata?.shopifyLocationGid === location.id) {
+      expect(result.action).toBe('update')
+      expect(storeExternalIdMapping).toHaveBeenCalled()
+    } else {
+      expect(result).toMatchObject({ action: 'failed', data: { errorCode: 'sync_shopify.item_failed' } })
+      expect(execute).not.toHaveBeenCalled()
+      expect(storeExternalIdMapping).not.toHaveBeenCalled()
+    }
   })
 })

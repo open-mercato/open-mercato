@@ -14,5 +14,7 @@
   "sync_shopify.health.unknownError": "알 수 없는 Shopify 오류",
   "sync_shopify.integration.description": "Shopify의 제품, 고객, 주문 및 재고를 Open Mercato로 가져옵니다.",
   "sync_shopify.integration.title": "Shopify",
+  "sync_shopify.inventory.location_not_owned": "기존 창고 또는 보관함은 이 Shopify 위치에 속하지 않습니다.",
+  "sync_shopify.inventory.wms_required": "재고 가져오기에는 WMS 모듈이 필요합니다.",
   "sync_shopify.validation.failed": "Shopify 유효성 검사 실패"
 }

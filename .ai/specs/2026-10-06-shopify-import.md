@@ -26,7 +26,7 @@ One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and cl
 - products, variants, and prices go through `catalog.products.*`, `catalog.variants.*`, and `catalog.prices.*` (mutation guards, CRUD events, and indexing stay on the command path)
 - customers go through `customers.people.create` / `customers.people.update`
 - orders go through `sales.orders.create` once; a second run skips an order that already has an external-id mapping
-- inventory is its own run, after products. The cursor has two phases, `loc:` then `item:`. Each Shopify location becomes one WMS warehouse plus a `STOCK` bin, through `wms.warehouses.create` and `wms.locations.create`. When that record already exists in the same tenant and organization but the external-id mapping is missing, the run stores the mapping for the existing warehouse or `STOCK` bin instead of creating another one. On-hand quantities are written with `wms.inventory.cycleCount`, so a second run with the same quantity writes no movement. The cycle-count reference id includes the sync run and the counted quantity, because WMS treats the same reference and the same adjustment delta as a replay and does not move stock. A level whose variant was never imported is skipped
+- inventory is its own run, after products. The cursor has two phases, `loc:` then `item:`. Each Shopify location becomes one WMS warehouse plus a `STOCK` bin, through `wms.warehouses.create` and `wms.locations.create`. New warehouses and bins carry `source: sync_shopify` and the exact `shopifyLocationGid` in metadata. Missing mappings are recovered only when both ownership markers match in the same tenant and organization; unmanaged or differently owned code collisions fail without claiming the record. On-hand quantities are written with `wms.inventory.cycleCount`, so a second run with the same quantity writes no movement. The cycle-count reference id includes the sync run and the counted quantity, because WMS treats the same reference and the same adjustment delta as a replay and does not move stock. A level whose variant was never imported is skipped
 - product variant connections, order line-item connections, and inventory-level connections are drained with nested cursors before the parent is imported
 - order lines carry discounts (`discountAmount` / `discountAmountBasis: 'line'`), shipping adjustments, and tax amounts, respecting Shopify `taxesIncluded`
 
@@ -55,7 +55,7 @@ Env preset, applied from `setup.ts` and `yarn mercato sync_shopify configure-fro
 - `OM_INTEGRATION_SHOPIFY_API_VERSION` (optional)
 - `OM_INTEGRATION_SHOPIFY_FORCE` (optional overwrite)
 
-The app version needs `read_products`, `read_customers`, `read_orders`, `read_inventory`, and `read_locations`, and the app must be installed on the shop. Inventory import also requires the `wms` module. The client credentials grant only works when the app and the shop belong to the same Dev Dashboard organization. The issued token lasts 24 hours; the process cache refreshes it one minute before expiry.
+The app version needs `read_products`, `read_customers`, `read_orders`, `read_inventory`, and `read_locations`, and the app must be installed on the shop. Inventory import also requires the `wms` module at runtime; it is an optional module dependency, so products, customers, and orders remain available without WMS. The client credentials grant only works when the app and the shop belong to the same Dev Dashboard organization. The issued token lasts 24 hours; the process cache refreshes it one minute before expiry.
 
 ## Data Models
 
@@ -135,6 +135,10 @@ Executable Playwright coverage lives in `packages/sync-shopify/src/modules/sync_
 
 Unit tests cover nested pagination fixtures, order financial mapping (tax-inclusive rates, shipping tax, free-shipping discount), client-credentials exchange, preset failure reporting (`sync_shopify.preset_failed`), and adapter cancellation. Fixture data is created per run and cleaned up in `finally`.
 
+## Migration & Backward Compatibility
+
+WMS remains optional for existing product, customer, and order imports. Only inventory runs require WMS to be enabled. No schema migration or credential changes are needed. New warehouse/bin ownership metadata enables recovery after a mapping write fails. A record without matching ownership metadata is never adopted merely because its code matches; operators must resolve such collisions explicitly.
+
 ## Final Compliance Report
 
 - Connector lives in its own workspace package and registers a `DataSyncAdapter`.
@@ -162,3 +166,5 @@ Unit tests cover nested pagination fixtures, order financial mapping (tax-inclus
 Runner: local Node 24, managed ephemeral Docker database and app. `TC-SS-001` passed (47.9 seconds) with `AUTO_SPAWN_WORKERS=false`, using the shared queue-drain helper as its only consumer. This verifies persisted discounted VAT-inclusive totals, partial payments, partial/full refunds, repeated imports, recreation after deletion, customer backfill, and the existing scoping checks. The test waits for app workers when automatic workers are enabled. A development worker using the same queue directory must be stopped during this run; otherwise it can acknowledge test jobs against its own database.
 
 All 34 provider unit tests, provider typecheck/build, translation sync across five locales, generation, and the managed app production build passed.
+
+- 2026-12-01 — Review blockers: verify exact Shopify location ownership before recovering warehouse/bin mappings; keep WMS optional and guard only inventory runs. Unmarked code collisions require operator resolution rather than automatic adoption.

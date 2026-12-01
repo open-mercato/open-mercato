@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -29,8 +30,9 @@ import {
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { Warehouse, WarehouseLocation } from '@open-mercato/core/modules/wms/data/entities'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
+  ownsShopifyLocation,
   importShopifyInventoryItem,
   importShopifyLocation,
   isUuid,
@@ -562,7 +564,7 @@ export async function createShopifyImporter(
         ctx,
         mapping,
         commandBus,
-        records: inventoryRecords(em),
+        records: await inventoryRecords(em),
       })
     },
     async upsertInventoryItem(item) {
@@ -579,9 +581,11 @@ export async function createShopifyImporter(
   }
 }
 
-function inventoryRecords(em: EntityManager): InventoryRecordLookup {
+async function inventoryRecords(em: EntityManager): Promise<InventoryRecordLookup> {
+  const { translate } = await resolveTranslations()
+  const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
   return {
-    async findWarehouseIdByCode(code, recordScope) {
+    async findWarehouseIdByCode(code, recordScope, locationGid) {
       const record = await findOneWithDecryption(
         em,
         Warehouse,
@@ -589,9 +593,12 @@ function inventoryRecords(em: EntityManager): InventoryRecordLookup {
         undefined,
         recordScope,
       )
+      if (record && !ownsShopifyLocation(record.metadata, locationGid)) {
+        throw new CrudHttpError(409, { error: translate('sync_shopify.inventory.location_not_owned') })
+      }
       return record?.id ?? null
     },
-    async findStockLocationId(warehouseId, recordScope) {
+    async findStockLocationId(warehouseId, recordScope, locationGid) {
       const record = await findOneWithDecryption(
         em,
         WarehouseLocation,
@@ -605,6 +612,9 @@ function inventoryRecords(em: EntityManager): InventoryRecordLookup {
         undefined,
         recordScope,
       )
+      if (record && !ownsShopifyLocation(record.metadata, locationGid)) {
+        throw new CrudHttpError(409, { error: translate('sync_shopify.inventory.location_not_owned') })
+      }
       return record?.id ?? null
     },
   }

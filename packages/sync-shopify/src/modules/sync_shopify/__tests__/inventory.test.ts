@@ -97,9 +97,10 @@ describe('importShopifyLocation', () => {
       name: location.name,
       code: 'qa-shopify-warehouse-9001',
       isPrimary: false,
+      metadata: { source: 'sync_shopify', shopifyLocationGid: location.id },
       isActive: true,
     })
-    expect(calls[1]?.input).toMatchObject({ warehouseId, code: STOCK_LOCATION_CODE, type: 'bin' })
+    expect(calls[1]?.input).toMatchObject({ warehouseId, code: STOCK_LOCATION_CODE, type: 'bin', metadata: { source: 'sync_shopify', shopifyLocationGid: location.id } })
     expect(mapping.rows.get(`${WAREHOUSE_ENTITY}:${location.id}`)).toBe(warehouseId)
     expect(mapping.rows.get(`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`)).toBe(locationId)
 

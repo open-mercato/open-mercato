@@ -14,5 +14,7 @@
   "sync_shopify.health.unknownError": "Nieznany błąd Shopify",
   "sync_shopify.integration.description": "Importuj produkty, klientów, zamówienia i stany magazynowe z Shopify do Open Mercato.",
   "sync_shopify.integration.title": "Shopify",
+  "sync_shopify.inventory.location_not_owned": "Istniejący magazyn lub pojemnik nie należy do tej lokalizacji Shopify.",
+  "sync_shopify.inventory.wms_required": "Import zapasów wymaga modułu WMS.",
   "sync_shopify.validation.failed": "Walidacja Shopify nie powiodła się"
 }

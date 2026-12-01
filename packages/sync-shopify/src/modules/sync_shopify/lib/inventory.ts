@@ -38,8 +38,14 @@ export type InventoryCommands = {
 }
 
 export type InventoryRecordLookup = {
-  findWarehouseIdByCode(code: string, scope: TenantScope): Promise<string | null>
-  findStockLocationId(warehouseId: string, scope: TenantScope): Promise<string | null>
+  findWarehouseIdByCode(code: string, scope: TenantScope, locationGid: string): Promise<string | null>
+  findStockLocationId(warehouseId: string, scope: TenantScope, locationGid: string): Promise<string | null>
+}
+
+export function ownsShopifyLocation(metadata: unknown, locationGid: string): boolean {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  const record = metadata as Record<string, unknown>
+  return record.source === SHOPIFY_INTEGRATION_ID && record.shopifyLocationGid === locationGid
 }
 
 export function isUuid(value: string | null | undefined): value is string {
@@ -133,7 +139,7 @@ async function resolveWarehouseId(input: {
   const remember = async (warehouseId: string) => {
     await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, warehouseId, location.id, scope)
   }
-  const existingId = await records.findWarehouseIdByCode(code, scope)
+  const existingId = await records.findWarehouseIdByCode(code, scope, location.id)
   if (existingId) {
     await remember(existingId)
     return { warehouseId: existingId, created: false }
@@ -147,6 +153,7 @@ async function resolveWarehouseId(input: {
         code,
         isActive: location.isActive,
         isPrimary: false,
+        metadata: { source: SHOPIFY_INTEGRATION_ID, shopifyLocationGid: location.id },
       },
       ctx,
     })
@@ -156,7 +163,7 @@ async function resolveWarehouseId(input: {
     return { warehouseId, created: true }
   } catch (error) {
     if (!isConflict(error)) throw error
-    const recoveredId = await records.findWarehouseIdByCode(code, scope)
+    const recoveredId = await records.findWarehouseIdByCode(code, scope, location.id)
     if (!recoveredId) throw error
     await remember(recoveredId)
     return { warehouseId: recoveredId, created: false }
@@ -178,7 +185,7 @@ async function resolveStockLocationId(input: {
   const remember = async (locationId: string) => {
     await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, locationId, location.id, scope)
   }
-  const existingId = await records.findStockLocationId(warehouseId, scope)
+  const existingId = await records.findStockLocationId(warehouseId, scope, location.id)
   if (existingId) {
     await remember(existingId)
     return existingId
@@ -191,6 +198,7 @@ async function resolveStockLocationId(input: {
         warehouseId,
         code: STOCK_LOCATION_CODE,
         type: 'bin',
+        metadata: { source: SHOPIFY_INTEGRATION_ID, shopifyLocationGid: location.id },
         isActive: location.isActive,
       },
       ctx,
@@ -201,7 +209,7 @@ async function resolveStockLocationId(input: {
     return locationId
   } catch (error) {
     if (!isConflict(error)) throw error
-    const recoveredId = await records.findStockLocationId(warehouseId, scope)
+    const recoveredId = await records.findStockLocationId(warehouseId, scope, location.id)
     if (!recoveredId) throw error
     await remember(recoveredId)
     return recoveredId
