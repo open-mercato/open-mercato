@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { MigrationRunner } from '@mikro-orm/migrations'
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { UpgradeActionRun } from '@open-mercato/core/modules/configs/data/entities'
+import { Migration20251123174547 } from '@open-mercato/core/modules/configs/migrations/Migration20251123174547'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { encryptWithAesGcm, generateDek, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -59,7 +59,7 @@ describeWithPostgres('customer lookup hash migration and scoped reads against Po
       .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
       .start()
     orm = await MikroORM.init({
-      entities: [...Object.values(customerEntities), EncryptionMap, UpgradeActionRun],
+      entities: [...Object.values(customerEntities), EncryptionMap],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'customer_lookup_test',
@@ -119,6 +119,9 @@ describeWithPostgres('customer lookup hash migration and scoped reads against Po
 
   it('upgrades existing rows, rolls back only the managed state and reapplies cleanly', async () => {
     const em = orm.em.fork()
+    const driver = em.getDriver()
+    const runner = new MigrationRunner(driver, { transactional: true }, orm.config)
+    await runner.run(new Migration20251123174547(driver, orm.config), 'up')
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
     const personId = randomUUID()
     const companyId = randomUUID()
