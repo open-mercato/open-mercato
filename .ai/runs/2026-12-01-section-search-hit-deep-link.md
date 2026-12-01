@@ -47,5 +47,5 @@ remainder of gap B-8.
 
 ### Phase 1: Section deep link for search hits
 
-- [ ] 1.1 Resolve section search hits to the section page
-- [ ] 1.2 Update the document-structure spec
+- [x] 1.1 Resolve section search hits to the section page — 60b57370d2
+- [x] 1.2 Update the document-structure spec — 30fbe79cd2
