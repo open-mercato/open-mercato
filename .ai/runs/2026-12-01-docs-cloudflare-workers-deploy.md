@@ -26,7 +26,6 @@ Every push to `main` that changes the docs builds `apps/docs` (Docusaurus) and d
 - Changing the Docusaurus config or docs content.
 - Running the docs test suite inside the deploy workflow. CI already builds the docs.
 - Any Worker script.
-- Adding `wrangler` to `package.json` or `yarn.lock`.
 
 ## Resolved unknowns (from brief)
 
@@ -37,6 +36,11 @@ Every push to `main` that changes the docs builds `apps/docs` (Docusaurus) and d
 | Secrets | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 | Trigger paths | `apps/docs/**`, the workflow file, `yarn.lock`, `package.json`, `.yarnrc.yml`, plus `workflow_dispatch` |
 | Dockerfile / Dokploy | Untouched |
+
+## Deviations from the brief
+
+- **`wrangler` is now an `apps/docs` devDependency (`^4.168.0`, locked at 4.168.0), the same as cezar-landing.** The brief said to let `wrangler-action` install it. The action source shows it would run `npm i wrangler@…` inside `apps/docs`, and that folder sits in a Yarn 4 workspaces monorepo. So the workflow sets `packageManager: yarn` and runs the locked binary. The cost: the yarn cache gets the wrangler tree (+134 MiB fetched, including workerd).
+- **`assets.html_handling: drop-trailing-slash`.** With the default `auto-trailing-slash`, `wrangler dev` answered the slash-less canonical Docusaurus URLs with a 307 redirect to `/…/`. `drop-trailing-slash` serves the canonical URLs with 200, which is also what `serve` did before.
 
 ## Risks
 
@@ -63,10 +67,10 @@ Every push to `main` that changes the docs builds `apps/docs` (Docusaurus) and d
 
 ### Phase 1: Cloudflare config and workflow
 
-- [ ] 1.1 Add apps/docs/wrangler.jsonc
-- [ ] 1.2 Add .github/workflows/docs-deploy.yml
-- [ ] 1.3 Add deploy contract test and register it
+- [x] 1.1 Add apps/docs/wrangler.jsonc — 16b1d3baf
+- [x] 1.2 Add .github/workflows/docs-deploy.yml — ec15467d3
+- [x] 1.3 Add deploy contract test and register it — 2632111bb
 
 ### Phase 2: Documentation
 
-- [ ] 2.1 Document deployment and one-time setup in apps/docs/README.md
+- [x] 2.1 Document deployment and one-time setup in apps/docs/README.md — 7e2d74444
