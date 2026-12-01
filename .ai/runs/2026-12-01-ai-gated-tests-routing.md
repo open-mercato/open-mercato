@@ -59,9 +59,9 @@ Make the AI integration tests that need a provider key or a non-default app mode
 
 ### Phase 1: Catalogue and routing (docs)
 
-- [ ] 1.1 Write the gated integration test catalogue
-- [ ] 1.2 Link the catalogue from QA and module AGENTS.md files
-- [ ] 1.3 Correct stale CI wording in mutation-mode spec comments
+- [x] 1.1 Write the gated integration test catalogue — afdcabc28c
+- [x] 1.2 Link the catalogue from QA and module AGENTS.md files — 4137daf0d3
+- [x] 1.3 Correct stale CI wording in mutation-mode spec comments — 9cbd508b39
 
 ### Phase 2: Real MCP HTTP server coverage (T-1, no model)
 
