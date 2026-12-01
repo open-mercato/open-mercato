@@ -76,9 +76,13 @@ async function reachableColumns(page: Page, card: Locator) {
     await page.keyboard.press('ArrowLeft')
     await expect.poll(async () => (await measure()).left).toBeLessThan(before.left)
   }
+  await expect.poll(() => scrollport.evaluate(async (element) => {
+    if (element.scrollLeft !== 0) return false
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    return element.scrollLeft === 0
+  }), { message: 'Leftward keyboard scrolling settles before reversing direction' }).toBe(true)
   const atLeft = await record()
   for (const column of atLeft.columns) if (column.reachable) keyboardSeen.add(column.index)
-  expect(atLeft.left, 'Keyboard reaches the first column').toBeLessThanOrEqual(1)
   expect([...keyboardSeen].sort(), 'Every column is also reachable by keyboard').toEqual([0, 1, 2, 3, 4, 5])
   await page.keyboard.press('ArrowRight')
   await expect.poll(async () => (await measure()).left).toBeGreaterThan(atLeft.left)
@@ -102,23 +106,65 @@ async function feedbackClearance(page: Page, content: Locator, atBottom = false)
     document.querySelector('main')?.scrollTo(0, document.querySelector('main')?.scrollHeight ?? 0)
     window.scrollTo(0, document.documentElement.scrollHeight)
   })
-  for (let sample = 0; sample < 4; sample += 1) {
-    const cta = await feedback.boundingBox()
-    const geometry = await content.evaluate((element) => {
-      const bounds = element.getBoundingClientRect()
-      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
-      return { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, hit: Boolean(hit && element.contains(hit)), height: innerHeight }
+  const target = await content.elementHandle()
+  try {
+    await page.mouse.move(0, 0)
+    const widthAfterTransition = () => feedback.evaluate(async (button) => {
+      const transitions = button.getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+      await Promise.allSettled(transitions.map((animation) => animation.finished))
+      return button.getBoundingClientRect().width
     })
-    expect(cta).not.toBeNull()
-    expect(geometry.top).toBeGreaterThanOrEqual(0)
-    expect(geometry.bottom).toBeLessThanOrEqual(geometry.height)
-    expect(geometry.hit, 'Content center is not covered by another surface').toBe(true)
-    if (!cta) throw new Error('[internal] Feedback CTA bounds unavailable')
-    const overlap = geometry.left < cta.x + cta.width && geometry.right > cta.x
-      && geometry.top < cta.y + cta.height && geometry.bottom > cta.y
-    expect(overlap, 'The active animated feedback CTA must not cover report totals/history').toBe(false)
-    await test.info().attach(`feedback-clearance-${sample}`, { body: JSON.stringify({ content: geometry, cta }), contentType: 'application/json' })
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const collapsedWidth = await widthAfterTransition()
+    for (const hovered of [false, true]) {
+      if (hovered) {
+        await feedback.hover({ force: true })
+        await expect.poll(widthAfterTransition).toBeGreaterThan(collapsedWidth)
+      }
+      const samples = await feedback.evaluate((button, element) => {
+        const bounce = button.getAnimations().find((animation) => animation.effect?.getTiming().iterations === Infinity)
+        const duration = bounce?.effect?.getComputedTiming().duration
+        const originalTime = bounce?.currentTime ?? null
+        const wasRunning = bounce?.playState === 'running'
+        bounce?.pause()
+        try {
+          const phases = bounce && typeof duration === 'number' ? [0, 0.25, 0.5, 0.75] : [0]
+          return phases.map((phase) => {
+            if (bounce && typeof duration === 'number') bounce.currentTime = duration * phase
+            const { x, y, width, height } = button.getBoundingClientRect()
+            const bounds = element.getBoundingClientRect()
+            const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+            return {
+              phase,
+              cta: { x, y, width, height },
+              content: {
+                left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom,
+                hit: Boolean(hit && element.contains(hit)), height: innerHeight,
+              },
+            }
+          })
+        } finally {
+          if (bounce) {
+            bounce.currentTime = originalTime
+            if (wasRunning) bounce.play()
+          }
+        }
+      }, target)
+      for (const { phase, cta, content: geometry } of samples) {
+        expect(geometry.top).toBeGreaterThanOrEqual(0)
+        expect(geometry.bottom).toBeLessThanOrEqual(geometry.height)
+        expect(geometry.hit, 'Content center is not covered by another surface').toBe(true)
+        const overlap = geometry.left < cta.x + cta.width && geometry.right > cta.x
+          && geometry.top < cta.y + cta.height && geometry.bottom > cta.y
+        expect(overlap, 'The active animated feedback CTA must not cover report totals/history').toBe(false)
+        await test.info().attach('feedback-clearance', {
+          body: JSON.stringify({ hovered, phase, content: geometry, cta }), contentType: 'application/json',
+        })
+      }
+    }
+  } finally {
+    await target.dispose()
+    await page.mouse.move(0, 0)
   }
 }
 
