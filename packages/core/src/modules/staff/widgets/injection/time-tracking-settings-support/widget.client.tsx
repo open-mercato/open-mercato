@@ -466,6 +466,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
     expectedUpdatedAt: string | null,
     patch: { timeProjectId?: string; isActive?: boolean },
   ) => {
+    setRuleSubmitting(true)
     try {
       await runMutation({
         operation: () => updateCrud(ROUTING_API, { id: ruleId, ...patch }, {
@@ -481,6 +482,8 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
     } catch (err) {
       surfaceMutationError(err, 'staff.support.settings.errors.save', 'Failed to save.', () => { void loadRouting() })
       return false
+    } finally {
+      setRuleSubmitting(false)
     }
   }, [loadRouting, surfaceMutationError, routingContext, runMutation, t])
 
@@ -508,25 +511,25 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
 
   const submitRuleDialog = React.useCallback(async () => {
     if (!ruleDialog || !ruleDialog.timeProjectId || ruleSubmitting) return
-    if (ruleDialog.mode === 'create' && !ruleDialog.categoryValue) return
+    if (ruleDialog.mode === 'edit') {
+      const ok = await updateRule(ruleDialog.ruleId, ruleDialog.expectedUpdatedAt, { timeProjectId: ruleDialog.timeProjectId })
+      if (ok) setRuleDialog(null)
+      return
+    }
+    if (!ruleDialog.categoryValue) return
     setRuleSubmitting(true)
     try {
-      if (ruleDialog.mode === 'create') {
-        await runMutation({
-          operation: () => createCrud(ROUTING_API, {
-            categoryValue: ruleDialog.categoryValue,
-            timeProjectId: ruleDialog.timeProjectId,
-          }, { errorMessage: t('staff.support.settings.errors.save', 'Failed to save.') }),
-          context: routingContext,
-          mutationPayload: { action: 'create', categoryValue: ruleDialog.categoryValue, timeProjectId: ruleDialog.timeProjectId },
-        })
-        flash(t('staff.support.settings.routing.saved', 'Routing saved.'), 'success')
-        setRuleDialog(null)
-        await loadRouting()
-      } else {
-        const ok = await updateRule(ruleDialog.ruleId, ruleDialog.expectedUpdatedAt, { timeProjectId: ruleDialog.timeProjectId })
-        if (ok) setRuleDialog(null)
-      }
+      await runMutation({
+        operation: () => createCrud(ROUTING_API, {
+          categoryValue: ruleDialog.categoryValue,
+          timeProjectId: ruleDialog.timeProjectId,
+        }, { errorMessage: t('staff.support.settings.errors.save', 'Failed to save.') }),
+        context: routingContext,
+        mutationPayload: { action: 'create', categoryValue: ruleDialog.categoryValue, timeProjectId: ruleDialog.timeProjectId },
+      })
+      flash(t('staff.support.settings.routing.saved', 'Routing saved.'), 'success')
+      setRuleDialog(null)
+      await loadRouting()
     } catch (err) {
       surfaceMutationError(err, 'staff.support.settings.errors.save', 'Failed to save.', () => { void loadRouting() })
     } finally {
@@ -767,7 +770,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                         value={preview.fallback.project.id}
                         knownProjects={knownProjects}
                         placeholder={t('staff.support.settings.routing.searchProject', 'Search projects')}
-                        disabled={!canManageSettings}
+                        disabled={!canManageSettings || ruleSubmitting}
                         onChange={(projectId) => {
                           if (preview.fallback) {
                             void updateRule(preview.fallback.ruleId, routingRuleVersion(preview.fallback), { timeProjectId: projectId })
@@ -784,7 +787,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={categoriesWithoutRule.length === 0 || !canManageSettings}
+                      disabled={categoriesWithoutRule.length === 0 || !canManageSettings || ruleSubmitting}
                       onClick={() => setRuleDialog({
                         mode: 'create',
                         categoryValue: categoriesWithoutRule[0]?.value ?? '',
@@ -827,7 +830,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                             <TableCell>
                               <Switch
                                 checked={rule.isActive}
-                                disabled={!canManageSettings}
+                                disabled={!canManageSettings || ruleSubmitting}
                                 aria-label={t('staff.support.settings.routing.active', 'Active')}
                                 onCheckedChange={(checked) => { void updateRule(rule.id, routingRuleVersion(rule), { isActive: checked }) }}
                               />
@@ -852,7 +855,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                                   type="button"
                                   variant="ghost"
                                   aria-label={t('staff.support.settings.actions.edit', 'Edit')}
-                                  disabled={!canManageSettings}
+                                  disabled={!canManageSettings || ruleSubmitting}
                                   onClick={() => setRuleDialog(buildRoutingRuleEditDraft(rule))}
                                 >
                                   <Pencil className="h-4 w-4" />
@@ -861,7 +864,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                                   type="button"
                                   variant="ghost"
                                   aria-label={t('staff.support.settings.actions.delete', 'Delete')}
-                                  disabled={!canManageSettings}
+                                  disabled={!canManageSettings || ruleSubmitting}
                                   onClick={() => { void deleteRule(rule) }}
                                 >
                                   <Trash2 className="h-4 w-4" />
