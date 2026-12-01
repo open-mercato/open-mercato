@@ -42,6 +42,8 @@ Every push to `main` that changes the docs builds `apps/docs` (Docusaurus) and d
 - **`wrangler` is now an `apps/docs` devDependency (`^4.168.0`, locked at 4.168.0), the same as cezar-landing.** The brief said to let `wrangler-action` install it. The action source shows it would run `npm i wrangler@…` inside `apps/docs`, and that folder sits in a Yarn 4 workspaces monorepo. So the workflow sets `packageManager: yarn` and runs the locked binary. The cost: the yarn cache gets the wrangler tree (+134 MiB fetched, including workerd).
 - **`assets.html_handling: drop-trailing-slash`.** With the default `auto-trailing-slash`, `wrangler dev` answered the slash-less canonical Docusaurus URLs with a 307 redirect to `/…/`. `drop-trailing-slash` serves the canonical URLs with 200, which is also what `serve` did before.
 
+- **`cloudflare/wrangler-action` is pinned to the v4.1.3 commit SHA**, because it receives the Cloudflare token (review autofix 9bb3595b9).
+
 ## Risks
 
 - If the old `docs.openmercato.com` DNS record still exists, the first deploy fails. Mitigation: the README documents the cutover order.
@@ -62,6 +64,8 @@ Every push to `main` that changes the docs builds `apps/docs` (Docusaurus) and d
 1. Document the deployment and one-time setup in `apps/docs/README.md`.
 
 ## Progress
+
+PR: #11447
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
