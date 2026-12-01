@@ -25,6 +25,7 @@ const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
 
 const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
 const CUSTOM_FIELD_SELECTOR = /(^|\.)cf[_:]/
+const INDEXED_FILTER_SELECTOR = /(^|\.)(?:cf[_:]|l10n:)/
 
 const logger = createLogger('customers')
 
@@ -251,30 +252,30 @@ async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Pro
   )
 }
 
-function referencesCustomFields(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(referencesCustomFields)
+function referencesIndexedFields(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(referencesIndexedFields)
   if (!value || typeof value !== 'object') return false
   return Object.entries(value).some(
-    ([key, nested]) => CUSTOM_FIELD_SELECTOR.test(key) || referencesCustomFields(nested),
+    ([key, nested]) => INDEXED_FILTER_SELECTOR.test(key) || referencesIndexedFields(nested),
   )
 }
 
-function listRequestUsesCustomFields(
+function listRequestUsesIndexedFields(
   listQuery: Record<string, unknown>,
   advancedFilterTree: AdvancedFilterTree | null,
 ): boolean {
   const sortField = listQuery.sortField ?? listQuery.sort
   if (typeof sortField === 'string' && CUSTOM_FIELD_SELECTOR.test(sortField.trim())) return true
-  if (referencesCustomFields(listQuery)) return true
-  return advancedFilterTree !== null && referencesCustomFields(compileTreeToWhere(advancedFilterTree))
+  if (referencesIndexedFields(listQuery)) return true
+  return advancedFilterTree !== null && referencesIndexedFields(compileTreeToWhere(advancedFilterTree))
 }
 
 /**
  * Entity ids a list search can be restricted to. `null` means the caller must
  * run its text filter. An empty array means that filter could not find anything
  * either: it would resolve through the same tokens, across the organizations the
- * list covers. Requests that involve custom fields never get that answer, because
- * the query engine may then hand them to an engine that runs the filter as ILIKE.
+ * list covers. Custom-field sorts and index-backed filters can route the
+ * request to the basic engine, which may run the text filter as ILIKE.
  */
 export async function resolveListSearchEntityIds({
   ctx,
@@ -292,7 +293,7 @@ export async function resolveListSearchEntityIds({
   if (!selected.matched) return null
   if (selected.ids.length > 0) return selected.ids
   if (resolveSearchConfig().useIlikeForNonEncryptedFields) return null
-  if (listRequestUsesCustomFields(listQuery, advancedFilterTree)) return null
+  if (listRequestUsesIndexedFields(listQuery, advancedFilterTree)) return null
   return (await hasSearchTokensInListScope(ctx, listEntityType)) ? [] : null
 }
 

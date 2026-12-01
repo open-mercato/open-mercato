@@ -366,6 +366,11 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
       makeRuleTree({ field: 'cf_priority', operator: 'equals', value: '3' }),
     ],
     [
+      'a localized advanced field rule',
+      {},
+      makeRuleTree({ field: 'l10n:pl:display_name', operator: 'equals', value: 'Ada' }),
+    ],
+    [
       'a custom field rule nested beside a base field rule',
       {},
       {
