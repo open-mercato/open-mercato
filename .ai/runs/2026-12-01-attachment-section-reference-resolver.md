@@ -47,6 +47,8 @@ Coverage audit #9648, feature row 32 ("Referenced records and rules verified to 
 
 ## Progress
 
+PR: #11420
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Resolver
