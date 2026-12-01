@@ -1,10 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
-import { LedgerAccount } from '@open-mercato/core/modules/ledger/data/entities'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertAccountsInScope } from './accounts'
 
 export const SETTINGS_MODULE_ID = 'sales_invoices_gl_posting'
 export const SETTINGS_RESOURCE_KIND = 'sales_invoices_gl_posting.settings'
@@ -108,34 +108,6 @@ export async function readSettingsSnapshot(
   return toSettings(await loadSettingsRows(em, scope), scope.organizationId)
 }
 
-async function assertAccountsInScope(
-  em: EntityManager,
-  scope: SettingsScope,
-  input: SalesInvoiceGlPostingSettingsInput,
-  translate: SaveSettingsOptions['translate'],
-): Promise<void> {
-  const requested = [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId]
-    .filter((id): id is string => typeof id === 'string')
-  const unique = Array.from(new Set(requested))
-  const found = await findWithDecryption(
-    em,
-    LedgerAccount,
-    { id: { $in: unique }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { fields: ['id'] },
-    { tenantId: scope.tenantId, organizationId: scope.organizationId },
-  )
-  const foundIds = new Set(found.map((account) => account.id))
-  if (unique.some((id) => !foundIds.has(id))) {
-    throw new CrudHttpError(422, {
-      error: translate(
-        'sales_invoices_gl_posting.errors.accountOutOfScope',
-        'Each account must be an active ledger account of the selected organization.',
-      ),
-      code: 'ACCOUNT_OUT_OF_SCOPE',
-    })
-  }
-}
-
 function assertExpectedVersion(current: SalesInvoiceGlPostingSettings, rowCount: number, expected: string | null): void {
   if (expected === null) {
     if (rowCount === 0) return
@@ -182,7 +154,12 @@ export async function saveSettings(
     const rows = await loadSettingsRows(txEm, scope)
     const current = toSettings(rows, scope.organizationId)
     assertExpectedVersion(current, rows.length, expectedUpdatedAt)
-    await assertAccountsInScope(txEm, scope, input, options.translate)
+    await assertAccountsInScope(
+      txEm,
+      scope,
+      [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId],
+      options.translate,
+    )
     const version = nextVersion(current.updatedAt)
     const existing = new Map(rows.map((row) => [row.name, row]))
     for (const name of SETTINGS_KEY_NAMES) {
