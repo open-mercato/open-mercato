@@ -200,59 +200,30 @@ describe('getForeignKeyViolationConstraint', () => {
   })
 })
 
-describe('isUniqueViolation', () => {
-  it('is true for the unique_violation SQLSTATE', () => {
-    expect(isUniqueViolation({ code: '23505' })).toBe(true)
-  })
-
-  it('is true for ORM-wrapped messages that drop the SQLSTATE', () => {
-    expect(
-      isUniqueViolation(
-        new Error('duplicate key value violates unique constraint "customer_interactions_email_dedupe_uq"'),
-      ),
-    ).toBe(true)
-  })
-
-  it('looks through MikroORM wrapper chains (cause / previous)', () => {
-    expect(isUniqueViolation({ message: 'wrapped', cause: { code: '23505' } })).toBe(true)
-    expect(isUniqueViolation({ message: 'wrapped', previous: { code: '23505' } })).toBe(true)
-    expect(isUniqueViolation({ message: 'outer', cause: { message: 'inner', previous: { code: '23505' } } })).toBe(true)
-  })
-
-  it('is false for foreign-key violations, transient errors and non-DB errors', () => {
-    expect(isUniqueViolation({ code: '23503' })).toBe(false)
-    expect(isUniqueViolation({ code: '53300' })).toBe(false)
-    expect(isUniqueViolation(new Error('something unrelated broke'))).toBe(false)
-    expect(isUniqueViolation(null)).toBe(false)
-  })
-})
-
 describe('getUniqueViolationConstraint', () => {
-  const driverMessage = 'duplicate key value violates unique constraint "customer_interactions_email_dedupe_uq"'
+  const driverMessage = 'duplicate key value violates unique constraint "channel_thread_mappings_ext_conv_uq"'
 
   it('reads the pg constraint field from the top-level error', () => {
-    expect(getUniqueViolationConstraint({ code: '23505', constraint: 'customer_interactions_email_dedupe_uq' })).toBe(
-      'customer_interactions_email_dedupe_uq',
-    )
+    expect(getUniqueViolationConstraint({ code: '23505', constraint: 'external_messages_channel_external_uq' })).toBe('external_messages_channel_external_uq')
   })
 
   it('reads the constraint from a wrapped driver error', () => {
-    expect(
-      getUniqueViolationConstraint({
-        message: 'wrapped',
-        previous: { code: '23505', constraint: 'customer_interactions_email_dedupe_uq' },
-      }),
-    ).toBe('customer_interactions_email_dedupe_uq')
+    expect(getUniqueViolationConstraint({ message: 'wrapped', previous: { code: '23505', constraint: 'channel_thread_mappings_ext_conv_uq' } })).toBe('channel_thread_mappings_ext_conv_uq')
+    expect(getUniqueViolationConstraint({ message: 'wrapped', cause: { code: '23505', constraint: 'message_channel_links_message_uq' } })).toBe('message_channel_links_message_uq')
   })
 
   it('falls back to the quoted constraint in the driver message', () => {
-    expect(getUniqueViolationConstraint(new Error(driverMessage))).toBe('customer_interactions_email_dedupe_uq')
+    expect(getUniqueViolationConstraint(new Error(driverMessage))).toBe('channel_thread_mappings_ext_conv_uq')
+  })
+
+  it('is null for an error that is not a unique violation, even when it names a constraint', () => {
+    expect(getUniqueViolationConstraint({ code: '23503', constraint: 'user_roles_user_id_foreign' })).toBeNull()
+    expect(getUniqueViolationConstraint(new Error('something unrelated broke'))).toBeNull()
+    expect(getUniqueViolationConstraint(null)).toBeNull()
   })
 
   it('is null when nothing identifies the constraint', () => {
     expect(getUniqueViolationConstraint({ code: '23505' })).toBeNull()
-    expect(getUniqueViolationConstraint(new Error('something unrelated broke'))).toBeNull()
-    expect(getUniqueViolationConstraint(null)).toBeNull()
   })
 })
 
