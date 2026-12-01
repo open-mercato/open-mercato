@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   deleteAttachmentIfExists,
   uploadAttachmentFixture,
@@ -34,10 +34,10 @@ test.describe('TC-ATT-014: Attachment file route headers and access', () => {
     let privateImageId: string | null = null
     let publicImageId: string | null = null
 
-    const fetchFile = (id: string, withAuth: boolean) =>
+    const fetchFile = (id: string) =>
       request.fetch(`${BASE_URL}/api/attachments/file/${encodeURIComponent(id)}`, {
         method: 'GET',
-        headers: withAuth ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: { Authorization: `Bearer ${token}` },
       })
 
     try {
@@ -51,7 +51,7 @@ test.describe('TC-ATT-014: Attachment file route headers and access', () => {
       })
       privateTextId = privateText.id
 
-      const privateResponse = await fetchFile(privateTextId, true)
+      const privateResponse = await fetchFile(privateTextId)
       expect(privateResponse.status(), 'authenticated private file read should be 200').toBe(200)
       expect(privateResponse.headers()['cache-control']).toBe('private, no-store')
       expect(privateResponse.headers()['content-security-policy'] ?? '').toContain('sandbox')
@@ -70,7 +70,7 @@ test.describe('TC-ATT-014: Attachment file route headers and access', () => {
       })
       privateImageId = privateImage.id
 
-      const imageResponse = await fetchFile(privateImageId, true)
+      const imageResponse = await fetchFile(privateImageId)
       expect(imageResponse.status()).toBe(200)
       expect(imageResponse.headers()['content-type']).toBe('image/png')
       expect(imageResponse.headers()['content-disposition'] ?? '').toContain('inline')
@@ -91,17 +91,19 @@ test.describe('TC-ATT-014: Attachment file route headers and access', () => {
       publicImageId = publicImage.id
       expect(publicImage.partitionCode, 'catalog product upload should route to productsMedia').toBe('productsMedia')
 
-      const publicResponse = await fetchFile(publicImageId, true)
+      const publicResponse = await fetchFile(publicImageId)
       expect(publicResponse.status(), 'authenticated public file read should be 200').toBe(200)
       expect(publicResponse.headers()['cache-control']).toBe('private, max-age=60')
       expect(publicResponse.headers()['content-security-policy'] ?? '').toContain('sandbox')
 
       // Unauthenticated reads of tenant-scoped rows are gated with 401 on both partitions.
-      const privateNoAuth = await fetchFile(privateTextId, false)
-      expect(privateNoAuth.status(), 'unauthenticated private read should be 401').toBe(401)
+      await withCredentialIsolatedRequest(async (anonymousRequest) => {
+        const privateNoAuth = await anonymousRequest.get(`/api/attachments/file/${encodeURIComponent(privateText.id)}`)
+        expect(privateNoAuth.status(), 'unauthenticated private read should be 401').toBe(401)
 
-      const publicNoAuth = await fetchFile(publicImageId, false)
-      expect(publicNoAuth.status(), 'unauthenticated public read of a scoped row should be 401').toBe(401)
+        const publicNoAuth = await anonymousRequest.get(`/api/attachments/file/${encodeURIComponent(publicImage.id)}`)
+        expect(publicNoAuth.status(), 'unauthenticated public read of a scoped row should be 401').toBe(401)
+      })
     } finally {
       await deleteAttachmentIfExists(request, token, privateTextId)
       await deleteAttachmentIfExists(request, token, privateImageId)

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import sharp from 'sharp'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
@@ -62,9 +62,13 @@ test.describe('TC-ATT-032: private byte routes enforce current read capability (
             expect(response.headers()['content-type']).toContain('application/json')
             expect(response.headers()['cache-control'] ?? '').not.toContain('public')
           }
-          const anonymous = await apiRequest(request, 'GET', path, { token: '', headers: { Authorization: '' } })
-          expect(anonymous.status()).toBe(401)
         }
+        await withCredentialIsolatedRequest(async (anonymousRequest) => {
+          for (const path of paths) {
+            const response = await anonymousRequest.get(path)
+            expect(response.status(), path).toBe(401)
+          }
+        })
       } finally {
         await deleteAttachmentIfExists(request, adminToken, attachmentId)
         await deleteUserIfExists(request, adminToken, userId)
