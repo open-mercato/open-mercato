@@ -8,7 +8,7 @@ export const metadata = {
   enterprise: true,
   title: 'Security',
   optionalRequires: ['scheduler'],
-} as const
+}
 
 export { features } from './acl'
 export {
