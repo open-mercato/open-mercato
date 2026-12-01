@@ -83,6 +83,7 @@ test('CI orchestration changes select the full integration suite without includi
   const fullSuitePattern = new RegExp(scopeConfig.fullSuitePatterns.join('|'))
 
   assert.match('.github/workflows/ci.yml', fullSuitePattern)
+  assert.match('scripts/ci/test-configs-omitted.sh', fullSuitePattern)
   for (const excludedPath of ['README.md', 'apps/docs/docs/index.mdx', '.github/workflows/community-labels.yml']) {
     assert.doesNotMatch(excludedPath, fullSuitePattern)
   }
@@ -140,9 +141,11 @@ test('CI workflow edits run full typecheck and unit gates', () => {
 })
 
 test('documentation and module PRs preserve affected-package validation', () => {
+  const rootPackage = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  assert.match(rootPackage.scripts.typecheck, /--concurrency=1/)
   for (const changedPath of ['README.md', 'packages/core/src/modules/customers/index.ts']) {
     assert.deepEqual(runValidationSteps({ changedPath }), [
-      'turbo run typecheck --filter=[HEAD^1]...',
+      'typecheck --filter=[HEAD^1]...',
       'turbo run test --filter=[HEAD^1]...',
     ])
   }
