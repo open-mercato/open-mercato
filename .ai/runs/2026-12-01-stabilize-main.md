@@ -37,6 +37,8 @@ The final delta contains only integration fixtures and this plan. No production 
 
 - Full run46714145320 confirms the note-submit correction passes all three TC-CRM-020 scenarios. A different TC-CRM-10328 case exceeds the shared20s budget by chaining the editor round-trip and three views: trace assertions pass on V2 by14.2s, on deal by19.14s, then legacy navigation starts at19.23s. Split that chain into independently provisioned V2 editing, deal projection and legacy-person projection tests; preserve every rendering/entity/version assertion, the observed serialized Markdown fixture, legacy fallback stub, cleanup and shared timeout. Follow-up proof and exact reviewed head are maintained on the PR.
 
+- Run46724421846 passes the repaired customers shard but exposes a stale agent-integrity expectation in shard14. Approved upstream PR#11379 (merged19:04UTC) added the `confidence` custom rule to `support.policy_check`; its integration expectations still listed only three rules. Sync reviewed main9b7a879873 and assert the exact four rule IDs and four actions, including confidence/flag. No integrity policy or production behavior is reduced. Focused declaration/custom-checker unit suites pass14/14 after an immutable dependency install for updated main. Renewed full gate and full CI remain required.
+
 ## Progress
 PR: #11366
 
@@ -45,7 +47,7 @@ PR: #11366
 ### Phase 1: Diagnosis and fixes
 
 - [x] 1.1 Independently diagnose failed integration shards — read-only child 19f4fa29
-- [x] 1.2 Implement minimal root-cause corrections and regression coverage — 7e651bcc59, a7929c97dc, 57fcb36aaa
+- [x] 1.2 Implement minimal root-cause corrections and regression coverage — 7e651bcc59, a7929c97dc, 57fcb36aaa, 560a2e33f4
 
 ### Phase 2: Verification and review
 
