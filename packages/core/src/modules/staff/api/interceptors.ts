@@ -1,6 +1,8 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMembersByUserId } from '../lib/staffMemberResolver'
+import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
+import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
 type RbacServiceLike = {
   userHasAllFeatures: (
@@ -55,6 +57,46 @@ const AMBIGUOUS_STAFF_MEMBER_MESSAGE = 'Select a single organization to view you
  * so it is narrowed to the set of all the caller's own staff members in the
  * tenant; the widget service bounds that set to the readable organizations.
  */
+export async function scopeTimeEntryList(
+  query: Record<string, unknown> | undefined,
+  context: InterceptorContext,
+) {
+  if (await hasManageAllFeature(context)) {
+    return { ok: true }
+  }
+
+  const staffMembers = await getStaffMembersByUserId(
+    context.em,
+    context.userId,
+    context.tenantId || null,
+    context.organizationId || null,
+  )
+
+  if (staffMembers.length === 0) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: NOT_STAFF_MEMBER_MESSAGE,
+    }
+  }
+
+  if (staffMembers.length > 1) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: AMBIGUOUS_STAFF_MEMBER_MESSAGE,
+    }
+  }
+
+  return {
+    ok: true,
+    query: {
+      ...(query ?? {}),
+      staffMemberId: staffMembers[0].id,
+    },
+  }
+}
+
 export const interceptors: ApiInterceptor[] = [
   {
     id: 'staff.timesheets.self-scope-widget-data',
@@ -113,40 +155,21 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['GET'],
     priority: 70,
     async before(request, context) {
-      if (await hasManageAllFeature(context)) {
+      return scopeTimeEntryList(request.query, context)
+    },
+  },
+  {
+    id: 'staff.timesheets.reports-money-sort',
+    targetRoute: 'staff/timesheets/reports',
+    methods: ['GET'],
+    async before(request, context) {
+      const query = request.query
+      if (!query || !hasReportMoneySort(query)) return { ok: true }
+      const { container, userId, tenantId, organizationId } = context
+      if (tenantId && organizationId && await resolveMoneyVisibility(container, userId, { tenantId, organizationId })) {
         return { ok: true }
       }
-
-      const staffMembers = await getStaffMembersByUserId(
-        context.em,
-        context.userId,
-        context.tenantId || null,
-        context.organizationId || null,
-      )
-
-      if (staffMembers.length === 0) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: NOT_STAFF_MEMBER_MESSAGE,
-        }
-      }
-
-      if (staffMembers.length > 1) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: AMBIGUOUS_STAFF_MEMBER_MESSAGE,
-        }
-      }
-
-      return {
-        ok: true,
-        query: {
-          ...(request.query ?? {}),
-          staffMemberId: staffMembers[0].id,
-        },
-      }
+      return { ok: true, query: { ...query, sortField: 'createdAt', sortDir: 'desc' } }
     },
   },
 ]

@@ -435,7 +435,7 @@ async function advanceOneBranch(
   const token = branchToken(instance, branch)
   // Token read context = instance snapshot overlaid with branch namespace.
   const readContext = { ...(instance.context || {}), ...(branch.contextNamespace || {}) }
-  const evalContext = { workflowContext: readContext, userId: context.userId }
+  const evalContext = { container, workflowContext: readContext, userId: context.userId }
 
   // Select the transition to take. Branches positioned on the fork follow their
   // own branch_key transition; otherwise pick the highest-priority valid auto one.
@@ -620,6 +620,8 @@ async function cancelSiblings(
   const siblings = await em.find(WorkflowBranchInstance, {
     workflowInstanceId: instance.id,
     forkStepId: failedBranch.forkStepId,
+    tenantId: instance.tenantId,
+    organizationId: instance.organizationId,
   })
 
   const now = new Date()
@@ -630,15 +632,13 @@ async function cancelSiblings(
       sibling.updatedAt = now
 
       // Best-effort: cancel the branch's open user tasks.
-      const openTasks = await em.find(UserTask, {
+      await em.nativeUpdate(UserTask, {
         workflowInstanceId: instance.id,
         branchInstanceId: sibling.id,
-        status: 'PENDING',
-      })
-      for (const task of openTasks) {
-        task.status = 'CANCELLED'
-        task.updatedAt = now
-      }
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      }, { status: 'CANCELLED', updatedAt: now })
 
       await em.flush()
 
