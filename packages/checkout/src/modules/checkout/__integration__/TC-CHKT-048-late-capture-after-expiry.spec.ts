@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createFixedTemplateInput,
@@ -16,13 +16,13 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
-    test.setTimeout(60_000)
-    let cleanupToken: string | null = null
+    test.slow()
+    let token: string | null = null
     let linkId: string | null = null
 
     try {
-      const token = await getAuthToken(request)
-      cleanupToken = token
+      const authToken = await getAuthToken(request)
+      token = authToken
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({
           status: 'active',
@@ -48,23 +48,21 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       expect(gatewayTransaction.unifiedStatus).toBe('pending')
 
       await withClient(async (client) => {
-        const expired = await client.query(
-          `with expired as (
-             update checkout_transactions as checkout
-             set status = 'expired', payment_status = 'expired'
-             from checkout_links as link
-             where checkout.id = $1 and checkout.link_id = $2 and link.id = checkout.link_id
-               and link.organization_id = checkout.organization_id and link.tenant_id = checkout.tenant_id
-             returning checkout.link_id, checkout.organization_id, checkout.tenant_id
-           )
-           update checkout_links as link
-           set active_reservation_count = 0, is_locked = false
-           from expired
-           where link.id = expired.link_id
-             and link.organization_id = expired.organization_id and link.tenant_id = expired.tenant_id`,
-          [transactionId, link.id],
+        const { rows: [checkout] } = await client.query<{ organization_id: string; tenant_id: string }>(
+          'SELECT organization_id, tenant_id FROM checkout_transactions WHERE id = $1 AND link_id = $2',
+          [transactionId, linkId],
         )
-        expect(expired.rowCount).toBe(1)
+        expect(checkout).toBeTruthy()
+        const expiredRows = await client.query(
+          'UPDATE checkout_transactions SET status = $1, payment_status = $2, updated_at = now() WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          ['expired', 'expired', transactionId, checkout.organization_id, checkout.tenant_id],
+        )
+        expect(expiredRows.rowCount).toBe(1)
+        const releasedRows = await client.query(
+          'UPDATE checkout_links SET active_reservation_count = $1, is_locked = $2, updated_at = now() WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          [0, false, linkId, checkout.organization_id, checkout.tenant_id],
+        )
+        expect(releasedRows.rowCount).toBe(1)
       })
 
       const webhook = await sendMockGatewayWebhook(
@@ -78,16 +76,15 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
       await drainIntegrationQueue('events')
 
+      await expect.poll(async () => (
+        await readGatewayTransaction(request, authToken, gatewayTransactionId)
+      ).unifiedStatus, { timeout: 30_000 }).toBe('refunded')
       await expect.poll(async () => {
-        const transaction = await readGatewayTransaction(request, token, gatewayTransactionId)
-        return transaction.unifiedStatus
-      }, { timeout: 30_000 }).toBe('refunded')
-      await expect.poll(async () => {
-        const { status, paymentStatus } = await readCheckoutTransaction(request, token, transactionId)
-        return { status, paymentStatus }
+        const checkoutTransaction = await readCheckoutTransaction(request, authToken, transactionId)
+        return { status: checkoutTransaction.status, paymentStatus: checkoutTransaction.paymentStatus }
       }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
-      await deleteCheckoutEntityIfExists(request, cleanupToken, 'links', linkId)
+      await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
     }
   })
 })
