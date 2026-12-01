@@ -348,6 +348,75 @@ test.describe('TC-CRM-084: deals map endpoint (GET /api/customers/deals/map)', (
     }
   });
 
+  test('finds located deals by linked company and person names', async ({ request }) => {
+    const stamp = Date.now();
+    const companyName = `Zephyrine${stamp} Holdings`;
+    const personName = `Quillon${stamp} Verrill`;
+    let token: string | null = null;
+    let companyId: string | null = null;
+    let personId: string | null = null;
+    let companyAddressId: string | null = null;
+    let personAddressId: string | null = null;
+    let companyDealId: string | null = null;
+    let personDealId: string | null = null;
+
+    try {
+      token = await getAuthToken(request, 'admin');
+      const adminToken = token;
+      companyId = await createCompanyFixture(request, token, companyName);
+      personId = await createPersonFixture(request, token, {
+        firstName: `Quillon${stamp}`,
+        lastName: 'Verrill',
+        displayName: personName,
+      });
+      companyAddressId = await createAddressFixture(request, token, {
+        entityId: companyId,
+        addressLine1: `8 Search St ${stamp}`,
+        latitude: 52.1875,
+        longitude: 21,
+      });
+      personAddressId = await createAddressFixture(request, token, {
+        entityId: personId,
+        addressLine1: `9 Search St ${stamp}`,
+        latitude: 50.0625,
+        longitude: 19.9375,
+      });
+      companyDealId = await createDealFixture(request, token, {
+        title: `TC-CRM-084 First Search Deal ${stamp}`,
+        companyIds: [companyId],
+      });
+      personDealId = await createDealFixture(request, token, {
+        title: `TC-CRM-084 Second Search Deal ${stamp}`,
+        personIds: [personId],
+      });
+
+      for (const [search, expectedDealId] of [
+        [`Zephyrine${stamp}`, companyDealId],
+        [`Quillon${stamp}`, personDealId],
+      ]) {
+        const query = new URLSearchParams({ search }).toString();
+        await expect.poll(async () => {
+          const results = await fetchMap(request, adminToken, query);
+          return results.items?.map((item) => item.id);
+        }, { timeout: 15_000 }).toEqual([expectedDealId]);
+      }
+
+      const filtered = await fetchMap(
+        request,
+        token,
+        new URLSearchParams({ search: `Quillon${stamp}`, companyId }).toString(),
+      );
+      expect(filtered.items, 'a name match cannot bypass the Companies filter').toEqual([]);
+    } finally {
+      await deleteEntityIfExists(request, token, DEALS_PATH, companyDealId);
+      await deleteEntityIfExists(request, token, DEALS_PATH, personDealId);
+      await deleteEntityIfExists(request, token, ADDRESSES_PATH, companyAddressId);
+      await deleteEntityIfExists(request, token, ADDRESSES_PATH, personAddressId);
+      await deleteEntityIfExists(request, token, COMPANIES_PATH, companyId);
+      await deleteEntityIfExists(request, token, PEOPLE_PATH, personId);
+    }
+  });
+
   test('prefers the primary company address over an earlier non-primary address', async ({ request }) => {
     const stamp = Date.now();
     let token: string | null = null;

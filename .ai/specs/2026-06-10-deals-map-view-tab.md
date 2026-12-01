@@ -6,7 +6,7 @@
 - Deals are located through their linked company/person addresses — `customer_addresses.latitude/longitude` columns already exist; a new read-only endpoint resolves them in batch. The address editor gains optional latitude/longitude inputs so users can populate coordinates manually (no geocoding service in v1).
 
 **Scope:**
-- `GET /api/customers/deals/map` — **located-only**, paginated, filter-compatible with the deals list. It returns only deals that resolve to a coordinate-bearing linked company/person address, so every item carries a non-null `location`; pagination and `total` operate on the located set (resolved in a light id-only pass + a page-bounded heavy decrypted fetch).
+- `GET /api/customers/deals/map` — **located-only**, paginated, filter-compatible with the deals list. It returns only deals that resolve to a coordinate-bearing linked company/person address, so every item carries a non-null `location`; pagination and `total` operate on the located set (resolved by one id-only SQL statement + a page-bounded decrypted fetch).
 - `/backend/customers/deals/map` page: shared `ViewTabsRow` (+ `map` entry), kanban-style filter bar, left "deals with location" panel, right Leaflet map (stage-tone pins, marker clustering, selected-deal preview card, legend, zoom controls).
 - Latitude/longitude inputs in `AddressEditor` (people/companies address dialogs).
 - New production dependencies in `@open-mercato/core`: `leaflet` (BSD-2-Clause) + `leaflet.markercluster` (MIT), lazy-loaded only on the map route.
@@ -45,7 +45,7 @@ CRM users working geographically (field sales, regional account management, logi
 | Server resolves location; client never joins addresses | Avoids N+1 API calls, keeps encryption handling (`findWithDecryption`) server-side, single tested precedence rule |
 | Location source = linked company/person addresses (no deal-level address) | No schema change; matches mockup (cards show company + city); deal-level address fields rejected as new contract surface with no requirement |
 | Stage tone → DS status tokens for pins/legend/badges | Stage dictionary entries store canonical tones post 2026-05-19 migration; map mirrors `Lane.tsx` tone-class maps (`bg-status-*-icon` etc.), no hex |
-| **Located-only endpoint** (resolved in a light id-only pass + page-bounded heavy fetch), no client "only with address" toggle | A map view only ever plots located deals, so paging over the located set spends the 500-deal client cap on pin-able deals instead of diluting it with unlocated rows; the heavy decrypted/populated fetch stays page-bounded. The panel lists exactly what the map shows; the panel count is a single located count and the empty state guides tenants with no coordinates yet. Client-side panel proximity sort remains (operates on the already-fetched located set) |
+| **Located-only endpoint** (resolved by one id-only SQL statement + page-bounded decrypted fetch), no client "only with address" toggle | A map view only ever plots located deals, so paging over the located set spends the 500-deal client cap on pin-able deals instead of diluting it with unlocated rows; the heavy decrypted/populated fetch stays page-bounded. The panel lists exactly what the map shows; the panel count is a single located count and the empty state guides tenants with no coordinates yet. Client-side panel proximity sort remains (operates on the already-fetched located set) |
 | Marker selection opens an in-map React preview card (absolute overlay), not a native Leaflet popup | Keeps the card a normal DS-styled React component (no portal/HTML-string hacks), matches the mockup's floating card |
 
 ### Alternatives Considered
@@ -213,9 +213,10 @@ Self-contained Playwright specs (API fixtures via `packages/core/src/helpers/int
 4. Two company addresses with coordinates (primary + non-primary) → primary wins.
 5. Filter passthrough: `status` filter excludes non-matching located deal; multi-select `status=open&status=win` matches both; invalid query (`pageSize=101`, unknown `sortField`) → `400`.
 6. Org isolation: deal in another organization (second home org pattern) is absent; counts unaffected.
-7. Out-of-range coordinates: `POST /api/customers/addresses` with `latitude: 9999` → `400` (server-side bounds); an in-range coordinate still persists.
-8. Multi-org path, split across two deterministic unit surfaces (a genuine multi-org `filterIds` is not reliably reproducible through the org-scope selector in integration tests):
-   - **Route contract** (`api/deals/map/__tests__/route.test.ts`): a resolved scope spanning two orgs queries `organizationId: { $in: [orgA, orgB] }` for deals and both address fetches, and passes `orgFilterIds[0]` as the decryption fallback scope.
+7. Name search: a located deal is found by its linked company name and by its linked person name, and a name match cannot bypass the Companies filter.
+8. Out-of-range coordinates: `POST /api/customers/addresses` with `latitude: 9999` → `400` (server-side bounds); an in-range coordinate still persists.
+9. Multi-org path, split across two deterministic unit surfaces (a genuine multi-org `filterIds` is not reliably reproducible through the org-scope selector in integration tests):
+   - **Route contract** (`api/deals/map/__tests__/route.test.ts`): a resolved scope spanning two orgs scopes the deal query, the id-only located-deal SQL and the page address fetch to both orgs, and passes `orgFilterIds[0]` as the decryption fallback scope.
    - **Per-row decryption safety** (`packages/shared/src/lib/encryption/__tests__/subscriber.test.ts`): `decryptEntitiesWithFallbackScope` decrypts each row with the row's OWN organization, using the passed fallback org only for a row that carries no org — which is exactly what makes the route's single `orgFilterIds[0]` fallback correct across a multi-org page.
 
 **TC-CRM-085 — Map page (UI)**
@@ -327,6 +328,12 @@ None.
 - [x] Phase 3 — Integration tests + gates (TC-CRM-084/085 — 11/11 green on the ephemeral env; DS guardian 0 blockers / 5 precedent-backed advisories; full gate green: build:packages → generate → build:packages → i18n:check-sync → typecheck → test [5798 core] → build:app; fresh adversarial review PASS / 0 blockers; map verified live via Playwright)
 
 ## Changelog
+
+### 2026-12-01 — located-deal resolution moves into the database (#11365)
+- The map route resolves located deal ids with one parameterized, id-only SQL statement (`customer_deal_companies` and `customer_deal_people` joined to `customer_addresses`, scoped by tenant and visible organizations). It no longer loads every geocoded address and deal link through the ORM, or decrypts them, on each page request.
+- Name search runs the customer view permission lookup over the name matches only, instead of over every located customer.
+- Response shape, scoping, filters, search results and the page-bounded decrypted fetch are unchanged.
+- Remaining limitation: the located deal id list is still passed to the query engine, so that step grows with the number of located deals. Moving the predicate into the deal query is a possible follow-up.
 
 ### 2026-11-25
 
