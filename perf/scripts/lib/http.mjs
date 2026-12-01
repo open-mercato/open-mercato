@@ -22,6 +22,10 @@ export async function apiRequest(baseUrl, path, { method = 'GET', token, json, f
   return { status: response.status, ok: response.ok, data }
 }
 
+export function isHeadersTimeout(error) {
+  return error?.cause?.code === 'UND_ERR_HEADERS_TIMEOUT'
+}
+
 export async function login(baseUrl, { email, password, tenantId }) {
   const form = { email, password }
   if (tenantId) form.tenantId = tenantId

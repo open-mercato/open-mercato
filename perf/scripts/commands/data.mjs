@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { generatePassword, keyBackupText, keyFingerprint } from '../lib/env.mjs'
-import { apiRequest, login, sleep, waitForHealth } from '../lib/http.mjs'
+import { apiRequest, isHeadersTimeout, login, sleep, waitForHealth } from '../lib/http.mjs'
 import { log, loadContext, quoteIdentifier, requireTier } from '../lib/context.mjs'
 import { assertTargetAcknowledged } from '../lib/target.mjs'
 import { queryMigrationHead } from '../lib/sutinfo.mjs'
@@ -98,9 +98,14 @@ async function queueBacklog(sut) {
 
 async function reindexFulltext(sut, target, scope, { stablePolls = 6, intervalMs = 10000, timeoutMs = 4 * 3600 * 1000 } = {}) {
   const token = await login(target.CONTROL_BASE_URL, { email: scope.adminEmail, password: scope.adminPassword, tenantId: scope.tenantId })
-  const response = await apiRequest(target.CONTROL_BASE_URL, '/api/search/reindex', { method: 'POST', token, json: { action: 'reindex' }, timeoutMs: 10 * 60 * 1000 })
-  if (!response.ok) throw new Error(`[perf] POST /api/search/reindex failed (HTTP ${response.status}: ${JSON.stringify(response.data).slice(0, 300)})`)
-  log('fulltext reindex enqueued; waiting for the worker and Meilisearch to settle')
+  const response = await apiRequest(target.CONTROL_BASE_URL, '/api/search/reindex', { method: 'POST', token, json: { action: 'reindex' }, timeoutMs: 10 * 60 * 1000 }).catch((error) => {
+    if (!isHeadersTimeout(error)) throw error
+    return null
+  })
+  if (response && !response.ok) throw new Error(`[perf] POST /api/search/reindex failed (HTTP ${response.status}: ${JSON.stringify(response.data).slice(0, 300)})`)
+  log(response
+    ? 'fulltext reindex enqueued; waiting for the worker and Meilisearch to settle'
+    : 'the reindex request sent no response within the HTTP client limit; the server keeps enqueuing, waiting for the worker and Meilisearch to settle')
   const deadline = Date.now() + timeoutMs
   let previous = -1
   let stable = 0
