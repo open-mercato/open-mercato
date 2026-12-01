@@ -55,7 +55,7 @@ function fixture(capabilityOverrides: Partial<QueueDriverCapabilities> = {}) {
   return { registration, definition, createDriver, load, publish, startConsumer, status, redrive, dispatch, close }
 }
 
-function stockFixture() {
+function defaultProviderFixture() {
   const secretIdentity = 'backend-resource-sensitive-test'
   const createQueue = jest.fn()
   const probe = jest.fn()
@@ -91,9 +91,9 @@ afterAll(() => {
 })
 
 test('retains defaults and treats npms and their route map as explicit opt-ins', () => {
-  expect(host.resolveQueueSelection({})).toEqual({ mode: 'stock', baseline: 'local' })
-  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'stock', baseline: 'local' })
-  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'async' })).toEqual({ mode: 'stock', baseline: 'async' })
+  expect(host.resolveQueueSelection({})).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'async' })).toEqual({ mode: 'baseline', baseline: 'async' })
   for (const env of [
     { QUEUE_STRATEGY: 'npm:bad/name', QUEUE_ROUTES: '{}' },
     { QUEUE_STRATEGY: `npm:${packageName}` },
@@ -104,10 +104,10 @@ test('retains defaults and treats npms and their route map as explicit opt-ins',
   }
 })
 
-test('loads only the chosen stock provider once and preserves lazy registration across copies', async () => {
-  const stock = stockFixture()
+test('loads only the chosen default provider once and preserves lazy registration across copies', async () => {
+  const defaultProvider = defaultProviderFixture()
   const other = fixture()
-  const manifest = jest.fn(async () => ({ queueProviders: [other.registration, stock.registration] }))
+  const manifest = jest.fn(async () => ({ queueProviders: [other.registration, defaultProvider.registration] }))
   host.setQueueProviderManifestLoader(manifest)
   const alternate = jest.fn()
   jest.resetModules()
@@ -115,12 +115,12 @@ test('loads only the chosen stock provider once and preserves lazy registration 
   copy.setQueueProviderManifestLoader(alternate)
   await Promise.all([host.ensureQueueProvidersInitialized(), copy.ensureQueueProvidersInitialized()])
   expect(manifest).toHaveBeenCalledTimes(1)
-  expect(stock.load).toHaveBeenCalledTimes(1)
-  expect(stock.settings).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
   expect(other.load).not.toHaveBeenCalled()
   expect(alternate).not.toHaveBeenCalled()
-  expect(copy.getRegisteredStockQueueProvider('local')?.settings).toEqual({ baseDir: '/queue' })
-  expect(host.getRegisteredStockQueueProvider('local')).toBe(copy.getRegisteredStockQueueProvider('local'))
+  expect(copy.getRegisteredDefaultQueueProvider('local')?.settings).toEqual({ baseDir: '/queue' })
+  expect(host.getRegisteredDefaultQueueProvider('local')).toBe(copy.getRegisteredDefaultQueueProvider('local'))
 })
 
 test('checks declared Enterprise edition before loading provider code', async () => {
@@ -226,11 +226,21 @@ test('rejects over-limit enqueue before publishing and redacts provider-controll
   })
 })
 
-it('fingerprints redacted stock recovery and npm bindings deterministically', async () => {
+it('reports baseline mode while retaining the preview routing fingerprint', async () => {
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([defaultProvider.registration])
+
+  const report = await host.describeQueueRouting(['custom-baseline'])
+
+  expect(report.selection).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(report.fingerprint).toBe('e81c2b6b31983287f814f74ed252a69fa70dc3fd394739947faa947baa36af89')
+})
+
+it('fingerprints redacted default recovery and npm bindings deterministically', async () => {
   select()
   const runtime = fixture()
-  const stock = stockFixture()
-  await host.initializeQueueProviders([runtime.registration, stock.registration])
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([runtime.registration, defaultProvider.registration])
   const first = await host.describeQueueRouting(['unlisted-queue'])
   const second = await host.describeQueueRouting(['unlisted-queue', queueName])
   expect(first.fingerprint).toMatch(/^[a-f0-9]{64}$/)
@@ -240,15 +250,15 @@ it('fingerprints redacted stock recovery and npm bindings deterministically', as
     expect.objectContaining({ queueName: 'example-todos-bulk-dispatch', transport: '@open-mercato/queue-provider-local' }),
     expect.objectContaining({ queueName: 'unlisted-queue', transport: '@open-mercato/queue-provider-local' }),
   ]))
-  expect(JSON.stringify(first)).not.toContain(stock.secretIdentity)
+  expect(JSON.stringify(first)).not.toContain(defaultProvider.secretIdentity)
   expect(JSON.stringify(first)).not.toContain('\"/queue\"')
 })
 
 it('requires matching evidence from each producer and a ready worker before cutover', async () => {
   select()
   const runtime = fixture()
-  const stock = stockFixture()
-  await host.initializeQueueProviders([runtime.registration, stock.registration])
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([runtime.registration, defaultProvider.registration])
   const { fingerprint } = await host.describeQueueRouting()
   const producer = { id: 'web-1', role: 'producer' } as const
   const worker = { id: 'worker-1', role: 'worker' } as const
@@ -261,16 +271,16 @@ it('requires matching evidence from each producer and a ready worker before cuto
   expect(() => check([producerReport])).toThrow(expect.objectContaining({ code: 'not_ready' }))
   expect(() => check([producerReport, { ...workerReport, ready: false }])).toThrow(expect.objectContaining({ code: 'not_ready' }))
   expect(() => check([producerReport, producerReport])).toThrow(expect.objectContaining({ code: 'not_ready' }))
-  stock.resourceIdentity.mockImplementation(async (name) => name === 'example-todos-bulk-dispatch'
+  defaultProvider.resourceIdentity.mockImplementation(async (name) => name === 'example-todos-bulk-dispatch'
     ? 'different-recovery-storage'
-    : `${stock.secretIdentity}:${name}`)
+    : `${defaultProvider.secretIdentity}:${name}`)
   const changed = await host.describeQueueRouting()
   expect(changed.fingerprint).not.toBe(fingerprint)
   expect(() => check([producerReport, { ...workerReport, fingerprint: changed.fingerprint }]))
     .toThrow(expect.objectContaining({ code: 'not_ready' }))
 })
 
-function alternateStockFixture(settingsThunk: () => ReturnType<NonNullable<Extract<QueueProviderRegistration, { strategy: 'async' }>['settings']>>) {
+function alternateDefaultProviderFixture(settingsThunk: () => ReturnType<NonNullable<Extract<QueueProviderRegistration, { strategy: 'async' }>['settings']>>) {
   const getJobCounts = jest.fn(async () => ({ waiting: 2, active: 0, completed: 7, failed: 0 }))
   const enqueue = jest.fn(async () => 'registered-job-id')
   const removeQueuedJobsByScope = jest.fn(async () => ({ removed: 1 }))
@@ -294,92 +304,92 @@ function alternateStockFixture(settingsThunk: () => ReturnType<NonNullable<Extra
   return { descriptor, registration, settings, load, createQueue, getJobCounts, enqueue, removeQueuedJobsByScope, close }
 }
 
-it('uses registered options for an explicitly selected alternate stock queue before loading its descriptor', async () => {
+it('uses registered options for an explicitly selected alternate default queue before loading its descriptor', async () => {
   process.env.QUEUE_STRATEGY = 'local'
   delete process.env.QUEUE_REDIS_URL
   delete process.env.REDIS_URL
-  const stock = alternateStockFixture(() => ({ connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 5 }))
-  await host.initializeQueueProviders([stock.registration])
-  expect(stock.settings).not.toHaveBeenCalled()
-  expect(stock.load).not.toHaveBeenCalled()
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 5 }))
+  await host.initializeQueueProviders([defaultProvider.registration])
+  expect(defaultProvider.settings).not.toHaveBeenCalled()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
   const { createQueue, getQueueRedisConnectionOptions } = await import('../factory')
   const handle = createQueue<number>('alternate-explicit', 'async', { concurrency: 3 })
   expect(handle).toMatchObject({ name: 'alternate-explicit', strategy: 'async' })
-  expect(stock.settings).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
   expect(getQueueRedisConnectionOptions()).toEqual({ url: 'redis://registered:6379/2' })
   await handle.close()
-  expect(stock.load).not.toHaveBeenCalled()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
   const [jobId, counts] = await Promise.all([handle.enqueue(7), handle.getJobCounts()])
   expect(jobId).toBe('registered-job-id')
   expect(counts).toEqual({ waiting: 2, active: 0, completed: 7, failed: 0 })
-  expect(stock.load).toHaveBeenCalledTimes(1)
-  expect(stock.createQueue).toHaveBeenCalledTimes(1)
-  expect(stock.createQueue).toHaveBeenCalledWith('alternate-explicit', {
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.createQueue).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.createQueue).toHaveBeenCalledWith('alternate-explicit', {
     connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 3,
   })
   await expect(handle.removeQueuedJobsByScope?.({ tenantId: 'tenant-test' })).resolves.toEqual({ removed: 1 })
-  expect(stock.removeQueuedJobsByScope).toHaveBeenCalledWith({ tenantId: 'tenant-test' })
+  expect(defaultProvider.removeQueuedJobsByScope).toHaveBeenCalledWith({ tenantId: 'tenant-test' })
   const overridden = createQueue('alternate-overridden', 'async', { connection: { host: 'override', port: 6380 } })
-  expect(stock.createQueue).toHaveBeenLastCalledWith('alternate-overridden', {
+  expect(defaultProvider.createQueue).toHaveBeenLastCalledWith('alternate-overridden', {
     connection: { host: 'override', port: 6380 }, attempts: 8, concurrency: 5,
   })
   await handle.close()
   await overridden.close()
-  expect(stock.close).toHaveBeenCalledTimes(2)
+  expect(defaultProvider.close).toHaveBeenCalledTimes(2)
 })
 
-it('preserves introspection on a lazily loaded alternate stock queue', async () => {
+it('preserves introspection on a lazily loaded alternate default queue', async () => {
   process.env.QUEUE_STRATEGY = 'local'
-  const stock = alternateStockFixture(() => ({ connection: { host: 'redis' } }))
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 'redis' } }))
   const getRecentJobs = jest.fn(async () => [])
-  const createFixtureQueue = stock.createQueue.getMockImplementation()!
-  stock.createQueue.mockImplementationOnce(() => ({ ...createFixtureQueue(), getRecentJobs }))
-  await host.initializeQueueProviders([stock.registration])
+  const createFixtureQueue = defaultProvider.createQueue.getMockImplementation()!
+  defaultProvider.createQueue.mockImplementationOnce(() => ({ ...createFixtureQueue(), getRecentJobs }))
+  await host.initializeQueueProviders([defaultProvider.registration])
   const { createQueue } = await import('../factory')
   const { QueueIntrospectionUnavailableError } = await import('../introspection')
   const handle = createQueue('alternate-introspection', 'async')
   const getInFlightJobsSummary = handle.getInFlightJobsSummary!
-  expect(stock.load).not.toHaveBeenCalled()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
 
   await expect(handle.getRecentJobs?.({ id: 'target', limit: 1 })).resolves.toEqual([])
   expect(getRecentJobs).toHaveBeenCalledWith({ id: 'target', limit: 1 })
-  expect(stock.load).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
   expect(handle.getInFlightJobsSummary).toBeUndefined()
   await expect(getInFlightJobsSummary({ limit: 1 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
   await handle.close()
 })
 
 it('rejects malformed registered options synchronously and never loads that descriptor', async () => {
-  const stock = alternateStockFixture(() => ({ connection: { host: 12 } }) as unknown as { connection: { host: string } })
-  await host.initializeQueueProviders([stock.registration])
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 12 } }) as unknown as { connection: { host: string } })
+  await host.initializeQueueProviders([defaultProvider.registration])
   const { createQueue } = await import('../factory')
   expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
   expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
-  expect(stock.settings).toHaveBeenCalledTimes(1)
-  expect(stock.load).not.toHaveBeenCalled()
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.load).not.toHaveBeenCalled()
 })
 
 it('preserves immediate Redis validation for an alternate queue using environment defaults', async () => {
   delete process.env.QUEUE_REDIS_URL
   delete process.env.REDIS_URL
-  const stock = alternateStockFixture(() => ({}))
-  await host.initializeQueueProviders([stock.registration])
+  const defaultProvider = alternateDefaultProviderFixture(() => ({}))
+  await host.initializeQueueProviders([defaultProvider.registration])
   const { createQueue } = await import('../factory')
   expect(() => createQueue('alternate-without-redis', 'async')).toThrow(/redis/i)
-  expect(stock.load).not.toHaveBeenCalled()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
 })
 
 it('closes an alternate queue while its descriptor is loading without starting a pending operation', async () => {
-  const stock = alternateStockFixture(() => ({ connection: { host: 'redis' } }))
-  const loaded = Promise.withResolvers<typeof stock.descriptor>()
-  stock.load.mockReturnValueOnce(loaded.promise)
-  await host.initializeQueueProviders([stock.registration])
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 'redis' } }))
+  const loaded = Promise.withResolvers<typeof defaultProvider.descriptor>()
+  defaultProvider.load.mockReturnValueOnce(loaded.promise)
+  await host.initializeQueueProviders([defaultProvider.registration])
   const { createQueue } = await import('../factory')
   const handle = createQueue('alternate-close', 'async')
   const operation = expect(handle.enqueue({ tenantId: 'tenant-test' })).rejects.toMatchObject({ code: 'unavailable' })
   const closed = handle.close()
-  loaded.resolve(stock.descriptor)
+  loaded.resolve(defaultProvider.descriptor)
   await Promise.all([closed, operation])
-  expect(stock.enqueue).not.toHaveBeenCalled()
-  expect(stock.close).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.enqueue).not.toHaveBeenCalled()
+  expect(defaultProvider.close).toHaveBeenCalledTimes(1)
 })

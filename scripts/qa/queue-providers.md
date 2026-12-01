@@ -51,7 +51,7 @@ For broker provisioning and Docker context setup, see the [RabbitMQ runbook](../
 From the repository root with Node 24, Docker, and the candidate packages built, run the retained-data check against a pre-extraction commit.
 
 ```sh
-yarn tsx scripts/qa/queue-stock-compatibility.mts --baseline 5bc43e26d9
+yarn tsx scripts/qa/queue-default-compatibility.mts --baseline 5bc43e26d9
 ```
 
 The check loads the baseline queue source in separate producer and worker processes and uses the built candidate package for the other side. It verifies both directions for the same disposable Local files and Testcontainers Redis server, including the pending probe and delivered payload.

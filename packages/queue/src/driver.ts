@@ -76,7 +76,7 @@ type QueueProviderPackageRegistration = {
   load: () => Promise<unknown>
 }
 
-export type QueueStockProviderRegistration<Strategy extends QueueStrategyType = QueueStrategyType> =
+export type QueueDefaultProviderRegistration<Strategy extends QueueStrategyType = QueueStrategyType> =
   QueueProviderPackageRegistration & {
     strategy: Strategy
     settings?: () => Strategy extends 'local' ? LocalQueueOptions : AsyncQueueOptions
@@ -84,8 +84,8 @@ export type QueueStockProviderRegistration<Strategy extends QueueStrategyType = 
 
 export type QueueProviderRegistration =
   | (QueueProviderPackageRegistration & { strategy?: never; settings?: never })
-  | QueueStockProviderRegistration<'local'>
-  | QueueStockProviderRegistration<'async'>
+  | QueueDefaultProviderRegistration<'local'>
+  | QueueDefaultProviderRegistration<'async'>
 
 export type QueueRouteRequirements = {
   delayMs?: number

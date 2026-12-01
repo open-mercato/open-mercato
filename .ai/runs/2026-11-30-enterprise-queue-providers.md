@@ -24,13 +24,13 @@ PR: #11289
 
 ### Phase 1: Default provider packages
 
-- [x] 1.1 Characterize the existing stock factory, worker, and retained-storage behavior
+- [x] 1.1 Characterize the existing default factory, worker, and retained-storage behavior
 - [x] 1.2 Package Local and BullMQ and validate default and standalone consumers — `5a3a373235`
 
 ### Phase 2: Provider host
 
 - [x] 2.1 Add the public driver contract and validation
-- [x] 2.2 Wire stock settings and the generated app registry
+- [x] 2.2 Wire default settings and the generated app registry
 - [x] 2.3 Route qualified producers, workers, and operator commands — `5a3a373235`
 - [x] 2.4 Pack and verify an independent OSS provider
 

@@ -1,4 +1,4 @@
-import { getRegisteredStockQueueProviderOptions } from '@open-mercato/queue/driver-runtime'
+import { getRegisteredDefaultQueueProviderOptions } from '@open-mercato/queue/driver-runtime'
 import { readBullmqNextRun } from '../bullmqNextRun'
 
 const mockQueue = {
@@ -22,7 +22,7 @@ jest.mock('bullmq', () => ({
 
 jest.mock('@open-mercato/queue/driver-runtime', () => ({
   ...jest.requireActual('@open-mercato/queue/driver-runtime'),
-  getRegisteredStockQueueProviderOptions: jest.fn(),
+  getRegisteredDefaultQueueProviderOptions: jest.fn(),
 }))
 
 const mockGetRedisUrlOrThrow = jest.fn(() => 'redis://localhost:6379')
@@ -67,9 +67,9 @@ describe('readBullmqNextRun', () => {
     expect(mockQueue.disconnect).not.toHaveBeenCalled()
   })
 
-  it('reads the scheduler from the configured stock BullMQ connection', async () => {
+  it('reads the scheduler from the configured default BullMQ connection', async () => {
     const connection = { host: 'scheduler-redis', port: 6381, db: 3 }
-    jest.mocked(getRegisteredStockQueueProviderOptions).mockReturnValueOnce({ settings: { connection } })
+    jest.mocked(getRegisteredDefaultQueueProviderOptions).mockReturnValueOnce({ settings: { connection } })
     mockQueue.getJobScheduler.mockResolvedValue({ next: nextMillis })
 
     await expect(readBullmqNextRun(scheduleId)).resolves.toEqual({ nextRunAt: new Date(nextMillis) })

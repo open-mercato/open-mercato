@@ -1,2 +1,2 @@
 export type * from './types'
-export type { StockQueueDriver, QueuePendingProbeOptions, QueuePendingProbeResult } from './stock'
+export type { DefaultQueueDriver, QueuePendingProbeOptions, QueuePendingProbeResult } from './default-provider'

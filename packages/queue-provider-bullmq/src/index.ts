@@ -1,10 +1,10 @@
 import packageMetadata from '../package.json' with { type: 'json' }
-import type { StockQueueDriver } from '@open-mercato/queue-provider-kit/stock'
+import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
 import { __resetPendingProbeBullMQCache, probeAsyncQueue } from './probe'
 import { createAsyncQueue, resolveBullMQResourceIdentity } from './strategy'
 
 
-export const queueDriver: StockQueueDriver<'async'> = {
+export const queueDriver: DefaultQueueDriver<'async'> = {
   contractVersion: 1,
   edition: 'oss',
   strategy: 'async',

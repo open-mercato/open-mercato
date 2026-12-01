@@ -8,8 +8,8 @@ import bullmqMetadata from '@open-mercato/queue-provider-bullmq/package.json'
 import { createLocalQueue } from '../strategies/local'
 import { createAsyncQueue } from '../strategies/async'
 
-describe('stock queue provider packages', () => {
-  it('exposes published stock descriptors and retains the legacy strategies', () => {
+describe('default queue provider packages', () => {
+  it('exposes published default descriptors and retains the legacy strategies', () => {
     expect(localDriver).toMatchObject({
       ...localMetadata.openMercato.queueDriver,
       packageVersion: localMetadata.version,

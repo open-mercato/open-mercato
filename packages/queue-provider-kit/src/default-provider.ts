@@ -19,7 +19,7 @@ export type QueuePendingProbeResult = {
   errorMessage?: string
 }
 
-export type StockQueueDriver<Strategy extends QueueStrategyType> = {
+export type DefaultQueueDriver<Strategy extends QueueStrategyType> = {
   contractVersion: 1
   edition: 'oss'
   strategy: Strategy

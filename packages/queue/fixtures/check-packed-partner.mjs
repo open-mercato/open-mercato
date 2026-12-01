@@ -39,7 +39,7 @@ try {
       QUEUE_ROUTES: JSON.stringify({ baseline: 'local', queues: {
         'example-todos-bulk-complete': { baseDir: path.join(output, `external-${marker}`) },
       } }),
-      QUEUE_BASE_DIR: path.join(output, `stock-${marker}`),
+      QUEUE_BASE_DIR: path.join(output, `default-${marker}`),
     }
     for (const operation of ['produce', 'consume']) {
       execFileSync(process.execPath, [runner, operation, marker], {

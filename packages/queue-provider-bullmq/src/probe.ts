@@ -1,4 +1,4 @@
-import { failedProbe, type QueuePendingProbeOptions, type QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/stock'
+import { failedProbe, type QueuePendingProbeOptions, type QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/default-provider'
 import type { RedisConnectionOptions } from '@open-mercato/queue-provider-kit/types'
 
 type BullMQModuleShape = {

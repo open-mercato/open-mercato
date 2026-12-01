@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { link, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import packageMetadata from '../package.json' with { type: 'json' }
-import type { StockQueueDriver } from '@open-mercato/queue-provider-kit/stock'
+import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
 import { resolveLocalQueueBaseDir } from './base-dir'
 import { probeLocalQueue } from './probe'
 import { createLocalQueue } from './strategy'
@@ -34,7 +34,7 @@ async function readOrCreateStorageId(baseDir: string): Promise<string> {
   return identity
 }
 
-export const queueDriver: StockQueueDriver<'local'> = {
+export const queueDriver: DefaultQueueDriver<'local'> = {
   contractVersion: 1,
   edition: 'oss',
   strategy: 'local',

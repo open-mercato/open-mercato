@@ -53,7 +53,7 @@ if (opts[0] === '--child') {
   const [, index, action, strategy, queueName, value] = opts
   await queueOperation(index, action, strategy, queueName, value)
 } else {
-  assert.equal(opts[0], '--baseline', 'Usage: yarn tsx scripts/qa/queue-stock-compatibility.mts --baseline <pre-extraction ref>')
+  assert.equal(opts[0], '--baseline', 'Usage: yarn tsx scripts/qa/queue-default-compatibility.mts --baseline <pre-extraction ref>')
   assert.match(opts[1] ?? '', /^[a-zA-Z0-9][a-zA-Z0-9/._-]*$/)
   const { stdout } = await execFile('git', ['rev-parse', '--verify', opts[1] + '^{commit}'], { cwd: root })
   const baseline = stdout.trim()
@@ -76,7 +76,7 @@ if (opts[0] === '--child') {
         [existing, candidate, 'upgrade'],
         [candidate, existing, 'rollback'],
       ]) {
-        const queueName = `stock-compat-${randomUUID()}`
+        const queueName = `default-compat-${randomUUID()}`
         const env = {
           ...process.env,
           QUEUE_STRATEGY: strategy,

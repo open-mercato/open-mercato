@@ -1,12 +1,12 @@
-import type { QueuePendingProbeOptions, QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/stock'
-import { loadRegisteredStockQueueProvider, resolveQueueSelection } from './driver-runtime'
+import type { QueuePendingProbeOptions, QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/default-provider'
+import { loadRegisteredDefaultQueueProvider, resolveQueueSelection } from './driver-runtime'
 import type { QueueStrategyType } from './types'
 
-export type { QueuePendingProbeOptions, QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/stock'
+export type { QueuePendingProbeOptions, QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/default-provider'
 
 let resetBullMQCache: (() => void) | undefined
 
-/** Read-only probe that queries the selected stock strategy without starting a worker. */
+/** Read-only probe that queries the selected default strategy without starting a worker. */
 export async function getQueuePendingProbe(
   queueName: string,
   strategy?: QueueStrategyType,
@@ -14,7 +14,7 @@ export async function getQueuePendingProbe(
 ): Promise<QueuePendingProbeResult> {
   const resolvedStrategy = strategy ?? resolveQueueSelection().baseline
   if (resolvedStrategy === 'async') {
-    const registration = await loadRegisteredStockQueueProvider('async')
+    const registration = await loadRegisteredDefaultQueueProvider('async')
     if (registration) {
       return registration.driver.probe(queueName, {
         connection: options?.connection ?? registration.settings?.connection,
@@ -25,7 +25,7 @@ export async function getQueuePendingProbe(
     return queueDriver.probe(queueName, options)
   }
 
-  const registration = await loadRegisteredStockQueueProvider('local')
+  const registration = await loadRegisteredDefaultQueueProvider('local')
   if (registration) {
     return registration.driver.probe(queueName, {
       baseDir: options?.baseDir ?? registration.settings?.baseDir,

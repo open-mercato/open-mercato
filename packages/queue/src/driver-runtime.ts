@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { StockQueueDriver } from '@open-mercato/queue-provider-kit/stock'
+import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
 import {
   QUEUE_DRIVER_CONTRACT_VERSION,
   QueueDriverError,
@@ -40,11 +40,11 @@ const packageMetadataSchema = z.object({
   }),
 })
 const callableSetting = z.custom<(...args: never[]) => unknown>((value) => typeof value === 'function')
-const commonStockSettings = { concurrency: z.number().optional(), coalesceBy: callableSetting.optional() }
-const stockSettingsSchemas = {
-  local: z.looseObject({ ...commonStockSettings, baseDir: z.string().optional(), pollInterval: z.number().optional() }),
+const commonDefaultSettings = { concurrency: z.number().optional(), coalesceBy: callableSetting.optional() }
+const defaultSettingsSchemas = {
+  local: z.looseObject({ ...commonDefaultSettings, baseDir: z.string().optional(), pollInterval: z.number().optional() }),
   async: z.looseObject({
-    ...commonStockSettings,
+    ...commonDefaultSettings,
     connection: z.looseObject({
       url: z.string().optional(), host: z.string().optional(), port: z.number().optional(),
       username: z.string().optional(), password: z.string().optional(), db: z.number().optional(),
@@ -88,11 +88,11 @@ const envelopeSchema = z.object({
 })
 
 const builtInQueueNames = ['events', 'scheduler-execution', 'scheduler-test', 'example-todos-bulk-dispatch'] as const
-const stockPackageNames = {
+const defaultPackageNames = {
   local: '@open-mercato/queue-provider-local',
   async: '@open-mercato/queue-provider-bullmq',
 } as const
-const stockFallbacks = {
+const defaultFallbacks = {
   local: () => import('@open-mercato/queue-provider-local'),
   async: () => import('@open-mercato/queue-provider-bullmq'),
 }
@@ -102,7 +102,7 @@ const shippedQualifications: Readonly<Record<string, QueueRouteRequirements>> = 
 
 export type QueueProviderEnv = Record<string, string | undefined>
 export type QueueProviderSelection =
-  | { mode: 'stock'; baseline: QueueStrategyType }
+  | { mode: 'baseline'; baseline: QueueStrategyType }
   | { mode: 'npm'; baseline: QueueStrategyType; packageName: string; queues: Readonly<Record<string, unknown>> }
 
 export type QueueExternalRoute = {
@@ -112,10 +112,10 @@ export type QueueExternalRoute = {
 }
 
 type RegisteredProvider = { registration: QueueProviderRegistration; metadata: QueueDriverPackageMetadata }
-type StockSettings<Strategy extends QueueStrategyType> = { settings?: QueueOptions<Strategy> }
-type CachedStockSettings = { options: StockSettings<QueueStrategyType> } | { error: QueueDriverError }
-type ResolvedStockDriver<Strategy extends QueueStrategyType> = StockSettings<Strategy> & {
-  driver: StockQueueDriver<Strategy>
+type DefaultSettings<Strategy extends QueueStrategyType> = { settings?: QueueOptions<Strategy> }
+type CachedDefaultSettings = { options: DefaultSettings<QueueStrategyType> } | { error: QueueDriverError }
+type ResolvedDefaultDriver<Strategy extends QueueStrategyType> = DefaultSettings<Strategy> & {
+  driver: DefaultQueueDriver<Strategy>
 }
 type ProviderRuntime = {
   metadata: QueueDriverPackageMetadata
@@ -139,16 +139,16 @@ type QueueProviderHostState = {
   }
   selectionMemo?: { strategy: string; routes: string | undefined; selection: QueueProviderSelection }
   closing?: Promise<void>
-  stockRegistrations: Map<QueueStrategyType, RegisteredProvider>
-  stockSettings: Map<QueueStrategyType, CachedStockSettings>
-  stockPromises: Map<QueueStrategyType, Promise<ResolvedStockDriver<QueueStrategyType>>>
-  resolvedStock: Map<QueueStrategyType, ResolvedStockDriver<QueueStrategyType>>
+  defaultRegistrations: Map<QueueStrategyType, RegisteredProvider>
+  defaultSettings: Map<QueueStrategyType, CachedDefaultSettings>
+  defaultPromises: Map<QueueStrategyType, Promise<ResolvedDefaultDriver<QueueStrategyType>>>
+  resolvedDefault: Map<QueueStrategyType, ResolvedDefaultDriver<QueueStrategyType>>
 }
 
 const hostKey = Symbol.for('@open-mercato/queue/driver-runtime/v1')
 const processScope = globalThis as typeof globalThis & { [hostKey]?: QueueProviderHostState }
 const host: QueueProviderHostState = processScope[hostKey] ??= {
-  stockRegistrations: new Map(), stockSettings: new Map(), stockPromises: new Map(), resolvedStock: new Map(),
+  defaultRegistrations: new Map(), defaultSettings: new Map(), defaultPromises: new Map(), resolvedDefault: new Map(),
 }
 
 function readJson(source: string): unknown {
@@ -164,7 +164,7 @@ export function resolveQueueSelection(env: QueueProviderEnv = process.env): Queu
   const routes = env.QUEUE_ROUTES
   if (!rawStrategy?.startsWith('npm:')) {
     if (routes?.trim()) throw new QueueDriverError('invalid_configuration')
-    return { mode: 'stock', baseline: rawStrategy === 'async' ? 'async' : 'local' }
+    return { mode: 'baseline', baseline: rawStrategy === 'async' ? 'async' : 'local' }
   }
   if (host.selectionMemo?.strategy === rawStrategy && host.selectionMemo.routes === routes) return host.selectionMemo.selection
   const name = packageNameSchema.safeParse(rawStrategy.slice('npm:'.length))
@@ -210,7 +210,7 @@ function qualifiedRoute(name: string, custom: QueueProviderManifest['queueRouteQ
 function registeredProviders(registrations: readonly QueueProviderRegistration[]): Map<string, RegisteredProvider> {
   if (!Array.isArray(registrations as unknown)) throw new QueueDriverError('invalid_registration')
   const packages = new Map<string, RegisteredProvider>()
-  const stock = new Map<QueueStrategyType, RegisteredProvider>()
+  const defaultRegistrations = new Map<QueueStrategyType, RegisteredProvider>()
   for (const registration of registrations) {
     if (!registration || typeof registration.load !== 'function') throw new QueueDriverError('invalid_registration')
     const parsed = packageMetadataSchema.safeParse(registration.packageMetadata)
@@ -221,67 +221,67 @@ function registeredProviders(registrations: readonly QueueProviderRegistration[]
     if (packages.has(packageName)) throw new QueueDriverError('invalid_registration', { packageName })
     const registered = { registration, metadata }
     if (strategy !== undefined) {
-      if ((strategy !== 'local' && strategy !== 'async') || stock.has(strategy)
-        || metadata.name !== stockPackageNames[strategy] || metadata.openMercato.queueDriver.edition !== 'oss'
+      if ((strategy !== 'local' && strategy !== 'async') || defaultRegistrations.has(strategy)
+        || metadata.name !== defaultPackageNames[strategy] || metadata.openMercato.queueDriver.edition !== 'oss'
         || (registration.settings !== undefined && typeof registration.settings !== 'function')) {
         throw new QueueDriverError('invalid_registration', { packageName })
       }
-      stock.set(strategy, registered)
-    } else if (registration.settings !== undefined || packageName === stockPackageNames.local || packageName === stockPackageNames.async) {
+      defaultRegistrations.set(strategy, registered)
+    } else if (registration.settings !== undefined || packageName === defaultPackageNames.local || packageName === defaultPackageNames.async) {
       throw new QueueDriverError('invalid_registration', { packageName })
     }
     packages.set(packageName, registered)
   }
-  host.stockRegistrations = stock
+  host.defaultRegistrations = defaultRegistrations
   return packages
 }
 
-export function getRegisteredStockQueueProvider<Strategy extends QueueStrategyType>(
+export function getRegisteredDefaultQueueProvider<Strategy extends QueueStrategyType>(
   strategy: Strategy,
-): ResolvedStockDriver<Strategy> | null {
-  return (host.resolvedStock.get(strategy) as ResolvedStockDriver<Strategy> | undefined) ?? null
+): ResolvedDefaultDriver<Strategy> | null {
+  return (host.resolvedDefault.get(strategy) as ResolvedDefaultDriver<Strategy> | undefined) ?? null
 }
 
-export function getRegisteredStockQueueProviderOptions<Strategy extends QueueStrategyType>(
+export function getRegisteredDefaultQueueProviderOptions<Strategy extends QueueStrategyType>(
   strategy: Strategy,
-): StockSettings<Strategy> | null {
-  const entry = host.stockRegistrations.get(strategy)
+): DefaultSettings<Strategy> | null {
+  const entry = host.defaultRegistrations.get(strategy)
   if (!entry) return null
-  const cached = host.stockSettings.get(strategy)
+  const cached = host.defaultSettings.get(strategy)
   if (cached && 'error' in cached) throw cached.error
-  if (cached) return cached.options as StockSettings<Strategy>
+  if (cached) return cached.options as DefaultSettings<Strategy>
   try {
     const options = entry.registration.settings?.()
-    const settings = options === undefined ? undefined : stockSettingsSchemas[strategy].parse(options)
+    const settings = options === undefined ? undefined : defaultSettingsSchemas[strategy].parse(options)
     const validated = Object.freeze({ settings: settings === undefined ? undefined : Object.freeze(settings) as QueueOptions<Strategy> })
-    host.stockSettings.set(strategy, { options: validated as StockSettings<QueueStrategyType> })
+    host.defaultSettings.set(strategy, { options: validated as DefaultSettings<QueueStrategyType> })
     return validated
   } catch {
     const error = new QueueDriverError('invalid_configuration', { packageName: entry.metadata.name })
-    host.stockSettings.set(strategy, { error })
+    host.defaultSettings.set(strategy, { error })
     throw error
   }
 }
 
-export async function loadRegisteredStockQueueProvider<Strategy extends QueueStrategyType>(
+export async function loadRegisteredDefaultQueueProvider<Strategy extends QueueStrategyType>(
   strategy: Strategy,
-): Promise<ResolvedStockDriver<Strategy> | null> {
-  const entry = host.stockRegistrations.get(strategy)
+): Promise<ResolvedDefaultDriver<Strategy> | null> {
+  const entry = host.defaultRegistrations.get(strategy)
   if (!entry) return null
-  let pending = host.stockPromises.get(strategy)
+  let pending = host.defaultPromises.get(strategy)
   if (!pending) {
-    const options = getRegisteredStockQueueProviderOptions(strategy)
-    pending = resolveStockDriver(strategy, entry, options ?? {})
-    host.stockPromises.set(strategy, pending)
+    const options = getRegisteredDefaultQueueProviderOptions(strategy)
+    pending = resolveDefaultDriver(strategy, entry, options ?? {})
+    host.defaultPromises.set(strategy, pending)
   }
-  return pending as Promise<ResolvedStockDriver<Strategy>>
+  return pending as Promise<ResolvedDefaultDriver<Strategy>>
 }
 
-async function resolveStockDriver<Strategy extends QueueStrategyType>(
+async function resolveDefaultDriver<Strategy extends QueueStrategyType>(
   strategy: Strategy,
   { registration, metadata }: RegisteredProvider,
-  options: StockSettings<Strategy>,
-): Promise<ResolvedStockDriver<Strategy>> {
+  options: DefaultSettings<Strategy>,
+): Promise<ResolvedDefaultDriver<Strategy>> {
   const context = { packageName: metadata.name }
   const driver = await withDeadline(() => registration.load(), host.initialization?.timeoutMs ?? defaultTimeoutMs, 'load_failed', context)
   const value = objectRecord(driver)
@@ -290,13 +290,13 @@ async function resolveStockDriver<Strategy extends QueueStrategyType>(
     || typeof value.probe !== 'function' || typeof value.resourceIdentity !== 'function') {
     throw new QueueDriverError('incompatible_driver', context)
   }
-  const resolved = { driver: driver as StockQueueDriver<Strategy>, ...options }
-  host.resolvedStock.set(strategy, resolved as ResolvedStockDriver<QueueStrategyType>)
+  const resolved = { driver: driver as DefaultQueueDriver<Strategy>, ...options }
+  host.resolvedDefault.set(strategy, resolved as ResolvedDefaultDriver<QueueStrategyType>)
   return resolved
 }
 
 function contextKey(env: QueueProviderEnv, selection: QueueProviderSelection): string {
-  return JSON.stringify(selection.mode === 'stock'
+  return JSON.stringify(selection.mode === 'baseline'
     ? selection
     : [env.QUEUE_STRATEGY, env.QUEUE_ROUTES, parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)])
 }
@@ -334,8 +334,8 @@ async function bootstrap(
     ? await withDeadline(host.loadManifest, timeoutMs, 'load_failed')
     : { queueProviders: registrations ?? [] }
   const providers = registeredProviders(manifest.queueProviders)
-  if (selection.mode === 'stock') {
-    await loadRegisteredStockQueueProvider(selection.baseline)
+  if (selection.mode === 'baseline') {
+    await loadRegisteredDefaultQueueProvider(selection.baseline)
     return null
   }
   const context = { packageName: selection.packageName }
@@ -354,7 +354,7 @@ async function bootstrap(
   }
   const factory = loaded as QueueDriverDefinition
   const routes = prepareRoutes(selection, factory, requirements)
-  await loadRegisteredStockQueueProvider(selection.baseline)
+  await loadRegisteredDefaultQueueProvider(selection.baseline)
   const runtime = await withDeadline(async (signal) => {
     const created = await factory.createDriver({ routes: new Map(routes), signal, timeoutMs })
     if (signal.aborted) await closeLateResource(created, timeoutMs, context)
@@ -617,7 +617,7 @@ function digest(value: unknown): string {
 }
 
 export async function describeQueueRouting(queueNames: readonly string[] = []): Promise<{
-  selection: { mode: 'stock' | 'npm'; baseline: QueueStrategyType; packageName?: string }
+  selection: { mode: 'baseline' | 'npm'; baseline: QueueStrategyType; packageName?: string }
   fingerprint: string
   routes: ReadonlyArray<{ queueName: string; transport: string; resourceFingerprint: string }>
 }> {
@@ -625,8 +625,8 @@ export async function describeQueueRouting(queueNames: readonly string[] = []): 
   const selection = resolveQueueSelection()
   const runtime = await host.initialization?.promise
   const strategy = selection.baseline
-  const registered = await loadRegisteredStockQueueProvider(strategy)
-  const stockDriver = registered?.driver ?? (await stockFallbacks[strategy]()).queueDriver
+  const registered = await loadRegisteredDefaultQueueProvider(strategy)
+  const defaultDriver = registered?.driver ?? (await defaultFallbacks[strategy]()).queueDriver
   const allNames = new Set([...builtInQueueNames, ...queueNames, ...runtime?.routes.keys() ?? []])
   const routes = await Promise.all([...allNames].sort(compareCodeUnits).map(async (queueName) => {
     const route = runtime?.routes.get(queueName)
@@ -637,17 +637,18 @@ export async function describeQueueRouting(queueNames: readonly string[] = []): 
         resourceFingerprint: digest([route.sourceIdentity, route.deadLetterIdentity, route.exclusiveIdentities, route.capabilities]),
       }
     }
-    const resource = await withDeadline(() => stockDriver.resourceIdentity(queueName, registered?.settings),
-      host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', { queueName, packageName: stockPackageNames[strategy] })
-    return { queueName, transport: stockPackageNames[strategy], resourceFingerprint: digest(resource) }
+    const resource = await withDeadline(() => defaultDriver.resourceIdentity(queueName, registered?.settings),
+      host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', { queueName, packageName: defaultPackageNames[strategy] })
+    return { queueName, transport: defaultPackageNames[strategy], resourceFingerprint: digest(resource) }
   }))
   const publicSelection = selection.mode === 'npm'
     ? { mode: selection.mode, baseline: strategy, packageName: selection.packageName }
     : selection
+  const fingerprintSelection = selection.mode === 'baseline' ? { mode: 'stock', baseline: strategy } : publicSelection
   return {
     selection: publicSelection,
     routes,
-    fingerprint: digest([publicSelection, stockDriver.packageVersion, runtime?.metadata, routes]),
+    fingerprint: digest([fingerprintSelection, defaultDriver.packageVersion, runtime?.metadata, routes]),
   }
 }
 

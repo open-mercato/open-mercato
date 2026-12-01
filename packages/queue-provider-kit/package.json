@@ -30,9 +30,9 @@
       "types": "./src/introspection.ts",
       "default": "./dist/introspection.js"
     },
-    "./stock": {
-      "types": "./src/stock.ts",
-      "default": "./dist/stock.js"
+    "./default-provider": {
+      "types": "./src/default-provider.ts",
+      "default": "./dist/default-provider.js"
     }
   },
   "scripts": {
