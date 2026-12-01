@@ -8,6 +8,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
@@ -261,7 +262,10 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
           having: () => builder,
           limit: () => builder,
           async execute() {
-            if (table === 'customer_people') mappings.push(table)
+            if (table === 'customer_people') {
+              mappings.push(table)
+              return [{ entity_id: 'person-from-profile' }]
+            }
             if (table !== 'search_tokens' || !isLookup) return []
             if (conditions.entity_type === PERSON) lookups.push(conditions.organization_id)
             return matches.filter(
@@ -337,7 +341,7 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     const { ctx, lookups } = createScopedCtx({})
 
     await expect(resolve(ctx)).resolves.toEqual([])
-    expect(lookups).toEqual(['parent'])
+    expect(lookups).toEqual([['parent']])
   })
 
   it.each([
@@ -429,24 +433,24 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     await expect(resolve(ctx)).resolves.toBeNull()
   })
 
-  it('keeps the text filter when only a descendant organization has a match', async () => {
+  it('returns a match held only by a descendant organization, with a single lookup', async () => {
     const { ctx, lookups } = createScopedCtx({
       matches: [{ entity_id: 'person-child', organization_id: 'child' }],
       organizationIds: ['parent', 'child'],
     })
 
-    await expect(resolve(ctx)).resolves.toBeNull()
-    expect(lookups).toEqual(['parent', ['parent', 'child']])
+    await expect(resolve(ctx)).resolves.toEqual(['person-child'])
+    expect(lookups).toEqual([['parent', 'child']])
   })
 
-  it('keeps the text filter for a descendant profile match without mapping its ids', async () => {
+  it('maps a descendant profile match to its person ids', async () => {
     const { ctx, mappings } = createScopedCtx({
       matches: [{ entity_id: 'profile-child', organization_id: 'child', entity_type: PROFILE }],
       organizationIds: ['parent', 'child'],
     })
 
-    await expect(resolve(ctx)).resolves.toBeNull()
-    expect(mappings).toEqual([])
+    await expect(resolve(ctx)).resolves.toEqual(['person-from-profile'])
+    expect(mappings).toEqual(['customer_people'])
   })
 
   it('returns an empty list when no listed organization has a match', async () => {
@@ -458,7 +462,7 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     await expect(resolve(ctx)).resolves.toEqual([])
   })
 
-  it('returns only the selected organization matches when it has any', async () => {
+  it('returns matches across the selected organization and its descendants', async () => {
     const { ctx } = createScopedCtx({
       matches: [
         { entity_id: 'person-parent', organization_id: 'parent' },
@@ -467,7 +471,7 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
       organizationIds: ['parent', 'child'],
     })
 
-    await expect(resolve(ctx)).resolves.toEqual(['person-parent'])
+    await expect(resolve(ctx)).resolves.toEqual(['person-parent', 'person-child'])
   })
 
   it.each([
@@ -478,6 +482,117 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
 
     await expect(resolve(ctx)).resolves.toEqual([])
     expect(lookups).toHaveLength(1)
+  })
+})
+
+describe('customers api utils - search organization scope (#9007)', () => {
+  type RecordedQuery = { table: string; conditions: Record<string, unknown> }
+
+  function createRecordingDb(rows: Record<string, Array<Record<string, unknown>>>) {
+    const queries: RecordedQuery[] = []
+    const db = {
+      selectFrom(table: string) {
+        const recorded: RecordedQuery = { table, conditions: {} }
+        queries.push(recorded)
+        const builder: Record<string, unknown> = {
+          select: () => builder,
+          groupBy: () => builder,
+          having: () => builder,
+          where(column: unknown, _op?: unknown, value?: unknown) {
+            if (typeof column === 'string') recorded.conditions[column] = value
+            return builder
+          },
+          async execute() {
+            return rows[table] ?? []
+          },
+        }
+        return builder
+      },
+    }
+    return { db, queries }
+  }
+
+  type OrganizationScopeFixture = Pick<CrudCtx, 'selectedOrganizationId' | 'organizationIds'>
+  type ScopedCtxFixture = OrganizationScopeFixture & {
+    auth: { tenantId: string }
+    container: { resolve: (key: string) => unknown }
+  }
+
+  function createScopedCtx(db: unknown, scope: OrganizationScopeFixture): CrudCtx {
+    const em = { getKysely: () => db }
+    const fixture: ScopedCtxFixture = {
+      auth: { tenantId: 'tenant-1' },
+      ...scope,
+      container: { resolve: (key: string) => (key === 'em' ? em : undefined) },
+    }
+    return fixture as unknown as CrudCtx
+  }
+
+  const personSources = [
+    { entityType: 'customers:customer_entity', fields: ['display_name'] },
+    {
+      entityType: 'customers:customer_person_profile',
+      fields: ['first_name'],
+      mapToEntityIds: { table: 'customer_people', targetColumn: 'entity_id' },
+    },
+  ]
+
+  it('searches the selected organization and its descendants when a parent is selected', async () => {
+    const { db, queries } = createRecordingDb({
+      search_tokens: [{ entity_id: 'record-in-child' }],
+      customer_people: [{ entity_id: 'person-in-child' }],
+    })
+    const ctx = createScopedCtx(db, {
+      selectedOrganizationId: 'org-parent',
+      organizationIds: ['org-parent', 'org-child'],
+    })
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: personSources })
+
+    expect(new Set(result as string[])).toEqual(new Set(['record-in-child', 'person-in-child']))
+    const tokenQueries = queries.filter((query) => query.table === 'search_tokens')
+    expect(tokenQueries).toHaveLength(2)
+    for (const query of tokenQueries) {
+      expect(query.conditions.organization_id).toEqual(['org-parent', 'org-child'])
+    }
+    const mapQuery = queries.find((query) => query.table === 'customer_people')
+    expect(mapQuery?.conditions.organization_id).toEqual(['org-parent', 'org-child'])
+  })
+
+  it('falls back to the selected organization when no organization list is resolved', async () => {
+    const { db, queries } = createRecordingDb({ search_tokens: [{ entity_id: 'record-1' }] })
+    const ctx = createScopedCtx(db, { selectedOrganizationId: 'org-1', organizationIds: null })
+
+    await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: [personSources[0]] })
+
+    const tokenQuery = queries.find((query) => query.table === 'search_tokens')
+    expect(tokenQuery?.conditions.organization_id).toEqual(['org-1'])
+  })
+
+  it('leaves organization unrestricted only for an unrestricted ("All organizations") scope', async () => {
+    const { db, queries } = createRecordingDb({ search_tokens: [{ entity_id: 'record-1' }] })
+    const ctx = createScopedCtx(db, { selectedOrganizationId: null, organizationIds: null })
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: [personSources[0]] })
+
+    expect(result).toEqual(['record-1'])
+    const tokenQuery = queries.find((query) => query.table === 'search_tokens')
+    expect(tokenQuery).toBeDefined()
+    expect(tokenQuery?.conditions).not.toHaveProperty('organization_id')
+  })
+
+  it('matches nothing for an explicitly empty organization scope instead of searching tenant-wide', async () => {
+    const { db, queries } = createRecordingDb({
+      search_tokens: [{ entity_id: 'record-elsewhere' }],
+      customer_people: [{ entity_id: 'person-elsewhere' }],
+    })
+    const ctx = createScopedCtx(db, { selectedOrganizationId: null, organizationIds: [] })
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: personSources })
+
+    expect(result).toEqual([])
+    expect(queries.some((query) => query.table === 'search_tokens')).toBe(false)
+    expect(queries.some((query) => query.table === 'customer_people')).toBe(false)
   })
 })
 

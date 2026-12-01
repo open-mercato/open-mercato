@@ -32,8 +32,7 @@ The fallback is skipped only when all of these hold: the token lookup ran and fo
 ## Risks
 
 - A wrong skip condition would silently drop search results. Old and new route behavior were compared against a real Postgres query engine before delivery.
-- A parent organization with matches only in a descendant still runs the slow fallback, to keep results unchanged.
-- #9629 also edits `utils.ts`; whichever merges second resolves the conflict.
+- After merging #9629 the token lookup itself covers the selected organization's descendants, so a descendant-only match is returned directly and the separate list-wide lookup was removed.
 - The issue is assigned to another maintainer (`haxiorz`). No open PR or claim signal beyond the assignee was found. This run does not change the issue's assignment or labels.
 - Terms past the `search_text` token cap on records with missing or stale entity tokens could be matched only by the fallback through profile tokens (review finding, declined: covering it adds a lookup to every no-match search).
 - Validation gate on `4f150f466b`, re-checked on `2b3242f605` (local runner): build, generate, i18n checks and `build:app` pass. Three failures are outside this change:
