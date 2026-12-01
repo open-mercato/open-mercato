@@ -43,7 +43,6 @@ test('TC-CRM-9252 opens deal details for a view-only role and denies deal writes
         'customers.interactions.view',
         'customers.deals.view',
         'customers.pipelines.view',
-        'dashboards.view',
         'customers.activities.view',
         'customers.roles.view',
       ],

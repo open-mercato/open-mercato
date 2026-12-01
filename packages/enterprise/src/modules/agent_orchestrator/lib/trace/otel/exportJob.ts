@@ -214,6 +214,83 @@ export async function enqueueOtelExportForRunEvent(
   return enqueueBestEffort({ runId: gate.runId, attempt: 0 }, gate.delayMs, gate.tenantId, deps.enqueue)
 }
 
+export type DisposedProposalScope = {
+  proposalId: string
+  tenantId: string
+  organizationId: string
+}
+
+export type DisposedProposalRun = {
+  runId: string
+  agentId: string
+  runStatus: string
+  runCreatedAt: Date
+  runCompletedAt: Date | null
+}
+
+export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEventDeps & {
+  findProposalRun: (scope: DisposedProposalScope) => Promise<DisposedProposalRun | null>
+  now?: () => number
+}
+
+/**
+ * Whether the run's first export is still pending. A running run is exported
+ * when it completes. A terminal run is exported no earlier than
+ * `completedAt + delayMs`; a terminal run without `completedAt` (an ingest
+ * whose spans carry no end) was exported from `run.ingested`, so its creation
+ * time anchors the window instead.
+ */
+function isFirstExportPending(run: DisposedProposalRun, delayMs: number, nowMs: number): boolean {
+  if (run.runStatus === 'running') return true
+  const exportAnchor = run.runCompletedAt ?? run.runCreatedAt
+  return nowMs < exportAnchor.getTime() + delayMs
+}
+
+function readDisposedProposalScope(payload: unknown): DisposedProposalScope | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  const { proposalId, tenantId, organizationId } = record
+  if (typeof proposalId !== 'string' || proposalId === '') return null
+  if (typeof tenantId !== 'string' || tenantId === '') return null
+  if (typeof organizationId !== 'string' || organizationId === '') return null
+  return { proposalId, tenantId, organizationId }
+}
+
+/**
+ * Re-export trigger for a proposal decision. A human decision usually lands
+ * long after the run was exported, so this re-exports the proposal's run
+ * (looked up tenant and organization scoped), whose export now carries the
+ * `om.proposal.disposition` span. A decision made while the run's first
+ * export is still pending (an auto-approval right after the run, or a quick
+ * human verdict) is skipped: that export already carries it. Ids are
+ * deterministic, so the repeated run spans merge. Same gate and best-effort
+ * semantics as {@link enqueueOtelExportForRunEvent}.
+ */
+export async function enqueueOtelExportForDisposedProposal(
+  payload: unknown,
+  container: OtelExportContainer,
+  deps: EnqueueOtelExportForDisposedProposalDeps,
+): Promise<boolean> {
+  let runEvent: { id: string; tenantId: string; agentId: string } | null = null
+  try {
+    const deployment = resolveOtelExportDeployment(deps.env ?? process.env)
+    if (!deployment.enabled) return false
+    const scope = readDisposedProposalScope(payload)
+    if (!scope) return false
+    const run = await deps.findProposalRun(scope)
+    if (!run) return false
+    if (isFirstExportPending(run, deployment.delayMs, (deps.now ?? Date.now)())) return false
+    runEvent = { id: run.runId, tenantId: scope.tenantId, agentId: run.agentId }
+  } catch (error) {
+    logger.warn('otel export disposed-proposal gate failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportExportError(error, OTEL_EXPORT_ERROR_CODES.enqueueFailed, {})
+    return false
+  }
+  return enqueueOtelExportForRunEvent(runEvent, container, deps)
+}
+
 export type FinishedProcessScope = {
   tenantId: string
   organizationId: string
