@@ -214,6 +214,56 @@ export async function enqueueOtelExportForRunEvent(
   return enqueueBestEffort({ runId: gate.runId, attempt: 0 }, gate.delayMs, gate.tenantId, deps.enqueue)
 }
 
+export type DisposedProposalScope = {
+  proposalId: string
+  tenantId: string
+  organizationId: string
+}
+
+export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEventDeps & {
+  findProposalRun: (scope: DisposedProposalScope) => Promise<{ runId: string; agentId: string } | null>
+}
+
+function readDisposedProposalScope(payload: unknown): DisposedProposalScope | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  const { proposalId, tenantId, organizationId } = record
+  if (typeof proposalId !== 'string' || proposalId === '') return null
+  if (typeof tenantId !== 'string' || tenantId === '') return null
+  if (typeof organizationId !== 'string' || organizationId === '') return null
+  return { proposalId, tenantId, organizationId }
+}
+
+/**
+ * Re-export trigger for a proposal decision. A human decision usually lands
+ * long after the run was exported, so this re-exports the proposal's run
+ * (looked up tenant and organization scoped), whose export now carries the
+ * `om.proposal.disposition` span. Ids are deterministic, so the repeated run
+ * spans merge. Same gate and best-effort semantics as {@link enqueueOtelExportForRunEvent}.
+ */
+export async function enqueueOtelExportForDisposedProposal(
+  payload: unknown,
+  container: OtelExportContainer,
+  deps: EnqueueOtelExportForDisposedProposalDeps,
+): Promise<boolean> {
+  let runEvent: { id: string; tenantId: string; agentId: string } | null = null
+  try {
+    if (!resolveOtelExportDeployment(deps.env ?? process.env).enabled) return false
+    const scope = readDisposedProposalScope(payload)
+    if (!scope) return false
+    const run = await deps.findProposalRun(scope)
+    if (!run) return false
+    runEvent = { id: run.runId, tenantId: scope.tenantId, agentId: run.agentId }
+  } catch (error) {
+    logger.warn('otel export disposed-proposal gate failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportExportError(error, OTEL_EXPORT_ERROR_CODES.enqueueFailed, {})
+    return false
+  }
+  return enqueueOtelExportForRunEvent(runEvent, container, deps)
+}
+
 export type FinishedProcessScope = {
   tenantId: string
   organizationId: string
