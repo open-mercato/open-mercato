@@ -24,6 +24,9 @@ Main advanced during diagnosis; merged main f0ecd16b93 after confirming #11320 h
 
 ## Evidence
 
+- Updated-main PR run 46636279617 passed 13 shards; checkout TC-CHKT-048 failed from unbootstrapped DI and MikroORM result mismatch (also blocks typecheck). Reused shared `withClient` DB fixture helper with scoped PostgreSQL queries and affected-row assertions. Staff TC-STAFF-8590 at both widths stalled at its first source-mode click because Description is not a named group; scope through the actual CrudForm field wrapper, preserving all CSP assertions.
+- Final review task 97e6ec43 was cancelled before execution with no verdict; restarting this same task is required, without creating an additional task.
+
 - Main run 46522778429: nine failures in shards 6, 7, 15. Child 19f4fa29 confirmed all roots with retry traces.
 - PR #11350 run 46507844323 passes eight original timeline/lock cases; follow-up trace proves unrelated earlier row read due to unsupported `id` filter while the requested interaction had correct deal linkage.
 - Local gate initially passed first six commands; unit tests failed solely because Info-ZIP was absent. Added task-local `/tmp/stabilize-11366-tools/extracted/usr/bin` to PATH for verification, without repository or OS dependency changes.
