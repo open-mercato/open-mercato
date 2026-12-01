@@ -43,27 +43,31 @@ export function normalizeModuleLocator(value: string): string | null {
   return parseModuleLocator(value)?.identity ?? null
 }
 
-export function resolveModuleRequirement(requirement: string, modules: readonly ModuleIdentity[]): string | undefined {
+export function resolveModuleIdentity<T extends ModuleIdentity>(requirement: string, modules: readonly T[]): T | undefined {
   const direct = modules.find((module) => module.id === requirement)
-  if (direct) return direct.id
+  if (direct) return direct
   const parsed = parseModuleLocator(requirement)
   if (!parsed || parsed.kind === 'module') return undefined
   const matches = modules.filter((module) => module.locators?.some((locator) => normalizeModuleLocator(locator) === parsed.identity))
-  if (matches.length > 0) return matches[0].id
+  if (matches.length > 0) return matches[0]
   const repositoryName = requirement.replace(/^github:/i, '')
   if (/^[a-z0-9][a-z0-9._-]*$/i.test(repositoryName)) {
-    const repositories = new Map<string, string>()
+    const repositories = new Map<string, T>()
     for (const module of modules) {
       for (const locator of module.locators ?? []) {
         const source = parseModuleLocator(locator)
         if (source?.kind === 'github' && source.identity.endsWith(`/${repositoryName.toLowerCase()}`) && !repositories.has(source.identity)) {
-          repositories.set(source.identity, module.id)
+          repositories.set(source.identity, module)
         }
       }
     }
     if (repositories.size === 1) return repositories.values().next().value
   }
   return undefined
+}
+
+export function resolveModuleRequirement(requirement: string, modules: readonly ModuleIdentity[]): string | undefined {
+  return resolveModuleIdentity(requirement, modules)?.id
 }
 
 export function getModuleRequirementHint(requirement: string): string {
