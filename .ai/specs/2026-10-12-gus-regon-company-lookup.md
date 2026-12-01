@@ -161,7 +161,7 @@ None — no entities and no migrations. `GusCompany` is a transient DTO (see API
 
 ## Migration & Compatibility
 - Additive per `BACKWARD_COMPATIBILITY.md`: a new package, new module id `gus_regon`, new ACL feature `gus_regon.lookup`, new API routes `/api/gus_regon/*`, new i18n keys, new CLI command and new injection-table entries on existing spots. No existing contract surface is renamed, removed or narrowed; no migrations.
-- Versioned with the monorepo (`0.10.0`, `workspace:*` dependencies, published by `scripts/publish-packages.sh`); no changeset (core has none).
+- Versioned with the monorepo (`0.11.0`, `workspace:*` dependencies, published by `scripts/publish-packages.sh`); no changeset (core has none).
 - Users of the official-modules preview (`@open-mercato/gus-regon` was never published to npm from official-modules) have nothing to migrate.
 
 ## Implementation Plan
@@ -185,7 +185,7 @@ None — no entities and no migrations. `GusCompany` is a transient DTO (see API
 2. `createGusLookupWidget` + `GusFieldMap`; built-in widget moved onto the factory; unit tests.
 
 ### Phase 5: Port into core (2026-10-12)
-1. Package moved to `packages/gus-regon` with core conventions (`gateway-tpay` layout, `0.10.0`, `workspace:*`, `ko` locale).
+1. Package moved to `packages/gus-regon` with core conventions (`gateway-tpay` layout, `0.11.0`, `workspace:*`, `ko` locale).
 2. Spot mapping reduced to the `companyForm` host; write-only secrets handled in integration-test fixtures.
 3. Logging via `createLogger` + `reportError`; provider env preset, CLI and `onTenantCreated` hook.
 4. Wiring: `apps/mercato` module list and dependency, Dockerfile, create-app template (commented), `scripts/template-sync.ts`, `.env.example` (app + template), auth ACL labels, user guide page.
