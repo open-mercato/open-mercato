@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild'
 import { glob } from 'glob'
+import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFileSync, createAtomicWritePlugin } from './lib/add-js-extension.mjs'
@@ -24,19 +25,21 @@ async function resolveEntryPoints(packageDir, entryPoints, extraIgnore) {
   })
 }
 
-function isOwnedSourceMap(sourceMapPath, outbase) {
+function ownedSourceMapDigest(sourceMapPath, outbase) {
   try {
-    const sourceMap = JSON.parse(readFileSync(sourceMapPath, 'utf8'))
-    if (!Array.isArray(sourceMap?.sources) || !sourceMap.sources.length) return false
-    if (sourceMap.sourceRoot !== undefined && typeof sourceMap.sourceRoot !== 'string') return false
-    return sourceMap.sources.every((source) => {
+    const contents = readFileSync(sourceMapPath, 'utf8')
+    const sourceMap = JSON.parse(contents)
+    if (!Array.isArray(sourceMap?.sources) || !sourceMap.sources.length) return null
+    if (sourceMap.sourceRoot !== undefined && typeof sourceMap.sourceRoot !== 'string') return null
+    const owned = sourceMap.sources.every((source) => {
       if (typeof source !== 'string') return false
       const sourcePath = resolve(dirname(sourceMapPath), sourceMap.sourceRoot ?? '', source)
       const relativeSourcePath = relative(outbase, sourcePath)
       return relativeSourcePath !== '..' && !relativeSourcePath.startsWith(`..${sep}`) && !isAbsolute(relativeSourcePath)
     })
+    return owned ? createHash('sha256').update(contents).digest('hex') : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -49,9 +52,11 @@ async function snapshotCompiledOutputs(outdir, outbase) {
   const maps = await glob('**/*.map', { cwd: outdir, nodir: true, absolute: true, dot: true })
   return maps.flatMap((mapPath) => {
     const mapIdentity = outputIdentity(mapPath)
-    if (!mapIdentity || !isOwnedSourceMap(mapPath, outbase)) return []
+    if (!mapIdentity) return []
+    const mapDigest = ownedSourceMapDigest(mapPath, outbase)
+    if (!mapDigest) return []
     const outputPath = mapPath.slice(0, -4)
-    return [{ mapPath, mapIdentity, outputPath, fileIdentity: outputIdentity(outputPath) }]
+    return [{ mapPath, mapIdentity, mapDigest, outputPath, fileIdentity: outputIdentity(outputPath) }]
   })
 }
 
@@ -151,9 +156,10 @@ export async function buildPackage(packageDir, userOptions = {}) {
           build.onEnd((result) => {
             if (result.errors.length || !result.outputFiles?.length) return
             const currentOutputPaths = new Set(result.outputFiles.map((file) => file.path))
-            for (const { mapPath, mapIdentity, outputPath, fileIdentity } of previousOutputs) {
+            for (const { mapPath, mapIdentity, mapDigest, outputPath, fileIdentity } of previousOutputs) {
               if (currentOutputPaths.has(mapPath) || outputIdentity(mapPath) !== mapIdentity) continue
               if (currentOutputPaths.has(outputPath) || outputIdentity(outputPath) !== fileIdentity) continue
+              if (ownedSourceMapDigest(mapPath, resolvedOutbase) !== mapDigest) continue
               rmSync(outputPath, { force: true })
               rmSync(mapPath, { force: true })
             }

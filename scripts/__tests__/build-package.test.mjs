@@ -136,16 +136,21 @@ test('base builds preserve runtime modules emitted from other source roots', asy
 test('clean builds preserve a previously obsolete module replaced during compilation', async (context) => {
   const packageDir = createPackage(context)
   writePreviousOutput(packageDir, 'replaced.js', 'src/old.ts')
+  const mapPath = path.join(packageDir, 'dist/replaced.js.map')
+  const timestamp = 1_000
+  fs.utimesSync(mapPath, timestamp, timestamp)
 
   await buildPackage(packageDir, {
     clearDist: true,
     beforeBuild() {
-      writePreviousOutput(packageDir, 'replaced.js', 'src/new.ts')
+      const sourceMap = fs.readFileSync(mapPath, 'utf8')
+      fs.writeFileSync(mapPath, sourceMap.replace('old.ts', 'new.ts'))
+      fs.utimesSync(mapPath, timestamp, timestamp)
     },
   })
 
   assert.equal(fs.existsSync(path.join(packageDir, 'dist/replaced.js')), true)
-  assert.match(fs.readFileSync(path.join(packageDir, 'dist/replaced.js.map'), 'utf8'), /new\.ts/)
+  assert.match(fs.readFileSync(mapPath, 'utf8'), /new\.ts/)
 })
 
 test('base compilation preserves copied assets and outputs without valid ownership metadata', async (context) => {
