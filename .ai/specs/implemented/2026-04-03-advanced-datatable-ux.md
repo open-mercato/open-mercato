@@ -20,7 +20,7 @@ Upgrade the shared `DataTable` component with eight production-grade features: (
 - All entity fields (including detail-page-only fields like "Legal Name", "Website", "Domain") must appear in the filter and column chooser — auto-discovered from custom field definitions API
 - Filter fields, column chooser fields, and search behavior must be auto-discoverable without hardcoded per-page arrays
 - Search must be full-text across all main text columns (name, email, phone, description), not just the name column
-- Sticky column must be the first data column (after the checkbox), not the checkbox itself — and must follow column reorder (whichever column is first becomes sticky)
+- Sticky column must be the first data column (after the checkbox), not the checkbox itself — and must follow column reorder (whichever column is first becomes sticky). When the checkbox column is present it is pinned as well, at the edge, so the pinned data column never covers it (updated 2026-11-07)
 
 ---
 
@@ -230,11 +230,12 @@ type ColumnChooserField = {
 ### F6 — Sticky First Data Column & Table Margins
 
 **Changes**:
-- The first data column (after the checkbox, if present) gets `position: sticky; left: 0; z-index: 10; background: bg-background` so it stays visible during horizontal scroll
-- The checkbox column is NOT sticky — only the first data column (typically name/title) is pinned
+- The first data column (after the checkbox, if present) gets `position: sticky; z-index: 10; background: bg-background` so it stays visible during horizontal scroll. It pins at `left: 0`, or at `left: 3rem` (`md:left-12`) when the checkbox column is present
+- The first data column (typically name/title) remains the identifying pinned column. When bulk selection is active, the checkbox column (fixed `w-12`, 48px) is pinned too, at `left: 0`. Pinning only the data column at `left: 0` made it slide over the scrolling checkboxes, so rows could not be selected after a horizontal scroll (updated 2026-11-07)
+- The pinned-column edge shadow is rendered only on the first data column; pinning applies at the `md` breakpoint and up
 - When columns are reordered via drag-and-drop, whichever column ends up in the first position automatically becomes the new sticky column
 - Table container gets horizontal padding/margins (`mx-1 sm:mx-2`) so it doesn't touch screen edges
-- Implemented via CSS — applied dynamically based on `headerIndex === 0` / `cellIndex === 0`
+- Implemented via CSS — applied dynamically based on `headerIndex === 0` / `cellIndex === 0`, with the left offset switching to `md:left-12` when the checkbox column is pinned
 
 **New prop** — opt-in via `stickyFirstColumn={true}`. Defaults to `false` so existing pages are unaffected. Enabled on customers people, companies, and deals pages.
 
@@ -342,6 +343,91 @@ type ColumnChooserField = {
 ---
 
 ## Backward Compatibility
+
+### Migration & Backward Compatibility
+
+The shared filter normalizer rejects an empty `$or`, including one nested in an
+`$and` or another `$or`, with a `TypeError`. It also rejects unsupported field
+operators in object and array syntax, including mixed supported/unsupported
+operator objects. BasicQueryEngine and HybridQueryEngine (indexed, fallback and
+custom-entity storage) propagate this rejection before executing a row query.
+This corrects predicates previously discarded as though no constraint existed.
+
+Absent filters, `{}`, `[]`, and `{ $and: [] }` retain their unconstrained meaning.
+Supported operators, custom-field aliases, and array filter metadata retain their
+existing behavior. The approved repair adds `not_ilike` to `FilterOp` and the
+optional field-level `WhereOps.$not: { $ilike: string }` shape. Exported function
+signatures, API routes, schema, and tenant/organization scope stay unchanged. No compatibility mode preserves discarded
+predicates: the issue explicitly requires rejection or an explicit false predicate.
+
+Module authors must omit optional OR conditions when no restriction is intended,
+and use an explicit impossible predicate such as `{ id: { $in: [] } }` when no
+records may match. Correct unsupported operators in module code or saved presets.
+Operators should audit custom module presets before upgrading; no migration or
+new configuration is required. See `UPGRADE_NOTES.md`.
+
+Regression coverage checks empty and nested OR, unsupported object/array
+operators, mixed operators, unconstrained empty filters, and propagation through
+both engines and Hybrid storage/fallback modes. The storefront assortment
+deny-all helper already uses an empty overlap predicate. Reviewed callers in
+entity-record search, scheduler visibility, WMS search, and staff time-entry
+access add a guaranteed branch or guard the empty case.
+
+### PR #7996 caller compatibility repair
+
+`has_all_of` now compiles to an AND of singleton `$overlap` predicates in both
+the tree and legacy compilers. Multiple all-of conditions retain each predicate
+instead of overwriting a sibling `$and`. Native SQL arrays retain `&&`; a
+JSONB array such as staff `role_ids` uses `?|` with bound string values. Basic
+custom-field storage applies each overlap through its own scoped EXISTS so
+different selected tags can match different stored value rows. Staff role
+filtering emits `$overlap` rather than unsupported `$contains`.
+
+Regression coverage sends every other advertised UI operator through both
+compilers and `normalizeFilters`, preserves multiple all-of constraints, and
+checks JSONB/native-array SQL and the real staff route filter configuration.
+`does_not_contain` now uses its existing `$not: { $ilike: string }` output,
+normalized to the additive `not_ilike` operation. All advertised operators pass
+compiler-to-normalizer conformance tests. Malformed negation, other nested
+operators, non-string patterns, and top-level `$not` are rejected. No general
+NOT expression is introduced.
+
+Plaintext SQL preserves the supplied ILIKE pattern, including wrapper wildcards
+and already escaped `%`, `_`, and backslash literals. SQL null and absent values
+do not satisfy negation. A known encrypted or unknown base field requires an
+indexable term and enabled search-token storage; otherwise it throws TypeError.
+Encrypted negation excludes records matching all query token hashes, independent
+of word order, under the existing tokenizer's prefix/minimum-length semantics.
+It is not arbitrary substring matching over ciphertext. Both token-presence and
+token-exclusion predicates correlate the exact entity, record, field, tenant, and
+record organization, intersected with the requested organization scope. Missing,
+wrong-scope, or wrong-field token evidence cannot satisfy the negative branch.
+No token-result cache is introduced.
+
+Custom fields and custom-storage documents can mix plaintext and ciphertext
+independently of a base encryption map. Each scalar value uses plaintext SQL or
+scoped token exclusion according to its stored envelope. Unsearchable encrypted
+values fail closed; they never use ciphertext NOT ILIKE. Arrays require a present
+scalar value, and any matching, unsearchable encrypted, or unsupported non-scalar
+value prevents negation from matching. Basic EAV and Hybrid JSONB paths agree.
+Custom-field token context follows the selected source entity, record and
+organization. Basic reuses definition/source scoring in both data and count;
+Hybrid preserves first-non-null source precedence. Declared secondary sources,
+including generated aliases, remain supported. Token evidence is scoped to the
+record/entity/field, not to each individual stored value. Table-only/unresolved
+joins reject negative filters rather than discarding them. Forced custom-document
+storage rejects secondary joins it cannot resolve. Joined OR predicates retain their
+original disjunct through the existing scoped join resolver; custom-storage OR
+branches are also preserved.
+
+`negated-text.pg.test.ts` creates an isolated random PostgreSQL schema and verifies
+both engines, custom storage, escaped literals, short/empty patterns, encrypted
+token presence/scope, multi-value custom fields, direct joins, and mixed join OR.
+It runs only with the explicit disposable-test URL `OM_QUERY_NEGATION_PG_URL` and
+removes its own schema. Ordinary CI retains the ungated compiler/normalizer and
+SQL parity coverage. No route-level HTTP 400 adapter is added.
+
+### Existing UI compatibility
 
 All features are opt-in via new props. Existing pages that don't pass these props see zero behavior change.
 
@@ -475,10 +561,10 @@ User opens column chooser
 - Persist order in component state; sync with perspectives if active
 
 **Step 3.4 — Sticky checkbox column**
-- Apply `position: sticky; left: 0; z-index: 1` to the checkbox column `<th>`/`<td>` when `bulkActions` is provided
-- Add subtle right border shadow on the sticky column when table is scrolled horizontally
+- Only when `stickyFirstColumn` is enabled and the checkbox column is present: apply `position: sticky; left: 0; z-index: 10` to the checkbox column `<th>`/`<td>` and offset the first data column to `md:left-12`
+- Keep the right edge shadow on the first data column only
 - Ensure sticky works with horizontal overflow on the table container
-- No separate prop — automatic when checkboxes are present
+- No separate prop — follows `stickyFirstColumn` (updated 2026-11-07)
 
 **Step 3.5 — Wire column chooser on customers pages**
 - Define full column sets for people, companies, and deals (all entity fields + custom fields)
@@ -599,7 +685,7 @@ No other new dependencies. All other features built on existing TanStack React T
 - [x] Step 5.7: Updated search placeholders to indicate broader scope
 
 ### Phase 6 — UX Bug Fixes (added 2026-04-04)
-- [x] Step 6.1: Sticky column corrected — first data column, not checkbox; follows DnD reorder
+- [x] Step 6.1: Sticky column corrected — first data column, not checkbox; follows DnD reorder. Updated 2026-11-07 (#8961): the checkbox column is pinned at the edge alongside it, first data column offset to `md:left-12`
 - [x] Step 6.2: Bulk action buttons hidden when no rows selected (was: disabled but visible)
 - [x] Step 6.3: Column chooser dedup — available section excludes already-selected columns
 - [x] Step 6.4: Advanced filter opens with pre-populated condition row (was: empty requiring extra click)
@@ -615,6 +701,10 @@ No other new dependencies. All other features built on existing TanStack React T
 
 | Date | Change |
 |------|--------|
+| 2026-11-27 | Pinned-column edge shadows (first data column, actions column) are shown only while content is scrolled underneath them, matching Step 3.4. |
+| 2026-10-29 | #7996: Add approved narrow negated ILIKE support with scoped encrypted-token exclusion, resolved custom-field sources, preserved join/custom-storage OR groups, and disposable-PostgreSQL regression coverage. |
+| 2026-10-28 | #7996: Repair all-of compilation and JSONB staff role filters. |
+| 2026-10-26 | #7831: Reject empty OR and unsupported QueryEngine field operators; preserve absent-filter semantics and document module/preset migration. |
 | 2026-04-03 | Initial skeleton with open questions |
 | 2026-04-03 | Full spec after Q&A — 4 phases, 8 features, UX designer notes incorporated |
 | 2026-04-03 | Added F8 — virtual scrolling via `@tanstack/react-virtual` (row + column virtualization) |
@@ -623,3 +713,4 @@ No other new dependencies. All other features built on existing TanStack React T
 | 2026-04-04 | Added F9 (auto-discovery) and F10 (full-text search). Post-implementation requirements documented. |
 | 2026-04-04 | Phase 5: useAutoDiscoveredFields hook, auto mode props, $or query engine support, customer pages migrated to auto mode |
 | 2026-04-04 | Phase 6: UX bug fixes — sticky column, bulk action visibility, column chooser dedup, filter UX, page size dropdown, DnD persistence, hydration fix |
+| 2026-11-07 | Checkbox column pinned alongside the sticky first data column (#8961) — F6, Step 3.4 and Step 6.1 updated |

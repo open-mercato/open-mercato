@@ -7,9 +7,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runCaptureSync } from './compose.mjs'
+import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runCaptureSync, runStreaming } from './compose.mjs'
 import { resolveStackPorts } from './constants.mjs'
 import { readEnvValue } from './env-file.mjs'
+import { ensureOpenCodePassword } from './env-setup.mjs'
 import { formatInfraProblem, startInfraServices } from './infra-preflight.mjs'
 
 const LOOPBACK_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal'])
@@ -22,6 +23,7 @@ export function ensureMcpSharedDir(repoRoot) {
 
 export function infraUp(repoRooot, { profiles = [] } = {}) {
   const repoRoot = repoRooot ?? resolveRepoRoot()
+  ensureOpenCodePassword(repoRoot)
   ensureMcpSharedDir(repoRoot)
   const upArgs = []
   for (const profile of profiles) {
@@ -62,7 +64,7 @@ export function externalDatabaseHost(repoRoot, env = process.env) {
 // infraUp plus the shared preflight: distinguishes missing CLI / compose,
 // stopped daemon, port conflicts, and failed healthchecks instead of a bare
 // non-zero compose exit. Returns { ok, problem? }; never touches volumes.
-export async function startInfra(repoRoot, { profiles = [], env = process.env, log = console.log, beforeUp, startImpl = startInfraServices } = {}) {
+export async function startInfra(repoRoot, { profiles = [], env = process.env, log = console.log, logs, beforeUp, protectExistingServices = false, startImpl = startInfraServices } = {}) {
   ensureMcpSharedDir(repoRoot)
   const externalHost = externalDatabaseHost(repoRoot, env)
   if (externalHost) {
@@ -74,6 +76,8 @@ export async function startInfra(repoRoot, { profiles = [], env = process.env, l
     upArgs: profiles.flatMap((profile) => ['--profile', profile]),
     cwd: repoRoot,
     beforeUp,
+    protectExistingServices,
+    ...(logs ? { runStreamingImpl: async (command, args, options) => ({ status: await runStreaming(command, args, { ...options, env, logs }) }) } : {}),
     log,
   })
 }

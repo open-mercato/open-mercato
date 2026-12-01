@@ -84,10 +84,6 @@ jest.mock('../../frontend/LanguageSwitcher', () => ({
   LanguageSwitcher: () => <div data-testid="language-switcher" />,
 }))
 
-jest.mock('../upgrades/UpgradeActionBanner', () => ({
-  UpgradeActionBanner: () => <div data-testid="upgrade-action-banner" />,
-}))
-
 jest.mock('../devtools', () => ({
   UmesDevToolsPanel: () => null,
 }))
@@ -158,6 +154,24 @@ describe('AppShell', () => {
         new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }),
       ) as typeof fetch
     }
+  })
+
+  it('names the home crumb with text when the dashboard is the current page', () => {
+    mockPathname = '/backend'
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Dashboard content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    const breadcrumbNav = screen.getByRole('navigation', { name: 'Breadcrumb' })
+    const currentPage = breadcrumbNav.querySelector('[data-slot="breadcrumb-page"]') as HTMLElement
+    expect(currentPage).toHaveAttribute('aria-current', 'page')
+    // `aria-label` is not allowed on a span without a role, so it may be
+    // ignored and the icon-only crumb left without a name.
+    expect(currentPage).not.toHaveAttribute('aria-label')
+    expect(currentPage).toHaveTextContent('Dashboard')
   })
 
   it.each([
@@ -283,6 +297,30 @@ describe('AppShell', () => {
     expect(screen.getByRole('main')).toHaveAttribute('tabindex', '-1')
   })
 
+  // Modules portal banners (e.g. record locks) into `#om-top-banners`; while
+  // nothing is portaled in, the slot must not keep its bottom margin as an
+  // empty gap above every page.
+  it('collapses the top banner slot while it is empty and keeps it as a portal target', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Child content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    const bannerSlot = document.getElementById('om-top-banners')
+    expect(bannerSlot).not.toBeNull()
+    expect(bannerSlot).toHaveClass('empty:hidden')
+    expect(bannerSlot).toBeEmptyDOMElement()
+
+    const banner = document.createElement('div')
+    banner.textContent = 'Multiple users are currently on this record.'
+    bannerSlot?.appendChild(banner)
+
+    expect(bannerSlot).not.toBeEmptyDOMElement()
+    expect(bannerSlot).toHaveTextContent('Multiple users are currently on this record.')
+  })
+
   it('keeps the incoming page breadcrumb when the pathname change and ApplyBreadcrumb land in the same commit', () => {
     const { rerender } = renderWithProviders(
       <AppShell email="demo@example.com" groups={groups}>
@@ -302,6 +340,24 @@ describe('AppShell', () => {
     const activePage = within(breadcrumbNav).getByText((_, el) => el?.getAttribute('data-slot') === 'breadcrumb-page')
     expect(activePage).toHaveTextContent('Roles')
     expect(within(breadcrumbNav).getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/backend')
+  })
+
+  it('renders sidebar group labels in the full muted text color', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    const labels = Array.from(document.querySelectorAll('[data-sidebar-group="true"] > button'))
+    expect(labels.length).toBeGreaterThan(0)
+    for (const label of labels) {
+      // An opacity modifier on the muted text token drops 12 px labels to
+      // 2.77:1 on white and 4.17:1 on the dark background.
+      expect(label.className).toMatch(/(^|\s)text-muted-foreground(\s|$)/)
+      expect(label.className).not.toMatch(/text-muted-foreground\/\d+/)
+    }
   })
 
   it('applies a local logo immediately and restores the original shell logo', () => {
@@ -493,31 +549,16 @@ describe('AppShell', () => {
     })
   })
 
-  it('renders the upgrade action banner only for users who can manage upgrade actions', () => {
-    const { rerender } = renderWithProviders(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions={false}
-      >
-        <div>Child content</div>
-      </AppShell>,
+  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
+    renderWithProviders(
+      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
       { dict },
     )
 
-    expect(screen.queryByTestId('upgrade-action-banner')).not.toBeInTheDocument()
-
-    rerender(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions
-      >
-        <div>Child content</div>
-      </AppShell>,
-    )
-
-    expect(screen.getByTestId('upgrade-action-banner')).toBeInTheDocument()
+    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
+      spotId: 'backend:layout:top',
+      context: expect.objectContaining({ canManageUpgradeActions: false }),
+    }))
   })
 
   it('resets breadcrumb to server-provided values when pathname changes', async () => {
