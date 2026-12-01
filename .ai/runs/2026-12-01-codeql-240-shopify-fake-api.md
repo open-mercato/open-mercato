@@ -26,11 +26,13 @@ The fixture serves import integration tests. Keep request input forms and suppor
 
 ## Progress
 
+PR: #11393
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Update fixture routing
 
-- [ ] 1.1 Parse and match the request hostname
+- [x] 1.1 Parse and match the request hostname — b98897996280ff71e42a9f85aeeab317f2e27bfd
 
 ### Phase 2: Verify the change
 
