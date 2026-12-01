@@ -237,7 +237,7 @@ export async function startWorkflow(
   options: StartWorkflowOptions,
   container?: WorkflowRuleContainer | null,
 ): Promise<WorkflowInstance> {
-  const { instance } = await startOrReuseWorkflow(em, options)
+  const { instance } = await startOrReuseWorkflow(em, options, container)
   return instance
 }
 
@@ -259,7 +259,8 @@ class BusinessKeyHeldByEndedInstance extends Error {
  */
 export async function startOrReuseWorkflow(
   em: EntityManager,
-  options: StartWorkflowOptions
+  options: StartWorkflowOptions,
+  container?: WorkflowRuleContainer | null,
 ): Promise<StartWorkflowResult> {
   const {
     workflowId,

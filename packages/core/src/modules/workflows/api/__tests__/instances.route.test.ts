@@ -570,7 +570,8 @@ describe('Workflow Instances API', () => {
       expect(data.data.created).toBe(true)
       expect(workflowExecutor.startOrReuseWorkflow).toHaveBeenCalledWith(
         mockEm,
-        expect.objectContaining({ businessKey: 'order:42', reusePolicy: 'allow_duplicate' })
+        expect.objectContaining({ businessKey: 'order:42', reusePolicy: 'allow_duplicate' }),
+        mockContainer,
       )
       await flushBackgroundWorkflowExecution()
       expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
