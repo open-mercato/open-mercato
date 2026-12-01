@@ -251,11 +251,13 @@ test('documentation and module PRs run affected typecheck and related unit tests
   ])
 })
 
-test('RUN_FULL_UNIT_TESTS=true runs full yarn test on scoped PRs', () => {
-  assert.deepEqual(runValidationSteps({ changedPath: 'packages/core/src/modules/customers/index.ts', runFullUnitTests: true }), [
-    'typecheck --filter=[HEAD^1]...',
-    'test',
-  ])
+test('RUN_FULL_UNIT_TESTS=true or empty fails open to full yarn test on scoped PRs', () => {
+  for (const runFullUnitTests of [true, '']) {
+    assert.deepEqual(runValidationSteps({ changedPath: 'packages/core/src/modules/customers/index.ts', runFullUnitTests }), [
+      'typecheck --filter=[HEAD^1]...',
+      'test',
+    ])
+  }
 })
 
 test('forced full-suite PRs run full typecheck and unit gates', () => {
