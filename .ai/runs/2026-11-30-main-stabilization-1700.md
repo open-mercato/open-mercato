@@ -74,3 +74,9 @@ PR: #11320
 - Independent task `ea401ae2` settled on 2026-12-01 without a final verdict. Its notes independently passed the first six configured commands, 29 focused entity/notification cases, 79 schedule-dialog/ActivityCard cases, 18 actual ActivityTimeline cases, strict console validation and template parity. It reproduced unit failures; app build was interrupted. The tentative row-time finding was retracted after tracing the actual ActivityTimeline consumer. This is incomplete review, not approval.
 - Parent re-read the reviewed diff and validated all five focused suites together: 126 tests passed. No source changes followed the reviewed head. No merge, reopening, new PR or automerge occurred.
 - Remaining steps 2.2 and 3.1 stay pending. PR body and run summary capture the closure and validation blockers; this run releases only its own claim. Review evidence is available as `stabilization-review-evidence.md` in the cockpit Assets view.
+
+## Resumed autonomous completion — 2026-12-01
+
+- After the closed-PR report, the operator explicitly requested continued autonomous work until completion. This supersedes the earlier closure handoff for this run: reuse the same PR and branch, preserving draft status; do not create a replacement. Fresh own claim `c55a6f53c51435fde92b5e9815730ae0d39b6d6f` acquired.
+- Additional test repairs in `3816b1e728` exercise exchange-rate update validation and snapshots through its actual locked execute path rather than its removed prepare hook. Numeric form validation now asserts the input accessible description, avoiding duplicate inline/summary text matches while preserving blocked-submit and correction assertions. Focused currency31 and numeric15 tests passed.
+- Both child task slots remain consumed. Continue the existing final reviewer only after the remaining implementation and validation pass; no new child task is permitted.
