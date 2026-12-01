@@ -84,4 +84,47 @@ describe('DataTable injection registry readiness', () => {
       queryClient.clear()
     }
   })
+
+  it('waits for an injected bulk action before showing the selection column', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    let resolveWidget: (widget: InjectionDataWidgetModule) => void = () => {}
+    const widgetPromise = new Promise<InjectionDataWidgetModule>((resolve) => { resolveWidget = resolve })
+    const loadWidget = jest.fn(() => widgetPromise)
+    registerEnabledModuleIds(['example'])
+    registerCoreInjectionWidgets([{
+      key: 'example:payment-bulk-action',
+      moduleId: 'example',
+      source: 'app',
+      widgetId: 'example.payment-bulk-action',
+      loader: loadWidget,
+    }])
+    registerCoreInjectionTables([{
+      moduleId: 'example',
+      table: { 'data-table:registry.bulk-payments:bulk-actions': ['example.payment-bulk-action'] },
+    }])
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale="en" dict={{}}>
+            <DataTable columns={COLUMNS} data={ROWS} extensionTableId="registry.bulk-payments" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      )
+      await waitFor(() => expect(loadWidget).toHaveBeenCalledTimes(1))
+      expect(readHeaders()).toEqual([])
+
+      await act(async () => {
+        resolveWidget({
+          metadata: { id: 'example.payment-bulk-action' },
+          bulkActions: [{ id: 'archive', label: 'Archive', onExecute: async () => ({ ok: true }) }],
+        })
+        await widgetPromise
+      })
+      await waitFor(() => expect(readHeaders()).toEqual(['', 'Reference', 'Status', 'Amount']))
+      expect(screen.getByRole('checkbox', { name: 'Select all rows' })).toBeVisible()
+    } finally {
+      queryClient.clear()
+    }
+  })
 })

@@ -507,7 +507,7 @@ export default {
 
 - 2026-11-30 (#11114) — Aligned widget and bulk action selections and added perspective-aware current-view exports for Customer Tasks and custom-entity records.
 
-- 2026-11-03 (#8649): Initial table rendering also waits for injected row actions, because they determine the Actions column. Todos waits for custom-field definitions and computes columns synchronously; known seeded Todo field labels are localized only while their stored labels match the English defaults. Administrator-customized labels retain precedence. Description and assignee headers have locale entries mirrored into the standalone template. Delayed-action, custom-header and Polish Todos host regressions cover the first-paint behavior; table IDs and public props remain unchanged.
+- 2026-11-03 (#8649): Initial table rendering waits for injected row and bulk actions, which determine whether the Actions and selection columns appear. Todos waits for custom-field definitions and computes columns synchronously. Known seeded Todo field labels are localized while their stored labels match the English defaults. Administrator-customized labels retain precedence. Description and assignee headers have locale entries mirrored into the standalone template. Delayed-action, custom-header and Polish Todos host regressions cover the first-paint behavior.
 
 - 2026-10-29: Handle rejected injection registry chunks and failed translation prerequisites as terminal, recoverable extension failures. Added bootstrap rejection, base-table fallback, shared-state recovery and hook regressions; documented downstream empty-registry setup and the fresh-cookie scope residual. Human screen QA and the existing QA gate remain required.
 
