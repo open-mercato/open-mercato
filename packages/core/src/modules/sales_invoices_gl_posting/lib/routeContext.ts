@@ -68,27 +68,36 @@ export async function resolveScopedRouteContext(req: Request): Promise<ScopedRou
   }
 }
 
-export type BusyMessage = { key: string; fallback: string }
+export type RouteMessage = { key: string; fallback: string }
+
+export type RouteErrorMessages = {
+  busy: RouteMessage
+  invalid: RouteMessage
+}
 
 /**
  * Maps a route failure to a JSON response: a `CrudHttpError` keeps its status
- * and body, a `ZodError` is 400, an unavailable advisory lock is 503 with the
- * given busy message, anything else is logged and answered with 500.
+ * and body, a `ZodError` is 400 with the given invalid-request message, an
+ * unavailable advisory lock is 503 with the given busy message, anything else
+ * is logged and answered with 500.
  */
-export async function routeErrorResponse(err: unknown, label: string, busy: BusyMessage) {
+export async function routeErrorResponse(err: unknown, label: string, messages: RouteErrorMessages) {
   if (isCrudHttpError(err)) {
     return NextResponse.json(err.body, { status: err.status })
   }
+  const { translate } = await resolveTranslations()
   if (err instanceof z.ZodError) {
-    return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
+    return NextResponse.json(
+      { error: translate(messages.invalid.key, messages.invalid.fallback), details: err.issues },
+      { status: 400 },
+    )
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(err)
   if (interceptorRejection) {
     return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   }
-  const { translate } = await resolveTranslations()
   if (err instanceof AdvisoryLockUnavailableError) {
-    return NextResponse.json({ error: translate(busy.key, busy.fallback) }, { status: 503 })
+    return NextResponse.json({ error: translate(messages.busy.key, messages.busy.fallback) }, { status: 503 })
   }
   logger.error(`${label} Unexpected error`, { err })
   return NextResponse.json(

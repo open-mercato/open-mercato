@@ -9,6 +9,7 @@
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Faktury w walucie obcej będzie można księgować, gdy moduł sprzedaży zacznie zapisywać kurs faktury.",
   "sales_invoices_gl_posting.errors.forbidden": "Brak dostępu",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Przypisz dokładnie jedno konto przychodów do każdej pozycji faktury.",
+  "sales_invoices_gl_posting.errors.invalidPostingRequest": "Żądanie zaksięgowania jest nieprawidłowe.",
   "sales_invoices_gl_posting.errors.invalidRequest": "Żądanie zapisu ustawień jest nieprawidłowe.",
   "sales_invoices_gl_posting.errors.invoiceIdRequired": "Nie udało się ustalić, której faktury dotyczy ta zmiana, więc nie została zapisana.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "Nie znaleziono faktury sprzedaży.",

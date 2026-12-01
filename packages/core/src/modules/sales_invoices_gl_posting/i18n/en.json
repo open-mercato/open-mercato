@@ -9,6 +9,7 @@
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Foreign-currency invoices can be posted once sales stores the invoice exchange rate.",
   "sales_invoices_gl_posting.errors.forbidden": "Forbidden",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Assign exactly one revenue account to every invoice line.",
+  "sales_invoices_gl_posting.errors.invalidPostingRequest": "The posting request is invalid.",
   "sales_invoices_gl_posting.errors.invalidRequest": "The settings request is invalid.",
   "sales_invoices_gl_posting.errors.invoiceIdRequired": "The invoice this change targets could not be identified, so it was not applied.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "Sales invoice not found.",

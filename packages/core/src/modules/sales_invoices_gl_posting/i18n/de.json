@@ -9,6 +9,7 @@
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Rechnungen in Fremdwährung können gebucht werden, sobald der Verkauf den Rechnungskurs speichert.",
   "sales_invoices_gl_posting.errors.forbidden": "Zugriff verweigert",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Weisen Sie jeder Rechnungsposition genau ein Erlöskonto zu.",
+  "sales_invoices_gl_posting.errors.invalidPostingRequest": "Die Buchungsanfrage ist ungültig.",
   "sales_invoices_gl_posting.errors.invalidRequest": "Die Anfrage für die Einstellungen ist ungültig.",
   "sales_invoices_gl_posting.errors.invoiceIdRequired": "Die Rechnung, auf die sich diese Änderung bezieht, konnte nicht ermittelt werden. Die Änderung wurde nicht übernommen.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "Ausgangsrechnung nicht gefunden.",

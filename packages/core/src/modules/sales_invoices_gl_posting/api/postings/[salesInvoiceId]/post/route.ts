@@ -15,9 +15,15 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['sales_invoices_gl_posting.invoices.post'] },
 }
 
-const POSTING_BUSY = {
-  key: 'sales_invoices_gl_posting.errors.postingBusy',
-  fallback: 'This invoice is being posted by another request. Try again.',
+const POSTING_ERRORS = {
+  busy: {
+    key: 'sales_invoices_gl_posting.errors.postingBusy',
+    fallback: 'This invoice is being posted by another request. Try again.',
+  },
+  invalid: {
+    key: 'sales_invoices_gl_posting.errors.invalidPostingRequest',
+    fallback: 'The posting request is invalid.',
+  },
 }
 
 const salesInvoiceIdSchema = z.uuid()
@@ -79,7 +85,7 @@ async function POST(req: Request, context: RouteParams) {
       operationDate: result.operationDate,
     })
   } catch (err) {
-    return routeErrorResponse(err, 'sales_invoices_gl_posting.postings.POST', POSTING_BUSY)
+    return routeErrorResponse(err, 'sales_invoices_gl_posting.postings.POST', POSTING_ERRORS)
   }
 }
 
