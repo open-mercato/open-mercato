@@ -104,6 +104,7 @@ export async function findExactBalanceForUpdate(
   )
 }
 
+/** Locks the warehouse row: every caller here mutates inventory balances in the same transaction, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
 export async function requireWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -115,7 +116,7 @@ export async function requireWarehouse(
     em,
     Warehouse,
     { id: warehouseId, deletedAt: null },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })

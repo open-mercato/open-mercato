@@ -189,6 +189,9 @@ describe('WmsReservationService.reserveInTransaction', () => {
     expect(em.persist).toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalled()
 
+    const warehouseLockCall = findOneWithDecryption.mock.calls.find(([, entity]) => entity === Warehouse)
+    expect(warehouseLockCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+
     const balanceLockCall = findWithDecryption.mock.calls.find(([, entity]) => entity === InventoryBalance)
     expect(balanceLockCall?.[3]).toMatchObject({
       lockMode: LockMode.PESSIMISTIC_WRITE,

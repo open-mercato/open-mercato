@@ -138,6 +138,7 @@ function resolveAuthorizedScope(
   return resolveScope(ctx, input)
 }
 
+/** Locks the warehouse row for the same reason as `requireWarehouse` in commands/shared.ts: a reservation changes balances, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
 async function requireScopedWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -148,7 +149,7 @@ async function requireScopedWarehouse(
     em,
     Warehouse,
     { id: warehouseId, ...scopePredicate(scope), deletedAt: null },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
