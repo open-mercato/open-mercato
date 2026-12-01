@@ -2,8 +2,10 @@ import {
   withScopedPayload,
   findMatchingEntityIdsBySearchTokensAcrossSources,
   findMatchingEntityIdsWithQueryEngine,
+  resolveListSearchEntityIds,
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
@@ -209,6 +211,166 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
     })
 
     expect(maxInFlight).toBe(2)
+  })
+})
+
+describe('customers api utils - resolveListSearchEntityIds', () => {
+  const PERSON = 'customers:customer_entity'
+
+  type TokenRow = { entity_id: string; organization_id: string }
+
+  function createScopedCtx(options: {
+    matches?: TokenRow[]
+    indexedOrganizationIds?: string[]
+    selectedOrganizationId?: string | null
+    organizationIds?: string[] | null
+  }) {
+    const {
+      matches = [],
+      indexedOrganizationIds = ['parent'],
+      selectedOrganizationId = 'parent',
+      organizationIds = ['parent'],
+    } = options
+    const lookups: Array<unknown> = []
+    const db = {
+      selectFrom(table: string) {
+        let organizations: unknown
+        let isLookup = false
+        const matchesScope = (organizationId: string) => {
+          if (organizations === undefined) return true
+          return Array.isArray(organizations) ? organizations.includes(organizationId) : organizations === organizationId
+        }
+        const builder = {
+          select: () => builder,
+          where(column: unknown, _operator?: unknown, value?: unknown) {
+            if (typeof column === 'string' && column.endsWith('organization_id')) organizations = value
+            return builder
+          },
+          groupBy() {
+            isLookup = true
+            return builder
+          },
+          having: () => builder,
+          limit: () => builder,
+          async execute() {
+            if (table !== 'search_tokens' || !isLookup) return []
+            lookups.push(organizations)
+            return matches.filter((row) => matchesScope(row.organization_id))
+          },
+          async executeTakeFirst() {
+            return indexedOrganizationIds.some(matchesScope) ? { one: 1 } : undefined
+          },
+        }
+        return builder
+      },
+    }
+    const ctx = {
+      auth: { tenantId: 'tenant-1' },
+      selectedOrganizationId,
+      organizationIds,
+      container: { resolve: (key: string) => (key === 'em' ? { getKysely: () => db } : undefined) },
+    } as any
+    return { ctx, lookups }
+  }
+
+  function resolve(ctx: any, query = 'ada') {
+    return resolveListSearchEntityIds({
+      ctx,
+      query,
+      listEntityType: PERSON,
+      sources: [{ entityType: PERSON, fields: ['display_name'] }],
+    })
+  }
+
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    clearSearchTokenPresenceCache()
+    delete process.env.OM_SEARCH_ENABLED
+    delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+    delete process.env.OM_SEARCH_MIN_LEN
+  })
+
+  afterAll(() => {
+    process.env = originalEnv
+  })
+
+  it('returns the matched ids', async () => {
+    const { ctx } = createScopedCtx({ matches: [{ entity_id: 'person-1', organization_id: 'parent' }] })
+
+    await expect(resolve(ctx)).resolves.toEqual(['person-1'])
+  })
+
+  it('returns an empty list when indexed records do not match, with a single lookup', async () => {
+    const { ctx, lookups } = createScopedCtx({})
+
+    await expect(resolve(ctx)).resolves.toEqual([])
+    expect(lookups).toEqual(['parent'])
+  })
+
+  it.each([
+    ['the query is blank', '   ', {}],
+    ['no fragment is long enough to tokenize', 'a', {}],
+    ['search is disabled', 'ada', { OM_SEARCH_ENABLED: 'false' }],
+    ['ILIKE is enabled for non-encrypted fields', 'ada', { OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: 'true' }],
+  ])('keeps the text filter when %s', async (_case, query, env) => {
+    Object.assign(process.env, env)
+    const { ctx } = createScopedCtx({})
+
+    await expect(resolve(ctx, query)).resolves.toBeNull()
+  })
+
+  it('keeps the text filter when the listed organizations have no tokens', async () => {
+    const { ctx } = createScopedCtx({ indexedOrganizationIds: ['elsewhere'] })
+
+    await expect(resolve(ctx)).resolves.toBeNull()
+  })
+
+  it('keeps the text filter when the list covers no organization', async () => {
+    const { ctx } = createScopedCtx({ selectedOrganizationId: null, organizationIds: [] })
+
+    await expect(resolve(ctx)).resolves.toBeNull()
+  })
+
+  it('keeps the text filter when only a descendant organization has a match', async () => {
+    const { ctx, lookups } = createScopedCtx({
+      matches: [{ entity_id: 'person-child', organization_id: 'child' }],
+      organizationIds: ['parent', 'child'],
+    })
+
+    await expect(resolve(ctx)).resolves.toBeNull()
+    expect(lookups).toEqual(['parent', ['parent', 'child']])
+  })
+
+  it('returns an empty list when no listed organization has a match', async () => {
+    const { ctx } = createScopedCtx({
+      matches: [{ entity_id: 'person-outside', organization_id: 'sibling' }],
+      organizationIds: ['parent', 'child'],
+    })
+
+    await expect(resolve(ctx)).resolves.toEqual([])
+  })
+
+  it('returns only the selected organization matches when it has any', async () => {
+    const { ctx } = createScopedCtx({
+      matches: [
+        { entity_id: 'person-parent', organization_id: 'parent' },
+        { entity_id: 'person-child', organization_id: 'child' },
+      ],
+      organizationIds: ['parent', 'child'],
+    })
+
+    await expect(resolve(ctx)).resolves.toEqual(['person-parent'])
+  })
+
+  it.each([
+    ['all organizations', null],
+    ['a list of organizations', ['parent', 'child']],
+  ])('returns an empty list for %s without a selected organization', async (_case, organizationIds) => {
+    const { ctx, lookups } = createScopedCtx({ selectedOrganizationId: null, organizationIds })
+
+    await expect(resolve(ctx)).resolves.toEqual([])
+    expect(lookups).toHaveLength(1)
   })
 })
 

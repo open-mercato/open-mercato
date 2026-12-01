@@ -4,7 +4,13 @@ import { sql } from 'kysely'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { QueryCustomFieldSource, QueryJoinEdge, QueryEngine } from '@open-mercato/shared/lib/query/types'
-import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import {
+  findEntityIdsBySearchTokens,
+  type SearchTokenDatabase,
+  type SearchTokenLookupResult,
+} from '@open-mercato/shared/lib/search/tokenLookup'
+import { createSearchTokenAvailability, type SearchTokenProbeDb } from '@open-mercato/shared/lib/search/availability'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
@@ -33,6 +39,12 @@ type SearchTokenSource = {
     tenantColumn?: string
     organizationColumn?: string
   }
+}
+
+type SearchTokenSourcesInput = {
+  ctx: CrudCtx
+  sources: SearchTokenSource[]
+  query: string
 }
 
 async function enrichSearchSourcesWithCustomFieldTokens(
@@ -104,9 +116,9 @@ async function findSearchTokenEntityIds({
   entityType,
   fields,
   query,
-}: SearchTokenMatchInput): Promise<string[] | null> {
+}: SearchTokenMatchInput): Promise<SearchTokenLookupResult> {
   const em = ctx.container.resolve('em') as EntityManager
-  return findEntityIdsBySearchTokensCompat({
+  return findEntityIdsBySearchTokens({
     db: em.getKysely<SearchTokenDatabase>(),
     entityType,
     query,
@@ -159,41 +171,93 @@ async function mapScopedEntityIds({
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
 }
 
-export async function findMatchingEntityIdsBySearchTokensAcrossSources({
+async function lookupSearchTokensAcrossSources({
   ctx,
   sources,
   query,
-}: {
-  ctx: CrudCtx
-  sources: SearchTokenSource[]
-  query: string
-}): Promise<string[] | null> {
+}: SearchTokenSourcesInput): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
-  if (!trimmed) return null
+  if (!trimmed) return { matched: false, reason: 'empty-query' }
 
   const enrichedSources = await enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
   const perSource = await Promise.all(
-    enrichedSources.map(async (source) => {
-      const rawIds = await findSearchTokenEntityIds({
+    enrichedSources.map(async (source): Promise<SearchTokenLookupResult> => {
+      const lookup = await findSearchTokenEntityIds({
         ctx,
         entityType: source.entityType,
         fields: source.fields,
         query: trimmed,
       })
-      if (rawIds === null) return null
-      return source.mapToEntityIds
-        ? await mapScopedEntityIds({ ctx, ids: rawIds, config: source.mapToEntityIds })
-        : rawIds
+      if (!lookup.matched || !source.mapToEntityIds) return lookup
+      return { matched: true, ids: await mapScopedEntityIds({ ctx, ids: lookup.ids, config: source.mapToEntityIds }) }
     }),
   )
 
   const matchedIds = new Set<string>()
-  for (const entityIds of perSource) {
-    if (entityIds === null) return null
-    entityIds.forEach((id) => matchedIds.add(id))
+  for (const lookup of perSource) {
+    if (!lookup.matched) return lookup
+    lookup.ids.forEach((id) => matchedIds.add(id))
   }
 
-  return Array.from(matchedIds)
+  return { matched: true, ids: Array.from(matchedIds) }
+}
+
+export async function findMatchingEntityIdsBySearchTokensAcrossSources(
+  input: SearchTokenSourcesInput,
+): Promise<string[] | null> {
+  const lookup = await lookupSearchTokensAcrossSources(input)
+  if (lookup.matched) return lookup.ids
+  return lookup.reason === 'empty-query' ? null : []
+}
+
+function listCoversMoreThanSelectedOrganization({ selectedOrganizationId, organizationIds }: CrudCtx): boolean {
+  if (!selectedOrganizationId || !organizationIds) return false
+  return organizationIds.some((organizationId) => organizationId !== selectedOrganizationId)
+}
+
+async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Promise<boolean> {
+  const organizationIds = ctx.organizationIds
+    ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+  if (organizationIds && organizationIds.length === 0) return false
+  const em = ctx.container.resolve('em') as EntityManager
+  const availability = createSearchTokenAvailability({
+    getDb: () => em.getKysely<SearchTokenDatabase>() as unknown as SearchTokenProbeDb,
+    getConfig: resolveSearchConfig,
+    applyOrganizationScope: (probe, column, scope) => probe.where(column, 'in', scope.ids),
+    logDebug: () => {},
+  })
+  return availability.hasTokens(
+    entityType,
+    ctx.auth?.tenantId ?? null,
+    organizationIds ? { ids: organizationIds, includeNull: false } : null,
+  )
+}
+
+/**
+ * Entity ids a list search can be restricted to. `null` means the token index
+ * cannot answer, so the caller must run its text filter. An empty array means
+ * that filter could not find anything either: it would resolve through the same
+ * tokens, across the organizations the list covers.
+ */
+export async function resolveListSearchEntityIds({
+  ctx,
+  listEntityType,
+  sources,
+  query,
+}: SearchTokenSourcesInput & { listEntityType: string }): Promise<string[] | null> {
+  const selected = await lookupSearchTokensAcrossSources({ ctx, sources, query })
+  if (!selected.matched) return null
+  if (selected.ids.length > 0) return selected.ids
+  if (resolveSearchConfig().useIlikeForNonEncryptedFields) return null
+  if (listCoversMoreThanSelectedOrganization(ctx)) {
+    const listWide = await lookupSearchTokensAcrossSources({
+      ctx: { ...ctx, selectedOrganizationId: null },
+      sources,
+      query,
+    })
+    if (!listWide.matched || listWide.ids.length > 0) return null
+  }
+  return (await hasSearchTokensInListScope(ctx, listEntityType)) ? [] : null
 }
 
 export async function findMatchingEntityIdsBySearchTokens({
