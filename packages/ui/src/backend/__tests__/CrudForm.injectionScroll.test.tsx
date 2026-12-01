@@ -61,28 +61,30 @@ describe('CrudForm injection-block scroll behavior', () => {
     ;(Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrollSpy
   })
 
-  it('shows a localized rejection when the validation transformer removes every field error', async () => {
-    triggerEventMock.mockImplementation(async (event: string, data: Record<string, unknown>) => (
-      event === 'transformValidation' ? { ok: true, data: {} } : { ok: true, data }
-    ))
+  it.each(['replacement', 'in-place'])('shows a localized rejection when the %s transform removes all field errors', async (mode) => {
+    triggerEventMock.mockImplementation(async (event: string, data: Record<string, unknown>) => {
+      if (event !== 'transformValidation') return { ok: true, data }
+      if (mode === 'replacement') return { ok: true, data: {} }
+      delete data.description
+      return { ok: true, data }
+    })
     const message = 'Update the description before saving.'
+    const highlightedMessage = 'Please fix the highlighted errors.'
     const { container } = renderWithProviders(
       <CrudForm
         fields={fields}
         injectionSpotId="crud-form:catalog.product"
-        onSubmit={() => { throw createCrudFormError('Invalid input', { description: 'catalog.errors.description' }) }}
+        onSubmit={() => { throw createCrudFormError(highlightedMessage, { description: 'catalog.errors.description' }) }}
       />,
-      { dict: { 'catalog.errors.description': message } },
+      { dict: { 'catalog.errors.description': message, 'ui.forms.errors.highlighted': highlightedMessage } },
     )
 
     await act(async () => {
       fireEvent.submit(container.querySelector('form')!)
     })
 
-    await waitFor(() => expect(triggerEventMock).toHaveBeenCalledWith(
-      'transformValidation', { description: 'catalog.errors.description' }, expect.anything(), expect.anything(),
-    ))
     await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+    expect(triggerEventMock).toHaveBeenCalledWith('transformValidation', expect.anything(), expect.anything(), expect.anything())
     expect(container.querySelector('[data-crud-field-id="description"]')).not.toHaveTextContent(message)
   })
 

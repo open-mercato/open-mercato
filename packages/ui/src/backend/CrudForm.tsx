@@ -3505,7 +3505,7 @@ function CrudFormImpl<
       const hasFieldErrors = Object.keys(combinedFieldErrors).length > 0
       let hasDisplayableFieldErrors = false
       if (hasFieldErrors) {
-        const transformedErrors = await transformValidationErrors(combinedFieldErrors)
+        const transformedErrors = await transformValidationErrors({ ...combinedFieldErrors })
         const translatedErrors = translateValidationErrors(transformedErrors, serverFieldIssues)
         hasDisplayableFieldErrors = Object.values(translatedErrors).some(Boolean)
         setErrors(translatedErrors)
