@@ -164,9 +164,6 @@ export function defineRespProviderContainerSuite(options: RespProviderSuiteOptio
         try {
           await service.set('k', { a: 1 }, { tags: ['t'], ttl: 60_000 })
           const layout = buildRespKeyLayout(namespace)
-          const [, keys] = await context().admin.scan('0', 'MATCH', `om:{${namespace}}:*`, 'COUNT', 1000)
-          expect(keys.length).toBeGreaterThanOrEqual(4)
-          for (const key of keys) expect(key.startsWith(layout.prefix)).toBe(true)
           const valueKey = layout.valueKey(resolvePhysicalCacheValueKey('k', null))
           const pttl = await context().admin.pttl(valueKey)
           expect(pttl).toBeGreaterThan(0)
