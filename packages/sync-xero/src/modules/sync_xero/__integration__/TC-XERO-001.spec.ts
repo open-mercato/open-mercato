@@ -1,8 +1,12 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
-import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { closeXeroSeamOrganization, openXeroSeamOrganization, type XeroSeamOrganization } from './helpers/xeroSeamOrganization'
-import { authorizeXero, isXeroTestFakesAvailable, resetXeroFakes, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
+import {
+  closeXeroSeamOrganization,
+  openXeroSeamOrganization,
+  signInToXeroSeamOrganization,
+  type XeroSeamOrganization,
+} from './helpers/xeroSeamOrganization'
+import { authorizeXero, isXeroTestFakesAvailable, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
 
 const TAB_PATH = '/backend/integrations/sync_xero?tab=xero'
 const DEMO = { tenantId: 'a1b2c3d4-0000-4000-8000-0000000000a1', connectionId: 'c1c1c1c1-0000-4000-8000-0000000000c1', name: 'Demo Company (Global)' }
@@ -23,33 +27,38 @@ async function readGrantStatus(request: APIRequestContext, token: string): Promi
  * TC-XERO-001: a consent round with two Organisations leaves the Account pending, the picker saves
  * one, and Disconnect warns about the other Organisation before ending the connection.
  * The save creates the hourly xero.contacts schedule. Another organization in the tenant does not
- * see the connection.
+ * see the connection. Both organizations are throwaway ones the spec creates and removes.
  * Paths: initiate, callback, organisations, PUT organisation, connection, disconnect, the Xero tab.
  */
 test.describe('TC-XERO-001: Connect with two Organisations, choose one, then Disconnect', () => {
   test.describe.configure({ timeout: 180_000 })
 
-  let token = ''
+  let adminToken = ''
+  let connected: XeroSeamOrganization | null = null
   let outsider: XeroSeamOrganization | null = null
 
   test.beforeEach(async ({ request }) => {
-    token = await getAuthToken(request, 'admin')
-    test.skip(!(await isXeroTestFakesAvailable(request, token)), 'OM_ENABLE_TEST_OAUTH_GRANTS is off in the app under test')
-    await resetXeroFakes(request, token)
+    adminToken = await getAuthToken(request, 'admin')
+    test.skip(!(await isXeroTestFakesAvailable(request, adminToken)), 'OM_ENABLE_TEST_OAUTH_GRANTS is off in the app under test')
   })
 
   test.afterEach(async ({ request }) => {
-    await closeXeroSeamOrganization(request, token, outsider)
+    await closeXeroSeamOrganization(request, adminToken, outsider)
+    await closeXeroSeamOrganization(request, adminToken, connected)
     outsider = null
-    if (token) await resetXeroFakes(request, token).catch(() => undefined)
+    connected = null
   })
 
-  test('the admin connects, picks the second Organisation and disconnects', async ({ page, request }) => {
+  test('a manager connects, picks the second Organisation and disconnects', async ({ page, request }) => {
+    const organization = await openXeroSeamOrganization(request, adminToken, 'TC-XERO-001')
+    if (!organization) throw new Error('[internal] TC-XERO-001 runs without its throwaway organization')
+    connected = organization
+    const token = organization.token
     const fakes = await startXeroFakes(request, token)
     await seedXeroFakes(request, token, { organisations: [DEMO, SECOND] })
     await authorizeXero(page, request, token, fakes.authorizationEndpoint)
 
-    await login(page, 'admin')
+    await signInToXeroSeamOrganization(page, organization)
     await page.goto(TAB_PATH, { waitUntil: 'domcontentloaded' })
     await expectTabState(page, 'not_connected')
     await expect(page.getByText('Test mode: this organization talks to the Xero test fakes, not to Xero.')).toBeVisible()
@@ -67,11 +76,11 @@ test.describe('TC-XERO-001: Connect with two Organisations, choose one, then Dis
     await expect(page.getByText('Connected to the Xero Organisation Second Ltd.')).toBeVisible()
     await expect(page.getByTestId('sync-xero-schedules').getByText('Every 1h')).toBeVisible()
 
-    const organization = await openXeroSeamOrganization(request, token, 'TC-XERO-001')
-    if (!organization) throw new Error('[internal] TC-XERO-001 runs without its throwaway organization')
-    outsider = organization
+    const other = await openXeroSeamOrganization(request, adminToken, 'TC-XERO-001 outsider')
+    if (!other) throw new Error('[internal] TC-XERO-001 runs without its outsider organization')
+    outsider = other
     expect(await readGrantStatus(request, token)).toBe('active')
-    expect(await readGrantStatus(request, organization.token)).toBe('none')
+    expect(await readGrantStatus(request, other.token)).toBe('none')
 
     await page.getByRole('button', { name: 'Disconnect' }).click()
     const dialog = page.getByTestId('sync-xero-disconnect-dialog')

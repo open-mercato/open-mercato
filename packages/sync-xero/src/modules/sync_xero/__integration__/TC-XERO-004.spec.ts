@@ -1,7 +1,12 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
-import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { authorizeXero, isXeroTestFakesAvailable, resetXeroFakes, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
+import {
+  closeXeroSeamOrganization,
+  openXeroSeamOrganization,
+  signInToXeroSeamOrganization,
+  type XeroSeamOrganization,
+} from './helpers/xeroSeamOrganization'
+import { authorizeXero, isXeroTestFakesAvailable, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
 
 const TAB_PATH = '/backend/integrations/sync_xero?tab=xero'
 const DEMO = { tenantId: 'a1b2c3d4-0000-4000-8000-0000000000a1', connectionId: 'c1c1c1c1-0000-4000-8000-0000000000c1', name: 'Demo Company (Global)' }
@@ -29,23 +34,28 @@ async function deleteXeroSchedules(request: APIRequestContext, token: string): P
 test.describe('TC-XERO-004: default schedule recovery and Disconnect with credential removal', () => {
   test.describe.configure({ timeout: 180_000 })
 
-  let token = ''
+  let adminToken = ''
+  let organization: XeroSeamOrganization | null = null
 
   test.beforeEach(async ({ request }) => {
-    token = await getAuthToken(request, 'admin')
-    test.skip(!(await isXeroTestFakesAvailable(request, token)), 'OM_ENABLE_TEST_OAUTH_GRANTS is off in the app under test')
-    await resetXeroFakes(request, token)
+    adminToken = await getAuthToken(request, 'admin')
+    test.skip(!(await isXeroTestFakesAvailable(request, adminToken)), 'OM_ENABLE_TEST_OAUTH_GRANTS is off in the app under test')
   })
 
   test.afterEach(async ({ request }) => {
-    if (token) await resetXeroFakes(request, token).catch(() => undefined)
+    await closeXeroSeamOrganization(request, adminToken, organization)
+    organization = null
   })
 
   test('restores a deleted schedule and removes the Client ID and Secret on Disconnect', async ({ page, request }) => {
+    const opened = await openXeroSeamOrganization(request, adminToken, 'TC-XERO-004', ['data_sync.configure'])
+    if (!opened) throw new Error('[internal] TC-XERO-004 runs without its throwaway organization')
+    organization = opened
+    const token = opened.token
     const fakes = await startXeroFakes(request, token)
     await seedXeroFakes(request, token, { organisations: [DEMO] })
     await authorizeXero(page, request, token, fakes.authorizationEndpoint)
-    await login(page, 'admin')
+    await signInToXeroSeamOrganization(page, opened)
     await page.goto(TAB_PATH, { waitUntil: 'domcontentloaded' })
     await expectTabState(page, 'not_connected')
 

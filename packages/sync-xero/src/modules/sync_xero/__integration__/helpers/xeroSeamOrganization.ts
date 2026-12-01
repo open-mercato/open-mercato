@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
@@ -12,14 +12,21 @@ import {
   deleteIntegrationCredentialsInDb,
   deleteOrganizationInDb,
   deleteUserAclInDb,
+  withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { isXeroTestFakesAvailable, resetXeroFakes } from './xeroTestFakes'
+
+const SEAM_USER_PASSWORD = 'StrongSecret123!'
+const XERO_COMPANY_FIELDS_ENTITY_ID = 'customers:customer_company_profile'
+const XERO_COMPANY_FIELD_KEYS = ['xero_contact_id', 'xero_merged_into']
 
 export const XERO_SEAM_ORGANIZATION_FEATURES = ['integrations.view', 'integrations.manage', 'integrations.credentials.manage']
 
 export type XeroSeamOrganization = {
   organizationId: string
+  tenantId: string
+  email: string
   roleId: string | null
   userId: string | null
   token: string | null
@@ -41,9 +48,10 @@ export async function openXeroSeamOrganization(
   const { tenantId } = getTokenScope(adminToken)
   const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   const email = `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${stamp}@example.com`
-  const password = 'StrongSecret123!'
   const organization: XeroSeamOrganization = {
     organizationId: await createOrganizationInDb({ name: `${label} ${stamp}`, tenantId }),
+    tenantId,
+    email,
     roleId: null,
     userId: null,
     token: null,
@@ -52,7 +60,7 @@ export async function openXeroSeamOrganization(
     organization.roleId = await createRoleFixture(request, adminToken, { name: `${label} ${stamp}` })
     organization.userId = await createUserFixture(request, adminToken, {
       email,
-      password,
+      password: SEAM_USER_PASSWORD,
       organizationId: organization.organizationId,
       roles: [organization.roleId],
     })
@@ -61,7 +69,7 @@ export async function openXeroSeamOrganization(
       features: [...XERO_SEAM_ORGANIZATION_FEATURES, ...extraFeatures],
       organizations: [organization.organizationId],
     })
-    const token = await getAuthToken(request, email, password)
+    const token = await getAuthToken(request, email, SEAM_USER_PASSWORD)
     organization.token = token
     return { ...organization, token }
   } catch (error) {
@@ -71,8 +79,35 @@ export async function openXeroSeamOrganization(
 }
 
 /**
- * Removes only what {@link openXeroSeamOrganization} created: the seam's rows, the user, the role,
- * and the throwaway organization with its credential rows. Does nothing for `null`.
+ * Signs the page in as the organization's user, whose home organization is the throwaway one, so
+ * the backend renders that organization.
+ */
+export async function signInToXeroSeamOrganization(page: Page, organization: XeroSeamOrganization): Promise<void> {
+  const response = await page.request.post('/api/auth/login', {
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    data: new URLSearchParams({ email: organization.email, password: SEAM_USER_PASSWORD }).toString(),
+  })
+  expect(response.ok(), `login answered ${response.status()}`).toBeTruthy()
+  const url = process.env.BASE_URL || 'http://localhost:3000'
+  await page.context().addCookies([
+    { name: 'om_selected_tenant', value: organization.tenantId, url, sameSite: 'Lax' },
+    { name: 'om_selected_org', value: organization.organizationId, url, sameSite: 'Lax' },
+  ])
+}
+
+async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      'delete from custom_field_defs where organization_id = $1 and entity_id = $2 and key = any($3)',
+      [organizationId, XERO_COMPANY_FIELDS_ENTITY_ID, XERO_COMPANY_FIELD_KEYS],
+    )
+  })
+}
+
+/**
+ * Removes only what {@link openXeroSeamOrganization} and the Organisation save created: the seam's
+ * rows, the user, the role, the two Xero Company field definitions, and the throwaway organization
+ * with its credential rows. Does nothing for `null`.
  */
 export async function closeXeroSeamOrganization(
   request: APIRequestContext,
@@ -84,6 +119,7 @@ export async function closeXeroSeamOrganization(
   await deleteUserIfExists(request, adminToken, organization.userId)
   if (organization.userId) await deleteUserAclInDb(organization.userId).catch(() => undefined)
   await deleteRoleIfExists(request, adminToken, organization.roleId)
+  await deleteXeroFieldDefinitionsInDb(organization.organizationId).catch(() => undefined)
   await deleteIntegrationCredentialsInDb(organization.organizationId).catch(() => undefined)
   await deleteOrganizationInDb(organization.organizationId).catch(() => undefined)
 }

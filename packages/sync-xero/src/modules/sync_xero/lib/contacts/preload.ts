@@ -7,6 +7,7 @@ import { XERO_ADDRESS_MAPPING_TYPE, XERO_COMPANY_MAPPING_TYPE, XERO_INTEGRATION_
 import { XERO_COMPANY_FIELDS_ENTITY_ID } from '../field-definitions'
 import type { XeroScope } from '../owner'
 import type { AddressSnapshot } from './addresses'
+import { XERO_INDEX_CHUNK_SIZE } from './indexes'
 import type { CompanySnapshot } from './compare'
 
 const CUSTOM_FIELD_PREFIX = 'cf_'
@@ -19,21 +20,31 @@ export type XeroRunIndex = {
 }
 
 export async function loadXeroRunIndex(em: EntityManager, scope: XeroScope): Promise<XeroRunIndex> {
-  const rows = await findWithDecryption(
-    em,
-    SyncExternalIdMapping,
-    {
-      integrationId: XERO_INTEGRATION_ID,
-      internalEntityType: XERO_COMPANY_MAPPING_TYPE,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    },
-    {},
-    scope,
-  )
-  const byExternalId = new Map(rows.map((row) => [row.externalId, row.internalEntityId]))
-  const mapped = new Set(rows.map((row) => row.internalEntityId))
+  const byExternalId = new Map<string, string>()
+  const mapped = new Set<string>()
+  let afterId: string | null = null
+  for (;;) {
+    const rows: SyncExternalIdMapping[] = await findWithDecryption(
+      em.fork({ clear: true }),
+      SyncExternalIdMapping,
+      {
+        integrationId: XERO_INTEGRATION_ID,
+        internalEntityType: XERO_COMPANY_MAPPING_TYPE,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+        ...(afterId ? { id: { $gt: afterId } } : {}),
+      },
+      { orderBy: { id: 'asc' }, limit: XERO_INDEX_CHUNK_SIZE, fields: ['id', 'externalId', 'internalEntityId'] },
+      scope,
+    )
+    for (const row of rows) {
+      byExternalId.set(row.externalId, row.internalEntityId)
+      mapped.add(row.internalEntityId)
+    }
+    if (rows.length < XERO_INDEX_CHUNK_SIZE) break
+    afterId = rows[rows.length - 1].id
+  }
   return {
     lookup: (externalId) => byExternalId.get(externalId) ?? null,
     isMapped: (entityId) => mapped.has(entityId),

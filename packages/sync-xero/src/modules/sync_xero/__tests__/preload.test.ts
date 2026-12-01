@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerCompanyProfile, CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/data/entities'
+import { XERO_INDEX_CHUNK_SIZE } from '../lib/contacts/indexes'
 import { loadCompanySnapshots, loadXeroRunIndex } from '../lib/contacts/preload'
 
 const mockFindWithDecryption = jest.fn()
@@ -17,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
-const em = {} as EntityManager
+const em = { fork: () => em } as unknown as EntityManager
 
 beforeEach(() => {
   mockFindWithDecryption.mockReset()
@@ -25,24 +26,47 @@ beforeEach(() => {
 })
 
 describe('loadXeroRunIndex', () => {
+  const mappingFilter = { integrationId: 'sync_xero', internalEntityType: 'customers.company', organizationId: scope.organizationId, tenantId: scope.tenantId, deletedAt: null }
+  const pageOptions = { orderBy: { id: 'asc' }, limit: XERO_INDEX_CHUNK_SIZE, fields: ['id', 'externalId', 'internalEntityId'] }
+
   it('reads the organization\'s sync_xero Company mappings once and grows with every won claim', async () => {
-    mockFindWithDecryption.mockResolvedValue([{ externalId: 'org:c1', internalEntityId: 'e1' }])
+    mockFindWithDecryption.mockResolvedValue([{ id: 'm1', externalId: 'org:c1', internalEntityId: 'e1' }])
 
     const index = await loadXeroRunIndex(em, scope)
 
-    expect(mockFindWithDecryption).toHaveBeenCalledWith(
-      em,
-      SyncExternalIdMapping,
-      { integrationId: 'sync_xero', internalEntityType: 'customers.company', organizationId: scope.organizationId, tenantId: scope.tenantId, deletedAt: null },
-      {},
-      scope,
-    )
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(em, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
     expect(index.lookup('org:c1')).toBe('e1')
     expect(index.isMapped('e1')).toBe(true)
     expect(index.lookup('org:c2')).toBeNull()
     index.add('org:c2', 'e2')
     expect(index.lookup('org:c2')).toBe('e2')
     expect(index.isMapped('e2')).toBe(true)
+  })
+
+  it('pages the mappings by id in chunks and projects only the indexed columns', async () => {
+    const firstPage = Array.from({ length: XERO_INDEX_CHUNK_SIZE }, (_, index) => ({
+      id: `m${String(index).padStart(4, '0')}`,
+      externalId: `org:c${index}`,
+      internalEntityId: `e${index}`,
+    }))
+    mockFindWithDecryption.mockResolvedValueOnce(firstPage).mockResolvedValueOnce([{ id: 'm9999', externalId: 'org:last', internalEntityId: 'e-last' }])
+
+    const index = await loadXeroRunIndex(em, scope)
+
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    expect(mockFindWithDecryption).toHaveBeenNthCalledWith(1, em, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
+    expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      em,
+      SyncExternalIdMapping,
+      { ...mappingFilter, id: { $gt: firstPage[firstPage.length - 1].id } },
+      pageOptions,
+      scope,
+    )
+    expect(index.lookup('org:c0')).toBe('e0')
+    expect(index.lookup('org:last')).toBe('e-last')
+    expect(index.isMapped(`e${XERO_INDEX_CHUNK_SIZE - 1}`)).toBe(true)
   })
 })
 

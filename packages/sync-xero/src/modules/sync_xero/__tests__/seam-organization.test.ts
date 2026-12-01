@@ -11,6 +11,7 @@ import {
   deleteIntegrationCredentialsInDb,
   deleteOrganizationInDb,
   deleteUserAclInDb,
+  withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { XERO_TEST_FAKES_PATH } from '../__integration__/helpers/xeroTestFakes'
@@ -40,7 +41,10 @@ jest.mock('@open-mercato/core/helpers/integration/dbFixtures', () => ({
   deleteIntegrationCredentialsInDb: jest.fn(async () => undefined),
   deleteOrganizationInDb: jest.fn(async () => undefined),
   deleteUserAclInDb: jest.fn(async () => undefined),
+  withClient: jest.fn(),
 }))
+
+const sqlCalls: Array<{ text: string; values?: readonly unknown[] }> = []
 
 type FetchCall = { path: string; method: string; data?: unknown; authorization?: string }
 
@@ -71,6 +75,7 @@ const fixtureMocks = [
   deleteRoleIfExists,
   deleteIntegrationCredentialsInDb,
   deleteOrganizationInDb,
+  withClient,
 ] as jest.Mock[]
 
 function expectNoCredentialWrite(calls: FetchCall[]): void {
@@ -87,6 +92,10 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     ;(createRoleFixture as jest.Mock).mockResolvedValue('fixture-role')
     ;(createUserFixture as jest.Mock).mockResolvedValue('fixture-user')
     ;(getAuthToken as jest.Mock).mockResolvedValue('fixture-token')
+    sqlCalls.length = 0
+    ;(withClient as jest.Mock).mockImplementation(async (run: (client: unknown) => Promise<unknown>) =>
+      run({ query: async (text: string, values?: readonly unknown[]) => { sqlCalls.push({ text, values }); return { rows: [], rowCount: 0 } } }),
+    )
   })
 
   afterAll(() => {
@@ -113,7 +122,14 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     const request = fakeRequest(calls, 400)
 
     const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
-    expect(organization).toEqual({ organizationId: 'fixture-org', roleId: 'fixture-role', userId: 'fixture-user', token: 'fixture-token' })
+    expect(organization).toEqual({
+      organizationId: 'fixture-org',
+      tenantId: 'tenant-1',
+      email: expect.stringMatching(/^tc-xero-005-.+@example\.com$/),
+      roleId: 'fixture-role',
+      userId: 'fixture-user',
+      token: 'fixture-token',
+    })
     expect(createOrganizationInDb).toHaveBeenCalledWith({ name: expect.stringMatching(/^TC-XERO-005 /), tenantId: 'tenant-1' })
     expect(createUserFixture).toHaveBeenCalledWith(request, 'admin-token', expect.objectContaining({ organizationId: 'fixture-org', roles: ['fixture-role'] }))
     expect(setUserAclVisibility).toHaveBeenCalledWith(request, 'admin-token', {
@@ -131,6 +147,12 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     expect(deleteUserIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-user')
     expect(deleteUserAclInDb).toHaveBeenCalledWith('fixture-user')
     expect(deleteRoleIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-role')
+    expect(sqlCalls).toEqual([
+      {
+        text: expect.stringContaining('delete from custom_field_defs'),
+        values: ['fixture-org', 'customers:customer_company_profile', ['xero_contact_id', 'xero_merged_into']],
+      },
+    ])
     expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledTimes(1)
     expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
     expect(deleteOrganizationInDb).toHaveBeenCalledTimes(1)
