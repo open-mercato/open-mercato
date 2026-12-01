@@ -5,11 +5,12 @@ import { Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleDecimalInput, parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCurrencyDictionary } from './hooks/useCurrencyDictionary'
 import type { InlineFieldProps } from './InlineEditors'
-import { parseCompanyAnnualRevenue } from '../../lib/parseCompanyAnnualRevenue'
+import { decimalToNumber, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 
 export type AnnualRevenueFieldProps = {
   label: string
@@ -17,7 +18,13 @@ export type AnnualRevenueFieldProps = {
   currency: string | null
   emptyLabel: string
   validator?: NonNullable<InlineFieldProps['validator']>
-  onSave: (payload: { amount: number | null; currency: string | null }) => Promise<void>
+  /** `amount` is a float copy of `amountExact`; prefer the exact string. */
+  onSave: (payload: { amount: number | null; amountExact?: string | null; currency: string | null }) => Promise<void>
+}
+
+function amountInputValue(amount: string | null, locale: string): string {
+  if (typeof amount !== 'string') return ''
+  return isDecimalInput(amount) ? formatLocaleDecimalInput(amount, locale) : amount
 }
 
 export function AnnualRevenueField({
@@ -45,18 +52,18 @@ export function AnnualRevenueField({
         : null
 
   const [editing, setEditing] = React.useState(false)
-  const [draftAmount, setDraftAmount] = React.useState(() => (typeof amount === 'string' ? amount : ''))
+  const [draftAmount, setDraftAmount] = React.useState(() => amountInputValue(amount, locale))
   const [draftCurrency, setDraftCurrency] = React.useState(() => (typeof currency === 'string' ? currency : ''))
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
 
   React.useEffect(() => {
     if (!editing) {
-      setDraftAmount(typeof amount === 'string' ? amount : '')
+      setDraftAmount(amountInputValue(amount, locale))
       setDraftCurrency(typeof currency === 'string' ? currency : '')
       setError(null)
     }
-  }, [amount, currency, editing])
+  }, [amount, currency, editing, locale])
 
   const currencyLabel = React.useMemo(() => {
     if (!currency) return null
@@ -89,7 +96,7 @@ export function AnnualRevenueField({
     if (!value.length) {
       return <p className="text-sm text-muted-foreground">{emptyLabel}</p>
     }
-    const numeric = parseCompanyAnnualRevenue(value, locale)
+    const numeric = parseLocaleNumber(value, locale)
     let formatted = value
     if (numeric !== null) {
       try {
@@ -97,7 +104,7 @@ export function AnnualRevenueField({
           style: currency ? 'currency' : 'decimal',
           currency: currency ?? undefined,
           maximumFractionDigits: 2,
-        }).format(numeric as `${number}`)
+        }).format(numeric)
       } catch {
         formatted = currency ? `${currency} ${numeric}` : `${numeric}`
       }
@@ -145,18 +152,21 @@ export function AnnualRevenueField({
         return
       }
     }
-    let numeric: number | null = null
+    let exact: string | null = null
     if (trimmedAmount.length) {
-      const normalized = parseCompanyAnnualRevenue(trimmedAmount, locale)
-      if (normalized === null) {
+      exact = parseLocaleDecimal(trimmedAmount, locale)
+      if (exact === null) {
         setError(t('customers.companies.detail.currency.invalidAmount', 'Enter a valid amount.'))
         return
       }
-      numeric = Number(normalized)
     }
     setSaving(true)
     try {
-      await onSave({ amount: numeric, currency: draftCurrency.trim() ? draftCurrency.trim() : null })
+      await onSave({
+        amount: exact === null ? null : decimalToNumber(exact),
+        amountExact: exact,
+        currency: draftCurrency.trim() ? draftCurrency.trim() : null,
+      })
       setEditing(false)
     } catch (err) {
       const message =
@@ -236,8 +246,6 @@ export function AnnualRevenueField({
               placeholder={t('customers.companies.detail.fields.annualRevenuePlaceholder', 'Enter amount')}
               type="text"
               inputMode="decimal"
-              min="0"
-              step="0.01"
             />
           </div>
           <div className="space-y-1">

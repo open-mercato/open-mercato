@@ -3,6 +3,7 @@
 import { extractResponseEnricherNamespaces } from '@open-mercato/shared/lib/crud/response-enricher-namespaces'
 import * as React from 'react'
 import { z } from 'zod'
+import { isNegativeDecimal, isWithinDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import Link from 'next/link'
 import { Check, Pencil, Plus, Settings } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -33,7 +34,7 @@ import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { PhoneNumberField, type PhoneCountry } from '@open-mercato/ui/backend/inputs/PhoneNumberField'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { parseCompanyAnnualRevenue } from '../lib/parseCompanyAnnualRevenue'
+import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import type {
   CrudCustomFieldRenderProps,
   CrudField,
@@ -62,6 +63,8 @@ import {
 } from '../lib/dictionaries'
 import { normalizeCustomFieldSubmitValue } from './detail/customFieldUtils'
 import {
+  COMPANY_TAX_ID_MAX_LENGTH,
+  COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY,
   CUSTOMER_EMAIL_INVALID_MESSAGE_KEY,
   CUSTOMER_PHONE_INVALID_MESSAGE_KEY,
   CUSTOMER_URL_INVALID_MESSAGE_KEY,
@@ -90,6 +93,8 @@ export type CustomerFormFieldOptions = {
    * localizes its built-in list for the active locale.
    */
   phoneCountries?: PhoneCountry[]
+  /** Marks the VAT ID as required; off by default, since a company MAY have no tax ID (not VAT-registered, foreign, early-stage lead). */
+  requireTaxId?: boolean
 }
 
 export type PersonFormValues = {
@@ -121,12 +126,14 @@ export type CompanyFormValues = {
   industry?: string
   sizeBucket?: string
   annualRevenue?: string
+  taxId?: string
   description?: string
   addresses?: CustomerAddressValue[]
 } & Record<string, unknown>
 
 type DictionarySelectFieldProps = {
   id?: string
+  ariaLabelledBy?: string
   kind: CustomerDictionaryKind
   value?: string
   onChange: (value: string | undefined) => void
@@ -167,6 +174,7 @@ const createSectionHeadingField = (id: string, title: string): CrudField => ({
 
 export function DictionarySelectField({
   id,
+  ariaLabelledBy,
   kind,
   value,
   onChange,
@@ -281,6 +289,7 @@ export function DictionarySelectField({
   return (
     <DictionaryEntrySelect
       id={id}
+      ariaLabelledBy={ariaLabelledBy}
       value={value}
       onChange={onChange}
       fetchOptions={fetchOptions}
@@ -302,7 +311,7 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
   id: 'primaryEmail',
   label: t('customers.people.form.primaryEmail'),
   type: 'custom',
-  component: function PrimaryEmailField({ value, setValue, error, autoFocus, disabled, recordId }: CrudCustomFieldRenderProps) {
+  component: function PrimaryEmailField({ value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
     const [inputValue, setInputValue] = React.useState(() => (typeof value === 'string' ? value : ''))
     const trimmedInput = inputValue.trim()
     const isValidEmail = React.useMemo(
@@ -323,6 +332,7 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
     return (
       <div className="space-y-2">
         <EmailInput
+          aria-labelledby={labelId}
           value={inputValue}
           onChange={(event) => {
             const nextValue = event.target.value
@@ -456,7 +466,7 @@ const createPrimaryPhoneField = (
   label: t('customers.people.form.primaryPhone'),
   type: 'custom',
   rendersOwnError: true,
-  component: function PrimaryPhoneField({ value, setValue, error, autoFocus, disabled, recordId }: CrudCustomFieldRenderProps) {
+  component: function PrimaryPhoneField({ value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
     const currentRecordId = React.useMemo(() => (typeof recordId === 'string' ? recordId : null), [recordId])
 
     const duplicateLookup = React.useCallback(
@@ -469,6 +479,7 @@ const createPrimaryPhoneField = (
 
     return (
       <PhoneNumberField
+        ariaLabelledBy={labelId}
         value={typeof value === 'string' ? value : null}
         onValueChange={(next) => setValue(typeof next === 'string' ? next : '')}
         externalError={error}
@@ -513,6 +524,7 @@ type CompanySelectFieldProps = {
   value?: string
   onChange: (value: string | undefined) => void
   labels: CompanySelectLabels
+  ariaLabelledBy?: string
 }
 
 type CompanyOption = { value: string; label: string }
@@ -538,7 +550,7 @@ function normalizeCompanyOption(raw: unknown): CompanyOption | null {
   return { value: id, label: displayName }
 }
 
-export function CompanySelectField({ value, onChange, labels }: CompanySelectFieldProps) {
+export function CompanySelectField({ value, onChange, labels, ariaLabelledBy }: CompanySelectFieldProps) {
   const [options, setOptions] = React.useState<CompanyOption[]>([])
   const [loading, setLoading] = React.useState(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
@@ -673,7 +685,7 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
           onValueChange={(next) => onChange(next || undefined)}
           disabled={loading}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-labelledby={ariaLabelledBy}>
             <SelectValue placeholder={labels.placeholder}>{selectedOption?.label}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -861,9 +873,9 @@ export const createDisplayNameSection = (t: Translator) =>
     }
 
     return (
-      <div className="rounded-lg border bg-muted/30 p-4">
+      <div className="min-w-0 overflow-hidden rounded-lg border bg-muted/30 p-4">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
             <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t('customers.people.form.displayNamePreview')}
             </div>
@@ -877,7 +889,7 @@ export const createDisplayNameSection = (t: Translator) =>
                 {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
               </div>
             ) : (
-              <div className="mt-1 text-base font-medium">{previewValue || placeholder}</div>
+              <div className="mt-1 break-words text-base font-medium">{previewValue || placeholder}</div>
             )}
           </div>
           <Button type="button" variant="ghost" size="sm" onClick={toggleEditing}>
@@ -976,15 +988,15 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
     label: t(definition.labelKey),
     type: 'custom',
     layout: definition.layout ?? 'third',
-    component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+    component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
       <DictionarySelectField
+        ariaLabelledBy={labelId}
         organizationId={readRecordOrganizationId(values)}
         kind={definition.kind}
         value={typeof value === 'string' ? value : undefined}
         onChange={(next) => setValue(next)}
         labels={buildDictionaryLabels(t, definition)}
         allowInlineCreate
-        allowAppearance
         showManage
       />
     ),
@@ -999,8 +1011,9 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
       label: t('customers.people.form.jobTitle', 'Job title'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+      component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
         <DictionarySelectField
+          ariaLabelledBy={labelId}
           organizationId={readRecordOrganizationId(values)}
           kind="job-titles"
           value={typeof value === 'string' ? value : undefined}
@@ -1024,7 +1037,6 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
             manageTitle: t('customers.people.form.dictionary.manage'),
           }}
           allowInlineCreate
-          allowAppearance
           showManage
         />
       ),
@@ -1038,8 +1050,9 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
       label: t('customers.people.form.company'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue, labelId }) => (
         <CompanySelectField
+          ariaLabelledBy={labelId}
           value={typeof value === 'string' ? value : undefined}
           onChange={(next) => setValue(next)}
           labels={{
@@ -1323,6 +1336,14 @@ export const createCompanyFormSchema = () =>
         .or(z.literal(''))
         .transform((val) => (val === '' ? undefined : val))
         .optional(),
+      taxId: z
+        .string()
+        .trim()
+        .max(COMPANY_TAX_ID_MAX_LENGTH, COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY)
+        .optional()
+        .or(z.literal(''))
+        .transform((val) => (val === '' ? undefined : val))
+        .optional(),
     })
     .passthrough()
 
@@ -1334,8 +1355,9 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
     label: t(definition.labelKey),
     type: 'custom',
     layout: definition.layout ?? 'third',
-    component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+    component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
       <DictionarySelectField
+        ariaLabelledBy={labelId}
         organizationId={readRecordOrganizationId(values)}
         kind={definition.kind}
         value={typeof value === 'string' ? value : undefined}
@@ -1365,8 +1387,9 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       type: 'custom',
       rendersOwnError: true,
       layout: 'half',
-      component: ({ value, setValue, error, disabled, autoFocus }: CrudCustomFieldRenderProps) => (
+      component: ({ value, setValue, error, disabled, autoFocus, labelId }: CrudCustomFieldRenderProps) => (
         <PhoneNumberField
+          ariaLabelledBy={labelId}
           value={typeof value === 'string' ? value : null}
           onValueChange={(next) => setValue(typeof next === 'string' ? next : '')}
           externalError={error}
@@ -1386,6 +1409,14 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       label: t('customers.companies.detail.fields.legalName', 'Legal name'),
       type: 'text',
       layout: 'half',
+    },
+    {
+      id: 'taxId',
+      label: t('customers.companies.detail.fields.taxId', 'VAT ID'),
+      type: 'text',
+      layout: 'half',
+      required: options?.requireTaxId ?? false,
+      placeholder: t('customers.companies.detail.fields.taxIdPlaceholder', 'e.g. PL1234567890'),
     },
     {
       id: 'brandName',
@@ -1524,7 +1555,7 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
     id: 'profile',
     title: t('customers.companies.form.groups.profile'),
     column: 1,
-    fields: ['legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
+    fields: ['legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
   },
   {
     id: 'addresses',
@@ -1545,7 +1576,6 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
     kind: 'customFields',
   },
 ]
-
 
 export function buildCompanyPayload(
   values: CompanyFormValues | CompanyEditFormValues,
@@ -1573,6 +1603,7 @@ export function buildCompanyPayload(
   assign('lifecycleStage', typeof values.lifecycleStage === 'string' ? values.lifecycleStage : undefined)
   assign('source', typeof values.source === 'string' ? values.source : undefined)
   assign('legalName', typeof values.legalName === 'string' ? values.legalName : undefined)
+  assign('taxId', typeof values.taxId === 'string' ? values.taxId : undefined)
   assign('brandName', typeof values.brandName === 'string' ? values.brandName : undefined)
   assign('domain', typeof values.domain === 'string' ? values.domain?.toLowerCase() : undefined)
   assign('websiteUrl', typeof values.websiteUrl === 'string' ? values.websiteUrl : undefined)
@@ -1582,11 +1613,11 @@ export function buildCompanyPayload(
 
   const rawRevenue = typeof values.annualRevenue === 'string' ? values.annualRevenue.trim() : ''
   if (rawRevenue.length) {
-    const parsed = parseCompanyAnnualRevenue(rawRevenue, locale)
-    if (parsed === null) {
+    const exactRevenue = parseLocaleDecimal(rawRevenue, locale)
+    if (exactRevenue === null || isNegativeDecimal(exactRevenue) || !isWithinDecimalCaps(exactRevenue)) {
       throw new Error('ANNUAL_REVENUE_INVALID')
     }
-    payload.annualRevenue = parsed
+    payload.annualRevenue = exactRevenue
   }
 
   const customFields = collectCustomFieldValues(values, {
@@ -1618,6 +1649,7 @@ export type CompanyEditFormValues = Omit<
   | 'brandName'
   | 'sizeBucket'
   | 'annualRevenue'
+  | 'taxId'
   | 'description'
 > & {
   id: string
@@ -1630,6 +1662,7 @@ export type CompanyEditFormValues = Omit<
   brandName?: string | null
   sizeBucket?: string | null
   annualRevenue?: string | null
+  taxId?: string | null
   description?: string | null
 }
 
@@ -1695,10 +1728,8 @@ const clearableDomainField = () =>
 // Plain optional string fields that map to nullable columns (legal name, brand name,
 // company size, annual revenue, description). On edit a blanked value must transmit null
 // so it actually clears — create-mode keeps the '' → undefined transform. See #3050.
-const clearableTextField = () =>
-  z
-    .string()
-    .trim()
+const clearableTextField = (limit?: { maxLength: number; tooLongMessage: string }) =>
+  (limit ? z.string().trim().max(limit.maxLength, limit.tooLongMessage) : z.string().trim())
     .optional()
     .or(z.literal(''))
     .transform((val) => (val === '' ? null : val))
@@ -1726,6 +1757,7 @@ export const createCompanyEditSchema = () =>
     brandName: clearableTextField(),
     sizeBucket: clearableTextField(),
     annualRevenue: clearableTextField(),
+    taxId: clearableTextField({ maxLength: COMPANY_TAX_ID_MAX_LENGTH, tooLongMessage: COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY }),
     description: clearableTextField(),
   })
 
@@ -1773,8 +1805,9 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
         label: t('customers.companies.detail.fields.industry', 'Industry'),
         type: 'custom',
         layout: 'half',
-        component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+        component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
           <DictionarySelectField
+            ariaLabelledBy={labelId}
             organizationId={readRecordOrganizationId(values)}
             kind={'industries' as CustomerDictionaryKind}
             value={typeof value === 'string' ? value : undefined}
@@ -1846,7 +1879,7 @@ export const createCompanyEditGroups = (t: Translator): CrudFormGroup[] => [
     id: 'profile',
     title: t('customers.companies.form.groups.profile'),
     column: 1,
-    fields: ['legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
+    fields: ['legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
   },
   {
     id: 'notes',
@@ -1872,7 +1905,7 @@ export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] =>
     id: 'identity',
     title: t('customers.companies.form.groups.identity', 'Tożsamość').toUpperCase(),
     column: 1,
-    fields: ['displayName', 'legalName', 'brandName'],
+    fields: ['displayName', 'legalName', 'taxId', 'brandName'],
   },
   {
     id: 'contact',
@@ -2033,7 +2066,11 @@ const assignClearable = (payload: Record<string, unknown>, key: string, raw: unk
   payload[key] = trimmed.length ? trimmed : null
 }
 
-export function buildCompanyEditPayload(values: CompanyEditFormValues, organizationId?: string | null, locale?: string): Record<string, unknown> {
+export function buildCompanyEditPayload(
+  values: CompanyEditFormValues,
+  organizationId?: string | null,
+  locale?: string,
+): Record<string, unknown> {
   const payload = buildCompanyPayload(values, organizationId, locale)
   payload.id = values.id
 
@@ -2044,6 +2081,7 @@ export function buildCompanyEditPayload(values: CompanyEditFormValues, organizat
 
   // Plain nullable string fields that must transmit null when blanked on edit (#3050).
   assignClearable(payload, 'legalName', values.legalName)
+  assignClearable(payload, 'taxId', values.taxId)
   assignClearable(payload, 'brandName', values.brandName)
   assignClearable(payload, 'sizeBucket', values.sizeBucket)
   assignClearable(payload, 'description', values.description)
@@ -2134,6 +2172,7 @@ export type CompanyOverview = {
     websiteUrl?: string | null
     industry?: string | null
     sizeBucket?: string | null
+    taxId?: string | null
     annualRevenue?: string | null
   } | null
   customFields: Record<string, unknown>
@@ -2165,6 +2204,7 @@ export type CompanyOverview = {
       direction: 'up' | 'down' | 'unchanged'
     } | null
     ltvValue: number | null
+    ltvCurrency?: string | null
     completedDealsCount: number
     clientTenureYears: number | null
   }
@@ -2272,6 +2312,7 @@ export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Parti
     websiteUrl: overview.profile?.websiteUrl ?? '',
     industry: overview.profile?.industry ?? '',
     sizeBucket: overview.profile?.sizeBucket ?? '',
+    taxId: overview.profile?.taxId ?? '',
     annualRevenue: overview.profile?.annualRevenue ?? '',
     ...extractCustomFieldEntries({ customFields: overview.customFields }),
   }

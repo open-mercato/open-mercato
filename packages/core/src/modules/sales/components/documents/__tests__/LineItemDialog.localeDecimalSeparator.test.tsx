@@ -49,6 +49,10 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   createCrudFormError: (message: string) => new Error(message),
+  normalizeCrudServerError: (err: unknown) => {
+    const error = err as { message?: string; error?: string }
+    return { message: error.error ?? error.message ?? '' }
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
@@ -118,7 +122,9 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
       setValues(initialValues)
     }, [initialValues])
 
-    capturedSubmit = onSubmit
+    ReactLib.useEffect(() => {
+      capturedSubmit = onSubmit
+    }, [onSubmit])
 
     const setFormValue = ReactLib.useCallback((id: string, next: unknown) => {
       setValues((current) => ({ ...current, [id]: next }))
@@ -190,14 +196,16 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/dictionaryAppearan
 }))
 
 import { LineItemDialog } from '../LineItemDialog'
+import { addDecimals, decimalToString } from '@open-mercato/shared/lib/decimal'
+import { createSalesCalculationRegistry } from '../../../lib/calculations'
 
-const renderDialog = () =>
+const renderDialog = (currencyCode = 'USD') =>
   render(
     <LineItemDialog
       open
       kind="order"
       documentId="order-1"
-      currencyCode="USD"
+      currencyCode={currencyCode}
       organizationId="org-1"
       tenantId="tenant-1"
       onOpenChange={() => {}}
@@ -248,14 +256,56 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
     renderDialog()
     const payload = await submit('2,5', '110,70')
     expect(payload.quantity).toBe(2.5)
-    expect(payload.unitPriceGross).toBe(110.7)
+    expect(payload.unitPriceGross).toBe('110.7')
   })
 
   it('still accepts a dot, so the workaround users learned keeps working', async () => {
     renderDialog()
     const payload = await submit('2.5', '110.70')
     expect(payload.quantity).toBe(2.5)
-    expect(payload.unitPriceGross).toBe(110.7)
+    expect(payload.unitPriceGross).toBe('110.7')
+  })
+
+  it('submits every digit of a price beyond float precision', async () => {
+    renderDialog()
+    const payload = await submit('2', '0,123456789012345678')
+    expect(payload.unitPriceGross).toBe('0.123456789012345678')
+    expect(payload.unitPriceNet).toBe('0.123456789012345678')
+    expect(payload.totalGrossAmount).toBe('0.246913578024691356')
+  })
+
+  it('uses configured currency precision in the submitted gross-to-net calculation', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: { items: url.startsWith('/api/currencies/currencies?code=ETH') ? [{ code: 'ETH', decimalPlaces: 18 }] : [] },
+    }))
+    renderDialog('ETH')
+    await act(async () => {
+      await capturedSubmit?.({ ...customLineValues('1', '1'), currencyCode: 'ETH', taxRate: 23 })
+    })
+
+    const payload = mockCreateCrud.mock.calls[0][1] as FormValues
+    expect(payload.unitPriceGross).toBe('1')
+    expect(payload.unitPriceNet).toBe('0.813008130081300813')
+    expect(payload.totalNetAmount).toBe('0.813008130081300813')
+    const registry = createSalesCalculationRegistry()
+    const result = await registry.calculateLine({
+      documentKind: 'order',
+      context: { currencyCode: 'ETH', amountDecimalPlaces: 18, tenantId: 'tenant-1', organizationId: 'org-1' },
+      line: {
+        quantity: Number(payload.quantity),
+        currencyCode: 'ETH',
+        unitPriceNet: Number(payload.unitPriceNet),
+        unitPriceNetExact: String(payload.unitPriceNet),
+        unitPriceGross: Number(payload.unitPriceGross),
+        unitPriceGrossExact: String(payload.unitPriceGross),
+        totalGrossAmount: Number(payload.totalGrossAmount),
+        totalGrossAmountExact: String(payload.totalGrossAmount),
+        taxRate: 23,
+      },
+    })
+    expect(decimalToString(addDecimals(result.netAmountExact!, result.taxAmountExact!))).toBe(result.grossAmountExact)
+    expect(mockApiCall.mock.calls.filter(([url]) => String(url).startsWith('/api/currencies/currencies?code=ETH'))).toHaveLength(1)
   })
 
   it('reports an unparseable price as unparseable rather than as "greater than 0"', async () => {
@@ -287,5 +337,22 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
   it('keeps the "greater than 0" message for a genuinely zero or blank value', async () => {
     renderDialog()
     await expectRejection('0', '110,70', 'Quantity must be greater than 0.')
+  })
+
+  it('translates the createCrud UOM error in the dialog submit handler', async () => {
+    renderDialog()
+    mockCreateCrud.mockRejectedValue(
+      Object.assign(new Error('uom.unit_not_found'), {
+        error: 'uom.unit_not_found',
+        status: 400,
+      }),
+    )
+
+    await act(async () => {
+      await expect(
+        capturedSubmit?.(customLineValues('2', '110,70')),
+      ).rejects.toThrow('The specified unit code was not found.')
+    })
+    expect(mockCreateCrud).toHaveBeenCalledTimes(1)
   })
 })

@@ -9,7 +9,7 @@
  * `C.UTF-8` to an en-US ICU default, so an `en-US` pin would pass on the buggy
  * implementation too and a revert of the locale-aware parse would stay green.
  */
-import { parseAutoApproveMaxAmount } from '../parseAutoApproveMaxAmount'
+import { parseAutoApproveMaxAmount, parseAutoApproveMaxAmountExact } from '../parseAutoApproveMaxAmount'
 
 const TEST_LOCALE = 'pl-PL'
 
@@ -31,5 +31,19 @@ describe('parseAutoApproveMaxAmount locale decimal separator (issue #9430)', () 
     expect(parseAutoApproveMaxAmount('   ', TEST_LOCALE)).toBeNull()
     expect(parseAutoApproveMaxAmount('abc', TEST_LOCALE)).toBeNull()
     expect(parseAutoApproveMaxAmount('-1', TEST_LOCALE)).toBeNull()
+  })
+})
+
+describe('parseAutoApproveMaxAmountExact (issue #9430)', () => {
+  it('returns the exact decimal string for a Polish decimal comma', () => {
+    expect(parseAutoApproveMaxAmountExact('150,5', TEST_LOCALE)).toBe('150.5')
+    expect(parseAutoApproveMaxAmountExact('1 234,56', TEST_LOCALE)).toBe('1234.56')
+    expect(parseAutoApproveMaxAmountExact('1234.567891234567891', TEST_LOCALE)).toBe('1234.567891234567891')
+  })
+
+  it('rejects blank, negative or unparseable input', () => {
+    expect(parseAutoApproveMaxAmountExact('', TEST_LOCALE)).toBeNull()
+    expect(parseAutoApproveMaxAmountExact('-1', TEST_LOCALE)).toBeNull()
+    expect(parseAutoApproveMaxAmountExact('150,5,1', TEST_LOCALE)).toBeNull()
   })
 })

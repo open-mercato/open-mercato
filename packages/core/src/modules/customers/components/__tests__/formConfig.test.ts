@@ -24,14 +24,21 @@ import {
   createCompanyEditSchema,
   createCompanyFormFields,
   createCompanyFormSchema,
+  createDisplayNameSection,
   createPersonEditSchema,
   createPersonFormFields,
   createPersonPersonalDataGroups,
   mapCompanyOverviewToFormValues,
   mapPersonOverviewToFormValues,
   type Translator,
+  createCompanyEditFields,
 } from '../formConfig'
-import { parseCompanyAnnualRevenue } from '../../lib/parseCompanyAnnualRevenue'
+import { COMPANY_TAX_ID_MAX_LENGTH, COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY, companyCreateSchema } from '../../data/validators'
+import enLocale from '../../i18n/en.json'
+import plLocale from '../../i18n/pl.json'
+import deLocale from '../../i18n/de.json'
+import esLocale from '../../i18n/es.json'
+import koLocale from '../../i18n/ko.json'
 
 const t: Translator = (_key, fallback) => fallback ?? _key
 
@@ -301,6 +308,29 @@ describe('clearing v2 company plain-text & revenue edit fields (#3050)', () => {
     expect(payload.description).toBe('B2B widgets')
   })
 
+  it('keeps an exact revenue with more than two decimals so an unrelated edit still saves', () => {
+    const parsed = createCompanyEditSchema().safeParse({
+      id: COMPANY_ID,
+      displayName: 'Acme',
+      websiteUrl: 'https://acme.example',
+      annualRevenue: '2500000.125',
+    })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+
+    const payload = buildCompanyEditPayload(parsed.data as any)
+    expect(payload.annualRevenue).toBe('2500000.125')
+  })
+
+  it('still rejects a negative or non-numeric revenue', () => {
+    for (const annualRevenue of ['-5', 'abc', '1.2.3']) {
+      const parsed = createCompanyEditSchema().safeParse({ id: COMPANY_ID, displayName: 'Acme', annualRevenue })
+      expect(parsed.success).toBe(true)
+      if (!parsed.success) continue
+      expect(() => buildCompanyEditPayload(parsed.data as any)).toThrow('ANNUAL_REVENUE_INVALID')
+    }
+  })
+
   it('leaves create-mode blanks as omitted (no clear semantics on create)', () => {
     const parsed = createCompanyFormSchema().safeParse({
       displayName: 'Acme',
@@ -322,37 +352,16 @@ describe('clearing v2 company plain-text & revenue edit fields (#3050)', () => {
 })
 
 describe('company annual revenue locale decimal comma (issue #9430)', () => {
-  it('parses a Polish decimal comma instead of stripping it as a thousands separator', () => {
-    expect(parseCompanyAnnualRevenue('1234,56', 'pl-PL')).toBe('1234.56')
-    expect(parseCompanyAnnualRevenue('15,99', 'pl-PL')).toBe('15.99')
-    expect(parseCompanyAnnualRevenue('150,5', 'pl-PL')).toBe('150.5')
-    expect(parseCompanyAnnualRevenue('2500000,13', 'pl-PL')).toBe('2500000.13')
-  })
+  it('saves the locale-parsed amount on create and edit payloads', () => {
+    const created = buildCompanyPayload({ displayName: 'Acme', annualRevenue: '1234,56' }, null, 'pl-PL')
+    expect(created.annualRevenue).toBe('1234.56')
 
-  it('still accepts a dot, so the workaround users learned keeps working', () => {
-    expect(parseCompanyAnnualRevenue('1234.56', 'pl-PL')).toBe('1234.56')
-    expect(parseCompanyAnnualRevenue('15.99', 'pl-PL')).toBe('15.99')
-    expect(parseCompanyAnnualRevenue('150.5', 'en-US')).toBe('150.5')
-  })
-
-  it('accepts large two-decimal amounts exactly, without floating-point residue (numeric(16,2))', () => {
-    // 10000000000.03 * 100 leaves a float residue of ~1.2e-4; precision must be
-    // judged on the decimal digits, not on a scaled float.
-    expect(parseCompanyAnnualRevenue('10000000000.03', 'pl-PL')).toBe('10000000000.03')
-    expect(parseCompanyAnnualRevenue('10000000000,03', 'pl-PL')).toBe('10000000000.03')
-    expect(parseCompanyAnnualRevenue('10 000 000 000,03', 'pl-PL')).toBe('10000000000.03')
-    expect(parseCompanyAnnualRevenue('10,000,000,000.03', 'en-US')).toBe('10000000000.03')
-    expect(parseCompanyAnnualRevenue('99999999999999.99', 'pl-PL')).toBe('99999999999999.99')
-    expect(parseCompanyAnnualRevenue('99999999999999,99', 'pl-PL')).toBe('99999999999999.99')
-    expect(parseCompanyAnnualRevenue('0,01', 'pl-PL')).toBe('0.01')
-    expect(parseCompanyAnnualRevenue('0', 'pl-PL')).toBe('0')
-  })
-
-  it('normalizes redundant zeros without changing the amount', () => {
-    expect(parseCompanyAnnualRevenue('1234,50', 'pl-PL')).toBe('1234.5')
-    expect(parseCompanyAnnualRevenue('1234,500', 'pl-PL')).toBe('1234.5')
-    expect(parseCompanyAnnualRevenue('007,10', 'pl-PL')).toBe('7.1')
-    expect(parseCompanyAnnualRevenue(',5', 'pl-PL')).toBe('0.5')
+    const edited = buildCompanyEditPayload(
+      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '15,99' } as any,
+      null,
+      'pl-PL',
+    )
+    expect(edited.annualRevenue).toBe('15.99')
   })
 
   it('keeps the exact large amount in the create and edit payloads', () => {
@@ -366,45 +375,64 @@ describe('company annual revenue locale decimal comma (issue #9430)', () => {
     expect(edited.annualRevenue).toBe('99999999999999.99')
   })
 
-  it('rejects genuinely over-precise amounts, including large ones', () => {
-    expect(parseCompanyAnnualRevenue('1234.567', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('1234,567', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('10000000000.031', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('0,001', 'pl-PL')).toBeNull()
-    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: '1234.567' }, null, 'pl-PL')).toThrow(
+  it('rejects negative or unparseable input instead of silently changing the amount', () => {
+    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: '-10' }, null, 'pl-PL')).toThrow(
+      'ANNUAL_REVENUE_INVALID',
+    )
+    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: '110,70,5' }, null, 'pl-PL')).toThrow(
       'ANNUAL_REVENUE_INVALID',
     )
   })
+})
 
-  it('rejects exponent notation instead of storing a scaled amount', () => {
-    expect(parseCompanyAnnualRevenue('1e3', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('1,5e2', 'pl-PL')).toBeNull()
-  })
-
-  it('saves the locale-parsed amount on create and edit payloads', () => {
-    const created = buildCompanyPayload({ displayName: 'Acme', annualRevenue: '1234,56' }, null, 'pl-PL')
-    expect(created.annualRevenue).toBe('1234.56')
-
-    const edited = buildCompanyEditPayload(
-      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '15,99' } as any,
-      null,
+describe('annual revenue comma-decimal parsing (#8642)', () => {
+  it('locale-parses a comma-decimal amount instead of stripping the comma as a thousands separator', () => {
+    const payload = buildCompanyPayload(
+      { displayName: 'Acme', annualRevenue: '1 234,50' } as any,
+      undefined,
       'pl-PL',
     )
-    expect(edited.annualRevenue).toBe('15.99')
+    expect(payload.annualRevenue).toBe('1234.5')
   })
 
-  it('keeps en-US thousands grouping working without a silent scale change', () => {
-    const payload = buildCompanyPayload({ displayName: 'Acme', annualRevenue: '1,500,000' }, null, 'en-US')
+  it('still reads a plain-locale thousands-grouped amount correctly', () => {
+    const payload = buildCompanyPayload(
+      { displayName: 'Acme', annualRevenue: '1,500,000' } as any,
+      undefined,
+      'en-US',
+    )
     expect(payload.annualRevenue).toBe('1500000')
   })
 
-  it('rejects unparseable or over-precise input instead of silently changing the amount', () => {
-    expect(parseCompanyAnnualRevenue('abc', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('15,999', 'pl-PL')).toBeNull()
-    expect(parseCompanyAnnualRevenue('-10', 'pl-PL')).toBeNull()
-    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: 'abc' }, null, 'pl-PL')).toThrow(
-      'ANNUAL_REVENUE_INVALID',
+  it('rejects unparseable annual revenue input instead of silently corrupting it', () => {
+    expect(() =>
+      buildCompanyPayload({ displayName: 'Acme', annualRevenue: 'abc' } as any, undefined, 'pl-PL'),
+    ).toThrow('ANNUAL_REVENUE_INVALID')
+  })
+
+  it('threads the locale through buildCompanyEditPayload', () => {
+    const payload = buildCompanyEditPayload(
+      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '1 234,50' } as any,
+      undefined,
+      'pl-PL',
     )
+    expect(payload.annualRevenue).toBe('1234.5')
+  })
+})
+
+describe('display name preview overflow (#8642)', () => {
+  it('wraps a long unbroken display name instead of overflowing the page', () => {
+    const DisplayNameSection = createDisplayNameSection(t)
+    const longWord = 'a'.repeat(300)
+    const html = renderToStaticMarkup(
+      React.createElement(DisplayNameSection, {
+        values: { displayName: longWord, firstName: '', lastName: '' },
+        setValue: () => {},
+        errors: {},
+      }),
+    )
+    expect(html).toContain('min-w-0')
+    expect(html).toContain('break-words')
   })
 })
 
@@ -460,5 +488,79 @@ describe('CRM contributed form data', () => {
     expect(company._example).toEqual(namespace)
     expect(buildPersonPayload({ ...person, displayName: 'Ada', '_example.priority': 'critical' })).not.toHaveProperty('_example')
     expect(buildCompanyPayload({ ...company, displayName: 'Acme', '_example.priority': 'critical' })).not.toHaveProperty('_example')
+  })
+})
+
+describe('company VAT / tax ID (required company field)', () => {
+  it('sends the VAT ID with a new company and prefills it on edit', () => {
+    const payload = buildCompanyPayload({ displayName: 'Acme', taxId: ' PL1234567890 ' } as any)
+    expect(payload.taxId).toBe('PL1234567890')
+
+    const values = mapCompanyOverviewToFormValues({
+      company: { id: 'company-1', displayName: 'Acme' },
+      profile: { taxId: 'PL1234567890' },
+      customFields: {},
+    } as any)
+    expect(values.taxId).toBe('PL1234567890')
+  })
+
+  it('transmits the edited VAT ID and an explicit clear', () => {
+    const kept = createCompanyEditSchema().safeParse({ id: COMPANY_ID, displayName: 'Acme', taxId: 'DE123456789' })
+    expect(kept.success).toBe(true)
+    if (!kept.success) return
+    expect(buildCompanyEditPayload(kept.data as any).taxId).toBe('DE123456789')
+
+    const blanked = createCompanyEditSchema().safeParse({ id: COMPANY_ID, displayName: 'Acme', taxId: '' })
+    expect(blanked.success).toBe(true)
+    if (!blanked.success) return
+    expect(buildCompanyEditPayload(blanked.data as any).taxId).toBeNull()
+  })
+
+  it('keeps the VAT ID optional on both the create and the edit form by default', () => {
+    const t = (_key: string, fallback?: string) => fallback ?? _key
+    const createField = createCompanyFormFields(t as any).find((entry) => entry.id === 'taxId')
+    expect(createField).toMatchObject({ required: false, type: 'text' })
+    const editField = createCompanyEditFields(t as any).find((entry) => entry.id === 'taxId')
+    expect(editField).toMatchObject({ required: false, type: 'text' })
+  })
+
+  it('refuses a VAT ID longer than the API accepts in both form schemas, with a translatable message', () => {
+    const atLimit = 'X'.repeat(COMPANY_TAX_ID_MAX_LENGTH)
+    const overLimit = `${atLimit}X`
+    const schemas = [
+      { schema: createCompanyFormSchema(), base: { displayName: 'Acme' } },
+      { schema: createCompanyEditSchema(), base: { id: COMPANY_ID, displayName: 'Acme' } },
+    ]
+    for (const { schema, base } of schemas) {
+      expect(schema.safeParse({ ...base, taxId: atLimit }).success).toBe(true)
+      const refused = schema.safeParse({ ...base, taxId: overLimit })
+      expect(refused.success).toBe(false)
+      if (refused.success) continue
+      const issue = refused.error.issues.find((entry) => entry.path.join('.') === 'taxId')
+      expect(issue?.message).toBe(COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY)
+    }
+    expect(companyCreateSchema.shape.taxId.safeParse(atLimit).success).toBe(true)
+    expect(companyCreateSchema.shape.taxId.safeParse(overLimit).success).toBe(false)
+  })
+
+  it('keeps the too-long message translated in every locale', () => {
+    for (const dictionary of [enLocale, plLocale, deLocale, esLocale, koLocale]) {
+      expect((dictionary as Record<string, string>)[COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY]).toEqual(expect.stringContaining(String(COMPANY_TAX_ID_MAX_LENGTH)))
+    }
+  })
+
+  it('lets a host opt into a required VAT ID on either form', () => {
+    const t = (_key: string, fallback?: string) => fallback ?? _key
+    const createField = createCompanyFormFields(t as any, { requireTaxId: true }).find((entry) => entry.id === 'taxId')
+    expect(createField).toMatchObject({ required: true })
+    const editField = createCompanyEditFields(t as any, { requireTaxId: true }).find((entry) => entry.id === 'taxId')
+    expect(editField).toMatchObject({ required: true })
+  })
+
+  it('accepts a new company without a VAT ID', () => {
+    const parsed = createCompanyFormSchema().safeParse({ displayName: 'Acme', addresses: [] })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    expect(buildCompanyPayload(parsed.data as any)).not.toHaveProperty('taxId')
   })
 })

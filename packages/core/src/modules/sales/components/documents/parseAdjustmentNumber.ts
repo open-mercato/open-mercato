@@ -1,4 +1,5 @@
-import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
+import { parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
+import { toExactAmount } from './lineItemUtils'
 
 /**
  * Parses a user-typed adjustment amount or rate. Both `,` and `.` are accepted
@@ -10,4 +11,17 @@ export function parseAdjustmentNumber(value: unknown, locale?: string): number |
   if (typeof value !== 'string') return null
   if (!value.trim()) return null
   return parseLocaleNumber(value, locale)
+}
+
+/**
+ * Exact-decimal counterpart of `parseAdjustmentNumber` for net/gross amounts: returns the
+ * canonical decimal string (`'15.99'`) so money keeps every digit, while still accepting the
+ * locale decimal comma a user typed (issue #9430). Numbers from the API go through
+ * `toExactAmount` unchanged.
+ */
+export function parseAdjustmentAmount(value: unknown, locale?: string): string | null {
+  if (typeof value === 'number') return toExactAmount(value)
+  if (typeof value !== 'string') return null
+  if (!value.trim()) return null
+  return parseLocaleDecimal(value, locale)
 }

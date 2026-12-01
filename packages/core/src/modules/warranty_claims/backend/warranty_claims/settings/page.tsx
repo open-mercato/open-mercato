@@ -24,7 +24,7 @@ import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inp
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { formatLocaleNumberInput } from '@open-mercato/shared/lib/number'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import {
   DictionaryForm,
@@ -51,7 +51,7 @@ import {
   type BusinessHoursFormValue,
   type BusinessHoursIntervalRow,
 } from '../../../lib/businessHoursForm'
-import { parseAutoApproveMaxAmount } from '../../../lib/parseAutoApproveMaxAmount'
+import { parseAutoApproveMaxAmountExact } from '../../../lib/parseAutoApproveMaxAmount'
 
 type WarrantyDictionaryKind =
   | 'warranty-claim-fault-code'
@@ -87,6 +87,7 @@ type GeneralSettingsResult = {
   slaAtRiskThresholdPct: number
   autoApproveEnabled: boolean
   autoApproveMaxAmount: number | null
+  autoApproveMaxAmountExact?: string | null
   autoApproveCurrencyCode: string | null
   autoApproveRequireInWarranty: boolean
   defaultWarrantyMonths: number | null
@@ -388,7 +389,9 @@ function buildGeneralFormValues(settings: GeneralSettingsResult, locale?: string
     slaAtRiskThresholdPct: String(settings.slaAtRiskThresholdPct),
     autoApproveEnabled: settings.autoApproveEnabled,
     autoApproveMaxAmount:
-      settings.autoApproveMaxAmount === null ? '' : formatLocaleNumberInput(settings.autoApproveMaxAmount, locale),
+      settings.autoApproveMaxAmount === null
+        ? ''
+        : formatLocaleDecimalInput(settings.autoApproveMaxAmountExact ?? settings.autoApproveMaxAmount, locale),
     autoApproveCurrencyCode: settings.autoApproveCurrencyCode ?? '',
     autoApproveRequireInWarranty: settings.autoApproveRequireInWarranty,
     defaultWarrantyMonths: settings.defaultWarrantyMonths === null ? '' : String(settings.defaultWarrantyMonths),
@@ -1287,10 +1290,10 @@ export default function WarrantyClaimSettingsPage() {
     const slaHours = Number(generalForm.slaHours)
     const slaAtRiskThresholdPct = Number(generalForm.slaAtRiskThresholdPct)
     const amountText = generalForm.autoApproveMaxAmount
-    const autoApproveMaxAmount = amountText.trim().length
-      ? parseAutoApproveMaxAmount(amountText, locale)
-      : null
     const autoApproveAmountProvided = amountText.trim().length > 0
+    const autoApproveMaxAmount = autoApproveAmountProvided
+      ? parseAutoApproveMaxAmountExact(amountText, locale)
+      : null
     const warrantyMonthsText = generalForm.defaultWarrantyMonths.trim()
     const defaultWarrantyMonths = warrantyMonthsText.length ? Number(warrantyMonthsText) : null
     const returnWindowDaysText = generalForm.returnWindowDays.trim()
@@ -1328,7 +1331,7 @@ export default function WarrantyClaimSettingsPage() {
       !Number.isInteger(slaAtRiskThresholdPct) ||
       slaAtRiskThresholdPct < 1 ||
       slaAtRiskThresholdPct > 100 ||
-      (autoApproveAmountProvided && (autoApproveMaxAmount === null || !Number.isFinite(autoApproveMaxAmount))) ||
+      (autoApproveAmountProvided && autoApproveMaxAmount === null) ||
       (defaultWarrantyMonths !== null && (!Number.isInteger(defaultWarrantyMonths) || defaultWarrantyMonths < 0 || defaultWarrantyMonths > 600)) ||
       (returnWindowDays !== null && (!Number.isInteger(returnWindowDays) || returnWindowDays < 1 || returnWindowDays > 3650)) ||
       (currencyCode !== null && !/^[A-Z]{3}$/.test(currencyCode))

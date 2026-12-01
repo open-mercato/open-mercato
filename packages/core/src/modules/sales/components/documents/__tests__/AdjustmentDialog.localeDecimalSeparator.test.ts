@@ -10,7 +10,7 @@
  * `C.UTF-8` to an en-US ICU default, so an `en-US` pin would pass on the buggy
  * implementation too and a revert of the locale-aware parse would stay green.
  */
-import { parseAdjustmentNumber } from '../parseAdjustmentNumber'
+import { parseAdjustmentAmount, parseAdjustmentNumber } from '../parseAdjustmentNumber'
 
 const TEST_LOCALE = 'pl-PL'
 
@@ -38,5 +38,20 @@ describe('AdjustmentDialog locale decimal separator (issue #9430)', () => {
     expect(parseAdjustmentNumber('abc', TEST_LOCALE)).toBeNull()
     expect(parseAdjustmentNumber(null, TEST_LOCALE)).toBeNull()
     expect(parseAdjustmentNumber(undefined, TEST_LOCALE)).toBeNull()
+  })
+})
+
+describe('AdjustmentDialog exact locale amounts (issue #9430)', () => {
+  it('keeps the exact decimal digits of a Polish decimal-comma amount', () => {
+    expect(parseAdjustmentAmount('15,99', TEST_LOCALE)).toBe('15.99')
+    expect(parseAdjustmentAmount('1 234,56', TEST_LOCALE)).toBe('1234.56')
+    expect(parseAdjustmentAmount('15.99', TEST_LOCALE)).toBe('15.99')
+  })
+
+  it('passes API numbers through and rejects blank or unparseable input', () => {
+    expect(parseAdjustmentAmount(15.99, TEST_LOCALE)).toBe('15.99')
+    expect(parseAdjustmentAmount('', TEST_LOCALE)).toBeNull()
+    expect(parseAdjustmentAmount('abc', TEST_LOCALE)).toBeNull()
+    expect(parseAdjustmentAmount(null, TEST_LOCALE)).toBeNull()
   })
 })

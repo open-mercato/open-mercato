@@ -59,8 +59,8 @@ test('TC-CRM-9430: pl company create form saves annual revenue 1234,56 as 1234.5
       }
     })
 
-    // Over-precise input: inline error, no write.
-    await fillCreateForm(page, `QA 9430 invalid ${stamp}`, '1234,567')
+    // Unparseable input (a second decimal comma): inline error, no write.
+    await fillCreateForm(page, `QA 9430 invalid ${stamp}`, '110,70,5')
     await page.locator('form').getByRole('button', { name: 'Utwórz firmę' }).first().click()
     await expect(page.getByText('Wpisz poprawną kwotę (do dwóch miejsc po przecinku).').first()).toBeVisible()
     await expect(page).toHaveURL(/\/backend\/customers\/companies\/create/)
