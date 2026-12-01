@@ -109,7 +109,7 @@ import { dispatchBackendMutationError } from './injection/mutationEvents'
 import { VersionHistoryAction } from './version-history/VersionHistoryAction'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
-import { addDecimals, decimalToString } from '@open-mercato/shared/lib/decimal'
+import { addDecimals, decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { cn, isRecord } from '@open-mercato/shared/lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -142,6 +142,12 @@ import MarkdownField from './inputs/MarkdownField'
 
 // Stable empty options array to avoid creating a new [] every render
 const logger = createLogger('ui').child({ component: 'CrudForm' })
+
+function hasInvalidNumericValue(field: CrudField, value: unknown): boolean {
+  if (field.type !== 'number' && field.type !== 'decimal') return false
+  if (value === undefined || value === null || value === '') return false
+  return (typeof value !== 'string' && typeof value !== 'number') || !isDecimalInput(value)
+}
 
 const EMPTY_OPTIONS: CrudFieldOption[] = []
 
@@ -309,6 +315,10 @@ export type CrudBuiltinField = CrudFieldBase & {
 
 export type CrudCustomFieldRenderProps = {
   id: string
+  // DOM id of the field's visible label. A custom field renders its own control,
+  // so the wrapper cannot target it with `htmlFor`; pass this as `aria-labelledby`
+  // to name the control. Undefined when the field has no visible label.
+  labelId?: string
   value: unknown
   error?: string
   autoFocus?: boolean
@@ -933,7 +943,10 @@ function CrudFormImpl<
   // the next render; a ref flips on the first call and rejects duplicates.
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
-  const [formError, setFormError] = React.useState<string | null>(null)
+  const [formError, setFormError] = React.useState<string | {
+    fieldSummary: string
+    inlineFieldsAtSubmit: ReadonlySet<string>
+  } | null>(null)
   const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
   const rejectionRef = React.useRef<HTMLDivElement>(null)
   const [activeRejection, setActiveRejection] = React.useState(false)
@@ -2333,6 +2346,8 @@ function CrudFormImpl<
 
     if (!acceptedSectionPolicy && field.required && empty) {
       nextFieldErrors[fieldId] = requiredMessage
+    } else if (hasInvalidNumericValue(field, value)) {
+      nextFieldErrors[fieldId] = t('ui.forms.errors.invalidType')
     }
 
     const customFieldKey = customEntity
@@ -2565,6 +2580,18 @@ function CrudFormImpl<
     return result
   }, [cfFields, fieldById, getGroupCustomFieldControls])
 
+  const inlineErrorFieldIds = React.useMemo(() => {
+    const layoutFields = useGroupedLayout
+      ? resolvedGroupsForLayout.flatMap((group) => {
+        if (group.kind === 'customFields') return isLoadingCustomFields ? [] : resolveGroupFields(group)
+        return group.bare ? [] : resolveGroupFields(group)
+      })
+      : allFields
+    return new Set(layoutFields.filter(({ id, disabled }) => (
+      !disabled && !hiddenBaseFieldIds.has(id) && !hiddenInjectedFieldIds.has(id)
+    )).map(({ id }) => id))
+  }, [allFields, hiddenBaseFieldIds, hiddenInjectedFieldIds, isLoadingCustomFields, resolveGroupFields, resolvedGroupsForLayout, useGroupedLayout])
+
   const customFieldsManageHref = React.useMemo(() => buildCustomFieldsManageHref(primaryEntityId), [buildCustomFieldsManageHref, primaryEntityId])
 
   const customFieldsEmptyState = React.useMemo(() => {
@@ -2749,7 +2776,7 @@ function CrudFormImpl<
           .filter((message) => message.trim().length > 0),
       )
       setFormError((prev) => {
-        if (!prev) return prev
+        if (typeof prev !== 'string' || !prev) return prev
         const normalized = prev.trim()
         if (!normalized) return null
         if (normalized === highlightedMessage || translatedMessages.has(normalized)) {
@@ -3096,6 +3123,7 @@ function CrudFormImpl<
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
+    if (e.target !== e.currentTarget) return
     e.preventDefault()
     if (formReadOnly || !canSubmit) return
     if (submittingRef.current) return
@@ -3150,7 +3178,6 @@ function CrudFormImpl<
     // Basic required-field validation when no zod schema is provided
     const requiredErrors: Record<string, string> = {}
     for (const field of acceptedSectionPolicy ? [] : allFields) {
-      if (!field.required) continue
       if (field.disabled) continue
       if (hiddenBaseFieldIds.has(field.id) || hiddenInjectedFieldIds.has(field.id)) continue
       if (hiddenGroupFieldIds.has(field.id)) continue
@@ -3163,7 +3190,8 @@ function CrudFormImpl<
         (isString && v.trim() === '') ||
         (isArray && v.length === 0) ||
         (field.type === 'checkbox' && v !== true)
-      if (empty) requiredErrors[field.id] = requiredMessage
+      if (empty && field.required) requiredErrors[field.id] = requiredMessage
+      else if (hasInvalidNumericValue(field, v)) requiredErrors[field.id] = t('ui.forms.errors.invalidType')
     }
     if (Object.keys(requiredErrors).length) {
       if (process.env.NODE_ENV !== 'production') {
@@ -3475,9 +3503,12 @@ function CrudFormImpl<
         mapCrudServerErrorToFormErrors(err, { customEntity, sectionDescriptors: acceptedSectionPolicy?.descriptors })
       const combinedFieldErrors = serverFieldErrors ?? {}
       const hasFieldErrors = Object.keys(combinedFieldErrors).length > 0
+      let hasDisplayableFieldErrors = false
       if (hasFieldErrors) {
-        const transformedErrors = await transformValidationErrors(combinedFieldErrors)
-        setErrors(translateValidationErrors(transformedErrors, serverFieldIssues))
+        const transformedErrors = await transformValidationErrors({ ...combinedFieldErrors })
+        const translatedErrors = translateValidationErrors(transformedErrors, serverFieldIssues)
+        hasDisplayableFieldErrors = Object.values(translatedErrors).some(Boolean)
+        setErrors(translatedErrors)
         if (process.env.NODE_ENV !== 'production') {
           logger.debug('Submission failed with field errors', { fieldErrors: transformedErrors })
         }
@@ -3487,7 +3518,8 @@ function CrudFormImpl<
       let displayMessage = optimisticLockConflict
         ? t('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.')
         : typeof helperMessage === 'string' && helperMessage.trim() ? helperMessage.trim() : ''
-      if (hasFieldErrors) {
+      let summarizeFieldErrors = false
+      if (hasFieldErrors && !optimisticLockConflict) {
         const lowered = displayMessage.toLowerCase()
         const highlightedLower = highlightedMessage.toLowerCase()
         // When the only message we have is one that already duplicates a field's
@@ -3503,7 +3535,10 @@ function CrudFormImpl<
           !displayMessage || lowered === 'invalid input' || lowered === highlightedLower
           || matchesFieldMessage || isSectionFieldRejection
         ) {
-          displayMessage = highlightedMessage
+          summarizeFieldErrors = hasDisplayableFieldErrors
+          displayMessage = summarizeFieldErrors
+            ? highlightedMessage
+            : Object.values(translateValidationErrors(combinedFieldErrors, serverFieldIssues)).find(Boolean) || saveErrorMessage
         }
       }
       if (!displayMessage && err instanceof Error && typeof err.message === 'string' && err.message.trim()) {
@@ -3527,9 +3562,9 @@ function CrudFormImpl<
       } else if (!hasFieldErrors) {
         flash(displayMessage, 'error')
       }
-      // Always set the inline banner, even with field errors — it is the only
-      // top-level signal the save failed when the toast above is suppressed.
-      setFormError(displayMessage)
+      setFormError(summarizeFieldErrors
+        ? { fieldSummary: displayMessage, inlineFieldsAtSubmit: inlineErrorFieldIds }
+        : displayMessage)
     } finally {
       // A successful submit that kicks off the success-redirect keeps the form
       // "pending"/locked until it actually unmounts, so a second submit fired
@@ -3866,7 +3901,16 @@ function CrudFormImpl<
     t,
   ])
 
-  const rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+  let rejectionMessage: string | undefined
+  if (formError && typeof formError !== 'string') {
+    const applicableErrors = Object.entries(errors).filter(([id, message]) => (
+      message && (!formError.inlineFieldsAtSubmit.has(id) || inlineErrorFieldIds.has(id))
+    ))
+    const unmarkedError = applicableErrors.find(([id]) => !inlineErrorFieldIds.has(id))
+    rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
+  } else {
+    rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+  }
   const rejectionBanner = rejectionMessage ? (
     <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24" data-crud-form-error>
       <ErrorMessage label={rejectionMessage} />
@@ -4322,12 +4366,14 @@ function CrudFormImpl<
 }
 
 function RelationSelect({
+  id,
   value,
   onChange,
   options,
   placeholder,
   autoFocus,
 }: {
+  id?: string
   value: string
   onChange: (v: string) => void
   options: CrudFieldOption[]
@@ -4347,6 +4393,7 @@ function RelationSelect({
   return (
     <div className="space-y-1">
       <Input
+        id={id}
         ref={inputRef}
         placeholder={placeholder || t('ui.forms.listbox.searchPlaceholder', 'Search...')}
         value={query}
@@ -4525,6 +4572,7 @@ function NumberInput({
   const locale = useOptionalLocale()
   const serializedValue = React.useMemo(() => {
     if (value === undefined || value === null) return ''
+    if (!isDecimalInput(value)) return String(value)
     const { decimal } = resolveLocaleNumberSeparators(locale)
     return decimal === '.' ? String(value) : String(value).replace('.', decimal)
   }, [value, locale])
@@ -4535,7 +4583,7 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | string | undefined => {
       if (raw === '') return undefined
-      return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? undefined
+      return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? raw
     },
     [exact, locale],
   )
@@ -4570,7 +4618,7 @@ function NumberInput({
       e.preventDefault()
       // Binary floating point puts 8.2 - 1 at 7.199999999999999; the native spinner
       // re-serialized against the step rather than committing that to form state.
-      const base = parse(local) ?? 0
+      const base = (exact ? parseLocaleDecimal(local, locale) : parseLocaleNumber(local, locale)) ?? 0
       const step = e.key === 'ArrowUp' ? 1 : -1
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
@@ -4685,10 +4733,10 @@ function TextAreaInput({
 }
 
 // Markdown editor — WYSIWYG MDXEditor (Lexical) wired to the CrudForm value/onChange contract.
-type MDProps = { value?: string; onChange: (md: string) => void }
+type MDProps = { id?: string; ariaLabelledBy?: string; value?: string; onChange: (md: string) => void }
 
-const MarkdownEditor = React.memo(function MarkdownEditor({ value = '', onChange }: MDProps) {
-  return <MarkdownField value={value} onChange={onChange} />
+const MarkdownEditor = React.memo(function MarkdownEditor({ id, ariaLabelledBy, value = '', onChange }: MDProps) {
+  return <MarkdownField id={id} ariaLabelledBy={ariaLabelledBy} value={value} onChange={onChange} />
 }, (prev, next) => prev.value === next.value)
 
 // HTML Rich Text editor wrapper for the CrudForm builtin `editor: 'html'`.
@@ -4696,8 +4744,8 @@ const MarkdownEditor = React.memo(function MarkdownEditor({ value = '', onChange
 // `labels` contract and pins the `standard` toolbar variant — heading
 // dropdown + B/I/U + lists + link, matching the legacy behaviour plus
 // the Figma `164611:20259` heading selector.
-type HtmlRichEditorFieldProps = { value?: string; onChange: (html: string) => void }
-const HtmlRichEditorField = React.memo(function HtmlRichEditorField({ value = '', onChange }: HtmlRichEditorFieldProps) {
+type HtmlRichEditorFieldProps = { id?: string; ariaLabelledBy?: string; value?: string; onChange: (html: string) => void }
+const HtmlRichEditorField = React.memo(function HtmlRichEditorField({ id, ariaLabelledBy, value = '', onChange }: HtmlRichEditorFieldProps) {
   const t = useT()
   const labels = React.useMemo<Partial<RichEditorLabels>>(() => ({
     bold: t('ui.forms.richtext.bold'),
@@ -4717,12 +4765,12 @@ const HtmlRichEditorField = React.memo(function HtmlRichEditorField({ value = ''
     mention: t('ui.forms.richtext.mention', 'Mention'),
     more: t('ui.forms.richtext.more', 'More'),
   }), [t])
-  return <RichEditor value={value} onChange={onChange} variant="full" labels={labels} />
+  return <RichEditor id={id} aria-labelledby={ariaLabelledBy} value={value} onChange={onChange} variant="full" labels={labels} />
 }, (prev, next) => prev.value === next.value)
 
 // Very simple markdown editor with Bold/Italic/Underline + shortcuts.
-type SimpleMDProps = { value?: string; onChange: (md: string) => void }
-const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ value = '', onChange }: SimpleMDProps) {
+type SimpleMDProps = { id?: string; value?: string; onChange: (md: string) => void }
+const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ id, value = '', onChange }: SimpleMDProps) {
   const t = useT()
   const boldLabel = t('ui.forms.richtext.bold')
   const italicLabel = t('ui.forms.richtext.italic')
@@ -4769,6 +4817,7 @@ const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ value = 
         <Button variant="ghost" size="sm" className="h-auto px-2 py-0.5 text-xs" onMouseDown={(e) => e.preventDefault()} onClick={() => wrap('__')}>{underlineLabel}</Button>
       </div>
       <textarea
+        id={id}
         ref={taRef}
         className="w-full min-h-[100px] sm:min-h-[160px] resize-y px-2 py-2 font-mono text-sm outline-none"
         spellCheck={false}
@@ -4812,7 +4861,49 @@ function supportsWrapperBlurValidation(field: CrudField): boolean {
   )
 }
 
+const CUSTOM_FIELD_CONTROL_SELECTOR = [
+  'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"])',
+  'select',
+  'textarea',
+  '[role="combobox"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
+  '[role="spinbutton"]',
+  '[role="slider"]',
+  '[role="textbox"]',
+].join(', ')
+const AUTO_LABELLED_ATTRIBUTE = 'data-crud-auto-labelled'
+const NAME_FROM_CONTENT_ROLES = new Set(['switch', 'checkbox'])
+
+function hasOwnAccessibleName(control: HTMLElement): boolean {
+  if ((control.getAttribute('aria-label') ?? '').trim()) return true
+  if ((control.getAttribute('aria-labelledby') ?? '').trim()) return true
+  if ((control.getAttribute('title') ?? '').trim()) return true
+  if (control.closest('label')) return true
+  if (control.id && control.ownerDocument.querySelector(`label[for=${JSON.stringify(control.id)}]`)) return true
+  const role = control.getAttribute('role')
+  return Boolean(role && NAME_FROM_CONTENT_ROLES.has(role) && (control.textContent ?? '').trim())
+}
+
+function findUnnamedCustomFieldControls(root: HTMLElement, labelId: string): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(CUSTOM_FIELD_CONTROL_SELECTOR)).filter((control) => {
+    if (control.closest('[aria-hidden="true"], [inert]')) return false
+    if (control.hasAttribute(AUTO_LABELLED_ATTRIBUTE)) {
+      if (control.getAttribute('aria-labelledby') === labelId) return true
+      control.removeAttribute(AUTO_LABELLED_ATTRIBUTE)
+    }
+    return !hasOwnAccessibleName(control)
+  })
+}
+
+function releaseAutoLabel(control: HTMLElement, labelId: string) {
+  if (!control.hasAttribute(AUTO_LABELLED_ATTRIBUTE)) return
+  control.removeAttribute(AUTO_LABELLED_ATTRIBUTE)
+  if (control.getAttribute('aria-labelledby') === labelId) control.removeAttribute('aria-labelledby')
+}
+
 type ListboxMultiSelectProps = {
+  id?: string
   options: CrudFieldOption[]
   placeholder?: string
   value: string[]
@@ -4821,6 +4912,7 @@ type ListboxMultiSelectProps = {
 }
 
 const ListboxMultiSelect = React.memo(function ListboxMultiSelect({
+  id,
   options,
   placeholder,
   value,
@@ -4848,6 +4940,7 @@ const ListboxMultiSelect = React.memo(function ListboxMultiSelect({
   return (
     <div className="w-full">
       <Input
+        id={id}
         className="mb-2"
         size="sm"
         placeholder={searchPlaceholder}
@@ -4978,18 +5071,101 @@ const FieldControl = React.memo(function FieldControlImpl({
   // group wrapper, per #5360's accessible-name requirement.
   const controlId = `${formId}-field-${field.id}`
   const labelId = `${controlId}-label`
+  const hasVisibleLabel = label.trim().length > 0
+  const usesContentEditableRichText = field.type === 'richtext' && builtin?.editor !== 'simple'
+  const usesGroupedCheckboxes =
+    field.type === 'select' && Boolean(builtin?.multiple) && builtin?.listbox !== true
+  // A custom field renders its own control, so it is named by the label id it is
+  // handed (or by the auto-labelling effect below), not by `for`. The grouped
+  // checkboxes and the contenteditable rich text are named on a wrapper / on the
+  // editable node instead.
+  const hasLabelableControl =
+    field.type !== 'custom' && !usesContentEditableRichText && !usesGroupedCheckboxes
+  const visibleLabelId = !hasLabelableControl && hasVisibleLabel ? labelId : undefined
+  const labelHtmlFor = hasLabelableControl ? controlId : undefined
   const descriptionId = field.description ? `${controlId}-description` : undefined
-  const hasSingleControl =
-    field.type === 'text' ||
-    field.type === 'password' ||
-    field.type === 'number' ||
-    field.type === 'decimal' ||
-    field.type === 'textarea' ||
-    field.type === 'combobox' ||
-    (field.type === 'select' && !builtin?.multiple)
+  const errorId = `${controlId}-error`
+  const ownsErrorPresentation = !(field.type === 'custom' && field.rendersOwnError)
+  const wrapperError = ownsErrorPresentation && error ? error : undefined
+  const fieldRootRef = React.useRef<HTMLDivElement | null>(null)
+  const isCustomField = field.type === 'custom'
+
+  // Mark the control invalid and tie it to its message. This is applied to the
+  // node that carries `controlId` rather than threaded through every renderer's
+  // props, so one path covers every field type that exposes a control with that
+  // id. Fields without one (custom, checkbox groups) are still announced below.
+  // A lazy editor can mount, or swap its editable node, after validation has
+  // already failed, so the field is watched and the current node re-marked.
+  React.useEffect(() => {
+    if (!wrapperError || typeof document === 'undefined') return
+    let marked: HTMLElement | null = null
+    const unmark = (control: HTMLElement) => {
+      control.removeAttribute('aria-invalid')
+      const remaining = (control.getAttribute('aria-describedby') ?? '')
+        .split(/\s+/)
+        .filter((entry) => entry && entry !== errorId)
+      if (remaining.length) control.setAttribute('aria-describedby', remaining.join(' '))
+      else control.removeAttribute('aria-describedby')
+    }
+    const mark = () => {
+      const control = document.getElementById(controlId)
+      if (marked && marked !== control) unmark(marked)
+      marked = control
+      if (!control) return
+      const describedBy = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+      if (!describedBy.includes(errorId)) {
+        control.setAttribute('aria-describedby', [...describedBy, errorId].join(' '))
+      }
+      if (control.getAttribute('aria-invalid') !== 'true') control.setAttribute('aria-invalid', 'true')
+    }
+    mark()
+    const root = fieldRootRef.current
+    const observer = root && typeof MutationObserver !== 'undefined' ? new MutationObserver(mark) : null
+    observer?.observe(root as HTMLElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['id', 'aria-describedby', 'aria-invalid'],
+    })
+    return () => {
+      observer?.disconnect()
+      if (marked) unmark(marked)
+    }
+  }, [wrapperError, controlId, errorId])
+
+  // A custom field renders its own control, so the label above cannot point at
+  // it with `for`. A component that forwards `labelId` names itself. For the
+  // rest: when the field holds exactly one control without a name of its own,
+  // name it by the label. Several unnamed controls are left alone, because the
+  // label cannot say which one it describes.
+  React.useEffect(() => {
+    const root = fieldRootRef.current
+    if (!isCustomField || !visibleLabelId || !root || typeof MutationObserver === 'undefined') return
+    const apply = () => {
+      const unnamed = findUnnamedCustomFieldControls(root, visibleLabelId)
+      const single = unnamed.length === 1 ? unnamed[0] : null
+      for (const control of Array.from(root.querySelectorAll<HTMLElement>(`[${AUTO_LABELLED_ATTRIBUTE}]`))) {
+        if (control !== single) releaseAutoLabel(control, visibleLabelId)
+      }
+      if (single && !single.hasAttribute(AUTO_LABELLED_ATTRIBUTE)) {
+        single.setAttribute('aria-labelledby', visibleLabelId)
+        single.setAttribute(AUTO_LABELLED_ATTRIBUTE, '')
+      }
+    }
+    apply()
+    const observer = new MutationObserver(apply)
+    observer.observe(root, { childList: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      for (const control of Array.from(root.querySelectorAll<HTMLElement>(`[${AUTO_LABELLED_ATTRIBUTE}]`))) {
+        releaseAutoLabel(control, visibleLabelId)
+      }
+    }
+  }, [isCustomField, visibleLabelId])
 
   return (
     <div
+      ref={fieldRootRef}
       className={rootClassName}
       data-crud-field-id={field.id}
       onBlur={validateOnWrapperBlur
@@ -5000,11 +5176,16 @@ const FieldControl = React.memo(function FieldControlImpl({
           }
         : undefined}
     >
-      {field.type !== 'checkbox' && label.trim().length > 0 ? (
+      {field.type !== 'checkbox' && hasVisibleLabel ? (
         <label
           id={labelId}
-          htmlFor={hasSingleControl ? controlId : undefined}
+          htmlFor={labelHtmlFor}
           className="block text-sm font-medium"
+          onClick={usesContentEditableRichText
+            ? () => {
+                document.getElementById(controlId)?.focus?.()
+              }
+            : undefined}
         >
           {label}
           {field.required || markRequired ? <span className="text-status-error-text"> *</span> : null}
@@ -5052,80 +5233,79 @@ const FieldControl = React.memo(function FieldControlImpl({
         />
       )}
       {field.type === 'date' && (
-        <div role="group" aria-labelledby={labelId}>
-          <DatePicker
-            value={typeof value === 'string' && value ? parseISO(value) : value instanceof Date ? value : null}
-            onChange={(date) => setValue(field.id, date ? format(date, 'yyyy-MM-dd') : undefined)}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            minDate={builtin?.minDate}
-            maxDate={builtin?.maxDate}
-            displayFormat={builtin?.displayFormat}
-            closeOnSelect={builtin?.closeOnSelect}
-            locale={builtin?.locale}
-          />
-        </div>
+        <DatePicker
+          id={controlId}
+          dismissBehavior="commit"
+          value={typeof value === 'string' && value ? parseISO(value) : value instanceof Date ? value : null}
+          onChange={(date) => setValue(field.id, date ? format(date, 'yyyy-MM-dd') : undefined)}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          minDate={builtin?.minDate}
+          maxDate={builtin?.maxDate}
+          displayFormat={builtin?.displayFormat}
+          closeOnSelect={builtin?.closeOnSelect}
+          locale={builtin?.locale}
+        />
       )}
       {field.type === 'datetime-local' && (
-        <div role="group" aria-labelledby={labelId}>
-          <DateTimePicker
-            value={typeof value === 'string' && value ? new Date(value) : value instanceof Date ? value : null}
-            onChange={(date) => setValue(field.id, date ? format(date, "yyyy-MM-dd'T'HH:mm") : undefined)}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            minuteStep={builtin?.minuteStep}
-            minDate={builtin?.minDate}
-            maxDate={builtin?.maxDate}
-            displayFormat={builtin?.displayFormat}
-            locale={builtin?.locale}
-          />
-        </div>
+        <DateTimePicker
+          id={controlId}
+          dismissBehavior="commit"
+          value={typeof value === 'string' && value ? new Date(value) : value instanceof Date ? value : null}
+          onChange={(date) => setValue(field.id, date ? format(date, "yyyy-MM-dd'T'HH:mm") : undefined)}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          minuteStep={builtin?.minuteStep}
+          minDate={builtin?.minDate}
+          maxDate={builtin?.maxDate}
+          displayFormat={builtin?.displayFormat}
+          locale={builtin?.locale}
+        />
       )}
       {field.type === 'datepicker' && (
-        <div role="group" aria-labelledby={labelId}>
-          <DatePicker
-            value={typeof value === 'string' && value ? parseISO(value) : value instanceof Date ? value : null}
-            onChange={(date) => setValue(field.id, date ? format(date, 'yyyy-MM-dd') : undefined)}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            minDate={builtin?.minDate}
-            maxDate={builtin?.maxDate}
-            displayFormat={builtin?.displayFormat}
-            closeOnSelect={builtin?.closeOnSelect}
-            locale={builtin?.locale}
-          />
-        </div>
+        <DatePicker
+          id={controlId}
+          dismissBehavior="commit"
+          value={typeof value === 'string' && value ? parseISO(value) : value instanceof Date ? value : null}
+          onChange={(date) => setValue(field.id, date ? format(date, 'yyyy-MM-dd') : undefined)}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          minDate={builtin?.minDate}
+          maxDate={builtin?.maxDate}
+          displayFormat={builtin?.displayFormat}
+          closeOnSelect={builtin?.closeOnSelect}
+          locale={builtin?.locale}
+        />
       )}
       {field.type === 'datetime' && (
-        <div role="group" aria-labelledby={labelId}>
-          <DateTimePicker
-            value={typeof value === 'string' && value ? new Date(value) : value instanceof Date ? value : null}
-            onChange={(date) => setValue(field.id, date ? date.toISOString() : undefined)}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            minuteStep={builtin?.minuteStep}
-            minDate={builtin?.minDate}
-            maxDate={builtin?.maxDate}
-            displayFormat={builtin?.displayFormat}
-            locale={builtin?.locale}
-          />
-        </div>
+        <DateTimePicker
+          id={controlId}
+          dismissBehavior="commit"
+          value={typeof value === 'string' && value ? new Date(value) : value instanceof Date ? value : null}
+          onChange={(date) => setValue(field.id, date ? date.toISOString() : undefined)}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          minuteStep={builtin?.minuteStep}
+          minDate={builtin?.minDate}
+          maxDate={builtin?.maxDate}
+          displayFormat={builtin?.displayFormat}
+          locale={builtin?.locale}
+        />
       )}
       {field.type === 'time' && (
-        <div role="group" aria-labelledby={labelId}>
-          <TimePicker
-            value={typeof value === 'string' ? value : null}
-            onChange={(time) => setValue(field.id, time ?? undefined)}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            minuteStep={builtin?.minuteStep}
-          />
-        </div>
+        <TimePicker
+          id={controlId}
+          value={typeof value === 'string' ? value : null}
+          onChange={(time) => setValue(field.id, time ?? undefined)}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          minuteStep={builtin?.minuteStep}
+        />
       )}
       {field.type === 'textarea' && (
         <TextAreaInput
@@ -5142,33 +5322,36 @@ const FieldControl = React.memo(function FieldControlImpl({
         />
       )}
       {field.type === 'richtext' && builtin?.editor === 'simple' && (
-        <div role="group" aria-labelledby={labelId}>
-          <SimpleMarkdownEditor value={String(value ?? '')} onChange={fieldSetValue} />
-        </div>
+        <SimpleMarkdownEditor id={controlId} value={String(value ?? '')} onChange={fieldSetValue} />
       )}
       {field.type === 'richtext' && builtin?.editor === 'html' && (
-        <div role="group" aria-labelledby={labelId}>
-          <HtmlRichEditorField value={String(value ?? '')} onChange={fieldSetValue} />
-        </div>
+        <HtmlRichEditorField
+          id={controlId}
+          ariaLabelledBy={visibleLabelId}
+          value={String(value ?? '')}
+          onChange={fieldSetValue}
+        />
       )}
       {field.type === 'richtext' && (!builtin?.editor || (builtin.editor !== 'simple' && builtin.editor !== 'html')) && (
-        <div role="group" aria-labelledby={labelId}>
-          <MarkdownEditor value={String(value ?? '')} onChange={fieldSetValue} />
-        </div>
+        <MarkdownEditor
+          id={controlId}
+          ariaLabelledBy={visibleLabelId}
+          value={String(value ?? '')}
+          onChange={fieldSetValue}
+        />
       )}
       {field.type === 'tags' && (
-        <div role="group" aria-labelledby={labelId}>
-          <TagsInput
-            value={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
-            onChange={(next) => fieldSetValue(next)}
-            placeholder={placeholder}
-            autoFocus={autoFocusField}
-            suppressInitialSuggestionsOnFocus={autoFocusField}
-            suggestions={options.map((opt) => ({ value: opt.value, label: opt.label }))}
-            loadSuggestions={loadFieldSuggestions}
-            disabled={disabled}
-          />
-        </div>
+        <TagsInput
+          id={controlId}
+          value={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
+          onChange={(next) => fieldSetValue(next)}
+          placeholder={placeholder}
+          autoFocus={autoFocusField}
+          suppressInitialSuggestionsOnFocus={autoFocusField}
+          suggestions={options.map((opt) => ({ value: opt.value, label: opt.label }))}
+          loadSuggestions={loadFieldSuggestions}
+          disabled={disabled}
+        />
       )}
       {field.type === 'combobox' && (
         <ComboboxInput
@@ -5268,18 +5451,22 @@ const FieldControl = React.memo(function FieldControlImpl({
         </div>
       ) : null}
       {field.type === 'select' && builtin?.multiple && builtin.listbox === true && (
-        <div role="group" aria-labelledby={labelId}>
-          <ListboxMultiSelect
-            options={options}
-            placeholder={placeholder}
-            value={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
-            onChange={(vals) => setValue(field.id, vals)}
-            autoFocus={autoFocusField}
-          />
-        </div>
+        <ListboxMultiSelect
+          id={controlId}
+          options={options}
+          placeholder={placeholder}
+          value={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
+          onChange={(vals) => setValue(field.id, vals)}
+          autoFocus={autoFocusField}
+        />
       )}
       {field.type === 'select' && builtin?.multiple && builtin.listbox !== true && (
-        <div className="flex flex-wrap gap-3" role="group" aria-labelledby={labelId}>
+        <div
+          className="flex flex-wrap gap-3"
+          role="group"
+          aria-labelledby={visibleLabelId}
+          aria-describedby={wrapperError ? errorId : undefined}
+        >
           {options.map((opt) => {
             const arr = Array.isArray(value)
               ? value.filter((item): item is string => typeof item === 'string')
@@ -5307,26 +5494,30 @@ const FieldControl = React.memo(function FieldControlImpl({
         </div>
       )}
       {field.type === 'relation' && (
-        <div role="group" aria-labelledby={labelId}>
-          <RelationSelect
-            options={options}
-            placeholder={placeholder}
-            value={
-              Array.isArray(value)
-                ? String(value[0] ?? '')
-                : value == null
-                  ? ''
-                  : String(value)
-            }
-            onChange={(selected) => setValue(field.id, selected)}
-            autoFocus={autoFocusField}
-          />
-        </div>
+        <RelationSelect
+          id={controlId}
+          options={options}
+          placeholder={placeholder}
+          value={
+            Array.isArray(value)
+              ? String(value[0] ?? '')
+              : value == null
+                ? ''
+                : String(value)
+          }
+          onChange={(selected) => setValue(field.id, selected)}
+          autoFocus={autoFocusField}
+        />
       )}
       {field.type === 'custom' && (
-        <div role="group" aria-labelledby={labelId}>
+        <div
+          role="group"
+          aria-labelledby={visibleLabelId}
+          aria-describedby={wrapperError ? errorId : undefined}
+        >
           {field.component({
             id: field.id,
+            labelId: visibleLabelId,
             value,
             error,
             setValue: fieldSetValue,
@@ -5345,8 +5536,22 @@ const FieldControl = React.memo(function FieldControlImpl({
           <div>{field.description}</div>
         </div>
       ) : null}
-      {error && !(field.type === 'custom' && field.rendersOwnError) ? (
-        <div className="text-xs text-status-error-text">{error}</div>
+      {/* The message is its own live region, so it is rendered once: a hidden
+          second copy made every text lookup of the message ambiguous. The node
+          is always mounted, because a live region inserted together with its
+          text is often not read, and it leaves the flow while empty so the
+          wrapper spacing does not reserve a line for it. It is polite so a
+          failed submit does not talk over the form-level alert. Fields that
+          render their own error own their announcement too. */}
+      {ownsErrorPresentation ? (
+        <div
+          id={errorId}
+          aria-live="polite"
+          aria-atomic="true"
+          className={wrapperError ? 'text-xs text-status-error-text' : 'sr-only'}
+        >
+          {wrapperError ?? ''}
+        </div>
       ) : null}
     </div>
   )

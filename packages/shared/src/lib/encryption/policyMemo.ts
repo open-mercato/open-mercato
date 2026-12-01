@@ -68,7 +68,7 @@ function currentRequestPolicyMemo(): RequestPolicyMemo | null {
   }))
   if (!memo) return null
   if (memo.generation !== policyMemoGeneration) {
-    memo.entries.clear()
+    memo.entries = new Map()
     memo.generation = policyMemoGeneration
   }
   return memo
@@ -97,17 +97,27 @@ export function resolveMemoizedEncryptionPolicy(
   key: string,
   em: EntityManager | undefined,
   load: () => Promise<ResolvedEncryptionPolicy>,
-  options?: { memoizeNonTransactionalEntityManager?: boolean },
+  options?: { memoizeNonTransactionalEntityManager?: boolean; cacheOnlyOnSuccess?: boolean },
 ): Promise<ResolvedEncryptionPolicy> {
   const inTransaction = em ? readOpenTransaction(em) !== null : false
   const maxAgeMs = inTransaction ? 0 : resolveRequestPolicyMemoMaxAgeMs()
   const requestMemo = maxAgeMs > 0 ? currentRequestPolicyMemo() : null
   if (requestMemo) {
     const now = Date.now()
-    const cached = requestMemo.entries.get(key)
+    const entries = requestMemo.entries
+    const generation = requestMemo.generation
+    const cached = entries.get(key)
     if (cached && now - cached.loadedAt <= maxAgeMs) return cached.policy
     const policy = load()
-    rememberUntilRejected(requestMemo.entries, key, { loadedAt: now, policy }, policy)
+    if (options?.cacheOnlyOnSuccess) {
+      return policy.then((value) => {
+        if (requestMemo.entries === entries && generation === policyMemoGeneration && entries.get(key) === cached) {
+          entries.set(key, { loadedAt: now, policy: Promise.resolve(value) })
+        }
+        return value
+      })
+    }
+    rememberUntilRejected(entries, key, { loadedAt: now, policy }, policy)
     return policy
   }
   if (!em || options?.memoizeNonTransactionalEntityManager === false) return load()
@@ -115,6 +125,12 @@ export function resolveMemoizedEncryptionPolicy(
   const pending = memo.get(key)
   if (pending) return pending
   const policy = load()
+  if (options?.cacheOnlyOnSuccess) {
+    return policy.then((value) => {
+      if (getEncryptionPolicyMemo(em) === memo && !memo.has(key)) memo.set(key, Promise.resolve(value))
+      return value
+    })
+  }
   rememberUntilRejected(memo, key, policy, policy)
   return policy
 }
@@ -131,7 +147,8 @@ export function invalidateEncryptionPolicyMemos(): void {
  * decisions in the same unit of work see the new policy.
  */
 export function forgetEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
-  currentRequestPolicyMemo()?.entries.clear()
+  const requestMemo = currentRequestPolicyMemo()
+  if (requestMemo) requestMemo.entries = new Map()
   if (!em) return
   for (const owner of resolvePolicyMemoOwners(em)) policyMemos.delete(owner)
 }

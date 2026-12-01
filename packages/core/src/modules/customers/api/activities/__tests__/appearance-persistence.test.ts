@@ -3,6 +3,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { CrudMutationGuardValidateInput, CrudMutationGuardValidationResult } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerInteraction } from '../../../data/entities'
 import { interactionCreateSchema } from '../../../data/validators'
@@ -248,6 +249,38 @@ describe('activity writes reach canonical interaction persistence', () => {
       expect(persistence.afterMutationSuccess).not.toHaveBeenCalled()
       expect(persistence.emitEvent).not.toHaveBeenCalled()
       expect(persistence.read()).toEqual(before)
+    }
+  })
+
+  it.each(['POST', 'PUT'] as const)('validates the final schedule after a %s guard changes it', async (method) => {
+    const persistence = setupPersistence()
+    const before = persistence.read()
+    const afterSuccess = jest.fn()
+    registerMutationGuards([{
+      moduleId: 'customers',
+      guards: [{
+        id: 'customers.test-activity-schedule',
+        targetEntity: 'customers.activity',
+        operations: [method === 'POST' ? 'create' : 'update'],
+        validate: async () => ({ ok: true, modifiedPayload: { time: '24:00' }, shouldRunAfterSuccess: true }),
+        afterSuccess,
+      }],
+    }])
+    try {
+      const owner = method === 'POST' ? { entityId: ENTITY_ID, activityType: 'note' } : { id: INTERACTION_ID }
+      const handle = method === 'POST' ? POST : PUT
+      const response = await handle(new Request('http://localhost/api/customers/activities', {
+        method, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...owner, date: '2026-11-20', time: '10:30' }),
+      }))
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ fieldErrors: { time: 'Enter a valid date and time' } })
+      expect(persistence.execute).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
+      expect(persistence.read()).toEqual(before)
+    } finally {
+      registerMutationGuards([])
     }
   })
 
