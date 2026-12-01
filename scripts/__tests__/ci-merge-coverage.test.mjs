@@ -242,7 +242,7 @@ test('documentation and module PRs run affected typecheck and related unit tests
   for (const changedPath of ['README.md', 'packages/core/src/modules/customers/index.ts']) {
     assert.deepEqual(runValidationSteps({ changedPath }), [
       'typecheck --filter=[HEAD^1]...',
-      'run-related-unit-tests --area-modules ',
+      'run-related-unit-tests --area-modules',
     ])
   }
   assert.deepEqual(runValidationSteps({ changedPath: 'packages/core/src/modules/customers/index.ts', areaModules: 'customer_accounts,portal' }), [
