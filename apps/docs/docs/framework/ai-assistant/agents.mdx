@@ -276,6 +276,8 @@ export const attributeExtractor: AiAgentDefinition = {
 
 The runtime delegates to Vercel AI SDK's `generateObject` / `streamObject` and returns the parsed result.
 
+A schema only proves the result is well-formed. Agent Orchestrator agents (`defineAgent`) can also check it against its evidence and the run — quotes appear in the input, cited ids exist, cited records were read, plus domain rules written in code — see [Output integrity](./output-integrity).
+
 ## Agent tools
 
 An object-mode agent can be published as one tool, so an MCP client, `POST /api/ai_assistant/tools/execute` or another agent can call it and get the structured output back. Declare `mcpTool` on the agent; the tool loader registers one tool per declaration at startup.

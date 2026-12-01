@@ -3,6 +3,7 @@ import { defineAgent } from '@open-mercato/enterprise/modules/agent_orchestrator
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { policyCheckResult, ticketTriageResult, triageBatchResult } from './data/validators'
 import { GET_SUPPORT_POLICY_TOOL_ID, policyCheckIntegrity } from './lib/policyCheckIntegrity'
+import { registerPolicyFindingConfidenceChecker } from './lib/policyFindingConfidence'
 import { SUPPORT_POLICY_SET_VERSION } from './lib/supportPolicies'
 
 // `support.ticket_triage` is a fully self-contained example agent declared in a
@@ -22,6 +23,12 @@ import { SUPPORT_POLICY_SET_VERSION } from './lib/supportPolicies'
 // Playground, delegate, workflow, eval, ai-assistant run-object, MCP tool,
 // agent-token route) checks the caller holds these features. `ai-tools.ts`
 // exposes this agent as the `agent_examples.triage_ticket` tool.
+//
+// The `custom` integrity rule of `support.policy_check` names a checker by id.
+// Register it here, next to the agent that uses it, so it is loaded wherever
+// the agent is; a checker missing at run time blocks the run (`checker_missing`).
+registerPolicyFindingConfidenceChecker()
+
 export const aiAgents: AiAgentDefinition[] = [
   defineAgent({
     id: 'support.ticket_triage',
@@ -91,7 +98,8 @@ export const aiAgents: AiAgentDefinition[] = [
   // findings are checked deterministically after the schema passes: quotes must
   // be verbatim in the reply, cited policy ids must exist at the input's
   // policy-set version (resolver registered in di.ts), and each cited policy
-  // must have been read with the lookup tool. See README → Output integrity.
+  // must have been read with the lookup tool, and a custom checker flags
+  // low-confidence findings. See README → Output integrity.
   defineAgent({
     id: 'support.policy_check',
     moduleId: 'agent_examples',
