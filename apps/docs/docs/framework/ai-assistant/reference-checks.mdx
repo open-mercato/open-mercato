@@ -42,7 +42,7 @@ Every rule records one guardrail check on the run (`pass`, `warn` or `block`). T
 
 | Resolver id | Module | Verifies |
 |---|---|---|
-| `attachments.document_section` | `attachments` | Document-section citations `<attachmentId>#<anchorKey>` — the `ref` that [`attachments.get_document_sections`](./attachments) emits. |
+| `attachments.document_section` | `attachments` | Document-section citations `<attachmentId>#<anchorKey>` — the `ref` that [`attachments.get_document_sections`](./citations) emits. |
 | `agent_examples.support_policy` | `agent_examples` (example app module) | Ids of the example's static, global support-policy catalogue. Demo only: it ignores the organization scope because its data is not tenant data. |
 
 ### `attachments.document_section`
@@ -120,5 +120,4 @@ Resolver contract:
 ## Related
 
 - [Citations](./citations) — how tools emit the refs that reference checks verify.
-- [Attachments](./attachments) — document structure and section citations.
 - Spec: `.ai/specs/enterprise/agent-orchestrator/2026-10-21-output-integrity-guardrails.md`.
