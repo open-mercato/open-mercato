@@ -31,7 +31,46 @@ const privateNames = [
 ]
 const privateFiles = directories.flatMap((directory) => privateNames.map((name) => `${directory}${name}`))
 const publicFiles = directories.flatMap((directory) => ['.env.example', 'source.ts'].map((name) => `${directory}${name}`))
-const docker = spawnSync('docker', ['info', '--format', '{{.OSType}}'], { encoding: 'utf8', timeout: 5000 })
+const localStateFiles = new Map([
+  ['monorepo', [
+    'apps/mercato/.mercato/next/cache/webpack/client-production/0.pack',
+    'apps/mercato/.mercato/next/dev/server/app/page.js',
+    'apps/mercato/.mercato/generated/modules.generated.ts',
+    'apps/mercato/.mercato/queue/events/job.json',
+    'apps/mercato/.mercato/logs/dev.log.json',
+    '.ai/runs/2026-01-01-example.md',
+    '.ai/tmp/screenshot.png',
+    '.claude/settings.local.json',
+    '.claude/worktrees/example/package.json',
+  ]],
+  ['standalone template', [
+    '.mercato/next/cache/webpack/client-production/0.pack',
+    '.mercato/generated/modules.generated.ts',
+    '.mercato/queue/events/job.json',
+    '.ai/skills/example/SKILL.md',
+    '.claude/settings.local.json',
+  ]],
+])
+const buildInputFiles = new Map([
+  ['monorepo', [
+    'AGENTS.md',
+    'BACKWARD_COMPATIBILITY.md',
+    'apps/mercato/src/modules.ts',
+    'apps/mercato/src/official-modules.generated.ts',
+    'apps/mercato/next.config.ts',
+    'packages/create-app/template/.ai/skills/example/SKILL.md',
+    'packages/create-app/agentic/shared/ai/skills/example/SKILL.md',
+    'packages/enterprise/src/modules/agent_orchestrator/.ai/skills/example/SKILL.md',
+  ]],
+  ['standalone template', [
+    'AGENTS.md',
+    'package.json',
+    'src/modules.ts',
+    'next.config.ts',
+    'scripts/mercato-cli.mjs',
+  ]],
+])
+const docker = spawnSync('docker',['info', '--format', '{{.OSType}}'], { encoding: 'utf8', timeout: 5000 })
 const dockerSkip = docker.status === 0 && docker.stdout.trim() === 'linux' ? false : 'Linux Docker engine unavailable'
 
 for (const [contextName, contextRoot] of contextRoots) {
@@ -55,6 +94,15 @@ for (const [contextName, contextRoot] of contextRoots) {
     })
 
     assert.deepEqual(includedFiles.sort(), [...publicFiles].sort())
+  })
+
+  test(`${contextName} leaves local caches and agent workspaces out and keeps build inputs`, () => {
+    const filter = dockerignore().add(ignoreRules)
+    const sentLocalState = localStateFiles.get(contextName).filter((file) => !filter.ignores(file))
+    const droppedBuildInputs = buildInputFiles.get(contextName).filter((file) => filter.ignores(file))
+
+    assert.deepEqual(sentLocalState, [])
+    assert.deepEqual(droppedBuildInputs, [])
   })
 
   test(`${contextName} excludes private canaries from a Docker COPY`, { skip: dockerSkip, timeout: 130000 }, (context) => {

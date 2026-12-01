@@ -9,6 +9,8 @@ import {
   deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-AUTH-058 [P0]: ACL changes are recorded in the action log
  *
