@@ -66,10 +66,42 @@ describe('llm-judge worker re-exports the run once judge results are written', (
     expect(queueEnqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 0 }, { delayMs: 10 })
   })
 
-  test('does not re-export when nothing new was judged', async () => {
+  test('re-exports results an earlier delivery of the job already committed', async () => {
     runLlmJudgeForRun.mockResolvedValue({ judged: 0, skipped: 3 })
     await handle(job({ runId: RUN_ID, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }), ctx)
+    expect(enqueueOtelExportForRunEvent).toHaveBeenCalledTimes(1)
+    expect(enqueueOtelExportForRunEvent.mock.calls[0][0]).toEqual({ id: RUN_ID, tenantId: TENANT_ID })
+  })
+
+  test('does not re-export when the run has no judge results', async () => {
+    runLlmJudgeForRun.mockResolvedValue({ judged: 0, skipped: 0 })
+    await handle(job({ runId: RUN_ID, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }), ctx)
     expect(enqueueOtelExportForRunEvent).not.toHaveBeenCalled()
+  })
+
+  test('fails the job when the export enqueue fails, so the retry re-sends the committed results', async () => {
+    runLlmJudgeForRun.mockResolvedValue({ judged: 1, skipped: 0 })
+    const queueDown = new Error('redis down')
+    queueEnqueue.mockRejectedValue(queueDown)
+    enqueueOtelExportForRunEvent.mockImplementation(async (...args: unknown[]) => {
+      const deps = args[2] as { enqueue: (job: unknown, options?: unknown) => Promise<unknown> }
+      try {
+        await deps.enqueue({ runId: RUN_ID, attempt: 0 }, { delayMs: 0 })
+        return true
+      } catch {
+        return false
+      }
+    })
+    await expect(handle(job({ runId: RUN_ID, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }), ctx)).rejects.toMatchObject({
+      cause: queueDown,
+    })
+  })
+
+  test('completes the job when the export gate declines without an enqueue failure', async () => {
+    runLlmJudgeForRun.mockResolvedValue({ judged: 1, skipped: 0 })
+    enqueueOtelExportForRunEvent.mockResolvedValue(false)
+    await expect(handle(job({ runId: RUN_ID, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }), ctx)).resolves.toBeUndefined()
+    expect(queueEnqueue).not.toHaveBeenCalled()
   })
 
   test('does not re-export when the judge failed', async () => {

@@ -121,7 +121,7 @@ The `invoke_workflow` root span is built only from the process instance, so ever
 Two results usually arrive after a run was exported, so they trigger a re-export of that run too, through the same gate and delay:
 
 - **Proposal decisions.** A persistent subscriber on `agent_orchestrator.proposal.disposed` looks up the proposal's run, scoped to its tenant and organization, and re-exports it, so the trace gets the `om.proposal.disposition` span. A decision made before the run's first export is sent (an automatic approval right after the run, or a human decision within `OM_AGENT_OTEL_EXPORT_DELAY_MS` of completion) is already in that export and does not trigger another.
-- **Judge results.** When the sampled `llm_judge` worker writes at least one result, it re-exports the run, so the trace gets those `gen_ai.evaluation.result` events. A judge that finishes inside the export delay can cause one redundant re-export.
+- **Judge results.** When the sampled `llm_judge` worker has results for the run, it re-exports the run, so the trace gets those `gen_ai.evaluation.result` events. If the export cannot be queued, the judge job fails and its retry queues the export again, without judging the run twice. A judge that finishes inside the export delay can cause one redundant re-export.
 
 Each re-export sends the whole run again with the same ids (see [Delivery guarantees](#delivery-guarantees)).
 

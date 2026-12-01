@@ -19,7 +19,10 @@ const logger = createLogger('agent_orchestrator').child({ worker: 'llm-judge' })
  * against the tenant's enabled llm_judge assertions and appends warn results.
  * Never on the critical path — a model/provider failure only logs (the run's
  * gate verdict already stands). Judge results usually land after the run's
- * OTel export, so a job that wrote any result re-enqueues that export.
+ * OTel export, so a job whose run has committed judge results (written now or
+ * by an earlier delivery of this job) re-enqueues that export. Export ids are
+ * deterministic, so a repeated export merges. A failed export enqueue fails the
+ * job, so the queue retry re-sends the already-committed results.
  */
 export const metadata: WorkerMeta = {
   queue: AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE,
@@ -33,9 +36,10 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  let judged = 0
+  let committedResults = 0
   try {
-    judged = (await runLlmJudgeForRun(em, scope, runId, createModelJudge(container))).judged
+    const result = await runLlmJudgeForRun(em, scope, runId, createModelJudge(container))
+    committedResults = result.judged + result.skipped
   } catch (error) {
     // Warn-only tier: a judge/provider failure must not fail the job loudly or
     // affect the run's gate verdict. Log and move on.
@@ -44,9 +48,21 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
       error: error instanceof Error ? error.message : String(error),
     })
   }
-  if (judged > 0) {
-    await enqueueOtelExportForRunEvent({ id: runId, tenantId: scope.tenantId }, container, {
-      enqueue: (exportJob, options) => getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(exportJob, options),
+  if (committedResults === 0) return
+  let exportEnqueueError: unknown = null
+  await enqueueOtelExportForRunEvent({ id: runId, tenantId: scope.tenantId }, container, {
+    enqueue: async (exportJob, options) => {
+      try {
+        return await getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(exportJob, options)
+      } catch (error) {
+        exportEnqueueError = error
+        throw error
+      }
+    },
+  })
+  if (exportEnqueueError) {
+    throw new Error('[internal] llm_judge could not enqueue the OTel re-export; retrying the job', {
+      cause: exportEnqueueError,
     })
   }
 }
