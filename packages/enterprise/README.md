@@ -96,6 +96,7 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 
 ### Enterprise Maintenance and Deployment Toolkit
 
+- **Maintenance Mode** — schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. See the [maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx).
 - **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups, verify archive integrity, and restore into an isolated database. Archives are encrypted by default. Run a recovery exercise with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
 - **Protected Key Rotation and Data Verification** — Rotate between environment-derived keys and Vault KV v2, or replace keys within either provider. The command creates and verifies an encrypted backup before rotation and compares persisted data against the original values afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
 - **Edition and version visibility** — See the Enterprise edition and running application version in System Status when verifying a deployment or troubleshooting an environment.

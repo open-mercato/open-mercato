@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
+import './scope-fixture'
 import settingsAiTools from '../../ai-tools/settings-pack'
 import { knownFeatureIds, makeCtx } from './shared'
 
@@ -70,6 +71,29 @@ describe('customers.get_settings', () => {
     const ctx = makeCtx()
     const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
     expect(result.addressFormat).toBe('line_first')
+  })
+
+  it('limits settings to the allowed organizations without selecting an address format', async () => {
+    const allowed = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const other = { tenantId: 'tenant-1', organizationId: 'org-2' }
+    findWithDecryptionMock
+      .mockResolvedValueOnce([{ ...allowed, id: 'pipeline' }, { ...other, id: 'other-pipeline' }])
+      .mockResolvedValueOnce([{ ...allowed, id: 'stage' }, { ...other, id: 'other-stage' }])
+      .mockResolvedValueOnce([{ ...allowed, id: 'entry', kind: 'status' }, { ...other, id: 'other-entry', kind: 'source' }])
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+
+    await expect(tool.handler({}, ctx as never)).resolves.toMatchObject({
+      pipelines: [expect.objectContaining({ id: 'pipeline' })],
+      pipelineStages: [expect.objectContaining({ id: 'stage' })],
+      dictionaries: { status: [expect.objectContaining({ id: 'entry' })] },
+      addressFormat: 'line_first',
+    })
+    expect(findWithDecryptionMock.mock.calls.map((call) => call[2])).toEqual([
+      { tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } },
+      { tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } },
+      { tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } },
+    ])
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 })
 

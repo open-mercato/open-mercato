@@ -59,7 +59,7 @@ it('edit preserves the loaded version, canonicalizes repeated saves and refuses 
 })
 
 describe.each(['unitPriceNet', 'unitPriceGross'] as const)('%s text validation', (field) => {
-  it.each(['999999999999.12345', '999999999999,12345'])('submits %s as an exact amount on create and update', async (raw) => {
+  it.each(['999999999999.12345', '999999999999,12345'])('submits %s exactly on create and edit', async (raw) => {
     const create = render(<CreateCatalogPricePage />)
     await mockProps.onSubmit({ ...values, [field]: raw })
     expect(mockCreateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ [field]: '999999999999.12345' }))
@@ -71,15 +71,16 @@ describe.each(['unitPriceNet', 'unitPriceGross'] as const)('%s text validation',
     expect(mockUpdateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price', [field]: '999999999999.12345' }))
   })
 
-  it('refuses negative exponent input before create or update', async () => {
+  it('refuses a negative exponent amount before create or update', async () => {
+    const raw = '-1e-999'
     const create = render(<CreateCatalogPricePage />)
-    await expect(mockProps.onSubmit({ ...values, [field]: '-1e-999' })).rejects.toThrow()
+    await expect(mockProps.onSubmit({ ...values, [field]: raw })).rejects.toThrow()
     expect(mockCreateCrud).not.toHaveBeenCalled()
     create.unmount()
 
     render(<EditCatalogPricePage params={{ id: 'price' }} />)
     await waitFor(() => expect(mockProps.optimisticLockUpdatedAt).toBe(version))
-    await expect(mockProps.onSubmit({ ...values, [field]: '-1e-999' })).rejects.toThrow()
+    await expect(mockProps.onSubmit({ ...values, [field]: raw })).rejects.toThrow()
     expect(mockUpdateCrud).not.toHaveBeenCalled()
   })
 })

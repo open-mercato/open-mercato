@@ -32,7 +32,7 @@ Broad: `yarn ci` (generate, typecheck, lint, ds:check, test, build — stops at 
 
 ## Production Deployment
 
-Route production readiness to `architecture` and `.ai/guides/production-deployment.md`. During routing, do not open `.env*`. Use tracked `.env.example` names/comments. Never read or report live `.env` values. Ask before credentials, billable infrastructure, or live deployment.
+Route production readiness/maintenance pages to `architecture` and `.ai/guides/production-deployment.md`. During routing, do not open `.env*`. Use tracked `.env.example` names/comments. Never read or report live `.env` values. Ask before credentials, billable infrastructure, or live deployment.
 
 ## Three-Axis Context Assembler
 

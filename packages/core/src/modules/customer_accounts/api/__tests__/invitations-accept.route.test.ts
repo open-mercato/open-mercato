@@ -58,7 +58,7 @@ function acceptRequest(): Request {
   return new Request('http://localhost/api/customer_accounts/invitations/accept', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: 'raw-token', password: 'Secret123!', displayName: 'New User' }),
+    body: JSON.stringify({ token: 'raw-token', password: 'Secret12345!', displayName: 'New User' }),
   })
 }
 
