@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
+import { EntitySchema } from '@mikro-orm/core'
+import { findOneWithDecryption } from '../find'
+import { registerEntityIds } from '../entityIds'
 import type { StartedTestContainer } from 'testcontainers'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { runInOwnedRequestScope } from '../../di/request-scope'
@@ -44,7 +47,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
       dbName: 'encryption_policy_test',
       user: 'postgres',
       password: 'test',
-      entities: [],
+      entities: [new EntitySchema({ name: 'DiagnosticRecord', tableName: 'diagnostic_records', properties: { id: { type: 'uuid', primary: true } } })],
       discovery: { warnWhenNoEntities: false },
     })
     await orm.em.getConnection().execute(`
@@ -64,6 +67,8 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
        values (?, ?, ?, ?, ?::jsonb)`,
       [randomUUID(), entityId, tenantId, organizationId, JSON.stringify([{ field: 'committed' }])],
     )
+    await orm.em.execute('create table diagnostic_records (id uuid primary key)')
+    registerEntityIds({ diagnostics: { diagnostic_record: 'diagnostics:diagnostic_record' } })
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '5000'
   }, 120_000)
@@ -78,6 +83,73 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
     } finally {
       await postgres?.stop()
     }
+  })
+
+  it('batches diagnostic policies in one real scoped statement while the KMS is unhealthy', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
+    const primaryEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
+    const secondEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
+    const otherOrganizationId = randomUUID()
+    const otherTenantId = randomUUID()
+    const fixtureRows = [
+      [primaryEntity, null, null, 'global'],
+      [primaryEntity, tenantId, null, 'tenant'],
+      [primaryEntity, tenantId, organizationId, 'organization'],
+      [primaryEntity, tenantId, otherOrganizationId, 'other_organization'],
+      [primaryEntity, otherTenantId, organizationId, 'foreign'],
+      [secondEntity, null, null, 'second_global'],
+    ]
+    const em = orm.em.fork({ clear: true, disableContextResolution: true })
+    const kms = { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() }
+    const diagnosticService = new TenantDataEncryptionService(em as never, { kms })
+    try {
+      for (const [entity, tenant, organization, field] of fixtureRows) {
+        await em.execute(
+          'insert into encryption_maps (id, entity_id, tenant_id, organization_id, fields_json) values (?, ?, ?, ?, ?::jsonb)',
+          [randomUUID(), entity, tenant, organization, JSON.stringify([{ field }])],
+        )
+      }
+      const execute = jest.spyOn(em, 'execute')
+      try {
+        const fields = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, null, { ignoreRuntimeHealth: true })
+        expect(fields.get(primaryEntity)).toEqual(expect.arrayContaining(['tenant', 'organization', 'other_organization']))
+        expect(fields.get(primaryEntity)).toHaveLength(3)
+        expect(fields.get(secondEntity)).toEqual(['second_global'])
+        expect(execute).toHaveBeenCalledTimes(1)
+        execute.mockClear()
+        const scoped = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organizationId, { ignoreRuntimeHealth: true })
+        expect(scoped.get(primaryEntity)).toEqual(['organization'])
+        expect(scoped.get(secondEntity)).toEqual(['second_global'])
+        expect(execute).toHaveBeenCalledTimes(1)
+        expect(kms.getTenantDek).not.toHaveBeenCalled()
+        expect(kms.createTenantDek).not.toHaveBeenCalled()
+      } finally {
+        execute.mockRestore()
+      }
+    } finally {
+      await em.execute('delete from encryption_maps where entity_id in (?, ?)', [primaryEntity, secondEntity])
+    }
+  })
+
+  it('keeps a missing-record transaction usable when an equality diagnostic policy SELECT would fail', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
+    await orm.em.fork().transactional(async (transactionEm) => {
+      const realExecute = transactionEm.execute.bind(transactionEm)
+      const execute = jest.spyOn(transactionEm, 'execute').mockImplementation(async (query, parameters, method, context) => {
+        if (typeof query === 'string' && query.includes('from encryption_maps')) {
+          return realExecute('select 1 / 0')
+        }
+        return realExecute(query, parameters, method, context)
+      })
+      try {
+        await expect(findOneWithDecryption(transactionEm, 'DiagnosticRecord', { id: randomUUID() }, undefined, { tenantId, organizationId, encryptionService: service(transactionEm) })).resolves.toBeNull()
+        expect((await service(transactionEm).getEncryptedFieldNamesBatch(['diagnostics:diagnostic_record'], tenantId, organizationId)).size).toBe(0)
+        await expect(realExecute('select 42 as value')).resolves.toEqual([{ value: 42 }])
+        expect(execute.mock.calls.some(([query]) => typeof query === 'string' && query.includes('from encryption_maps'))).toBe(false)
+      } finally {
+        execute.mockRestore()
+      }
+    })
   })
 
   it('keeps an uncommitted policy inside its transaction and exposes it after commit', async () => {

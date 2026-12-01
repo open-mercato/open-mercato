@@ -25,17 +25,17 @@ import { refreshShipmentItemsSnapshot } from '../lib/shipments/snapshots'
 import { toNumericString } from '../commands/shared'
 import type { SalesCalculationService } from '../services/salesCalculationService'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods, type SeedScope } from './examples-data'
-import {
-  CatalogProduct,
-  CatalogProductPrice,
-  CatalogProductVariant,
-} from '@open-mercato/core/modules/catalog/data/entities'
-import {
-  CustomerAddress,
-  CustomerEntity,
-  CustomerPersonProfile,
-} from '@open-mercato/core/modules/customers/data/entities'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type {
+  CatalogExampleProduct,
+  CatalogExampleVariant,
+  CatalogReferenceReader,
+} from '@open-mercato/core/modules/catalog/services/catalogReferenceReader'
+import type {
+  CustomerReferenceReader,
+  ExampleCustomer,
+  ExampleCustomerAddress,
+  ExampleCustomerContact,
+} from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -752,36 +752,26 @@ function asNumber(value: unknown): number {
 }
 
 type CatalogLookup = {
-  productsByHandle: Map<string, CatalogProduct>
-  variantsBySku: Map<string, CatalogProductVariant>
+  productsByHandle: Map<string, CatalogExampleProduct>
+  variantsBySku: Map<string, CatalogExampleVariant>
   variantPrices: Map<string, { net: number; gross: number; currency: string }>
 }
 
-async function loadCatalogLookups(em: EntityManager, scope: SeedScope): Promise<CatalogLookup> {
-  const [products, variants, prices] = await Promise.all([
-    em.find(CatalogProduct, {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    }),
-    em.find(
-      CatalogProductVariant,
-      { organizationId: scope.organizationId, tenantId: scope.tenantId, deletedAt: null },
-      { populate: ['product'] }
-    ),
-    em.find(CatalogProductPrice, {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-    }),
-  ])
+async function loadCatalogLookups(em: EntityManager, container: AppContainer, scope: SeedScope): Promise<CatalogLookup> {
+  const reader = container.resolve<CatalogReferenceReader>('catalogReferenceReader', { allowUnregistered: true })
+  const { products, variants, prices } = await reader?.loadExampleReferences(em, scope) ?? {
+    products: [],
+    variants: [],
+    prices: [],
+  }
 
-  const productsByHandle = new Map<string, CatalogProduct>()
+  const productsByHandle = new Map<string, CatalogExampleProduct>()
   products.forEach((product) => {
     const key = normalizeKey(product.handle ?? product.sku ?? product.title)
     if (key) productsByHandle.set(key, product)
   })
 
-  const variantsBySku = new Map<string, CatalogProductVariant>()
+  const variantsBySku = new Map<string, CatalogExampleVariant>()
   variants.forEach((variant) => {
     const key = normalizeKey(variant.sku)
     if (key) variantsBySku.set(key, variant)
@@ -789,13 +779,12 @@ async function loadCatalogLookups(em: EntityManager, scope: SeedScope): Promise<
 
   const variantPrices = new Map<string, { net: number; gross: number; currency: string }>()
   for (const price of prices) {
-    const variantId =
-      typeof price.variant === 'string' ? price.variant : price.variant?.id ?? (price as any)?.variant_id ?? null
+    const { variantId } = price
     if (!variantId) continue
-    const gross = asNumber((price as any).unitPriceGross ?? price.unitPriceGross)
-    const net = asNumber((price as any).unitPriceNet ?? price.unitPriceNet ?? gross)
+    const gross = asNumber(price.unitPriceGross)
+    const net = asNumber(price.unitPriceNet ?? gross)
     const currency = typeof price.currencyCode === 'string' ? price.currencyCode : 'USD'
-    const isSale = normalizeKey((price as any).kind) === 'sale' || normalizeKey((price as any)?.priceKind?.code) === 'sale'
+    const isSale = normalizeKey(price.kind) === 'sale' || normalizeKey(price.priceKindCode) === 'sale'
     const existing = variantPrices.get(variantId)
     if (!existing || isSale) {
       variantPrices.set(variantId, { net, gross, currency })
@@ -806,22 +795,13 @@ async function loadCatalogLookups(em: EntityManager, scope: SeedScope): Promise<
 }
 
 function buildCatalogSnapshot(
-  product: CatalogProduct | null,
-  variant: CatalogProductVariant | null,
+  product: CatalogExampleProduct | null,
+  variant: CatalogExampleVariant | null,
   price: { net: number; gross: number; currency: string } | null
-): Record<string, unknown> | null {
+) {
   if (!product) return null
-  const productThumbnail =
-    (product as any).defaultMediaUrl ??
-    (product as any).thumbnailUrl ??
-    (product.metadata && typeof product.metadata === 'object'
-      ? ((product.metadata as any).thumbnailUrl as string | null | undefined)
-      : null) ??
-    null
-  const variantThumbnail =
-    variant && variant.metadata && typeof variant.metadata === 'object'
-      ? ((variant.metadata as any).thumbnailUrl as string | null | undefined) ?? null
-      : null
+  const productThumbnail = product.defaultMediaUrl ?? product.thumbnailUrl ?? product.metadata?.thumbnailUrl ?? null
+  const variantThumbnail = variant?.metadata?.thumbnailUrl ?? null
   return {
     product: {
       id: product.id,
@@ -897,12 +877,8 @@ function resolveCatalogLine(
     (line.productHandle ? catalog.productsByHandle.get(normalizeKey(line.productHandle)) ?? null : null)
   const price = variant ? catalog.variantPrices.get(variant.id) ?? null : null
   const snapshot = buildCatalogSnapshot(product ?? null, variant ?? null, price ?? null)
-  const productThumbnail =
-    (snapshot as any)?.product?.thumbnailUrl ??
-    (product as any)?.defaultMediaUrl ??
-    (product as any)?.thumbnailUrl ??
-    null
-  const variantThumbnail = (snapshot as any)?.variant?.thumbnailUrl ?? null
+  const productThumbnail = snapshot?.product.thumbnailUrl
+  const variantThumbnail = snapshot?.variant?.thumbnailUrl
   return {
     productId: product ? product.id : null,
     variantId: variant ? variant.id : null,
@@ -910,8 +886,8 @@ function resolveCatalogLine(
     unitPriceGross: price?.gross ?? null,
     currencyCode: price?.currency ?? null,
     snapshot,
-    productThumbnail: productThumbnail ?? null,
-    variantThumbnail: variantThumbnail ?? null,
+    productThumbnail: typeof productThumbnail === 'string' ? productThumbnail : null,
+    variantThumbnail: typeof variantThumbnail === 'string' ? variantThumbnail : null,
   }
 }
 
@@ -923,59 +899,13 @@ type CustomerLookup = {
 type CustomerLookupSpec = CustomerLookup & { normalizedName: string }
 
 type CustomerContext = {
-  entity: CustomerEntity
-  contact: CustomerPersonProfile | null
+  customerId: string
   contactId: string | null
   snapshot: Record<string, unknown> | null
   addresses: ExampleAddress[]
 }
 
-function buildCustomerSnapshot(
-  entity: CustomerEntity,
-  contact: CustomerPersonProfile | null
-): Record<string, unknown> | null {
-  const base = {
-    id: entity.id,
-    kind: entity.kind,
-    displayName: entity.displayName,
-    primaryEmail: entity.primaryEmail ?? null,
-    primaryPhone: entity.primaryPhone ?? null,
-    personProfile: entity.personProfile
-      ? {
-          id: entity.personProfile.id,
-          firstName: entity.personProfile.firstName ?? null,
-          lastName: entity.personProfile.lastName ?? null,
-          preferredName: entity.personProfile.preferredName ?? null,
-          jobTitle: entity.personProfile.jobTitle ?? null,
-          department: entity.personProfile.department ?? null,
-          seniority: entity.personProfile.seniority ?? null,
-          timezone: entity.personProfile.timezone ?? null,
-        }
-      : null,
-    companyProfile: entity.companyProfile
-      ? {
-          id: entity.companyProfile.id,
-          legalName: entity.companyProfile.legalName ?? null,
-          brandName: entity.companyProfile.brandName ?? null,
-          domain: entity.companyProfile.domain ?? null,
-          websiteUrl: entity.companyProfile.websiteUrl ?? null,
-        }
-      : null,
-  }
-  const contactSnapshot = contact
-    ? {
-        id: contact.id,
-        firstName: contact.firstName ?? null,
-        lastName: contact.lastName ?? null,
-        email: contact.entity?.primaryEmail ?? null,
-        phone: contact.entity?.primaryPhone ?? null,
-        companyId: contact.company ? (typeof contact.company === 'string' ? contact.company : contact.company.id) : null,
-      }
-    : null
-  return { customer: base, contact: contactSnapshot }
-}
-
-function toExampleAddresses(customer: CustomerEntity, address: CustomerAddress | null): ExampleAddress[] {
+function toExampleAddresses(customer: ExampleCustomer, address: ExampleCustomerAddress | null): ExampleAddress[] {
   if (!address) return []
   const base = {
     companyName: address.companyName ?? customer.displayName ?? null,
@@ -998,6 +928,7 @@ function toExampleAddresses(customer: CustomerEntity, address: CustomerAddress |
 
 async function loadCustomerLookups(
   em: EntityManager,
+  container: AppContainer,
   scope: SeedScope,
   lookups: CustomerLookup[]
 ): Promise<Map<string, CustomerContext>> {
@@ -1012,17 +943,8 @@ async function loadCustomerLookups(
     unresolved.set(spec.key, spec)
   }
 
-  const customers = await findWithDecryption(
-    em,
-    CustomerEntity,
-    {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    },
-    { populate: ['personProfile', 'companyProfile'] },
-    { tenantId: scope.tenantId, organizationId: scope.organizationId }
-  )
+  const reader = container.resolve<CustomerReferenceReader>('customerReferenceReader', { allowUnregistered: true })
+  const customers = await reader?.loadExampleCustomers(em, scope) ?? []
 
   const doesMatch = (candidate: string, spec: CustomerLookupSpec): boolean => {
     if (!candidate) return false
@@ -1033,7 +955,7 @@ async function loadCustomerLookups(
     )
   }
 
-  const matchedPairs: Array<{ spec: CustomerLookupSpec; customer: CustomerEntity }> = []
+  const matchedPairs: Array<{ spec: CustomerLookupSpec; customer: ExampleCustomer }> = []
 
   for (const customer of customers) {
     if (unresolved.size === 0) break
@@ -1063,47 +985,29 @@ async function loadCustomerLookups(
 
   const matchIds = matchedPairs.map(({ customer }) => customer.id)
 
-  const addresses = matchIds.length
-    ? await findWithDecryption(
-        em,
-        CustomerAddress,
-        { organizationId: scope.organizationId, tenantId: scope.tenantId, entity: { $in: matchIds } },
-        { orderBy: { isPrimary: 'desc', createdAt: 'asc' } as any },
-        { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
-    : []
-  const addressByCustomer = new Map<string, CustomerAddress>()
+  const addresses = await reader?.loadExampleAddresses(em, scope, matchIds) ?? []
+  const addressByCustomer = new Map<string, ExampleCustomerAddress>()
   for (const address of addresses) {
-    const entityId = typeof address.entity === 'string' ? address.entity : address.entity?.id
-    if (!entityId || addressByCustomer.has(entityId)) continue
-    addressByCustomer.set(entityId, address)
+    const { customerId } = address
+    if (!customerId || addressByCustomer.has(customerId)) continue
+    addressByCustomer.set(customerId, address)
   }
 
-  const contacts = matchIds.length
-    ? await findWithDecryption(
-        em,
-        CustomerPersonProfile,
-        { organizationId: scope.organizationId, tenantId: scope.tenantId, company: { $in: matchIds } },
-        { populate: ['entity', 'company'] },
-        { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
-    : []
-  const contactByCompany = new Map<string, CustomerPersonProfile>()
+  const contacts = await reader?.loadExampleContacts(em, scope, matchIds) ?? []
+  const contactByCompany = new Map<string, ExampleCustomerContact>()
   for (const contact of contacts) {
-    const companyId = typeof contact.company === 'string' ? contact.company : contact.company?.id
+    const { companyId } = contact
     if (!companyId || contactByCompany.has(companyId)) continue
     contactByCompany.set(companyId, contact)
   }
 
   for (const { spec, customer } of matchedPairs) {
     const contact = contactByCompany.get(customer.id) ?? null
-    const snapshot = buildCustomerSnapshot(customer, contact)
     const addresses = toExampleAddresses(customer, addressByCustomer.get(customer.id) ?? null)
     map.set(spec.key, {
-      entity: customer,
-      contact,
+      customerId: customer.id,
       contactId: contact?.id ?? null,
-      snapshot,
+      snapshot: { customer, contact },
       addresses,
     })
   }
@@ -1305,8 +1209,8 @@ export async function seedSalesExamples(
     ensureChannels(em, scope),
   ])
   await em.flush()
-  const catalogLookups = await loadCatalogLookups(em, scope)
-  const customerLookups = await loadCustomerLookups(em, scope, [...CUSTOMER_LINKS])
+  const catalogLookups = await loadCatalogLookups(em, container, scope)
+  const customerLookups = await loadCustomerLookups(em, container, scope, [...CUSTOMER_LINKS])
 
   const calculationService = container.resolve<SalesCalculationService>('salesCalculationService')
 
@@ -1394,7 +1298,7 @@ export async function seedSalesExamples(
       tenantId: scope.tenantId,
       quoteNumber,
       status: seed.status ?? 'draft',
-      customerEntityId: customer?.entity.id ?? null,
+      customerEntityId: customer?.customerId ?? null,
       customerContactId: customer?.contactId ?? null,
       customerSnapshot: customer?.snapshot ? toSnapshot(customer.snapshot) : null,
       currencyCode: seed.currencyCode,
@@ -1614,7 +1518,7 @@ export async function seedSalesExamples(
       status: seed.status ?? 'confirmed',
       fulfillmentStatus: seed.fulfillmentStatus ?? null,
       paymentStatus: seed.paymentStatus ?? null,
-      customerEntityId: customer?.entity.id ?? null,
+      customerEntityId: customer?.customerId ?? null,
       customerContactId: customer?.contactId ?? null,
       customerSnapshot: customer?.snapshot ? toSnapshot(customer.snapshot) : null,
       currencyCode: seed.currencyCode,
