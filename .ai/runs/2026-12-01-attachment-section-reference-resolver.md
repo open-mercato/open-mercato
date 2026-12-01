@@ -63,6 +63,6 @@ PR: #11420
 
 ### Phase 3: Review — principal-aware access
 
-- [ ] 3.1 Add optional principal to the resolver scope and forward it from the runners
-- [ ] 3.2 Apply the attachment read check in the resolver, with tests
-- [ ] 3.3 Update docs, spec and plan
+- [x] 3.1 Add optional principal to the resolver scope and forward it from the runners — e276ab4253, 568449fdbd
+- [x] 3.2 Apply the attachment read check in the resolver, with tests — e276ab4253, 568449fdbd
+- [x] 3.3 Update docs, spec and plan — e276ab4253, 568449fdbd
