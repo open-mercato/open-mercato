@@ -17,6 +17,7 @@ import {
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
+  runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
@@ -129,7 +130,12 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected (run under "All organizations" is rejected)', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected (run under "All organizations" is rejected), or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,

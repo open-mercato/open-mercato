@@ -214,6 +214,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'channel_smtp', from: '@open-mercato/channel-smtp' },
   { id: 'channel_imap', from: '@open-mercato/channel-imap' },
   { id: 'channel_gmail', from: '@open-mercato/channel-gmail' },
+  { id: 'channel_ms365', from: '@open-mercato/channel-ms365' },
   // Mobile push providers for the push_notifications channel. Each registers a
   // `push` ChannelAdapter at import time; the push delivery strategy routes each
   // device to the channel whose providerKey matches its push_provider.
@@ -230,6 +231,12 @@ export const enabledModules: ModuleEntry[] = [
   // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
   // so enabling is a maintainer call, not a one-line edit.
   // { id: 'sync_xero', from: '@open-mercato/sync-xero' },
+  // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
+  // The package ships with the scaffold as an opt-in provider. Enabling it by
+  // default makes the scaffold ship the module's fact-sheet, which then needs an
+  // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
+  // so enabling is a maintainer call, not a one-line edit.
+  // { id: 'gus_regon', from: '@open-mercato/gus-regon' },
   { id: 'tillio', from: '@open-mercato/tillio' },
   { id: 'shipping_carriers', from: '@open-mercato/core' },
   // InPost shipping carrier provider for the shipping_carriers hub. It stays
@@ -285,8 +292,13 @@ const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTER
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
 const enterpriseAgentsEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_AGENTS, false)
 
+if (parseBooleanWithDefault(process.env.OM_TENANT_RLS, false) && !enterpriseModulesEnabled) {
+  throw new Error('[internal] OM_TENANT_RLS requires enterprise modules to be enabled before generation and startup')
+}
+
 if (enterpriseModulesEnabled) {
   enabledModules.push(
+    { id: 'tenant_boundaries', from: '@open-mercato/enterprise' },
     { id: 'record_locks', from: '@open-mercato/enterprise' },
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },

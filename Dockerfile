@@ -99,6 +99,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -114,6 +115,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/scheduler/package.json ./packages/scheduler/
@@ -122,6 +124,7 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/sync-xero/package.json ./packages/sync-xero/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
@@ -231,6 +234,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -246,6 +250,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/scheduler/package.json ./packages/scheduler/
@@ -254,6 +259,7 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/sync-xero/package.json ./packages/sync-xero/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
@@ -409,6 +415,7 @@ COPY --from=builder /app/packages/channel-expo/package.json ./packages/channel-e
 COPY --from=builder /app/packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY --from=builder /app/packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY --from=builder /app/packages/channel-imap/package.json ./packages/channel-imap/
+COPY --from=builder /app/packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY --from=builder /app/packages/channel-resend/package.json ./packages/channel-resend/
 COPY --from=builder /app/packages/channel-ses/package.json ./packages/channel-ses/
 COPY --from=builder /app/packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -424,6 +431,7 @@ COPY --from=builder /app/packages/events/package.json ./packages/events/
 COPY --from=builder /app/packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY --from=builder /app/packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY --from=builder /app/packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY --from=builder /app/packages/gus-regon/package.json ./packages/gus-regon/
 COPY --from=builder /app/packages/onboarding/package.json ./packages/onboarding/
 COPY --from=builder /app/packages/queue/package.json ./packages/queue/
 COPY --from=builder /app/packages/scheduler/package.json ./packages/scheduler/
@@ -433,6 +441,7 @@ COPY --from=builder /app/packages/starter/package.json ./packages/starter/
 COPY --from=builder /app/packages/telemetry/package.json ./packages/telemetry/
 COPY --from=builder /app/packages/storage-s3/package.json ./packages/storage-s3/
 COPY --from=builder /app/packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY --from=builder /app/packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY --from=builder /app/packages/sync-xero/package.json ./packages/sync-xero/
 COPY --from=builder /app/packages/tillio/package.json ./packages/tillio/
 COPY --from=builder /app/packages/ui/package.json ./packages/ui/
