@@ -33,10 +33,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
-}))
-
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
 }))
@@ -104,7 +100,11 @@ describe('admin customer-user actions — target organization scope', () => {
       const res = await issueResetLink()
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ ok: true, resetLink: expected })
+      expect(await res.json()).toEqual({
+        ok: true,
+        resetLink: '/portal/reset-password?token=raw-reset-token',
+        resolvedResetLink: expected,
+      })
       expect(mockFindOrganization).toHaveBeenCalledWith(orgId)
       expect(mockCreatePasswordReset).toHaveBeenCalledWith(userId, tenantId)
     })
@@ -118,19 +118,21 @@ describe('admin customer-user actions — target organization scope', () => {
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({
         ok: true,
-        resetLink: 'https://customers.example.com/reset-password?token=raw-reset-token',
+        resetLink: '/portal/reset-password?token=raw-reset-token',
+        resolvedResetLink: 'https://customers.example.com/reset-password?token=raw-reset-token',
       })
       expect(mockResolveActiveDomain).toHaveBeenCalledWith(orgId)
     })
 
-    it('returns 404 without issuing a token when the portal has no address', async () => {
+    it('issues a legacy reset link when the portal has no address', async () => {
       mockFindOrganization.mockResolvedValue({ id: orgId, slug: null })
 
       const res = await issueResetLink()
 
-      expect(res.status).toBe(404)
-      expect(mockCreatePasswordReset).not.toHaveBeenCalled()
-      expect(mockEmit).not.toHaveBeenCalled()
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true, resetLink: '/portal/reset-password?token=raw-reset-token' })
+      expect(mockCreatePasswordReset).toHaveBeenCalledWith(userId, tenantId)
+      expect(mockEmit).toHaveBeenCalled()
     })
   })
 

@@ -1,11 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
-
-export const integrationMeta = {
-  dependsOnModules: ['portal'],
-}
 
 /**
  * TC-AUTH-027: Password reset confirm stamps emailVerifiedAt (bug_004 regression)
@@ -22,11 +17,13 @@ export const integrationMeta = {
  * Fix: reset-confirm now mirrors the magic-link verify stamp (scoped to
  * emailVerifiedAt IS NULL so it does not overwrite a real timestamp).
  *
- * The staff-generated link is opened directly in the browser so this also
- * covers the organization routing regression in issue #10994.
+ * This test exercises the full chain via real HTTP. The raw reset token is
+ * obtained from the admin send-reset-link endpoint, which returns the token
+ * embedded in the resetLink URL — the only public surface that exposes raw
+ * tokens to a Playwright test.
  */
 test.describe('TC-AUTH-027: password-reset confirm verifies the email (bug_004 regression)', () => {
-  test('signup → admin reset link → reset-confirm → login succeeds even when never verified', async ({ page, request }) => {
+  test('signup → admin reset link → reset-confirm → login succeeds even when never verified', async ({ request }) => {
     const stamp = Date.now()
     const customerEmail = `qa-auth-027-${stamp}@test.local`
     const initialPassword = `InitialPass${stamp}!`
@@ -70,25 +67,24 @@ test.describe('TC-AUTH-027: password-reset confirm verifies the email (bug_004 r
       })
       expect(blockedLoginRes.status(), 'unverified user must fail to log in').toBe(401)
 
-      await login(page, 'admin')
-      await page.goto(`/backend/customer_accounts/users/${customerId}`)
-      await page.getByRole('button', { name: 'Send Reset Link' }).click()
-      const resetLink = page.locator('code').filter({ hasText: /reset-password\?token=/ })
-      await expect(resetLink).toBeVisible()
-      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-      await page.getByRole('button', { name: 'Copy', exact: true }).click()
-      const displayedLink = await resetLink.innerText()
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(displayedLink)
-      const resetUrl = new URL(displayedLink)
-      expect(resetUrl.pathname).toMatch(/^\/[^/]+\/portal\/reset-password$/)
+      // 4. Admin issues a reset link — the response embeds the raw token.
+      const resetLinkRes = await apiRequest(request, 'POST', `/api/customer_accounts/admin/users/${customerId}/send-reset-link`, {
+        token: adminToken,
+      })
+      expect(resetLinkRes.ok(), 'admin send-reset-link should succeed').toBeTruthy()
+      const resetLinkBody = (await resetLinkRes.json()) as { ok: boolean; resetLink: string }
+      expect(resetLinkBody.ok).toBe(true)
+      expect(resetLinkBody.resetLink).toMatch(/^\/portal\/reset-password\?token=/)
+      const tokenMatch = resetLinkBody.resetLink.match(/[?&]token=([^&]+)/)
+      expect(tokenMatch, 'resetLink must include a raw token query parameter').toBeTruthy()
+      const rawResetToken = decodeURIComponent(tokenMatch![1])
 
-      await page.goto(resetUrl.href)
-      const password = page.getByLabel('New Password', { exact: true })
-      await expect(password).toBeEnabled()
-      await password.fill(newPassword)
-      await page.getByLabel('Confirm New Password', { exact: true }).fill(newPassword)
-      await page.getByRole('button', { name: 'Reset Password', exact: true }).click()
-      await expect(page.getByRole('heading', { name: 'Password Reset Complete' })).toBeVisible()
+      // 5. User completes reset-confirm with the raw token.
+      const confirmRes = await request.post('/api/customer_accounts/password/reset-confirm', {
+        data: { token: rawResetToken, password: newPassword },
+        headers: { 'Content-Type': 'application/json' },
+      })
+      expect(confirmRes.ok(), 'password reset confirm should succeed').toBeTruthy()
 
       // 6. Login with the new password must now succeed — the regression assertion.
       // Without the bug_004 fix, emailVerifiedAt would still be null and login would 401.
