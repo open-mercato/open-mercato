@@ -24,6 +24,10 @@ Main advanced during diagnosis; merged main f0ecd16b93 after confirming #11320 h
 
 ## Evidence
 
+- Resumed after cockpit reset the checkout to its original `cez/` branch; restored the existing stabilization branch and verified the unchanged atomic claim. The earlier full local gate passed its first seven commands; app build was interrupted by task settlement and must be rerun.
+- Full PR run 46647737222: 13 integration shards passed, including both staff CSP widths. Checkout fixture had already captured through the default mock, so a replayed capture emitted no transition; updated main carries the correct pending mock provider. Warranty TC-WC-041 traced a committed order POST whose response timed out, followed by the shared helper replaying it and receiving UNIQUE_VIOLATION. Disable blind create retries and recover the exact owned customer/order-number ID through a scoped read; keep every paging assertion and include recovered IDs in existing cleanup.
+- Synced current main 8a7a0cf238, retaining its checkout and total-budget corrections. Independent reviewer 6cb5a090 is now running after supported same-task recovery; send the final pushed head for its verdict.
+
 - Local full unit gate: 54 tasks passed, create-app failed four measured total-context budgets after required BACKWARD_COMPATIBILITY.md growth. Exact footprints: OMH-007/064 142841 bytes, OMH-057 135396, OMH-243 388485. Recalibrate only those total ceilings to the next 4 KiB; initial budgets, read policy, canonical content, and <=4 KiB headroom checks stay unchanged. Existing focused tests provide fail-before evidence; after correction9/9 focused tests and1320 full create-app tests pass (4 existing skips) — 7b6efde0cd.
 
 - Updated-main PR run 46636279617 passed 13 shards; checkout TC-CHKT-048 failed from unbootstrapped DI and MikroORM result mismatch (also blocks typecheck). Reused shared `withClient` DB fixture helper with scoped PostgreSQL queries and affected-row assertions. Staff TC-STAFF-8590 at both widths stalled at its first source-mode click because Description is not a named group; scope through the actual CrudForm field wrapper, preserving all CSP assertions.
