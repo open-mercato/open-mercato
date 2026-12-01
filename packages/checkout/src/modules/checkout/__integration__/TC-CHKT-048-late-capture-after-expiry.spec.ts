@@ -49,7 +49,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
     try {
       token = await getAuthToken(request)
       const link = await createLinkFixture(request, token, {
-        ...createFixedTemplateInput({ status: 'active', collectCustomerDetails: false }),
+        ...createFixedTemplateInput({ status: 'active', collectCustomerDetails: false, gatewayProviderKey: 'mock_processing' }),
         maxCompletions: 1,
       })
       linkId = link.id
@@ -91,6 +91,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
         gatewayTransaction.providerSessionId!,
         'captured',
         49.99,
+        { providerKey: 'mock_processing' },
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
 
