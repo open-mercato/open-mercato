@@ -66,11 +66,13 @@ export function register(container: AppContainer) {
     )
       .scoped()
       .proxy()).resolve(container)),
-    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asFunction(({ em }: { em: EntityManager }) =>
-      createDocumentSectionReferenceResolver(em),
+    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asScopedService((container) => (asFunction(({ em }: { em: EntityManager }) =>
+      createDocumentSectionReferenceResolver(em, {
+        accessContext: () => createAttachmentAccessContext(container),
+      }),
     )
       .scoped()
-      .proxy(),
+      .proxy()).resolve(container)),
     attachmentQuotaService: asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>
       createAttachmentQuotaService(em),
     )

@@ -51,7 +51,7 @@ A reference exists when the attachment belongs to the run's tenant and organizat
 
 The version is the section's text hash (`textSha256`). A reference pinned to a hash that no longer matches the current text reports `version_mismatch`, which tells you the document changed since the agent read it.
 
-The check is scope-level: the resolver contract carries the run's tenant and organization but no user, so attachment partition access rules are not evaluated. The resolver returns only a status and a hash, never section content.
+The attachment must also be readable by the run's principal — the user the agent's tools act as. The resolver applies the same read check as the document-structure read path (partition and owner access rules, for example a private `documents:document`). A reference the principal cannot read is `not_found`, with no version, so the rule reveals neither that the section exists nor its hash. A run without a user principal can only cite attachments that carry no owner access rule. The resolver returns only a status and a hash, never section content.
 
 ## Writing a resolver
 
@@ -114,6 +114,7 @@ Resolver contract:
 
 - **Read-only.** Never write, enqueue or emit events.
 - **Scoped.** Filter every query by `scope.tenantId` and `scope.organizationId`, and read through `findWithDecryption`.
+- **Access-aware.** `scope.principal` (optional) carries the `userId` the run's tools act as. If your records have per-user access rules, evaluate them for that principal and return `not_found` (never a version) for records it cannot read. Without a principal, treat the lookup as a service call with no user.
 - **Batched.** One `resolve` call receives every unique reference of the rule; answer it with a fixed number of indexed queries, not one query per id.
 - **Keyed by id.** Return a `Map` keyed by `ReferenceLookup.id`. An id missing from the map counts as `not_found`.
 - **Exact ids.** Compare ids exactly; if your resolver canonicalises them (case, prefixes), document it.

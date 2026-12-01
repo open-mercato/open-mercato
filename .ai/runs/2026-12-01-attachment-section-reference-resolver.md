@@ -16,7 +16,7 @@ Coverage audit #9648, feature row 32 ("Referenced records and rules verified to 
   - Parses refs with the existing `parseCitationRef`; unparseable → `not_found`.
   - Batched, read-only, every query filtered by `tenantId` + `organizationId`, through `findWithDecryption`: attachments (`id $in`), live extractions (`deletedAt: null`, newest per attachment), sections (`extractionId $in`, `anchorKey $in`).
   - Version = the section's `textSha256`; a pinned version that differs → `version_mismatch` with the current hash.
-  - Scope-only existence check: the contract passes no user principal, so per-user partition access is not evaluated; the resolver returns only a status and hash, never content.
+  - Read access: each cited attachment must pass the document-structure read check (`evaluateAttachmentAccess`, action `read`) for the run principal; otherwise `not_found` with no version. Returns only a status and hash, never content.
 - `packages/core/src/modules/attachments/di.ts`: register under `agentReferenceResolverDiKey('attachments.document_section')`.
 - Unit tests: exists, not found (unknown attachment / anchor / malformed ref), stale extraction ignored, version match/mismatch, two-organization isolation (a ref from org B resolves `not_found` for org A, every query carries both scope keys), one batch.
 - Docs: a user-facing page on `reference_exists` + writing a resolver + the shipped resolver, under `apps/docs/docs/framework/ai-assistant/`.
@@ -25,13 +25,12 @@ Coverage audit #9648, feature row 32 ("Referenced records and rules verified to 
 ## Non-goals
 
 - No resolver for other entities (customers, catalog, sales) — follow-ups.
-- No change to the `reference_exists` rule, the shared contract or the demo resolver.
-- No per-user attachment access evaluation in the resolver (contract has no principal).
+- No change to the demo resolver. The shared contract and the rule change only additively (review of #11420): an optional `principal` on the resolver scope, forwarded by the rule.
 - No new API route, entity or migration.
 
 ## Risks
 
-- Existence oracle: an agent in org A could learn that a section exists in a private partition of the same org. Acceptable: same tenant+org boundary as the run, no content returned; documented.
+- Existence oracle (resolved in review): a restricted section's existence and hash leaked within the org. Fixed by forwarding the run principal and applying the attachment read check.
 - Integration test: verifying the resolver end-to-end needs a real model run (TC-AGENT-INT-004 skips without a provider); scope isolation is covered by unit tests over the fake EM used by `service-access.test.ts`.
 
 ## Implementation Plan
@@ -61,3 +60,9 @@ PR: #11420
 
 - [x] 2.1 Docs page on reference_exists and resolvers — 232d52d353
 - [x] 2.2 Spec changelog entry — 232d52d353
+
+### Phase 3: Review — principal-aware access
+
+- [ ] 3.1 Add optional principal to the resolver scope and forward it from the runners
+- [ ] 3.2 Apply the attachment read check in the resolver, with tests
+- [ ] 3.3 Update docs, spec and plan

@@ -9,10 +9,29 @@
  *
  * A resolver MUST be read-only, filter every lookup by the given scope, read
  * through `findWithDecryption`, and answer the whole batch in one indexed
- * lookup. Ids are compared exactly; a resolver that canonicalises ids (case,
+ * lookup. When the scope carries a `principal`, a resolver that gates its
+ * records per user MUST answer `not_found` for records the principal cannot
+ * read. Ids are compared exactly; a resolver that canonicalises ids (case,
  * prefixes) MUST document it. The returned map is keyed by `ReferenceLookup.id`.
  */
-export type ReferenceResolverScope = { tenantId: string; organizationId: string }
+export type ReferenceResolverScope = {
+  tenantId: string
+  organizationId: string
+  /**
+   * The identity the agent run acts as. Its tools read records as this
+   * principal, so a resolver whose records carry per-record access rules MUST
+   * evaluate them for it and answer `not_found` (without a version) for a ref
+   * the principal cannot read. Optional and additive: when it is absent, a
+   * resolver treats the lookup as a service call without a user (deny
+   * protected records).
+   */
+  principal?: ReferenceResolverPrincipal
+}
+
+export type ReferenceResolverPrincipal = {
+  /** A user id, or `null` when the run acts as no user. */
+  userId: string | null
+}
 
 export type ReferenceLookup = { id: string; version?: string | null }
 

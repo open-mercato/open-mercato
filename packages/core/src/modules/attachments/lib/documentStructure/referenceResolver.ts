@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
   AgentReferenceResolver,
@@ -6,12 +7,86 @@ import type {
   ReferenceResolution,
   ReferenceResolverScope,
 } from '@open-mercato/shared/lib/ai/referenceResolver'
-import { Attachment, AttachmentDocumentExtraction, AttachmentDocumentSection } from '../../data/entities'
+import {
+  Attachment,
+  AttachmentDocumentExtraction,
+  AttachmentDocumentSection,
+  AttachmentPartition,
+} from '../../data/entities'
+import { buildAttachmentAccessAuth } from '../access-rows'
+import { evaluateAttachmentAccess, type AttachmentAccessContext } from '../access-runner'
+import { indexAttachmentPartitions } from '../partitionScope'
 import { parseCitationRef } from './locator'
 
 export const DOCUMENT_SECTION_REFERENCE_RESOLVER_ID = 'attachments.document_section'
 
+const RESOLVER_PRINCIPAL = 'attachments:document-section-resolver'
+
+const ATTACHMENT_ACCESS_FIELDS = [
+  'id',
+  'entityId',
+  'recordId',
+  'partitionCode',
+  'tenantId',
+  'organizationId',
+  'fileName',
+  'mimeType',
+  'storageMetadata',
+] as const
+
 type ParsedLookup = { lookup: ReferenceLookup; attachmentId: string; anchorKey: string }
+
+export type DocumentSectionReferenceResolverDeps = {
+  accessContext?: () => AttachmentAccessContext
+}
+
+type ResolverAccess = { auth: NonNullable<AuthContext>; context: AttachmentAccessContext | null }
+
+function resolveAccess(scope: ReferenceResolverScope, deps: DocumentSectionReferenceResolverDeps): ResolverAccess {
+  const serviceAuth = { sub: RESOLVER_PRINCIPAL, tenantId: scope.tenantId, orgId: scope.organizationId }
+  if (!scope.principal) return { auth: serviceAuth, context: null }
+  const userAuth = buildAttachmentAccessAuth({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    userId: scope.principal.userId,
+  })
+  return { auth: userAuth ?? serviceAuth, context: userAuth ? deps.accessContext?.() ?? null : null }
+}
+
+async function readableAttachmentIds(
+  em: EntityManager,
+  attachments: ReadonlyArray<Attachment>,
+  access: ResolverAccess,
+  scopeFilter: { tenantId: string; organizationId: string },
+): Promise<string[]> {
+  if (attachments.length === 0) return []
+  const partitions = await findWithDecryption(
+    em,
+    AttachmentPartition,
+    {
+      code: { $in: Array.from(new Set(attachments.map((attachment) => attachment.partitionCode))) },
+      $or: [{ tenantId: null, organizationId: null }, { tenantId: scopeFilter.tenantId }],
+    },
+    undefined,
+    scopeFilter,
+  )
+  const resolvePartition = indexAttachmentPartitions(partitions)
+  const readable: string[] = []
+  for (const attachment of attachments) {
+    const partition = resolvePartition(attachment.partitionCode, attachment)
+    if (!partition) continue
+    const decision = await evaluateAttachmentAccess({
+      auth: access.auth,
+      attachment,
+      partition,
+      action: 'read',
+      context: access.context,
+      requireAuthForPublic: true,
+    })
+    if (decision.ok) readable.push(attachment.id)
+  }
+  return readable
+}
 
 function newestExtractionPerAttachment(
   extractions: ReadonlyArray<Pick<AttachmentDocumentExtraction, 'id' | 'attachmentId' | 'createdAt'>>,
@@ -33,12 +108,22 @@ function newestExtractionPerAttachment(
  * non-deleted) extraction. The version is the section's `textSha256`, so a ref
  * pinned to an older text reports `version_mismatch`.
  *
- * Read-only and scope-only: the resolver contract carries no user, so partition
- * access rules are not evaluated, and only a status and a hash are returned —
- * never section content. Refs are matched exactly (no case folding); a malformed
- * ref is `not_found`. Three batched queries answer the whole batch.
+ * Each cited attachment must also pass the same read authorization as the
+ * document-structure read path (`evaluateAttachmentAccess`, action `read`) for
+ * the scope's `principal` — the identity the run's tools act as. Without a
+ * principal the lookup runs as a service with no user, so owner-protected
+ * attachments are refused. A ref the principal cannot read is `not_found`, with
+ * no version, so neither its existence nor its hash leaks.
+ *
+ * Read-only: only a status and a hash are returned — never section content.
+ * Refs are matched exactly (no case folding); a malformed ref is `not_found`.
+ * Four batched queries (attachments, partitions, extractions, sections) answer
+ * the whole batch.
  */
-export function createDocumentSectionReferenceResolver(em: EntityManager): AgentReferenceResolver {
+export function createDocumentSectionReferenceResolver(
+  em: EntityManager,
+  deps: DocumentSectionReferenceResolverDeps = {},
+): AgentReferenceResolver {
   return {
     id: DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
     contractVersion: 1,
@@ -61,10 +146,10 @@ export function createDocumentSectionReferenceResolver(em: EntityManager): Agent
         em,
         Attachment,
         { ...scopeFilter, id: { $in: attachmentIds } },
-        { fields: ['id'] },
+        { fields: [...ATTACHMENT_ACCESS_FIELDS] },
         scopeFilter,
       )
-      const knownAttachmentIds = attachments.map((attachment) => attachment.id)
+      const knownAttachmentIds = await readableAttachmentIds(em, attachments, resolveAccess(scope, deps), scopeFilter)
       const extractions = knownAttachmentIds.length > 0
         ? await findWithDecryption(
             em,
