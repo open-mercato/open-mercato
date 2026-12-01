@@ -12,6 +12,7 @@ import {
   WAREHOUSE_LOCATION_ENTITY,
   type InventoryCommands,
   type InventoryMapping,
+  type InventoryRecordLookup,
 } from '../lib/inventory'
 import type { ShopifyInventoryItemNode, ShopifyLocationNode } from '../lib/types'
 
@@ -41,6 +42,15 @@ function mappingStore(seed: Record<string, string> = {}): InventoryMapping & { r
     storeExternalIdMapping: async (_integrationId, entityType, localId, externalId) => {
       rows.set(key(entityType, externalId), localId)
     },
+  }
+}
+
+function records(found: { warehouseId?: string | null; locationId?: string | null } = {}): InventoryRecordLookup & { warehouseLookups: number; locationLookups: number } {
+  return {
+    warehouseLookups: 0,
+    locationLookups: 0,
+    findWarehouseIdByCode: async () => found.warehouseId ?? null,
+    findStockLocationId: async () => found.locationId ?? null,
   }
 }
 
@@ -81,7 +91,7 @@ describe('importShopifyLocation', () => {
     const { bus, calls } = commands(async (id) => ({
       result: id === 'wms.warehouses.create' ? { warehouseId } : { locationId },
     }))
-    const created = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus })
+    const created = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus, records: records() })
     expect(created).toMatchObject({ action: 'create', data: { warehouseId, locationId } })
     expect(calls[0]?.input).toMatchObject({
       name: location.name,
@@ -93,9 +103,46 @@ describe('importShopifyLocation', () => {
     expect(mapping.rows.get(`${WAREHOUSE_ENTITY}:${location.id}`)).toBe(warehouseId)
     expect(mapping.rows.get(`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`)).toBe(locationId)
 
-    const again = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus })
+    const again = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus, records: records() })
     expect(again).toMatchObject({ action: 'skip', data: { reason: 'already_imported' } })
     expect(calls).toHaveLength(2)
+  })
+
+  it('reattaches a warehouse and STOCK bin that already exist when the mapping is missing', async () => {
+    const mapping = mappingStore()
+    const { bus, calls } = commands(async () => {
+      throw new CrudHttpError(409, { error: 'Warehouse code already exists in this organization.' })
+    })
+    let warehouseLookups = 0
+    const found = records()
+    found.findWarehouseIdByCode = async () => {
+      warehouseLookups += 1
+      return warehouseLookups === 1 ? null : warehouseId
+    }
+    found.findStockLocationId = async () => locationId
+    const recovered = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus, records: found })
+    expect(recovered).toMatchObject({ action: 'update', data: { warehouseId, locationId } })
+    expect(calls.map((call) => call.id)).toEqual(['wms.warehouses.create'])
+    expect(mapping.rows.get(`${WAREHOUSE_ENTITY}:${location.id}`)).toBe(warehouseId)
+    expect(mapping.rows.get(`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`)).toBe(locationId)
+  })
+
+  it('reattaches an existing STOCK bin after the warehouse mapping is already stored', async () => {
+    const mapping = mappingStore({ [`${WAREHOUSE_ENTITY}:${location.id}`]: warehouseId })
+    const { bus, calls } = commands(async () => {
+      throw new CrudHttpError(409, { error: 'Location code already exists in this warehouse.' })
+    })
+    let locationLookups = 0
+    const found = records()
+    found.findStockLocationId = async (warehouse) => {
+      expect(warehouse).toBe(warehouseId)
+      locationLookups += 1
+      return locationLookups === 1 ? null : locationId
+    }
+    const recovered = await importShopifyLocation({ location, scope, ctx, mapping, commandBus: bus, records: found })
+    expect(recovered).toMatchObject({ action: 'update', data: { warehouseId, locationId } })
+    expect(calls.map((call) => call.id)).toEqual(['wms.locations.create'])
+    expect(mapping.rows.get(`${WAREHOUSE_LOCATION_ENTITY}:${location.id}`)).toBe(locationId)
   })
 })
 

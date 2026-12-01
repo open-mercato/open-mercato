@@ -29,7 +29,15 @@ import {
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { importShopifyInventoryItem, importShopifyLocation, isUuid, SHOPIFY_SYNC_ACTOR_ID } from './inventory'
+import { Warehouse, WarehouseLocation } from '@open-mercato/core/modules/wms/data/entities'
+import {
+  importShopifyInventoryItem,
+  importShopifyLocation,
+  isUuid,
+  SHOPIFY_SYNC_ACTOR_ID,
+  STOCK_LOCATION_CODE,
+  type InventoryRecordLookup,
+} from './inventory'
 import {
   SHOPIFY_INTEGRATION_ID,
   type ShopifyCustomerNode,
@@ -548,7 +556,14 @@ export async function createShopifyImporter(
       }
     },
     async upsertLocation(location) {
-      return importShopifyLocation({ location, scope, ctx, mapping, commandBus })
+      return importShopifyLocation({
+        location,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        records: inventoryRecords(em),
+      })
     },
     async upsertInventoryItem(item) {
       return importShopifyInventoryItem({
@@ -560,6 +575,37 @@ export async function createShopifyImporter(
         performedBy: await resolvePerformedBy(),
         runId: inventoryRunId,
       })
+    },
+  }
+}
+
+function inventoryRecords(em: EntityManager): InventoryRecordLookup {
+  return {
+    async findWarehouseIdByCode(code, recordScope) {
+      const record = await findOneWithDecryption(
+        em,
+        Warehouse,
+        { tenantId: recordScope.tenantId, organizationId: recordScope.organizationId, code, deletedAt: null },
+        undefined,
+        recordScope,
+      )
+      return record?.id ?? null
+    },
+    async findStockLocationId(warehouseId, recordScope) {
+      const record = await findOneWithDecryption(
+        em,
+        WarehouseLocation,
+        {
+          warehouse: warehouseId,
+          tenantId: recordScope.tenantId,
+          organizationId: recordScope.organizationId,
+          code: STOCK_LOCATION_CODE,
+          deletedAt: null,
+        },
+        undefined,
+        recordScope,
+      )
+      return record?.id ?? null
     },
   }
 }

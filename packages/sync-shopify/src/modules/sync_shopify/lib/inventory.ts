@@ -37,6 +37,11 @@ export type InventoryCommands = {
   ): Promise<{ result: unknown }>
 }
 
+export type InventoryRecordLookup = {
+  findWarehouseIdByCode(code: string, scope: TenantScope): Promise<string | null>
+  findStockLocationId(warehouseId: string, scope: TenantScope): Promise<string | null>
+}
+
 export function isUuid(value: string | null | undefined): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
@@ -109,43 +114,76 @@ function isInsufficientStock(error: unknown): boolean {
   return isCrudHttpError(error) && error.status === 409 && error.body.error === 'insufficient_stock'
 }
 
-export async function importShopifyLocation(input: {
+function isConflict(error: unknown): boolean {
+  return isCrudHttpError(error) && error.status === 409
+}
+
+async function resolveWarehouseId(input: {
   location: ShopifyLocationNode
   scope: TenantScope
   ctx: CommandRuntimeContext
   mapping: InventoryMapping
   commandBus: InventoryCommands
-}): Promise<ImportItem> {
-  const { location, scope, ctx, mapping, commandBus } = input
+  records: InventoryRecordLookup
+  mappedWarehouseId: string | null
+}): Promise<{ warehouseId: string; created: boolean }> {
+  const { location, scope, ctx, mapping, commandBus, records, mappedWarehouseId } = input
+  if (mappedWarehouseId) return { warehouseId: mappedWarehouseId, created: false }
+  const code = warehouseCodeForShopifyLocation(location.name, location.id)
+  const remember = async (warehouseId: string) => {
+    await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, warehouseId, location.id, scope)
+  }
+  const existingId = await records.findWarehouseIdByCode(code, scope)
+  if (existingId) {
+    await remember(existingId)
+    return { warehouseId: existingId, created: false }
+  }
   try {
-    const mappedWarehouseId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, location.id, scope)
-    const mappedLocationId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, location.id, scope)
-    if (mappedWarehouseId && mappedLocationId) {
-      return {
-        externalId: location.id,
-        action: 'skip',
-        data: { reason: 'already_imported', warehouseId: mappedWarehouseId, locationId: mappedLocationId },
-      }
-    }
+    const { result } = await commandBus.execute('wms.warehouses.create', {
+      input: {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        name: location.name,
+        code,
+        isActive: location.isActive,
+        isPrimary: false,
+      },
+      ctx,
+    })
+    const warehouseId = readResultId(result, 'warehouseId')
+    if (!warehouseId) throw new CrudHttpError(500, { error: 'warehouse_create_failed' })
+    await remember(warehouseId)
+    return { warehouseId, created: true }
+  } catch (error) {
+    if (!isConflict(error)) throw error
+    const recoveredId = await records.findWarehouseIdByCode(code, scope)
+    if (!recoveredId) throw error
+    await remember(recoveredId)
+    return { warehouseId: recoveredId, created: false }
+  }
+}
 
-    let warehouseId = mappedWarehouseId
-    if (!warehouseId) {
-      const { result } = await commandBus.execute('wms.warehouses.create', {
-        input: {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          name: location.name,
-          code: warehouseCodeForShopifyLocation(location.name, location.id),
-          isActive: location.isActive,
-          isPrimary: false,
-        },
-        ctx,
-      })
-      warehouseId = readResultId(result, 'warehouseId')
-      if (!warehouseId) throw new CrudHttpError(500, { error: 'warehouse_create_failed' })
-      await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, warehouseId, location.id, scope)
-    }
-
+async function resolveStockLocationId(input: {
+  location: ShopifyLocationNode
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+  records: InventoryRecordLookup
+  warehouseId: string
+  mappedLocationId: string | null
+}): Promise<string> {
+  const { location, scope, ctx, mapping, commandBus, records, warehouseId, mappedLocationId } = input
+  if (mappedLocationId) return mappedLocationId
+  const remember = async (locationId: string) => {
+    await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, locationId, location.id, scope)
+  }
+  const existingId = await records.findStockLocationId(warehouseId, scope)
+  if (existingId) {
+    await remember(existingId)
+    return existingId
+  }
+  try {
     const { result } = await commandBus.execute('wms.locations.create', {
       input: {
         organizationId: scope.organizationId,
@@ -159,10 +197,42 @@ export async function importShopifyLocation(input: {
     })
     const locationId = readResultId(result, 'locationId')
     if (!locationId) throw new CrudHttpError(500, { error: 'location_create_failed' })
-    await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, locationId, location.id, scope)
+    await remember(locationId)
+    return locationId
+  } catch (error) {
+    if (!isConflict(error)) throw error
+    const recoveredId = await records.findStockLocationId(warehouseId, scope)
+    if (!recoveredId) throw error
+    await remember(recoveredId)
+    return recoveredId
+  }
+}
+
+export async function importShopifyLocation(input: {
+  location: ShopifyLocationNode
+  scope: TenantScope
+  ctx: CommandRuntimeContext
+  mapping: InventoryMapping
+  commandBus: InventoryCommands
+  records: InventoryRecordLookup
+}): Promise<ImportItem> {
+  const { location, scope, mapping } = input
+  try {
+    const mappedWarehouseId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_ENTITY, location.id, scope)
+    const mappedLocationId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, WAREHOUSE_LOCATION_ENTITY, location.id, scope)
+    if (mappedWarehouseId && mappedLocationId) {
+      return {
+        externalId: location.id,
+        action: 'skip',
+        data: { reason: 'already_imported', warehouseId: mappedWarehouseId, locationId: mappedLocationId },
+      }
+    }
+
+    const { warehouseId, created } = await resolveWarehouseId({ ...input, mappedWarehouseId })
+    const locationId = await resolveStockLocationId({ ...input, warehouseId, mappedLocationId })
     return {
       externalId: location.id,
-      action: mappedWarehouseId ? 'update' : 'create',
+      action: created ? 'create' : 'update',
       data: { warehouseId, locationId },
     }
   } catch (error) {
