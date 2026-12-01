@@ -62,17 +62,13 @@ import {
   type SalesAdjustmentKind,
   type SalesSettings,
 } from "../data/entities";
-import {
-  CatalogProduct,
-  CatalogProductUnitConversion,
-} from "../../catalog/data/entities";
+import type {
+  CatalogReferenceReader,
+  CatalogUnitConversion,
+} from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { Dictionary, DictionaryEntry } from "../../dictionaries/data/entities";
 import { CustomFieldValue } from "@open-mercato/core/modules/entities/data/entities";
-import {
-  CustomerAddress,
-  CustomerEntity,
-  CustomerPersonProfile,
-} from "../../customers/data/entities";
+import type { CustomerReferenceReader } from "@open-mercato/core/modules/customers/services/customerReferenceReader";
 import {
   enforceAdjustmentSign,
   validateReturnAdjustmentWithinRemaining,
@@ -80,12 +76,14 @@ import {
   RETURN_ADJUSTMENT_EXCEEDS_REMAINING_NET_MESSAGE,
   quoteCreateSchema,
   quoteLineCreateSchema,
+  quoteLineUpdateSchema,
   quoteAdjustmentCreateSchema,
   orderCreateSchema,
   ORDER_PAYMENT_LEDGER_WARNING_CODE,
   resolveSuppliedOrderPaymentLedgerFields,
   amountsModeSchema,
   orderLineCreateSchema,
+  orderLineUpdateSchema,
   orderLineBulkUpsertSchema,
   orderHeaderTotalsSchema,
   orderAdjustmentCreateSchema,
@@ -189,7 +187,7 @@ import {
 import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
-import { assertOrderCanBeCancelled, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
+import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -198,6 +196,8 @@ import {
   LINE_EXACT_AMOUNT_FIELDS,
 } from "../lib/exactAmountFields";
 import { SalesDocumentNumberGenerator } from "../services/salesDocumentNumberGenerator";
+import { ensureDocumentNumberEditPermission } from "../lib/documentNumberPermissions";
+import type { SalesDocumentNumberKind } from "../lib/documentNumberTokens";
 import { loadSalesSettings } from "./settings";
 import { notificationTypes } from "../notifications";
 import {
@@ -822,6 +822,7 @@ async function setDocumentCustomFieldsIfSupplied(
 }
 
 async function resolveCustomerSnapshot(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   organizationId: string,
   tenantId: string,
@@ -829,95 +830,32 @@ async function resolveCustomerSnapshot(
   customerContactId?: string | null,
 ): Promise<Record<string, unknown> | null> {
   if (!customerEntityId) return null;
-  const customer = await em.findOne(
-    CustomerEntity,
-    { id: customerEntityId, organizationId, tenantId },
-    { populate: ["personProfile", "companyProfile"] },
+  const reader = container.resolve<CustomerReferenceReader>(
+    "customerReferenceReader",
+    { allowUnregistered: true },
   );
-  if (!customer) return null;
-
-  const contact = customerContactId
-    ? await em.findOne(CustomerPersonProfile, {
-        id: customerContactId,
-        organizationId,
-        tenantId,
-      })
-    : null;
-
-  return {
-    customer: {
-      id: customer.id,
-      kind: customer.kind,
-      displayName: customer.displayName,
-      primaryEmail: customer.primaryEmail ?? null,
-      primaryPhone: customer.primaryPhone ?? null,
-      personProfile: customer.personProfile
-        ? {
-            id: customer.personProfile.id,
-            firstName: customer.personProfile.firstName ?? null,
-            lastName: customer.personProfile.lastName ?? null,
-            preferredName: customer.personProfile.preferredName ?? null,
-          }
-        : null,
-      companyProfile: customer.companyProfile
-        ? {
-            id: customer.companyProfile.id,
-            legalName: customer.companyProfile.legalName ?? null,
-            brandName: customer.companyProfile.brandName ?? null,
-            domain: customer.companyProfile.domain ?? null,
-            websiteUrl: customer.companyProfile.websiteUrl ?? null,
-          }
-        : null,
-    },
-    contact: contact
-      ? {
-          id: contact.id,
-          firstName: contact.firstName ?? null,
-          lastName: contact.lastName ?? null,
-          preferredName: contact.preferredName ?? null,
-          jobTitle: contact.jobTitle ?? null,
-          department: contact.department ?? null,
-        }
-      : null,
-  };
+  return reader?.resolveCustomerSnapshot(
+    em, { organizationId, tenantId }, customerEntityId, customerContactId,
+  ) ?? null;
 }
 
 async function resolveAddressSnapshot(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   organizationId: string,
   tenantId: string,
   addressId?: string | null,
 ): Promise<Record<string, unknown> | null> {
   if (!addressId) return null;
-  const address = await findOneWithDecryption(
-    em,
-    CustomerAddress,
-    { id: addressId, organizationId, tenantId },
-    undefined,
-    { tenantId, organizationId },
+  const reader = container.resolve<CustomerReferenceReader>(
+    "customerReferenceReader",
+    { allowUnregistered: true },
   );
-  if (!address) return null;
-
-  return {
-    id: address.id,
-    name: address.name ?? null,
-    purpose: address.purpose ?? null,
-    companyName: address.companyName ?? null,
-    addressLine1: address.addressLine1,
-    addressLine2: address.addressLine2 ?? null,
-    buildingNumber: address.buildingNumber ?? null,
-    flatNumber: address.flatNumber ?? null,
-    city: address.city ?? null,
-    region: address.region ?? null,
-    postalCode: address.postalCode ?? null,
-    country: address.country ?? null,
-    latitude: address.latitude ?? null,
-    longitude: address.longitude ?? null,
-    isPrimary: address.isPrimary,
-  };
+  return reader?.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId) ?? null;
 }
 
 async function resolveDocumentReferences(
+  container: CommandRuntimeContext["container"],
   em: EntityManager,
   parsed: {
     organizationId: string;
@@ -952,6 +890,7 @@ async function resolveDocumentReferences(
     parsed.customerSnapshot
       ? Promise.resolve(cloneJson(parsed.customerSnapshot))
       : resolveCustomerSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -961,6 +900,7 @@ async function resolveDocumentReferences(
     parsed.billingAddressSnapshot
       ? Promise.resolve(cloneJson(parsed.billingAddressSnapshot))
       : resolveAddressSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -969,6 +909,7 @@ async function resolveDocumentReferences(
     parsed.shippingAddressSnapshot
       ? Promise.resolve(cloneJson(parsed.shippingAddressSnapshot))
       : resolveAddressSnapshot(
+          container,
           em,
           parsed.organizationId,
           parsed.tenantId,
@@ -1164,7 +1105,9 @@ async function applyDocumentUpdate({
   input,
   em,
   ignoreMissingTags,
+  container,
 }: {
+  container: CommandRuntimeContext["container"];
   kind: "order" | "quote";
   entity: SalesOrder | SalesQuote;
   input: DocumentUpdateInput;
@@ -1244,6 +1187,7 @@ async function applyDocumentUpdate({
       entity.customerEntityId = nextCustomerEntityId;
     }
     entity.customerSnapshot = await resolveCustomerSnapshot(
+      container,
       em,
       organizationId,
       tenantId,
@@ -1262,6 +1206,7 @@ async function applyDocumentUpdate({
     entity.customerContactId = input.customerContactId ?? null;
     if (entity.customerEntityId) {
       entity.customerSnapshot = await resolveCustomerSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -1467,6 +1412,7 @@ async function applyDocumentUpdate({
     entity.shippingAddressId = input.shippingAddressId ?? null;
     if (input.shippingAddressSnapshot === undefined) {
       entity.shippingAddressSnapshot = await resolveAddressSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -1478,6 +1424,7 @@ async function applyDocumentUpdate({
     entity.billingAddressId = input.billingAddressId ?? null;
     if (input.billingAddressSnapshot === undefined) {
       entity.billingAddressSnapshot = await resolveAddressSnapshot(
+        container,
         em,
         organizationId,
         tenantId,
@@ -2427,10 +2374,11 @@ type ProductUomState = {
   unitPriceEnabled: boolean;
   unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
   unitPriceBaseQuantity: string | null;
-  conversionsByUnitKey: Map<string, CatalogProductUnitConversion>;
+  conversionsByUnitKey: Map<string, CatalogUnitConversion>;
 };
 
 type UomResolver = {
+  container: CommandRuntimeContext["container"];
   dictionaryPromise: Promise<Dictionary | null> | null;
   unitExistsCache: Map<string, boolean>;
   productCache: Map<string, ProductUomState | null>;
@@ -2457,8 +2405,9 @@ type NormalizeLineUomInput = {
   };
 };
 
-function createUomResolver(): UomResolver {
+function createUomResolver(container: CommandRuntimeContext["container"]): UomResolver {
   return {
+    container,
     dictionaryPromise: null,
     unitExistsCache: new Map<string, boolean>(),
     productCache: new Map<string, ProductUomState | null>(),
@@ -2724,25 +2673,17 @@ async function resolveProductUomState(
   if (resolver.productCache.has(productId)) {
     return resolver.productCache.get(productId) ?? null;
   }
-  const product = await findOneWithDecryption(em, CatalogProduct, {
-    id: productId,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  });
+  const reader = resolver.container.resolve<CatalogReferenceReader>(
+    "catalogReferenceReader",
+    { allowUnregistered: true },
+  );
+  const product = await reader?.loadProductUnits(em, { organizationId, tenantId }, productId);
   if (!product) {
     resolver.productCache.set(productId, null);
     return null;
   }
-  const conversions = await findWithDecryption(em, CatalogProductUnitConversion, {
-    product: product.id,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-    isActive: true,
-  });
-  const conversionsByUnitKey = new Map<string, CatalogProductUnitConversion>();
-  for (const conversion of conversions) {
+  const conversionsByUnitKey = new Map<string, CatalogUnitConversion>();
+  for (const conversion of product.conversions) {
     const key = unitLookupKey(conversion.unitCode);
     if (!key) continue;
     conversionsByUnitKey.set(key, conversion);
@@ -3985,6 +3926,23 @@ function ensureOrderScope(
   ensureOrganizationScope(ctx, organizationId);
 }
 
+async function resolveDocumentCreateNumber(
+  ctx: CommandRuntimeContext,
+  { organizationId, tenantId }: { organizationId: string; tenantId: string },
+  kind: SalesDocumentNumberKind,
+  suppliedNumber: string | undefined,
+): Promise<string> {
+  const scope = { organizationId, tenantId };
+  ensureTenantScope(ctx, tenantId);
+  ensureOrganizationScope(ctx, organizationId);
+  if (suppliedNumber !== undefined) {
+    await ensureDocumentNumberEditPermission(ctx, scope);
+    return suppliedNumber;
+  }
+  const generator = ctx.container.resolve<SalesDocumentNumberGenerator>("salesDocumentNumberGenerator");
+  return (await generator.generate({ ...scope, kind })).number;
+}
+
 function normalizeTagIds(tags?: Array<string | null | undefined>): string[] {
   if (!Array.isArray(tags)) return [];
   const set = new Set<string>();
@@ -4931,6 +4889,8 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   verified: OrderGraphSnapshot | null = null,
 ): Promise<SalesOrder> {
+  const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
+  const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
     em,
     SalesOrder,
@@ -4943,6 +4903,10 @@ async function restoreOrderGraph(
   );
   let existingLines: SalesOrderLine[] = [];
   if (order) {
+    if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
+      await assertOrderCanBeCancelled(em, order);
+      await assertOrderCancellationSnapshot(shipmentSnapshots, paymentSnapshots);
+    }
     existingLines = await em.find(
       SalesOrderLine,
       { order },
@@ -5066,12 +5030,6 @@ async function restoreOrderGraph(
     : [];
   const noteSnapshots = Array.isArray(snapshot.notes) ? snapshot.notes : [];
   const tagSnapshots = await survivingTagAssignments(em, snapshot.tags, order);
-  const shipmentSnapshots = Array.isArray(snapshot.shipments)
-    ? snapshot.shipments
-    : [];
-  const paymentSnapshots = Array.isArray(snapshot.payments)
-    ? snapshot.payments
-    : [];
   const existingShipments = await em.find(SalesShipment, { order: order.id });
   const shipmentIds = existingShipments.map((entry) => entry.id);
   if (shipmentIds.length) {
@@ -5298,27 +5256,13 @@ const createQuoteCommand = {
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
   ): Promise<{ quoteId: string }> {
-    const generator = ctx.container.resolve(
-      "salesDocumentNumberGenerator",
-    ) as SalesDocumentNumberGenerator;
     const initial = quoteCreateSchema.parse(rawInput ?? {});
-    const quoteNumber =
-      typeof initial.quoteNumber === "string" &&
-      initial.quoteNumber.trim().length
-        ? initial.quoteNumber.trim()
-        : (
-            await generator.generate({
-              kind: "quote",
-              organizationId: initial.organizationId,
-              tenantId: initial.tenantId,
-            })
-          ).number;
+    const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
     const ensuredQuoteNumber = parsed.quoteNumber ?? quoteNumber;
     if (!ensuredQuoteNumber) {
       throw new CrudHttpError(400, { error: "Quote number is required." });
     }
-    ensureQuoteScope(ctx, parsed.organizationId, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const {
       customerSnapshot: resolvedCustomerSnapshot,
@@ -5327,7 +5271,7 @@ const createQuoteCommand = {
       shippingMethod,
       deliveryWindow,
       paymentMethod,
-    } = await resolveDocumentReferences(em, parsed);
+    } = await resolveDocumentReferences(ctx.container, em, parsed);
     const quoteStatus = await resolveDictionaryEntryValue(
       em,
       parsed.statusEntryId ?? null,
@@ -5339,6 +5283,8 @@ const createQuoteCommand = {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
       quoteNumber: ensuredQuoteNumber,
+      externalReference: parsed.externalReference ?? null,
+      customerReference: parsed.customerReference ?? null,
       statusEntryId: parsed.statusEntryId ?? null,
       status: quoteStatus,
       customerEntityId: parsed.customerEntityId ?? null,
@@ -5463,7 +5409,7 @@ const createQuoteCommand = {
         LINE_EXACT_AMOUNT_FIELDS,
       ),
     );
-    const uomResolver = createUomResolver();
+    const uomResolver = createUomResolver(ctx.container);
     const lineAmountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
       code: quote.currencyCode,
       tenantId: parsed.tenantId,
@@ -6136,6 +6082,9 @@ const updateQuoteCommand = {
       [
         async () => {
           quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, "Sales quote not found");
+          if (parsed.quoteNumber !== undefined && parsed.quoteNumber !== quote.quoteNumber) {
+            await ensureDocumentNumberEditPermission(ctx, quote);
+          }
           const shouldInvalidateSentToken = (quote.status ?? null) === "sent";
           await applyDocumentUpdate({
             kind: "quote",
@@ -6143,6 +6092,7 @@ const updateQuoteCommand = {
             input: parsed,
             em,
             ignoreMissingTags,
+            container: ctx.container,
           });
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
@@ -6425,6 +6375,9 @@ const updateOrderCommand = {
       [
         async () => {
           order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          if (parsed.orderNumber !== undefined && parsed.orderNumber !== order.orderNumber) {
+            await ensureDocumentNumberEditPermission(ctx, order);
+          }
           const currentTotalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
           nextTotalsMode = parsed.totalsMode ?? currentTotalsMode;
           totalsModeChanged = nextTotalsMode !== currentTotalsMode;
@@ -6458,6 +6411,7 @@ const updateOrderCommand = {
             input: parsed,
             em,
             ignoreMissingTags,
+            container: ctx.container,
           });
         },
         // Scalar mutations above are persisted by withAtomicFlush's per-phase
@@ -6686,9 +6640,6 @@ const createOrderCommand = {
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
   ): Promise<CreateOrderResult> {
-    const generator = ctx.container.resolve(
-      "salesDocumentNumberGenerator",
-    ) as SalesDocumentNumberGenerator;
     const deprecatedPaymentLedgerFields = resolveSuppliedOrderPaymentLedgerFields(rawInput)
     const initial = orderCreateSchema.parse(rawInput ?? {});
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
@@ -6698,17 +6649,7 @@ const createOrderCommand = {
         fields: deprecatedPaymentLedgerFields,
       })
     }
-    const orderNumber =
-      typeof initial.orderNumber === "string" &&
-      initial.orderNumber.trim().length
-        ? initial.orderNumber.trim()
-        : (
-            await generator.generate({
-              kind: "order",
-              organizationId: initial.organizationId,
-              tenantId: initial.tenantId,
-            })
-          ).number;
+    const orderNumber = await resolveDocumentCreateNumber(ctx, initial, "order", initial.orderNumber);
     const parsed = withExactAmounts(
       orderCreateSchema.parse({ ...initial, orderNumber }),
       rawInput,
@@ -6718,7 +6659,6 @@ const createOrderCommand = {
     if (!ensuredOrderNumber) {
       throw new CrudHttpError(400, { error: "Order number is required." });
     }
-    ensureOrderScope(ctx, parsed.organizationId, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     // Soft-resolve the cache so the per-order status/fulfillment/payment dictionary lookups are
     // memoized across a bulk import; degrades to a straight EM read when no cache is registered.
@@ -6737,7 +6677,7 @@ const createOrderCommand = {
       shippingMethod,
       deliveryWindow,
       paymentMethod,
-    } = await resolveDocumentReferences(em, parsed);
+    } = await resolveDocumentReferences(ctx.container, em, parsed);
 
     const orderId = randomUUID()
     const order = em.create(SalesOrder, {
@@ -6895,7 +6835,7 @@ const createOrderCommand = {
         LINE_EXACT_AMOUNT_FIELDS,
       ),
     );
-    const uomResolver = createUomResolver();
+    const uomResolver = createUomResolver(ctx.container);
     const lineAmountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
       code: order.currencyCode,
       tenantId: parsed.tenantId,
@@ -7416,6 +7356,9 @@ const convertQuoteToOrderCommand: CommandHandler<
             "Document not found or inaccessible.",
           ));
       ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
+      if (payload.orderNumber) {
+        await ensureDocumentNumberEditPermission(ctx, quote);
+      }
       await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
       const snapshot = await loadQuoteSnapshot(em, payload.quoteId);
       if (!snapshot)
@@ -7447,11 +7390,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           tenantId: snapshot.quote.tenantId,
         })
       ).number;
-      const orderNumber =
-        typeof payload.orderNumber === "string" &&
-        payload.orderNumber.trim().length
-          ? payload.orderNumber.trim()
-          : generatedNumber;
+      const orderNumber = payload.orderNumber || generatedNumber;
 
       const [quoteCustomFields, quoteLineCustomFields] = await Promise.all([
         loadCustomFieldValues({
@@ -7859,6 +7798,19 @@ const orderLineUpsertSchema = orderLineCreateSchema.extend({
   orderTotals: orderHeaderTotalsSchema.optional(),
 });
 
+const orderLinePartialUpdateSchema = orderLineUpdateSchema.extend({
+  orderId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  orderTotals: orderHeaderTotalsSchema.optional(),
+});
+
+function parseOrderLineUpsert(rawBody: Record<string, unknown>) {
+  return rawBody.id === undefined
+    ? orderLineUpsertSchema.parse(rawBody)
+    : orderLinePartialUpdateSchema.parse(rawBody);
+}
+
 const orderLineDeleteSchema = z.object({
   id: z.string().uuid(),
   orderId: z.string().uuid(),
@@ -7868,6 +7820,18 @@ const orderLineDeleteSchema = z.object({
 const quoteLineUpsertSchema = quoteLineCreateSchema.extend({
   id: z.string().uuid().optional(),
 });
+
+const quoteLinePartialUpdateSchema = quoteLineUpdateSchema.extend({
+  quoteId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+});
+
+function parseQuoteLineUpsert(rawBody: Record<string, unknown>) {
+  return rawBody.id === undefined
+    ? quoteLineUpsertSchema.parse(rawBody)
+    : quoteLinePartialUpdateSchema.parse(rawBody);
+}
 
 const quoteLineDeleteSchema = z.object({
   id: z.string().uuid(),
@@ -8239,10 +8203,11 @@ async function assertOrderAcceptsNewLine(
   });
 }
 
-type OrderLineUpsertInput = Omit<
-  z.infer<typeof orderLineUpsertSchema>,
-  "orderId"
-> & { orderId?: string };
+type OrderLineUpsertInput =
+  | (Omit<z.infer<typeof orderLineUpsertSchema>, "orderId"> & {
+      orderId?: string;
+    })
+  | z.infer<typeof orderLinePartialUpdateSchema>;
 
 type OrderLineUpsertDependencies = {
   em: EntityManager;
@@ -8563,7 +8528,7 @@ const orderLineUpsertCommand: CommandHandler<
   async execute(input, ctx) {
     const rawBody = (input?.body as Record<string, unknown> | undefined) ?? {};
     const parsed = withExactAmounts(
-      orderLineUpsertSchema.parse(rawBody),
+      parseOrderLineUpsert(rawBody),
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
@@ -8580,6 +8545,7 @@ const orderLineUpsertCommand: CommandHandler<
       const existingSnapshot = parsed.id
         ? (lineSnapshots.find((line) => line.id === parsed.id) ?? null)
         : null;
+      if (parsed.id && !existingSnapshot) orderLineUpsertSchema.parse(rawBody);
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, [parsed]);
       const orderTotals = parsed.orderTotals
@@ -8605,7 +8571,7 @@ const orderLineUpsertCommand: CommandHandler<
           resolveUpsertLineCurrencyCode(parsed, existingSnapshot, order.currencyCode),
         ),
       );
-      const uomResolver = createUomResolver();
+      const uomResolver = createUomResolver(ctx.container);
       const updatedSnapshot = await buildUpsertedOrderLineSnapshot(
         {
           em,
@@ -8986,7 +8952,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       const dependencies: OrderLineUpsertDependencies = {
         em,
         order,
-        uomResolver: createUomResolver(),
+        uomResolver: createUomResolver(ctx.container),
         resolveTaxCalculationService: createTaxCalculationServiceResolver(
           ctx.container,
         ),
@@ -9129,7 +9095,7 @@ const quoteLineUpsertCommand: CommandHandler<
   async execute(input, ctx) {
     const rawBody = (input?.body as Record<string, unknown> | undefined) ?? {};
     const parsed = withExactAmounts(
-      quoteLineUpsertSchema.parse(rawBody),
+      parseQuoteLineUpsert(rawBody),
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
@@ -9147,6 +9113,7 @@ const quoteLineUpsertCommand: CommandHandler<
       const existingSnapshot = parsed.id
         ? (lineSnapshots.find((line) => line.id === parsed.id) ?? null)
         : null;
+      if (parsed.id && !existingSnapshot) quoteLineUpsertSchema.parse(rawBody);
       const priceMode =
         parsed.priceMode === "gross"
           ? "gross"
@@ -9241,7 +9208,7 @@ const quoteLineUpsertCommand: CommandHandler<
           ),
         };
       };
-      const uomResolver = createUomResolver();
+      const uomResolver = createUomResolver(ctx.container);
       let normalizedUom = await normalizeLineUom({
         em,
         resolver: uomResolver,
@@ -10367,21 +10334,8 @@ const createInvoiceCommand: CommandHandler<
 > = {
   id: "sales.invoices.create",
   async execute(rawInput, ctx) {
-    const generator = ctx.container.resolve(
-      "salesDocumentNumberGenerator",
-    ) as SalesDocumentNumberGenerator;
     const initial = invoiceCreateSchema.parse(rawInput ?? {});
-    const invoiceNumber =
-      typeof initial.invoiceNumber === "string" &&
-      initial.invoiceNumber.trim().length
-        ? initial.invoiceNumber.trim()
-        : (
-            await generator.generate({
-              kind: "invoice",
-              organizationId: initial.organizationId,
-              tenantId: initial.tenantId,
-            })
-          ).number;
+    const invoiceNumber = await resolveDocumentCreateNumber(ctx, initial, "invoice", initial.invoiceNumber);
     const parsed = withExactAmounts(
       invoiceCreateSchema.parse({ ...initial, invoiceNumber }),
       rawInput,
@@ -10391,8 +10345,6 @@ const createInvoiceCommand: CommandHandler<
     if (!ensuredInvoiceNumber) {
       throw new CrudHttpError(400, { error: "Invoice number is required." });
     }
-    ensureOrganizationScope(ctx, parsed.organizationId);
-    ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const status = await resolveDictionaryEntryValue(
       em,
@@ -10565,13 +10517,20 @@ const createInvoiceCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOne(SalesInvoice, { id: after.invoice.id });
-    if (!invoice) return;
-    ensureOrganizationScope(ctx, invoice.organizationId);
-    ensureTenantScope(ctx, invoice.tenantId);
-    await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
-    em.remove(invoice);
-    await em.flush();
+    await em.transactional(async (tx) => {
+      const invoice = await findOneWithDecryption(
+        tx,
+        SalesInvoice,
+        { id: after.invoice.id },
+        { fields: ["id", "organizationId", "tenantId"] },
+      );
+      if (!invoice) return;
+      ensureOrganizationScope(ctx, invoice.organizationId);
+      ensureTenantScope(ctx, invoice.tenantId);
+      await tx.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
+      tx.remove(invoice);
+      await tx.flush();
+    });
   },
 };
 
@@ -10688,6 +10647,9 @@ const updateInvoiceCommand: CommandHandler<
       tenantId: parsed.tenantId,
       deletedAt: null,
     });
+    if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== invoice.invoiceNumber) {
+      await ensureDocumentNumberEditPermission(ctx, invoice);
+    }
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
@@ -10963,21 +10925,8 @@ const createCreditMemoCommand: CommandHandler<
 > = {
   id: "sales.credit_memos.create",
   async execute(rawInput, ctx) {
-    const generator = ctx.container.resolve(
-      "salesDocumentNumberGenerator",
-    ) as SalesDocumentNumberGenerator;
     const initial = creditMemoCreateSchema.parse(rawInput ?? {});
-    const creditMemoNumber =
-      typeof initial.creditMemoNumber === "string" &&
-      initial.creditMemoNumber.trim().length
-        ? initial.creditMemoNumber.trim()
-        : (
-            await generator.generate({
-              kind: "credit_memo",
-              organizationId: initial.organizationId,
-              tenantId: initial.tenantId,
-            })
-          ).number;
+    const creditMemoNumber = await resolveDocumentCreateNumber(ctx, initial, "credit_memo", initial.creditMemoNumber);
     const parsed = withExactAmounts(
       creditMemoCreateSchema.parse({ ...initial, creditMemoNumber }),
       rawInput,
@@ -10987,8 +10936,6 @@ const createCreditMemoCommand: CommandHandler<
     if (!ensuredCreditMemoNumber) {
       throw new CrudHttpError(400, { error: "Credit memo number is required." });
     }
-    ensureOrganizationScope(ctx, parsed.organizationId);
-    ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const status = await resolveDictionaryEntryValue(
       em,
@@ -11169,13 +11116,20 @@ const createCreditMemoCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOne(SalesCreditMemo, { id: after.creditMemo.id });
-    if (!creditMemo) return;
-    ensureOrganizationScope(ctx, creditMemo.organizationId);
-    ensureTenantScope(ctx, creditMemo.tenantId);
-    await em.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
-    em.remove(creditMemo);
-    await em.flush();
+    await em.transactional(async (tx) => {
+      const creditMemo = await findOneWithDecryption(
+        tx,
+        SalesCreditMemo,
+        { id: after.creditMemo.id },
+        { fields: ["id", "organizationId", "tenantId"] },
+      );
+      if (!creditMemo) return;
+      ensureOrganizationScope(ctx, creditMemo.organizationId);
+      ensureTenantScope(ctx, creditMemo.tenantId);
+      await tx.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
+      tx.remove(creditMemo);
+      await tx.flush();
+    });
   },
 };
 
@@ -11256,6 +11210,9 @@ const updateCreditMemoCommand: CommandHandler<
       tenantId: parsed.tenantId,
       deletedAt: null,
     });
+    if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== creditMemo.creditMemoNumber) {
+      await ensureDocumentNumberEditPermission(ctx, creditMemo);
+    }
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
