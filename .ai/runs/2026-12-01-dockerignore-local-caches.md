@@ -33,6 +33,8 @@ Ported from a commit on the performance test branch (never merged). Only the gen
 
 ## Progress
 
+PR: #11368
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Ignore rules and tests
@@ -41,4 +43,4 @@ Ported from a commit on the performance test branch (never merged). Only the gen
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Verify no build path needs the ignored paths, measure the context, build the image
+- [x] 2.1 Verify no build path needs the ignored paths, measure the context, build the image — verification only, no code change
