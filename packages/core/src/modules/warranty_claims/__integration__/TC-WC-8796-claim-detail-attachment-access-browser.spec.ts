@@ -23,15 +23,20 @@ const CURRENT_ATTACHMENT_COUNT = 1
  * permission/loading behavior shipped in #7949, completing the browser
  * acceptance cases required by #8796: feature-gated tab visibility per
  * distinct logged-in user, cross-organization denial, independent
- * core-vs-attachment loading under delay/403/network failures, stale
- * attachment-response rejection after repeated claim and organization
- * navigation, the upload/Escape-cancel-delete/confirm-delete/count-recovery
- * flow (including a keyboard-only pass), a denied upload, and an
- * English/Polish desktop/mobile locale matrix. TC-WC-038 covers denied
- * reads at the API layer; the jsdom unit test
- * (__tests__/detail-attachment-access.test.tsx) covers one same-instance
- * claim-navigation race case — this file is the browser-level complement,
- * not a duplicate of either.
+ * core-vs-attachment loading under delay/403/network failures, a stale
+ * attachment response never leaking across claim navigation, the
+ * attachment-count effect's cancellation guard rejecting a stale response
+ * after an in-place organization switch, the
+ * upload/Escape-cancel-delete/confirm-delete/count-recovery flow (including
+ * a keyboard-only pass), a denied upload, and an English/Polish
+ * desktop/mobile locale matrix. TC-WC-038 covers denied reads at the API
+ * layer. The same-instance claim-switch race (the page receiving a new
+ * claim id without remounting) is not reachable through browser
+ * navigation — every claim-detail navigation mounts a fresh page — so its
+ * acceptance lives in the jsdom unit test
+ * (__tests__/detail-attachment-access.test.tsx, "ignores a stale attachment
+ * count after navigating to another claim"); this file is the
+ * browser-level complement, not a duplicate of either.
  */
 
 async function loginAsScopedUser(
@@ -102,6 +107,13 @@ type AttachmentsResponseInterceptor = {
   // unrelated navigation timeout rather than the race bug under test — see
   // `.ai/lessons/toggling-playwright-request-interception-strands-in.md`.
   arm: () => StaleAttachmentsResponseGate
+  // Resolves once every `/api/attachments` GET the page has issued — other
+  // than a still-held gated one — has finished or failed. Releasing a held
+  // response while a newer, legitimate attachments request is still in
+  // flight lets that newer response overwrite a stale count a moment after
+  // it rendered, which hides a missing cancellation guard instead of
+  // exposing it.
+  waitForUngatedRequestsToSettle: () => Promise<void>
 }
 
 // Shared by both stale-response race tests below: installs a single
@@ -117,6 +129,12 @@ async function installAttachmentsResponseInterceptor(page: Page): Promise<Attach
     readyResolve: () => void
     releaseGateResolve: (() => void) | null
   } | null = null
+  const inFlight = new Set<Request>()
+  const isAttachmentsRead = (request: Request) =>
+    request.method() === 'GET' && new URL(request.url()).pathname === '/api/attachments'
+  page.on('request', (request) => { if (isAttachmentsRead(request)) inFlight.add(request) })
+  page.on('requestfinished', (request) => { inFlight.delete(request) })
+  page.on('requestfailed', (request) => { inFlight.delete(request) })
 
   await page.route('**/api/attachments?*', async (route) => {
     const armed = active
@@ -166,7 +184,49 @@ async function installAttachmentsResponseInterceptor(page: Page): Promise<Attach
     return { ready, release }
   }
 
-  return { arm }
+  const waitForUngatedRequestsToSettle = async () => {
+    await expect.poll(
+      () => [...inFlight].filter((request) => request !== active?.staleRequest).length,
+      { message: 'every ungated /api/attachments request should settle before the held response is released' },
+    ).toBe(0)
+  }
+
+  return { arm, waitForUngatedRequestsToSettle }
+}
+
+const ATTACHMENTS_TAB_COUNT_RECORDER_KEY = '__wc8796AttachmentsTabCounts'
+
+// Records every distinct value the Attachments tab count takes from now on,
+// via a MutationObserver over the whole document (the tab element itself is
+// re-created when the page swaps between "Claim not found." and the claim
+// view). A stale response that renders for a single commit and is then
+// overwritten by a fresher one is invisible to an auto-retrying
+// `toBeVisible()` check, but not to this history.
+async function startAttachmentsTabCountRecorder(page: Page): Promise<void> {
+  await page.evaluate((key) => {
+    const host = window as unknown as Record<string, { values: string[]; observer: MutationObserver; record: () => void } | undefined>
+    host[key]?.observer.disconnect()
+    const values: string[] = []
+    const record = () => {
+      const tab = Array.from(document.querySelectorAll('[role="tab"]'))
+        .find((element) => /^\s*Attachments/.test(element.textContent ?? ''))
+      const count = tab?.textContent?.match(/(\d+)\s*$/)?.[1]
+      if (count !== undefined && values[values.length - 1] !== count) values.push(count)
+    }
+    const observer = new MutationObserver(record)
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+    host[key] = { values, observer, record }
+    record()
+  }, ATTACHMENTS_TAB_COUNT_RECORDER_KEY)
+}
+
+async function readAttachmentsTabCountHistory(page: Page): Promise<string[]> {
+  return page.evaluate((key) => {
+    const host = window as unknown as Record<string, { values: string[]; observer: MutationObserver; record: () => void } | undefined>
+    const recorder = host[key]
+    recorder?.record()
+    return recorder ? [...recorder.values] : []
+  }, ATTACHMENTS_TAB_COUNT_RECORDER_KEY)
 }
 
 // After `gate.release()`, the double-rAF flush already guarantees the page
@@ -643,8 +703,17 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
     }
   })
 
-  test('rejects a stale attachment response after repeatedly navigating between two claims (10 attempts)', async ({ page }) => {
+  test('never leaks a held attachment response into another claim across repeated list navigation (10 attempts)', async ({ page }) => {
     test.setTimeout(180_000)
+    // Scope note: going back to the list and opening the other claim unmounts
+    // the first claim's detail page, so its held response resolves into an
+    // unmounted component. This guards the browser-level outcome — no
+    // cross-claim count leak through real navigation, history and route
+    // caching — but it does NOT exercise the attachment-count effect's
+    // `cancelled` guard: removing that guard leaves this test green. The
+    // guard's same-instance claim-switch case is covered by the jsdom unit
+    // test, and its in-place browser case by the organization-switch test
+    // below.
     await loginAsScopedUser(page, reader.email, reader.password, tenantId, organizationId)
     await page.goto(`/backend/warranty_claims?search=${encodeURIComponent(stamp)}`)
     const rowFor = (number: string) => page.getByRole('row').filter({ hasText: number })
@@ -769,6 +838,17 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
       'switching back should load the claim\'s fresh, current attachment count',
     ).toBeVisible()
 
+    // The page stays mounted across both organization switches (only the
+    // scope version changes), so the held response is consumed by the very
+    // component instance now showing the fresh count — exactly the case the
+    // effect's `cancelled` guard exists for. Switching back can issue more
+    // than one attachments request; let every one of them settle first so
+    // nothing fresher is still in flight to overwrite a stale count the
+    // moment it renders.
+    await interceptor.waitForUngatedRequestsToSettle()
+    await expect(attachmentsTab.getByText(String(updatedStaleAttachmentCount))).toBeVisible()
+    await startAttachmentsTabCountRecorder(page)
+
     // Releases the held stale response. `gate.release()` waits until that
     // exact response — matched by its original Request object, never by
     // URL — has fully reached the page, AND flushes a double animation
@@ -776,6 +856,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
     // body, run the `apiCall` `.then` callback, and commit the resulting
     // `setState` before the assertions below run.
     await gate.release()
+    await interceptor.waitForUngatedRequestsToSettle()
 
     await expect(
       attachmentsTab.getByText(String(updatedStaleAttachmentCount)),
@@ -789,5 +870,12 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
       String(STALE_ATTACHMENT_COUNT),
       'organization switch',
     )
+    // The auto-retrying checks above only see the count as it stands now; a
+    // stale count committed for a moment and then replaced by a later
+    // refetch would slip past them. The recorded history would not.
+    expect(
+      await readAttachmentsTabCountHistory(page),
+      'the stale response must never render its count, not even transiently before a later refetch replaces it',
+    ).not.toContain(String(STALE_ATTACHMENT_COUNT))
   })
 })
