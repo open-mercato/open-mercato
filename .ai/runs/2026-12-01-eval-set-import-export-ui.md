@@ -64,3 +64,4 @@ Let an admin export and import an agent's eval set from the agent's Evaluation t
 
 - [x] 3.1 Integration test for UI import and export — 934701a852
 - [x] 3.2 Update spec and docs — f6fbc674ad
+- [x] Post-review fix: export 422 message, CLI UUID check, command id test — 0877e57ef4
