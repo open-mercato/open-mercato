@@ -23,6 +23,12 @@ type MockTaxRate = {
 }
 
 const mockTaxRateStore: MockTaxRate[] = []
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
@@ -102,6 +108,7 @@ beforeEach(() => {
 
 describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
   it.each(['explicit', 'fallback'])('refuses an overflowing price with an %s tax rate', async (taxSource) => {
+    mockReportError.mockClear()
     if (taxSource === 'fallback') addTaxRate({ rate: '23' })
     const rows = [baseRow({
       unitPriceNet: '9'.repeat(300),
@@ -122,6 +129,10 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
       currentTier: null,
       nextTier: null,
       tiers: [],
+    })
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'catalog',
+      code: 'catalog.buyer_price_out_of_range',
     })
   })
 

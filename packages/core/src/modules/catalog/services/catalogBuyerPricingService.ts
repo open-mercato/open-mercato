@@ -12,6 +12,7 @@ import {
   roundDecimal,
 } from '@open-mercato/shared/lib/decimal'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
 import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
@@ -314,6 +315,10 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
       return await this.resolvePrice(em, rows, context, scope)
     } catch (error) {
       if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'catalog',
+        code: 'catalog.buyer_price_out_of_range',
+      })
       return {
         priceRow: null,
         amountNet: null,
