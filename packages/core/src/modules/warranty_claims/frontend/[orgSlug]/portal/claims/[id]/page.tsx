@@ -32,6 +32,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalEmptyState } from '@open-mercato/ui/portal/components/PortalEmptyState'
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
+import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 
 type Props = { params: { orgSlug: string; id: string } }
 
@@ -60,6 +61,7 @@ type PortalClaim = {
   orderNumber: string | null
   reasonCode: string | null
   rejectionReasonCode: string | null
+  rejectionReasonLabel?: string | null
   resolutionSummary: string | null
   submittedAt: string | null
   resolvedAt: string | null
@@ -195,7 +197,7 @@ function bannerMessage(claim: PortalClaim, t: TranslateFn): string {
       return claim.resolutionSummary ?? t('warranty_claims.portal.tracker.banner.resolved')
     case 'rejected': {
       const reason = claim.rejectionReasonCode
-        ? localizeDictionaryLabel(t, 'rejection', claim.rejectionReasonCode, claim.rejectionReasonCode)
+        ? localizeDictionaryLabel(t, 'rejection', claim.rejectionReasonCode, claim.rejectionReasonLabel || claim.rejectionReasonCode)
         : null
       const base = t('warranty_claims.portal.detail.terminal.rejected')
       const parts = [base, reason, claim.resolutionSummary].filter((part): part is string => Boolean(part))
@@ -418,10 +420,13 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     if (user) void loadClaim()
   }, [loadClaim, user])
 
-  usePortalAppEvent('warranty_claims.claim.portal_status_changed', (event) => {
-    if (!user || event.payload.claimId !== params.id) return
-    void loadClaim(false)
-  })
+  usePortalLiveRefetch(
+    'warranty_claims.claim.portal_status_changed',
+    () => {
+      if (user) void loadClaim(false)
+    },
+    { filter: (event) => event.payload.claimId === params.id },
+  )
 
   usePortalAppEvent('warranty_claims.claim.comment_added', (event) => {
     if (!user || event.payload.claimId !== params.id) return

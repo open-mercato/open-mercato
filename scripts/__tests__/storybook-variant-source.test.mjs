@@ -2,23 +2,45 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import test from 'node:test'
 import { transformSync } from 'esbuild'
+import ts from 'typescript-js'
 import { buildVariantStory } from '../storybook-variant-source.mjs'
 
-for (const variantId of ['default', 'with-icon', 'quote" backslash\\', '</script><script>alert(1)</script>', '" /><script>alert(1)</script><EntryVariant variantId="', 'ampersand&entity&quot;', 'line\nreturn\rtab\t\0', 'unicode\u2028separator\u2029']) {
+const variantIds = [
+  'default',
+  'with-icon',
+  'quote" backslash\\',
+  '<entry>example</entry>',
+  '</script>',
+  'ampersand&entity&quot;',
+  'line\nreturn\rtab\t\0',
+  'unicode\u2028separator\u2029',
+]
+
+for (const variantId of variantIds) {
   test(`variant source preserves ${JSON.stringify(variantId)} as data`, () => {
     const source = buildVariantStory(variantId)
-    const nameLiteral = source.match(/name: (.*?), render: /)[1]
-    const attributeLiteral = source.match(/variantId=\{(.*?)\} \/>/)[1]
-    const lookupLiteral = source.match(/variant.id === (.*?)\)!/)[1]
-    for (const literal of [nameLiteral, attributeLiteral, lookupLiteral]) {
-      assert.equal(vm.runInNewContext(literal), variantId)
-      assert.doesNotMatch(literal, /[<>&\u2028\u2029]/)
+    const parsed = ts.createSourceFile('variant.stories.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const literals = []
+    function visit(node) {
+      if (ts.isStringLiteral(node)) literals.push(node)
+      ts.forEachChild(node, visit)
     }
+    visit(parsed)
+    assert.deepEqual(literals.map((node) => node.text), [variantId, variantId, variantId])
+    for (const literal of literals) {
+      assert.doesNotMatch(literal.getText(parsed), /[<>&\u2028\u2029]/)
+    }
+
     const transformed = transformSync(source, { loader: 'tsx', format: 'cjs', jsxFactory: 'renderElement' })
     const sandbox = {
       module: { exports: {} },
       EntryVariant: () => null,
-      entry: { variants: [{ id: variantId, code: 'original example' }] },
+      entry: {
+        variants: [
+          { id: 'unrelated', code: 'different example' },
+          { id: variantId, code: 'original example' },
+        ],
+      },
       renderElement: (component, props) => ({ component, props }),
     }
     vm.runInNewContext(transformed.code, sandbox)

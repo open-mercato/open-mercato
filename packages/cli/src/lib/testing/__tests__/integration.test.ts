@@ -17,6 +17,8 @@ import {
   resolveAppReadyTimeoutMs,
   resolveEphemeralPostgresImage,
   resolveEphemeralJwtSecret,
+  buildEphemeralInitializationEnvironment,
+  resolveEphemeralSuperadminPassword,
   ephemeralPostgresInitSql,
   shouldReuseBuildArtifacts,
   acquireEphemeralRuntimeLock,
@@ -27,9 +29,11 @@ import {
   killProcessTree,
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
+  withoutCoverageEnvironment,
 } from '../integration'
 import type { CapturedOutputProcess, ShutdownProcessRef } from '../integration'
 import { resolveSpawnCommand } from '../../spawn'
+import { resolveInitSuperadminCredentials } from '../../init-secrets'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -69,8 +73,8 @@ const mockHealthyReadinessFetch = (
     }
     return { status: 401, ok: false, text: async () => '' } as unknown as Response
   }
-  if (url.includes('/api/customers/people?pageSize=1')) {
-    return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+  if (url.endsWith('/api/auth/profile')) {
+    return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
   }
   if (url.endsWith('/login')) {
     const response = overrides.loginPageResponse
@@ -510,6 +514,28 @@ describe('integration cache and options', () => {
     )
   })
 
+  it('supplies a production-valid superadmin password when the inherited one is missing or a placeholder', () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const fallback = resolveEphemeralSuperadminPassword({})
+      expect(fallback).toBe('Om-Ephemeral-Superadmin-2026!')
+      expect(() =>
+        resolveInitSuperadminCredentials([], { NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: fallback }),
+      ).not.toThrow()
+      expect(warnSpy).not.toHaveBeenCalled()
+      expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'secret' })).toBe(fallback)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('keeps a production-valid operator-provided superadmin password', () => {
+    expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'Operator-Chosen-Pass-42!' })).toBe(
+      'Operator-Chosen-Pass-42!',
+    )
+  })
+
   it('creates the vector and pgcrypto extensions in the ephemeral init SQL', () => {
     const sql = ephemeralPostgresInitSql()
     expect(sql).toContain('CREATE EXTENSION IF NOT EXISTS vector')
@@ -679,6 +705,80 @@ describe('waitForApplicationReadiness', () => {
   const makeFakeProcess = (): ChildProcess => new EventEmitter() as unknown as ChildProcess
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+  const mockAppWithoutCustomersModule = (profileStatus: number) => {
+    const requestedUrls: string[] = []
+    let profileAuthorization: string | null = null
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : String(input)
+      requestedUrls.push(url)
+      if (url.endsWith('/api/auth/login')) {
+        return {
+          status: 200,
+          ok: true,
+          headers: makeSetCookieHeaders([
+            'auth_token=test-auth-token; Path=/; HttpOnly; SameSite=Lax',
+            'session_token=test-session-token; Path=/; HttpOnly; SameSite=Lax',
+          ]),
+          text: async () => JSON.stringify({ token: 'test-admin-token' }),
+        } as unknown as Response
+      }
+      if (url.endsWith('/api/auth/profile')) {
+        const headers = init?.headers as Record<string, string> | undefined
+        profileAuthorization = headers?.Authorization ?? null
+        return {
+          status: profileStatus,
+          ok: profileStatus === 200,
+          text: async () => (profileStatus === 200 ? JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) : ''),
+        } as unknown as Response
+      }
+      if (url.endsWith('/login')) {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
+        } as unknown as Response
+      }
+      if (url.endsWith('/backend') || url.includes('/_next/static/')) {
+        return { status: 200, ok: true, text: async () => '' } as unknown as Response
+      }
+      return { status: 404, ok: false, text: async () => '' } as unknown as Response
+    })
+    return { fetchSpy, requestedUrls, getProfileAuthorization: () => profileAuthorization }
+  }
+
+  it('becomes ready without the customers module by probing the always-present auth profile route', async () => {
+    const { fetchSpy, requestedUrls, getProfileAuthorization } = mockAppWithoutCustomersModule(200)
+
+    try {
+      await waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+        timeoutMs: 1_000,
+        intervalMs: 5,
+        stabilizationMs: 10,
+      })
+      expect(requestedUrls).toContain('http://127.0.0.1:5001/api/auth/profile')
+      expect(requestedUrls.some((url) => url.includes('/api/customers/'))).toBe(false)
+      expect(getProfileAuthorization()).toBe('Bearer test-admin-token')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('reports the auth profile probe status when the authenticated API check fails', async () => {
+    const { fetchSpy } = mockAppWithoutCustomersModule(401)
+
+    try {
+      await expect(
+        waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+          timeoutMs: 50,
+          intervalMs: 5,
+          stabilizationMs: 10,
+        }),
+      ).rejects.toThrow(/Authenticated GET \/api\/auth\/profile returned 401/)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('verifies backend browser navigation with cookies returned by login', async () => {
     let backendCookieHeader: string | null = null
 
@@ -707,8 +807,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         backendCookieHeader = typeof init?.headers === 'object'
@@ -760,8 +860,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         return {
@@ -839,8 +939,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         return {
@@ -913,8 +1013,8 @@ describe('waitForApplicationReadiness', () => {
             text: async () => JSON.stringify({ token: 'token' }),
           } as unknown as Response
         }
-        if (url.includes('/api/customers/people')) {
-          return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+        if (url.endsWith('/api/auth/profile')) {
+          return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
         }
         if (url.endsWith('/backend')) {
           return { status: 200, ok: true, text: async () => '' } as unknown as Response
@@ -1158,6 +1258,36 @@ describe('formatCapturedOutput', () => {
   })
 })
 
+describe('withoutCoverageEnvironment', () => {
+  it('drops NODE_V8_COVERAGE and keeps every other key', () => {
+    const environment: NodeJS.ProcessEnv = {
+      NODE_V8_COVERAGE: '/tmp/coverage/raw',
+      DATABASE_URL: 'postgres://localhost/test',
+      NEXT_PUBLIC_FLAG: '1',
+    }
+
+    expect(withoutCoverageEnvironment(environment)).toEqual({
+      DATABASE_URL: 'postgres://localhost/test',
+      NEXT_PUBLIC_FLAG: '1',
+    })
+  })
+
+  it('does not mutate the input environment', () => {
+    const environment: NodeJS.ProcessEnv = { NODE_V8_COVERAGE: '/tmp/coverage/raw', PORT: '3000' }
+
+    const result = withoutCoverageEnvironment(environment)
+
+    expect(result).not.toBe(environment)
+    expect(environment).toEqual({ NODE_V8_COVERAGE: '/tmp/coverage/raw', PORT: '3000' })
+  })
+
+  it('returns an equal copy when coverage is not configured', () => {
+    const environment: NodeJS.ProcessEnv = { PORT: '3000' }
+
+    expect(withoutCoverageEnvironment(environment)).toEqual({ PORT: '3000' })
+  })
+})
+
 describe('registerEphemeralShutdownHandlers', () => {
   const makeProcessRef = () => {
     const listeners = new Map<string, Array<() => void>>()
@@ -1385,4 +1515,30 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
       }
     }
   }, 20_000)
+})
+
+describe('isolated initialization password policy', () => {
+  it('validates historical fixtures against an explicit initialization-only policy', async () => {
+    const { buildPasswordSchema, getPasswordPolicy } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+    const runtime = {
+      OM_INTEGRATION_TEST: 'true',
+      OM_PASSWORD_MIN_LENGTH: '12',
+      OM_PASSWORD_REQUIRE_DIGIT: 'true',
+      OM_PASSWORD_REQUIRE_UPPERCASE: 'true',
+      OM_PASSWORD_REQUIRE_SPECIAL: 'true',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(initialization) }).safeParse('secret').success).toBe(true)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(runtime) }).safeParse('secret').success).toBe(false)
+    expect(runtime.OM_PASSWORD_MIN_LENGTH).toBe('12')
+    expect(runtime.OM_PASSWORD_REQUIRE_DIGIT).toBe('true')
+  })
+
+  it('preserves isolated database and credential overrides without mutating runtime configuration', () => {
+    const runtime = { DATABASE_URL: 'isolated-fixture-database', OM_INIT_ADMIN_PASSWORD: 'Custom-Test-1!' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
+    expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
+    expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
 })

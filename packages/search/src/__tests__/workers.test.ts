@@ -49,11 +49,13 @@ jest.mock('../modules/search/lib/embedding-config', () => ({
 jest.mock('../modules/search/lib/reindex-lock', () => ({
   updateReindexProgress: jest.fn().mockResolvedValue(undefined),
   clearReindexLock: jest.fn().mockResolvedValue(undefined),
+  isReindexLockDrained: jest.requireActual('../modules/search/lib/reindex-lock').isReindexLockDrained,
 }))
 
 jest.mock('../modules/search/lib/reindex-progress', () => ({
   hasActiveReindexProgress: jest.fn().mockResolvedValue(true),
   incrementReindexProgress: jest.fn().mockResolvedValue(true),
+  completeReindexProgress: jest.fn().mockResolvedValue(undefined),
 }))
 
 import { handleVectorIndexJob } from '../modules/search/workers/vector-index.worker'
@@ -61,8 +63,13 @@ import {
   __resetSkippedWithoutIndexingMemo,
   handleFulltextIndexJob,
 } from '../modules/search/workers/fulltext-index.worker'
+import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { updateReindexProgress, clearReindexLock } from '../modules/search/lib/reindex-lock'
-import { hasActiveReindexProgress, incrementReindexProgress } from '../modules/search/lib/reindex-progress'
+import {
+  completeReindexProgress,
+  hasActiveReindexProgress,
+  incrementReindexProgress,
+} from '../modules/search/lib/reindex-progress'
 import { refreshCoverageSnapshot } from '@open-mercato/core/modules/query_index/lib/coverage'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 
@@ -441,6 +448,9 @@ describe('Fulltext Index Worker', () => {
       select: jest.fn(() => chain),
       selectAll: jest.fn(() => chain),
       from: jest.fn(() => chain),
+      orderBy: jest.fn(() => chain),
+      offset: jest.fn(() => chain),
+      limit: jest.fn(() => chain),
       execute: jest.fn().mockResolvedValue([]),
       executeTakeFirst: jest.fn().mockResolvedValue(undefined),
     }
@@ -521,6 +531,7 @@ describe('Fulltext Index Worker', () => {
       ],
       tenantId: 'tenant-123',
       organizationId: undefined,
+      strategyId: 'fulltext',
     })
     expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
   })
@@ -555,6 +566,45 @@ describe('Fulltext Index Worker', () => {
       expect.objectContaining({ type: 'fulltext', tenantId: 'tenant-123', delta: 2 }),
     )
     expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+  })
+
+  it.each([
+    { label: 'drained', lockCounts: { processedCount: 3, totalCount: 3 }, settles: true },
+    { label: 'still draining', lockCounts: { processedCount: 2, totalCount: 3 }, settles: false },
+    { label: 'total not recorded yet', lockCounts: { processedCount: 2, totalCount: null }, settles: false },
+  ])('settles a fulltext reindex from the lock counts only when the lock is $label', async ({ lockCounts, settles }) => {
+    ;(incrementReindexProgress as jest.Mock).mockResolvedValueOnce(false)
+    ;(updateReindexProgress as jest.Mock).mockResolvedValueOnce(lockCounts)
+    const containerWithProgress: HandlerContext = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'searchStrategies') return [mockFulltextStrategy]
+        if (name === 'em') return mockEm
+        if (name === 'searchIndexer') return mockSearchIndexer
+        if (name === 'progressService') return { id: 'progress' }
+        throw new Error(`Unknown service: ${name}`)
+      }) as HandlerContext['resolve'],
+    }
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'batch-index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), containerWithProgress)
+
+    if (settles) {
+      expect(completeReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'fulltext',
+        tenantId: 'tenant-123',
+        organizationId: 'org-456',
+        resultSummary: lockCounts,
+      }))
+      expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    } else {
+      expect(completeReindexProgress).not.toHaveBeenCalled()
+      expect(clearReindexLock).not.toHaveBeenCalled()
+    }
   })
 
   it('re-throws a failed fulltext batch write without advancing reindex progress so the queue retries it', async () => {
@@ -711,13 +761,13 @@ describe('Fulltext Index Worker', () => {
       }),
     )
 
-    // The row must NOT carry organizationId. The unrestricted indexer-status view
-    // filters on `organization_id IS NULL` (query_index/api/status.ts), which is where
-    // every other fulltext row lands - a non-null org would hide this row in exactly
-    // the view an operator opens to ask "did indexing run?".
-    expect(recordIndexerLog).not.toHaveBeenCalledWith(
+    // The row carries the payload's organization, like the index, batch-index and error
+    // rows beside it. The all-organizations status view lists every organization of the
+    // caller's tenant (query_index/api/status.ts), and an organization-scoped caller sees
+    // the row for their own organization instead of losing it.
+    expect(recordIndexerLog).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ organizationId: expect.anything() }),
+      expect.objectContaining({ organizationId: 'org-456' }),
     )
 
     // ...and the log line must be readable without OM_SEARCH_DEBUG=1, at the level the
@@ -800,11 +850,7 @@ describe('Fulltext Index Worker', () => {
     )
   })
 
-  // The guard's outcome is static for the lifetime of the process - searchStrategies and
-  // searchIndexer are registered in one call - so rows 2..N carry exactly the information
-  // of row 1. The operator surface is the newest 100 rows across ALL sources, so a row per
-  // job would saturate it under ordinary write traffic.
-  it('reports the same skip once per process, not once per job', async () => {
+  it('reports the same skip once inside the cooldown, not once per job', async () => {
     const containerWithoutStrategy: HandlerContext = {
       resolve: jest.fn((name: string) => {
         if (name === 'searchStrategies') return []
@@ -861,6 +907,150 @@ describe('Fulltext Index Worker', () => {
     expect(recordIndexerLog).toHaveBeenCalledTimes(3)
   })
 
+  describe('skipped diagnostic cooldown', () => {
+    const cooldownMs = 5 * 60 * 1000
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'index',
+      tenantId: 'tenant-a',
+      organizationId: null,
+      entityType: 'test:entity',
+      recordId: 'rec-1',
+    })
+    const skipContainer = (options: { missingStrategies?: boolean; missingDb?: boolean } = {}): HandlerContext => ({
+      resolve: jest.fn((name: string) => {
+        if (name === 'searchStrategies' && !options.missingStrategies) return []
+        if (name === 'em' && !options.missingDb) return mockEm
+        if (name === 'searchIndexer') return mockSearchIndexer
+        throw new Error(`Unknown service: ${name}`)
+      }) as HandlerContext['resolve'],
+    })
+    const runSkippedJob = (container: HandlerContext = skipContainer()) =>
+      handleFulltextIndexJob(job, createMockJobContext(), container)
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 0 })
+      jest.mocked(recordIndexerLog).mockResolvedValue(undefined)
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      jest.mocked(recordIndexerLog).mockReset().mockResolvedValue(undefined)
+    })
+
+    it.each([false, true])('renews at each boundary without extending suppression (missingStrategies: %s)', async (missingStrategies) => {
+      const container = skipContainer({ missingStrategies })
+
+      await expect(runSkippedJob(container)).resolves.toBeUndefined()
+      jest.setSystemTime(cooldownMs - 1)
+      await expect(runSkippedJob(container)).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(1)
+      expect(searchLoggerWarn).toHaveBeenCalledTimes(1)
+
+      jest.setSystemTime(cooldownMs)
+      await expect(runSkippedJob(container)).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(2)
+      jest.setSystemTime(2 * cooldownMs - 1)
+      await expect(runSkippedJob(container)).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(2)
+      jest.setSystemTime(2 * cooldownMs)
+      await expect(runSkippedJob(container)).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(3)
+      expect(searchLoggerWarn).toHaveBeenCalledTimes(3)
+      expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
+    })
+
+    it('keeps reasons independent for the same tenant and job type', async () => {
+      const configuredContainer = skipContainer()
+      const missingContainer = skipContainer({ missingStrategies: true })
+      for (const container of [configuredContainer, missingContainer, configuredContainer, missingContainer]) {
+        await runSkippedJob(container)
+      }
+      expect(recordIndexerLog).toHaveBeenCalledTimes(2)
+      expect(jest.mocked(recordIndexerLog).mock.calls.map(([, input]) => input.message)).toEqual([
+        'Fulltext strategy not configured (MEILISEARCH_HOST unset?); job skipped without indexing',
+        'searchStrategies not available; job skipped without indexing',
+      ])
+    })
+
+    it('does not renew other tenant or job-type keys prematurely', async () => {
+      const container = skipContainer()
+      const otherTenantJob = createMockJob<FulltextIndexJobPayload>({ ...job.payload, tenantId: 'tenant-b' })
+      const otherTypeJob = createMockJob<FulltextIndexJobPayload>({
+        jobType: 'purge',
+        tenantId: 'tenant-a',
+        entityId: 'test:entity',
+      })
+      await runSkippedJob(container)
+      jest.setSystemTime(cooldownMs - 1)
+      await handleFulltextIndexJob(otherTenantJob, createMockJobContext(), container)
+      await handleFulltextIndexJob(otherTypeJob, createMockJobContext(), container)
+      expect(recordIndexerLog).toHaveBeenCalledTimes(3)
+
+      jest.setSystemTime(cooldownMs)
+      await runSkippedJob(container)
+      await handleFulltextIndexJob(otherTenantJob, createMockJobContext(), container)
+      await handleFulltextIndexJob(otherTypeJob, createMockJobContext(), container)
+      expect(recordIndexerLog).toHaveBeenCalledTimes(4)
+    })
+
+    it('reserves the cooldown before a concurrent status write completes', async () => {
+      let releaseWrite: () => void = () => undefined
+      jest.mocked(recordIndexerLog).mockImplementationOnce(() => new Promise<void>((resolve) => {
+        releaseWrite = resolve
+      }))
+      const firstJob = runSkippedJob()
+      try {
+        await expect(runSkippedJob()).resolves.toBeUndefined()
+        expect(recordIndexerLog).toHaveBeenCalledTimes(1)
+      } finally {
+        releaseWrite()
+        await firstJob
+      }
+    })
+
+    it('renews after a failed status write without rejecting or retrying the skipped job', async () => {
+      const actualStatusLog = jest.requireActual<typeof import('@open-mercato/shared/lib/indexers/status-log')>(
+        '@open-mercato/shared/lib/indexers/status-log',
+      )
+      jest.mocked(recordIndexerLog).mockImplementation(actualStatusLog.recordIndexerLog)
+      const execute = jest.fn().mockRejectedValueOnce(new Error('database unavailable')).mockResolvedValue([])
+      const values = jest.fn().mockReturnValue({ execute })
+      mockDb.insertInto.mockReturnValueOnce({ ...createKyselyChain(), values })
+
+      await expect(runSkippedJob()).resolves.toBeUndefined()
+      expect(execute).toHaveBeenCalledTimes(1)
+      jest.setSystemTime(cooldownMs - 1)
+      await expect(runSkippedJob()).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(1)
+
+      jest.setSystemTime(cooldownMs)
+      await expect(runSkippedJob()).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(2)
+      expect(mockDb.insertInto).toHaveBeenCalledTimes(2)
+      expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
+    })
+
+    it('renews after a missing DB becomes available without rejecting the skipped job', async () => {
+      const actualStatusLog = jest.requireActual<typeof import('@open-mercato/shared/lib/indexers/status-log')>(
+        '@open-mercato/shared/lib/indexers/status-log',
+      )
+      jest.mocked(recordIndexerLog).mockImplementation(actualStatusLog.recordIndexerLog)
+      await expect(runSkippedJob(skipContainer({ missingDb: true }))).resolves.toBeUndefined()
+      expect(mockDb.insertInto).not.toHaveBeenCalled()
+
+      jest.setSystemTime(cooldownMs - 1)
+      await expect(runSkippedJob()).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(1)
+      expect(mockDb.insertInto).not.toHaveBeenCalled()
+
+      jest.setSystemTime(cooldownMs)
+      await expect(runSkippedJob()).resolves.toBeUndefined()
+      expect(recordIndexerLog).toHaveBeenCalledTimes(2)
+      expect(mockDb.insertInto).toHaveBeenCalledTimes(1)
+      expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
+    })
+  })
+
   it('should throw when fulltext search is not available', async () => {
     mockFulltextStrategy.isAvailable.mockResolvedValueOnce(false)
     const job = createMockJob<FulltextIndexJobPayload>({
@@ -874,4 +1064,96 @@ describe('Fulltext Index Worker', () => {
       'Fulltext search is not available'
     )
   })
+
+  // The organization is the only axis that correlates a fulltext index write with
+  // the record it wrote. Dropping it from the audit trail makes every row's
+  // organization_id NULL regardless of the record's real organization, which is
+  // indistinguishable from a genuinely organization-less write. The vector worker
+  // has always logged it; these pin the fulltext worker to the same contract.
+  it('records the organization on the status log for a single index', async () => {
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      entityType: 'test:entity',
+      recordId: 'rec-1',
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), mockContainer)
+
+    expect(recordIndexerLog).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        handler: 'worker:fulltext:index',
+        tenantId: 'tenant-123',
+        organizationId: 'org-456',
+      }),
+    )
+  })
+
+  it('records the organization on the status log for a batch index', async () => {
+    mockSearchIndexer.indexRecordsById.mockResolvedValueOnce({ indexed: 1, skipped: 0 })
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'batch-index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), mockContainer)
+
+    expect(recordIndexerLog).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        handler: 'worker:fulltext:batch-index',
+        tenantId: 'tenant-123',
+        organizationId: 'org-456',
+      }),
+    )
+  })
+
+  it('records the organization on the error log when indexing throws', async () => {
+    mockSearchIndexer.indexRecordById.mockRejectedValueOnce(new Error('boom'))
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      entityType: 'test:entity',
+      recordId: 'rec-1',
+    })
+
+    await expect(handleFulltextIndexJob(job, createMockJobContext(), mockContainer)).rejects.toThrow('boom')
+
+    expect(recordIndexerError).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        handler: 'worker:fulltext:index',
+        tenantId: 'tenant-123',
+        organizationId: 'org-456',
+      }),
+    )
+  })
+
+  // `delete` and `purge` payloads carry no organization at all, so null here is
+  // the honest value rather than a dropped field. Pinned so a later payload
+  // change is a deliberate decision, not a silent one.
+  it('logs a null organization for a purge, whose payload carries none', async () => {
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'purge',
+      tenantId: 'tenant-123',
+      entityId: 'test:entity',
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), mockContainer)
+
+    expect(recordIndexerLog).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ handler: 'worker:fulltext:purge', tenantId: 'tenant-123' }),
+    )
+    const purgeCall = (recordIndexerLog as jest.Mock).mock.calls.find(
+      ([, input]) => input?.handler === 'worker:fulltext:purge',
+    )
+    expect(purgeCall?.[1].organizationId ?? null).toBeNull()
+  })
+
 })
