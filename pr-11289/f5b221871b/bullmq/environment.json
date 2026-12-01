@@ -1,0 +1,14 @@
+{
+  "provider": "bullmq",
+  "commit": "f5b221871b869258465be49e6af025baacb37965",
+  "workingTreeClean": true,
+  "node": "v24.22.3",
+  "postgresImage": "pgvector/pgvector:pg16",
+  "redisImage": "redis:7.4.2-alpine",
+  "screenshots": [
+    "selected-todos.png",
+    "queued-operation.png",
+    "completed-operation.png"
+  ],
+  "result": "passed"
+}
