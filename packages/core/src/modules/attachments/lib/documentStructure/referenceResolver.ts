@@ -15,7 +15,7 @@ import {
 } from '../../data/entities'
 import { buildAttachmentAccessAuth } from '../access-rows'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from '../access-runner'
-import { indexAttachmentPartitions } from '../partitionScope'
+import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../partitionScope'
 import { parseCitationRef } from './locator'
 
 export const DOCUMENT_SECTION_REFERENCE_RESOLVER_ID = 'attachments.document_section'
@@ -67,7 +67,7 @@ async function readableAttachmentIds(
     AttachmentPartition,
     {
       code: { $in: Array.from(new Set(attachments.map((attachment) => attachment.partitionCode))) },
-      $or: [{ tenantId: null, organizationId: null }, { tenantId: scopeFilter.tenantId }],
+      ...attachmentPartitionVisibility(scopeFilter),
     },
     undefined,
     scopeFilter,
