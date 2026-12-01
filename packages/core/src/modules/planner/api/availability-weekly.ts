@@ -10,10 +10,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { plannerAvailabilityWeeklyReplaceSchema } from '../data/validators'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { assertAvailabilityWriteAccess, resolveAvailabilityActorId } from './access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -61,27 +58,37 @@ export async function POST(req: Request) {
     const { ctx } = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
     const payload = await req.json().catch(() => ({}))
-    const input = parseScopedCommandInput(plannerAvailabilityWeeklyReplaceSchema, payload, ctx, translate)
+    let input = parseScopedCommandInput(plannerAvailabilityWeeklyReplaceSchema, payload, ctx, translate)
     await assertAvailabilityWriteAccess(ctx, { subjectType: input.subjectType, subjectId: input.subjectId }, translate)
-    const guardInput = {
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-      userId: resolveAvailabilityActorId(ctx.auth),
-      resourceKind: 'planner.availability',
-      resourceId: input.subjectId,
-      operation: 'custom' as const,
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-    }
-    const guardResult = await validateCrudMutationGuard(ctx.container, { ...guardInput, mutationPayload: input })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: resolveAvailabilityActorId(ctx.auth),
+      },
+      legacyOperation: 'custom',
+      input: {
+        resourceKind: 'planner.availability',
+        resourceId: input.subjectId,
+        operation: 'custom',
+        mutationPayload: input,
+      },
+    })
+    if (!guardResult.ok) return guardResult.response
+    if (guardResult.modifiedPayload) {
+      input = parseScopedCommandInput(plannerAvailabilityWeeklyReplaceSchema, {
+        ...guardResult.modifiedPayload,
+        subjectId: input.subjectId,
+        subjectType: input.subjectType,
+        organizationId: input.organizationId,
+        tenantId: input.tenantId,
+      }, ctx, translate)
     }
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute('planner.availability.weekly.replace', { input, ctx })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, { ...guardInput, metadata: guardResult.metadata ?? null })
-    }
+    await guardResult.runAfterSuccess()
     const response = NextResponse.json({ ok: true })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
