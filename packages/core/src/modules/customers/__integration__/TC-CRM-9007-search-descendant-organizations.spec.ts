@@ -174,14 +174,16 @@ test.describe('TC-CRM-9007: customer list search covers descendant organizations
         expect(await searchIds(request, childOnlyToken, undefined, resource, term), `${key}: child-only user`).toEqual([
           expected[key].child,
         ])
-        const parentAttempt = await searchIds(
+        const parentAttempt = await apiRequest(
           request,
-          childOnlyToken,
-          { Cookie: `om_selected_org=${parentId}` },
-          resource,
-          term,
+          'GET',
+          `${resource.path}?search=${encodeURIComponent(term)}&page=1&pageSize=50`,
+          { token: childOnlyToken, headers: { Cookie: `om_selected_org=${parentId}` } },
         )
-        expect(parentAttempt, `${key}: child-only user selecting the parent`).not.toContain(expected[key].parent)
+        expect(parentAttempt.status(), `${key}: child-only user selecting the parent is rejected`).toBe(422)
+        const rejection = await readJsonSafe<{ code?: string; items?: unknown }>(parentAttempt)
+        expect(rejection?.code, `${key}: rejection code`).toBe('organization_selection_invalid')
+        expect(rejection?.items, `${key}: rejection carries no records`).toBeUndefined()
       }
     } finally {
       if (userId) {
