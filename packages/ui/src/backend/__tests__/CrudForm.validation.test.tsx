@@ -98,6 +98,32 @@ describe('CrudForm validation state', () => {
     await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
   })
 
+  it.each(['hidden', 'unplaced'])('names a fresh rejection on an already %s field', async (placement) => {
+    const message = 'Line items need attention.'
+    const fields: CrudField[] = [
+      { id: 'name', label: 'Name', type: 'text' },
+      { id: 'lines', label: 'Lines', type: 'text' },
+    ]
+    const groups = [{ id: 'details', fields: ['name'] }]
+    if (placement === 'hidden') groups.push({ id: 'lines', fields: ['lines'] })
+    const { container, queryByLabelText } = renderWithProviders(
+      <CrudForm
+        fields={fields}
+        groups={groups}
+        hiddenGroupIds={placement === 'hidden' ? ['lines'] : undefined}
+        onSubmit={() => { throw createCrudFormError(message, { lines: message }) }}
+      />,
+      { dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    expect(queryByLabelText('Lines')).toBeNull()
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+  })
+
   it('renders field and option translation keys and uses declarative field visibility', () => {
     const fields: CrudField[] = [
       { id: 'visible', type: 'checkbox', label: 'Show', labelKey: 'form.show' },

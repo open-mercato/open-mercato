@@ -943,7 +943,10 @@ function CrudFormImpl<
   // the next render; a ref flips on the first call and rejects duplicates.
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
-  const [formError, setFormError] = React.useState<string | { fieldSummary: string } | null>(null)
+  const [formError, setFormError] = React.useState<string | {
+    fieldSummary: string
+    inlineFieldsAtSubmit: ReadonlySet<string>
+  } | null>(null)
   const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
   const rejectionRef = React.useRef<HTMLDivElement>(null)
   const [activeRejection, setActiveRejection] = React.useState(false)
@@ -2577,6 +2580,18 @@ function CrudFormImpl<
     return result
   }, [cfFields, fieldById, getGroupCustomFieldControls])
 
+  const inlineErrorFieldIds = React.useMemo(() => {
+    const layoutFields = useGroupedLayout
+      ? resolvedGroupsForLayout.flatMap((group) => {
+        if (group.kind === 'customFields') return isLoadingCustomFields ? [] : resolveGroupFields(group)
+        return group.bare ? [] : resolveGroupFields(group)
+      })
+      : allFields
+    return new Set(layoutFields.filter(({ id, disabled }) => (
+      !disabled && !hiddenBaseFieldIds.has(id) && !hiddenInjectedFieldIds.has(id)
+    )).map(({ id }) => id))
+  }, [allFields, hiddenBaseFieldIds, hiddenInjectedFieldIds, isLoadingCustomFields, resolveGroupFields, resolvedGroupsForLayout, useGroupedLayout])
+
   const customFieldsManageHref = React.useMemo(() => buildCustomFieldsManageHref(primaryEntityId), [buildCustomFieldsManageHref, primaryEntityId])
 
   const customFieldsEmptyState = React.useMemo(() => {
@@ -3542,7 +3557,9 @@ function CrudFormImpl<
       } else if (!hasFieldErrors) {
         flash(displayMessage, 'error')
       }
-      setFormError(summarizeFieldErrors ? { fieldSummary: displayMessage } : displayMessage)
+      setFormError(summarizeFieldErrors
+        ? { fieldSummary: displayMessage, inlineFieldsAtSubmit: inlineErrorFieldIds }
+        : displayMessage)
     } finally {
       // A successful submit that kicks off the success-redirect keeps the form
       // "pending"/locked until it actually unmounts, so a second submit fired
@@ -3882,9 +3899,9 @@ function CrudFormImpl<
   let rejectionMessage: string | undefined
   if (formError && typeof formError !== 'string') {
     const applicableErrors = Object.entries(errors).filter(([id]) => (
-      !hiddenBaseFieldIds.has(id) && !hiddenGroupFieldIds.has(id) && !hiddenInjectedFieldIds.has(id)
+      !formError.inlineFieldsAtSubmit.has(id) || inlineErrorFieldIds.has(id)
     ))
-    const unmarkedError = applicableErrors.find(([id]) => !fieldById.has(id) || fieldById.get(id)?.disabled)
+    const unmarkedError = applicableErrors.find(([id]) => !inlineErrorFieldIds.has(id))
     rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
   } else {
     rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)

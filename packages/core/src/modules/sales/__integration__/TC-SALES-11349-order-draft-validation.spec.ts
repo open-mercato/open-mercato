@@ -7,14 +7,19 @@ async function addDraftLine(page: Page) {
   await page.getByRole('button', { name: 'Add item', exact: true }).first().click()
   const dialog = page.getByRole('dialog', { name: 'Add line' })
   await dialog.getByRole('button', { name: 'Custom line' }).click()
-  await dialog.getByLabel('Name', { exact: true }).fill('Draft service')
-  await dialog.getByRole('textbox', { name: '0.00' }).fill('10.00')
+  await dialog.getByRole('textbox', { name: /^Name/ }).fill('Draft service')
+  await dialog.getByPlaceholder('0.00').fill('10.00')
   await dialog.getByRole('button', { name: 'Add item', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('row', { name: /Draft service/ })).toBeVisible()
 }
 
 test.beforeEach(async ({ page }) => {
+  await page.route('**/api/sales/document-numbers', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const { kind } = route.request().postDataJSON() as { kind: string }
+    await route.fulfill({ json: { number: `QA-${kind}` } })
+  })
   await login(page)
   await page.goto('/backend/sales/documents/create?kind=order')
   await expect(page.locator('[data-crud-field-id="documentNumber"]').getByRole('textbox')).toHaveValue(/\S/)
@@ -24,7 +29,7 @@ test('adding a draft line does not submit or invalidate the sales document', asy
   const documentWrites: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
-    if (request.method() === 'POST' && ['/api/sales/orders', '/api/sales/order-lines'].includes(path)) {
+    if (request.method() === 'POST' && ['/api/sales/orders', '/api/sales/order-lines', '/api/sales/quotes'].includes(path)) {
       documentWrites.push(path)
     }
   })
