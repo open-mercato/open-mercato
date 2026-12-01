@@ -202,7 +202,7 @@ export function CycleCountWizardDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
-  const [referenceId] = React.useState(() => buildInventoryMutationReferenceId())
+  const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -951,6 +951,7 @@ export function CycleCountWizardDialog({
         context: mutationContext,
         mutationPayload: payload,
       })
+      setReferenceId(buildInventoryMutationReferenceId())
 
       const deltaLabel = formatSignedQuantity(variance)
       flash(

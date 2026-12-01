@@ -216,3 +216,47 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     expect(nextReasonField.value).toBe('')
   })
 })
+
+describe('CycleCountWizardDialog reference id per posted line (issue #11344)', () => {
+  const commit = () => fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+  const postedReferenceIds = () =>
+    (apiCall as jest.Mock).mock.calls
+      .filter(([url]) => url === '/api/wms/inventory/cycle-count')
+      .map(([, init]) => (JSON.parse((init as { body: string }).body) as { referenceId?: string }).referenceId)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('keeps the reference id across a failed post and sends a new one for the next line', async () => {
+    ;(apiCall as jest.Mock).mockRejectedValueOnce(new Error('network'))
+    await advanceToReviewStep()
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(1))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Commit & count next' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(2))
+
+    await screen.findByPlaceholderText('Select lot (optional)')
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    await screen.findByPlaceholderText(REASON_PLACEHOLDER)
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(3))
+
+    const [failed, retried, nextLine] = postedReferenceIds()
+    expect(retried).toBe(failed)
+    expect(nextLine).not.toBe(retried)
+  })
+})

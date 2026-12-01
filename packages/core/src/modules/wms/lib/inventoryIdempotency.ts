@@ -36,6 +36,27 @@ export function buildMovementIdempotencyKey(input: {
   ].join('|')
 }
 
+export function buildCycleCountIdempotencyKey(input: {
+  referenceId: string
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string | null
+  serialNumber?: string | null
+  countedQuantity: number
+}): string {
+  return [
+    'cycle_count',
+    normalizeSegment(input.referenceId).toLowerCase(),
+    normalizeSegment(input.warehouseId).toLowerCase(),
+    normalizeSegment(input.locationId).toLowerCase(),
+    normalizeSegment(input.catalogVariantId).toLowerCase(),
+    normalizeSegment(input.lotId).toLowerCase(),
+    normalizeSegment(input.serialNumber),
+    normalizeQuantity(input.countedQuantity),
+  ].join('|')
+}
+
 export function buildReservationIdempotencyKey(input: {
   sourceType: InventoryReservationSourceType
   sourceId: string

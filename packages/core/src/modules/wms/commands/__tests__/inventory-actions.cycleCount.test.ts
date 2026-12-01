@@ -4,6 +4,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitWmsEvent } from '../../events'
+import { buildCycleCountIdempotencyKey } from '../../lib/inventoryIdempotency'
 import {
   InventoryBalance,
   InventoryMovement,
@@ -378,6 +379,90 @@ describe('wms inventory cycle count command', () => {
       const exact = await adjust(-92)
       expect(exact.outcome).toBe('ok')
       expect(exact.balance.quantityOnHand).toBe('10')
+    })
+  })
+
+  describe('replays by request instead of by computed delta', () => {
+    const STORED_MOVEMENT_ID = 'movement-stored'
+    const keyFor = (countedQuantity: number) =>
+      buildCycleCountIdempotencyKey({
+        referenceId: REFERENCE_ID,
+        warehouseId: WAREHOUSE_ID,
+        locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        countedQuantity,
+      })
+
+    function setup(onHand: string, storedCountedQuantity: number) {
+      const em = createEm()
+      const balance = {
+        id: 'balance-1',
+        tenantId: TENANT,
+        organizationId: ORG,
+        warehouse: { id: WAREHOUSE_ID },
+        location: { id: LOCATION_ID },
+        catalogVariantId: VARIANT_ID,
+        lot: null,
+        serialNumber: null,
+        quantityOnHand: onHand,
+        quantityReserved: '0',
+        quantityAllocated: '0',
+      }
+      findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown>) => {
+        if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+        if (entity === WarehouseLocation) {
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+        }
+        if (entity === InventoryBalance) return balance
+        if (entity === InventoryMovement && where?.idempotencyKey === keyFor(storedCountedQuantity)) {
+          return { id: STORED_MOVEMENT_ID, type: 'cycle_count', quantity: '-2.0000' }
+        }
+        return null
+      })
+      const run = (countedQuantity: number, autoAdjust = true) =>
+        commandRegistry.get('wms.inventory.cycleCount')!.execute!(
+          {
+            organizationId: ORG,
+            tenantId: TENANT,
+            warehouseId: WAREHOUSE_ID,
+            locationId: LOCATION_ID,
+            catalogVariantId: VARIANT_ID,
+            countedQuantity,
+            autoAdjust,
+            reason: 'count',
+            referenceId: REFERENCE_ID,
+            performedBy: USER_ID,
+          },
+          createCtx(em),
+        ) as Promise<{ adjustmentDelta: string; movementId: string | null }>
+      const movements = () => em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)
+      return { balance, run, movements }
+    }
+
+    it.each([
+      { label: 'after another movement changed on-hand', onHand: '7', autoAdjust: true },
+      { label: 'right after it posted, when the delta is now zero', onHand: '10', autoAdjust: true },
+      { label: 'with autoAdjust off', onHand: '13', autoAdjust: false },
+    ])('replays the stored movement for a count retried $label', async ({ onHand, autoAdjust }) => {
+      const { balance, run, movements } = setup(onHand, 10)
+
+      await expect(run(10, autoAdjust)).resolves.toEqual({ adjustmentDelta: '-2', movementId: STORED_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe(onHand)
+      expect(movements()).toHaveLength(0)
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('posts a different count under the same reference even when its delta matches an earlier one', async () => {
+      const { balance, run, movements } = setup('13', 8)
+
+      const result = await run(11)
+
+      expect(result.adjustmentDelta).toBe('-2')
+      expect(result.movementId).not.toBe(STORED_MOVEMENT_ID)
+      expect(balance.quantityOnHand).toBe('11')
+      expect(movements()).toHaveLength(1)
+      expect(movements()[0][1]).toMatchObject({ type: 'cycle_count', quantity: '-2', idempotencyKey: keyFor(11) })
     })
   })
 })
