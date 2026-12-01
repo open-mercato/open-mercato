@@ -17,6 +17,24 @@ export const AREA_LABEL_PREFIX = 'ci-area:'
 const CI_LABEL_PREFIX = 'ci-'
 const DEFAULT_LEVEL = 'scoped'
 const MODULE_PATH_PATTERN = /(?:packages\/[^/]+|apps\/[^/]+)\/src\/modules\/([^/]+)/g
+const INTEGRATION_SPEC_PATH_PATTERN = /^(?:packages|apps)\/[^/]+\/(?:.+\/)?__integration__\/.+$/
+const CREATE_APP_TEMPLATE_PREFIX = 'packages/create-app/template/'
+
+export function isIntegrationSpecPath(file: string): boolean {
+  if (file.startsWith(CREATE_APP_TEMPLATE_PREFIX)) return false
+  return INTEGRATION_SPEC_PATH_PATTERN.test(file)
+}
+
+function toIntegrationSpecTarget(file: string): string | null {
+  if (file.includes(',') || file.includes('\n')) return null
+  if (file.endsWith('.spec.ts')) return file
+  if (file.endsWith('.meta.ts')) {
+    const basename = file.slice(file.lastIndexOf('/') + 1)
+    if (basename === 'meta.ts') return null
+    return `${file.slice(0, -'.meta.ts'.length)}.spec.ts`
+  }
+  return null
+}
 
 export type CiScopeConfig = {
   default: 'scoped'
@@ -52,6 +70,8 @@ export type CiScopeResult = {
   changedModules: string[]
   areas: string[]
   skipIntegration: boolean
+  specOnly: boolean
+  integrationSpecs: string[]
   reasons: string[]
   summary: string
 }
@@ -274,8 +294,21 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
   if (level !== DEFAULT_LEVEL && level !== fullLevel && scopedModules.length === 0) {
     raise(fullLevel, `${level} requested but no module changed and no ci-area label`)
   }
+  const specOnly =
+    event === 'pull_request' &&
+    level === DEFAULT_LEVEL &&
+    areas.length === 0 &&
+    input.changedFiles.length > 0 &&
+    input.changedFiles.every(isIntegrationSpecPath)
+  let integrationSpecs: string[] = []
+  if (specOnly) {
+    const mapped = input.changedFiles.map(toIntegrationSpecTarget)
+    if (mapped.every((spec): spec is string => spec !== null)) {
+      integrationSpecs = [...new Set(mapped)].sort()
+    }
+  }
   const modules = level === fullLevel ? [] : scopedModules
-  const skipIntegration = level !== fullLevel && modules.length === 0
+  const skipIntegration = level !== fullLevel && modules.length === 0 && integrationSpecs.length === 0
 
   const docsPatterns = config.docsOnly.map(globToRegExp)
   const docsOnly = input.changedFiles.length > 0 && input.changedFiles.every((file) => docsPatterns.some((pattern) => pattern.test(file)))
@@ -288,8 +321,10 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
     changedModules,
     areas,
     skipIntegration,
+    specOnly,
+    integrationSpecs,
     reasons,
-    summary: summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration }),
+    summary: summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration, specOnly, integrationSpecs }),
   }
 }
 
@@ -297,6 +332,7 @@ export type JobScopeInput = {
   level: string
   changedFiles: readonly string[]
   affectedPackages: readonly string[] | null
+  specOnly?: boolean
 }
 
 export type JobScopeDecision = {
@@ -313,6 +349,10 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
   for (const [jobId, job] of Object.entries(config.packageScopedJobs)) {
     if (input.level === fullLevelName(config)) {
       decisions[jobId] = { run: true, reason: `${input.level} suite` }
+      continue
+    }
+    if (input.specOnly) {
+      decisions[jobId] = { run: false, reason: 'out of scope · integration spec-only change' }
       continue
     }
     if (input.affectedPackages === null) {
@@ -335,7 +375,7 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
   return decisions
 }
 
-function summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration }: {
+function summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration, specOnly, integrationSpecs }: {
   level: string
   lane: CiScopeLane
   changedModules: string[]
@@ -343,10 +383,19 @@ function summarize({ level, lane, changedModules, areas, reasons, fullLevel, ski
   reasons: string[]
   fullLevel: string
   skipIntegration: boolean
+  specOnly: boolean
+  integrationSpecs: string[]
 }): string {
   if (lane === 'docs') return `${level} · docs lane (documentation-only change)`
   if (level === fullLevel) return `${level} · ${reasons.join('; ')}`
   if (skipIntegration) return `${level} · no integration tests (no module changed)${reasons.length ? ` · ${reasons.join('; ')}` : ''}`
+  if (specOnly) {
+    const extra = reasons.filter((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`))
+    const target = integrationSpecs.length > 0
+      ? `${integrationSpecs.length} spec${integrationSpecs.length === 1 ? '' : 's'} (${integrationSpecs.join(', ')})`
+      : `${changedModules.join(', ')} (changed)`
+    return `${level} · integration spec-only · ${target}${extra.length ? ` · ${extra.join('; ')}` : ''}`
+  }
   const parts: string[] = []
   if (changedModules.length) parts.push(`${changedModules.join(', ')} (changed)`)
   for (const area of areas) parts.push(`${area} area (label)`)

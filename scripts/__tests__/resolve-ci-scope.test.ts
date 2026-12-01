@@ -9,6 +9,7 @@ import {
   SCOPE_CONTROL_PATHS,
   extractChangedModules,
   globToRegExp,
+  isIntegrationSpecPath,
   isScopeLabel,
   parseCiScopeConfig,
   resolveCiScope,
@@ -17,7 +18,7 @@ import {
   type CiScopeInput,
 } from '../ci/resolve-ci-scope.mts'
 import { parse as parseYaml } from 'yaml'
-import { REPOSITORY, jobScopeStep, runCiScopeStep, runJobScopeStep, scopeStep, turboLsOutput } from './fixtures/ci-scope-step.mjs'
+import { REPOSITORY, jobScopeStep, runCiScopeStep, runJobScopeStep, runShardPlanStep, scopeStep, shardPlanStep, turboLsOutput } from './fixtures/ci-scope-step.mjs'
 
 type RealPr = {
   number: number
@@ -657,7 +658,7 @@ test('extractChangedModules mirrors grep -oP over every path', () => {
 })
 
 const workflow = parseYaml(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')) as {
-  jobs: Record<string, { env?: Record<string, string>; services?: Record<string, { image: string }>; steps: { name: string; id?: string; if?: string; run?: string }[] }>
+  jobs: Record<string, { if?: string; env?: Record<string, string>; services?: Record<string, { image: string }>; steps: { name: string; id?: string; if?: string; env?: Record<string, string>; run?: string }[] }>
 } & { jobs: { prepare: { outputs: Record<string, string> } } }
 const packageScopedJobIds = Object.keys(config.packageScopedJobs)
 const WORKSPACE_RUN_PATTERN = /yarn workspace ((?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*)/g
@@ -665,7 +666,7 @@ const JEST_CONFIG_PATTERN = /--config ((?:packages|apps)\/[a-z0-9._-]+)\//g
 const SCRIPT_RUN_PATTERN = /(?:^|[\s"'/=])(scripts\/[A-Za-z0-9_./-]+\.(?:mjs|mts|cjs|js|ts|sh))\b/g
 const outputKey = (jobId: string) => jobId.replaceAll('-', '_')
 
-function jobScope(overrides: { level?: string; changedFiles?: string[]; affectedPackages?: string[] | null }) {
+function jobScope(overrides: { level?: string; changedFiles?: string[]; affectedPackages?: string[] | null; specOnly?: boolean }) {
   return resolveJobScope({ level: 'scoped', changedFiles: [], affectedPackages: [], ...overrides }, config)
 }
 
@@ -789,6 +790,7 @@ test('prepare exposes run_<job> and <job>_reason for every package-scoped job', 
   assert.deepEqual(jobScopeStep.env, {
     EVENT_NAME: '${{ github.event_name }}',
     SCOPE_LEVEL: '${{ steps.integration-scope.outputs.level }}',
+    SCOPE_SPEC_ONLY: '${{ steps.integration-scope.outputs.spec_only }}',
     NM_CACHE_HIT: '${{ steps.nm-cache.outputs.cache-hit }}',
   })
   assert.equal(steps.find((step) => step.name === 'Cache node_modules')?.id, 'nm-cache')
@@ -935,5 +937,244 @@ for (const [name, input, expectedLevel, expectedRun] of [
 }
 
 test('integration-scope reports level=full on push', () => {
-  assert.equal(runCiScopeStep({ eventName: 'push' }).values.level, 'full')
+  const step = runCiScopeStep({ eventName: 'push' })
+  assert.equal(step.values.level, 'full')
+  assert.equal(step.values.spec_only, 'false')
+  assert.equal(step.values.specs, '')
+})
+
+test('isIntegrationSpecPath matches integration paths under packages/ and apps/ and excludes create-app template', () => {
+  for (const file of [
+    'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts',
+    'packages/core/src/modules/configs/__integration__/TC-CONF-011.meta.ts',
+    'packages/core/src/modules/configs/__integration__/meta.ts',
+    'packages/core/src/modules/configs/__integration__/helpers/auth.ts',
+    'packages/core/__integration__/smoke.spec.ts',
+    'apps/mercato/src/modules/example/__integration__/TC-EX-001.spec.ts',
+  ]) {
+    assert.equal(isIntegrationSpecPath(file), true, file)
+  }
+  for (const file of [
+    'packages/create-app/template/src/modules/example/__integration__/TC-EX-001.spec.ts',
+    'packages/core/src/modules/configs/index.ts',
+    'packages/core/src/modules/configs/__integration__/',
+    '.ai/qa/tests/__integration__/smoke.spec.ts',
+    'scripts/__integration__/foo.spec.ts',
+  ]) {
+    assert.equal(isIntegrationSpecPath(file), false, file)
+  }
+})
+
+test('resolveCiScope marks single and multi-spec PRs as specOnly with sorted unique integrationSpecs', () => {
+  const single = resolve({ changedFiles: ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'] })
+  assert.equal(single.level, 'scoped')
+  assert.equal(single.specOnly, true)
+  assert.deepEqual(single.integrationSpecs, ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'])
+  assert.deepEqual(single.modules, ['configs'])
+  assert.equal(single.skipIntegration, false)
+  assert.match(single.summary, /^scoped · integration spec-only · 1 spec \(packages\/core\/src\/modules\/configs\/__integration__\/TC-CONF-011\.spec\.ts\)$/)
+
+  const withMeta = resolve({
+    changedFiles: [
+      'packages/core/src/modules/sales/__integration__/TC-SALES-002.spec.ts',
+      'packages/core/src/modules/configs/__integration__/TC-CONF-011.meta.ts',
+      'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts',
+    ],
+  })
+  assert.equal(withMeta.specOnly, true)
+  assert.deepEqual(withMeta.integrationSpecs, [
+    'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts',
+    'packages/core/src/modules/sales/__integration__/TC-SALES-002.spec.ts',
+  ])
+  assert.equal(withMeta.skipIntegration, false)
+})
+
+test('resolveCiScope keeps skipIntegration=false for spec-only PRs outside src/modules/', () => {
+  const result = resolve({ changedFiles: ['packages/core/__integration__/smoke.spec.ts'] })
+  assert.equal(result.specOnly, true)
+  assert.deepEqual(result.modules, [])
+  assert.deepEqual(result.integrationSpecs, ['packages/core/__integration__/smoke.spec.ts'])
+  assert.equal(result.skipIntegration, false)
+})
+
+test('resolveCiScope falls back to module scope when helpers, directory meta.ts, or unsafe filenames change', () => {
+  for (const files of [
+    ['packages/core/src/modules/configs/__integration__/helpers/setup.ts'],
+    ['packages/core/src/modules/configs/__integration__/meta.ts'],
+    ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts', 'packages/core/src/modules/configs/__integration__/fixtures/data.json'],
+    ['packages/core/src/modules/configs/__integration__/bad,name.spec.ts'],
+  ]) {
+    const result = resolve({ changedFiles: files })
+    assert.equal(result.specOnly, true, files.join(', '))
+    assert.deepEqual(result.integrationSpecs, [], files.join(', '))
+    assert.deepEqual(result.modules, ['configs'])
+    assert.equal(result.skipIntegration, false)
+    assert.match(result.summary, /^scoped · integration spec-only · configs \(changed\)$/)
+  }
+})
+
+test('resolveCiScope does not enable specOnly for non-scoped levels, labels, shared paths, mixed changes, or template paths', () => {
+  const spec = 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'
+  for (const [name, overrides] of [
+    ['push event', { event: 'push' as const, changedFiles: [spec] }],
+    ['stabilize branch', { changedFiles: [spec], headRef: 'stabilize/qa-2026-12-01' }],
+    ['ci-full label', { changedFiles: [spec], labels: ['ci-full'] }],
+    ['ci-targeted label', { changedFiles: [spec], labels: ['ci-targeted'] }],
+    ['ci-area label', { changedFiles: [spec], labels: ['ci-area:platform'] }],
+    ['risk-high label', { changedFiles: [spec], labels: ['risk-high'] }],
+    ['security label', { changedFiles: [spec], labels: ['security'] }],
+    ['backport label', { changedFiles: [spec], labels: ['backport release/v0.10.x'] }],
+    ['fullSuitePatterns path', { changedFiles: ['packages/shared/src/__integration__/TC-SH-001.spec.ts'] }],
+    ['scope-control edit', { changedFiles: [spec, '.github/ci-scope.json'] }],
+    ['mixed with production code', { changedFiles: [spec, 'packages/core/src/modules/configs/index.ts'] }],
+    ['create-app template', { changedFiles: ['packages/create-app/template/src/modules/example/__integration__/TC-EX-001.spec.ts'] }],
+  ]) {
+    const result = resolve(overrides)
+    assert.equal(result.specOnly, false, name)
+    assert.deepEqual(result.integrationSpecs, [], name)
+  }
+})
+
+test('resolveJobScope skips all packageScopedJobs on specOnly unless level is full', () => {
+  const skipped = jobScope({ specOnly: true, affectedPackages: ['@open-mercato/core', '@open-mercato/documents'] })
+  for (const jobId of packageScopedJobIds) {
+    assert.deepEqual(skipped[jobId], { run: false, reason: 'out of scope · integration spec-only change' }, jobId)
+  }
+  const skippedWhenUnknown = jobScope({ specOnly: true, affectedPackages: null })
+  for (const jobId of packageScopedJobIds) {
+    assert.deepEqual(skippedWhenUnknown[jobId], { run: false, reason: 'out of scope · integration spec-only change' }, jobId)
+  }
+  const full = jobScope({ level: 'full', specOnly: true, affectedPackages: [] })
+  for (const jobId of packageScopedJobIds) {
+    assert.deepEqual(full[jobId], { run: true, reason: 'full suite' }, jobId)
+  }
+})
+
+test('integration-scope emits spec_only and existing specs, and skips when all changed specs were deleted', () => {
+  const spec = 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'
+  const existing = runCiScopeStep({ changedFiles: [spec], existingFiles: [spec] })
+  assert.equal(existing.status, 0, existing.stderr)
+  assert.equal(existing.values.spec_only, 'true')
+  assert.equal(existing.values.specs, spec)
+  assert.equal(existing.values.skip, 'false')
+  assert.equal(existing.full, false)
+
+  const outsideModules = runCiScopeStep({
+    changedFiles: ['packages/core/__integration__/smoke.spec.ts'],
+    existingFiles: ['packages/core/__integration__/smoke.spec.ts'],
+  })
+  assert.equal(outsideModules.status, 0, outsideModules.stderr)
+  assert.equal(outsideModules.values.spec_only, 'true')
+  assert.equal(outsideModules.values.specs, 'packages/core/__integration__/smoke.spec.ts')
+  assert.equal(outsideModules.values.modules, '')
+  assert.equal(outsideModules.values.skip, 'false')
+  assert.equal(outsideModules.full, false)
+
+  const deleted = runCiScopeStep({ changedFiles: [spec], existingFiles: [] })
+  assert.equal(deleted.status, 0, deleted.stderr)
+  assert.equal(deleted.values.spec_only, 'true')
+  assert.equal(deleted.values.specs, '')
+  assert.equal(deleted.values.skip, 'true')
+  assert.equal(deleted.full, false)
+  assert.match(deleted.summary, /deleted/)
+})
+
+test('integration-scope defaults spec_only=false and specs= when base resolver predates specOnly', () => {
+  const legacyResolver = `
+export class CiScopeError extends Error {}
+export function parseCiScopeConfig(raw) { return raw }
+export function resolveCiScope() {
+  return { level: 'scoped', lane: 'code', modules: ['configs'], changedModules: ['configs'], areas: [], skipIntegration: false, reasons: [], summary: 'scoped · configs (changed)' }
+}
+`
+  const step = runCiScopeStep({
+    changedFiles: ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'],
+    resolverSource: legacyResolver,
+  })
+  assert.equal(step.status, 0, step.stderr)
+  assert.equal(step.values.spec_only, 'false')
+  assert.equal(step.values.specs, '')
+  assert.equal(step.values.skip, 'false')
+  assert.equal(step.values.modules, 'configs')
+})
+
+test('shard-plan emits a single shard ["1/1"] when SCOPE_SPECS is non-empty', () => {
+  assert.equal(shardPlanStep.env.SCOPE_SPECS, '${{ steps.integration-scope.outputs.specs }}')
+  const spec = 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'
+  const step = runShardPlanStep({ modules: 'configs', specs: spec })
+  assert.equal(step.status, 0, step.stderr)
+  assert.deepEqual(JSON.parse(step.values.shard_matrix), ['1/1'])
+  assert.match(step.summary, /spec-only/)
+  assert.match(step.summary, /TC-CONF-011\.spec\.ts/)
+})
+
+test('job-scope marks package-scoped jobs as no-ops on specOnly even when turbo reports core affected', () => {
+  const step = runJobScopeStep({
+    specOnly: true,
+    changedFiles: ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'],
+    affectedPackages: ['@open-mercato/core', '@open-mercato/documents'],
+  })
+  assert.equal(step.status, 0, step.stderr)
+  assert.equal(step.values.run_core_timezone, 'false')
+  assert.equal(step.values.run_documents_multi_instance, 'false')
+  assert.equal(step.values.core_timezone_reason, 'out of scope · integration spec-only change')
+})
+
+test('ci.yml wires spec_only and integration_specs across prepare, test, ephemeral-integration, and docker-build', () => {
+  assert.equal(workflow.jobs.prepare.outputs.spec_only, '${{ steps.integration-scope.outputs.spec_only }}')
+  assert.equal(workflow.jobs.prepare.outputs.integration_specs, '${{ steps.integration-scope.outputs.specs }}')
+
+  const bundleStep = workflow.jobs.prepare.steps.find((step) => step.name === 'Check Documents bundle budgets')
+  assert.ok(bundleStep?.if?.includes("steps.integration-scope.outputs.spec_only != 'true'"))
+
+  const testJob = workflow.jobs.test
+  assert.equal(testJob.services?.redis?.image, "${{ needs.prepare.outputs.spec_only != 'true' && 'redis:7-alpine' || '' }}")
+  assert.equal(testJob.env?.SPEC_ONLY, "${{ needs.prepare.outputs.spec_only == 'true' }}")
+  const specOnlySummaryStep = testJob.steps.find((step) => step.if === "env.SPEC_ONLY == 'true'")
+  assert.ok(specOnlySummaryStep, 'test job should report spec-only scope in step summary')
+
+  const keptTestSteps = [
+    'Check module coupling against the baseline',
+    'Check for time-bomb test literals',
+    'Run repo-wide audit guards (always, unfiltered)',
+  ]
+  for (const name of keptTestSteps) {
+    const step = testJob.steps.find((candidate) => candidate.name === name)
+    assert.ok(step, `missing test step ${name}`)
+    assert.equal(step.if, undefined, `${name} must stay unconditional`)
+  }
+  const skippedTestSteps = [
+    'Cache pip packages',
+    'Upgrade pip',
+    'Install markitdown CLI',
+    'Cache Turbo build outputs',
+    'Check CLASSIC DI injection survives bundling',
+    'Check dependency version conflicts',
+    'Check paginated lists forward totalIsCapped',
+    'Boot packed standalone kernel',
+    'Check i18n sync',
+    'Check i18n usage',
+    'Check agent instruction budget',
+    'Checking types',
+    'Test Redis cache against real Redis',
+    'Test',
+    'Test scripts',
+    'Check DS token snapshot drift (always, unfiltered)',
+    'Check lucide icon registry drift (always, unfiltered)',
+    'Check create-app template parity (always, unfiltered)',
+    'Scaffold-and-lint DS module UI (always, unfiltered)',
+  ]
+  for (const name of skippedTestSteps) {
+    const step = testJob.steps.find((candidate) => candidate.name === name)
+    assert.ok(step, `missing test step ${name}`)
+    assert.equal(step.if, "env.SPEC_ONLY != 'true'", `${name} should skip on spec-only PRs`)
+  }
+
+  const integrationRunStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Run ephemeral integration tests with code coverage')
+  assert.equal(integrationRunStep?.env?.OM_INTEGRATION_SPECS, '${{ needs.prepare.outputs.integration_specs }}')
+
+  const configsOmittedStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
+  assert.ok(configsOmittedStep?.if?.includes("needs.prepare.outputs.spec_only != 'true'"))
+
+  assert.ok(workflow.jobs['docker-build'].if?.includes("needs.prepare.outputs.spec_only != 'true'"))
 })

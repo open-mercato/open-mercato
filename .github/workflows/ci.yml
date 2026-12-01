@@ -129,6 +129,8 @@ jobs:
     outputs:
       skip_integration: ${{ steps.integration-scope.outputs.skip }}
       affected_modules: ${{ steps.integration-scope.outputs.modules }}
+      spec_only: ${{ steps.integration-scope.outputs.spec_only }}
+      integration_specs: ${{ steps.integration-scope.outputs.specs }}
       # shard-plan sizes the matrix; it is skipped (and the integration-scope value, never
       # consumed, takes over) only when integration is skipped altogether.
       shard_matrix: ${{ steps.shard-plan.outputs.shard_matrix || steps.integration-scope.outputs.shard_matrix }}
@@ -198,6 +200,8 @@ jobs:
             echo "level=full" >> "$GITHUB_OUTPUT"
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "modules=" >> "$GITHUB_OUTPUT"
+            echo "spec_only=false" >> "$GITHUB_OUTPUT"
+            echo "specs=" >> "$GITHUB_OUTPUT"
             echo "shard_matrix=${FULL_SHARDS}" >> "$GITHUB_OUTPUT"
             echo "CI scope: full · ${EVENT_NAME} event" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -249,14 +253,25 @@ jobs:
               baseRef: env.BASE_REF ?? '',
               isFork: env.HEAD_REPO !== env.REPOSITORY,
             }, config)
-            const full = !result.skipIntegration && result.modules.length === 0
+            const specOnly = Boolean(result.specOnly)
+            const resolvedSpecs = Array.isArray(result.integrationSpecs) ? result.integrationSpecs : []
+            const existingSpecs = resolvedSpecs.filter((specPath) => fs.existsSync(specPath))
+            let skip = result.skipIntegration
+            let summary = result.summary
+            if (specOnly && resolvedSpecs.length > 0 && existingSpecs.length === 0) {
+              skip = true
+              summary = `${result.level} · no integration tests (all changed specs were deleted)`
+            }
+            const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,
-              `skip=${result.skipIntegration}`,
+              `skip=${skip}`,
               `modules=${result.modules.join(',')}`,
+              `spec_only=${specOnly}`,
+              `specs=${existingSpecs.join(',')}`,
               `shard_matrix=${full ? env.FULL_SHARDS : env.SINGLE_SHARD}`,
             ].join('\n') + '\n')
-            writeSummary(result.summary)
+            writeSummary(summary)
           } catch (error) {
             if (!(error instanceof CiScopeError)) throw error
             console.log(`::error title=CI scope::${error.message}`)
@@ -318,8 +333,14 @@ jobs:
         if: steps.integration-scope.outputs.skip != 'true'
         env:
           SCOPE_MODULES: ${{ steps.integration-scope.outputs.modules }}
+          SCOPE_SPECS: ${{ steps.integration-scope.outputs.specs }}
           SCOPE_SHARD_MATRIX: ${{ steps.integration-scope.outputs.shard_matrix }}
         run: |
+          if [ -n "$SCOPE_SPECS" ]; then
+            echo 'shard_matrix=["1/1"]' >> "$GITHUB_OUTPUT"
+            echo "Integration shards: 1 shard (spec-only) · specs ${SCOPE_SPECS}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "$SCOPE_MODULES" ]; then
             echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
             exit 0
@@ -365,6 +386,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE_LEVEL: ${{ steps.integration-scope.outputs.level }}
+          SCOPE_SPEC_ONLY: ${{ steps.integration-scope.outputs.spec_only }}
           NM_CACHE_HIT: ${{ steps.nm-cache.outputs.cache-hit }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -418,6 +440,7 @@ jobs:
             level: env.SCOPE_LEVEL ?? '',
             changedFiles: read('changed-files.txt').split('\n').filter((line) => line.length > 0),
             affectedPackages: affectedPackages(),
+            specOnly: env.SCOPE_SPEC_ONLY === 'true',
           }, config)
           const outputs = []
           for (const [jobId, decision] of Object.entries(decisions)) {
@@ -471,7 +494,7 @@ jobs:
         # OM_INTEGRATION_TEST modules included), not a production build. Those
         # extras can only add to the measured size, so the budget is stricter
         # here than in production, never looser.
-        if: steps.integration-scope.outputs.skip != 'true'
+        if: steps.integration-scope.outputs.skip != 'true' && steps.integration-scope.outputs.spec_only != 'true'
         run: yarn documents:check-bundles
 
       - name: Upload build artifacts
@@ -920,7 +943,7 @@ jobs:
       # Shared by the queue coalescing suite and the explicit Redis cache test step.
       # Their fixtures use separate Redis databases.
       redis:
-        image: redis:7-alpine
+        image: ${{ needs.prepare.outputs.spec_only != 'true' && 'redis:7-alpine' || '' }}
         ports:
           - 6379:6379
         # Without a health gate the first enqueue can beat the server's startup and fail
@@ -937,6 +960,7 @@ jobs:
       # Opts the queue's real-BullMQ coalescing suite in; it skips itself when unset,
       # which is what keeps it out of every environment that has no Redis.
       QUEUE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      SPEC_ONLY: ${{ needs.prepare.outputs.spec_only == 'true' }}
     steps:
       - name: Fail on draft pull request
         if: needs.audit-scope.outputs.draft == 'true'
@@ -949,6 +973,11 @@ jobs:
         run: |
           echo "::error::Audit failed: the dependency audit did not pass, so this required check fails instead of skipping. Fix the audit job first."
           exit 1
+
+      - name: Report spec-only scope
+        if: env.SPEC_ONLY == 'true'
+        run: |
+          echo "test · integration spec-only change: skipping unit/typecheck sweep; running module-coupling, time-bomb, and repo-wide audit guards" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -983,6 +1012,7 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
 
       - name: Cache pip packages
+        if: env.SPEC_ONLY != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pip
@@ -996,11 +1026,13 @@ jobs:
         # does NOT help because the newer resolver only takes effect on the next
         # invocation. Splitting the upgrade out lets the install below run on the
         # modern resolver.
+        if: env.SPEC_ONLY != 'true'
         run: python3 -m pip install --upgrade pip
 
       - name: Install markitdown CLI
         # Pin the version so resolution is deterministic and a future
         # markitdown/markdownify release cannot break CI without an explicit bump.
+        if: env.SPEC_ONLY != 'true'
         run: python3 -m pip install 'markitdown==0.1.6'
 
       - name: Install dependencies
@@ -1008,6 +1040,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Cache Turbo build outputs
+        if: env.SPEC_ONLY != 'true'
         uses: actions/cache@v6
         with:
           path: .turbo
@@ -1028,18 +1061,22 @@ jobs:
         # registration can be correct in source, pass under ts-jest, and still
         # throw AwilixResolutionError in the published package. Source-level
         # checks cannot see this; only the built artefact can.
+        if: env.SPEC_ONLY != 'true'
         run: yarn check:classic-di-injection
 
       - name: Check dependency version conflicts
+        if: env.SPEC_ONLY != 'true'
         run: yarn check:dep-versions
 
       - name: Check paginated lists forward totalIsCapped
+        if: env.SPEC_ONLY != 'true'
         run: yarn check:pagination-capped
 
       - name: Check module coupling against the baseline
         run: yarn check:module-coupling --fail
 
       - name: Boot packed standalone kernel
+        if: env.SPEC_ONLY != 'true'
         timeout-minutes: 30
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] \
@@ -1051,9 +1088,11 @@ jobs:
           yarn test:create-app:kernel
 
       - name: Check i18n sync
+        if: env.SPEC_ONLY != 'true'
         run: yarn tsx scripts/i18n-check-sync.ts
 
       - name: Check i18n usage
+        if: env.SPEC_ONLY != 'true'
         run: yarn i18n:check-usage
         continue-on-error: true
 
@@ -1063,11 +1102,13 @@ jobs:
       - name: Check agent instruction budget
         # The root AGENTS.md must fit Codex's default 32 KiB project-instruction budget,
         # and the already-oversized root-to-module chains may only shrink (#4484).
+        if: env.SPEC_ONLY != 'true'
         run: yarn agents:check-budget
 
       - name: Checking types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
         # Other PRs scope to packages/app that changed against the base commit they merge onto.
+        if: env.SPEC_ONLY != 'true'
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
             yarn typecheck
@@ -1085,6 +1126,7 @@ jobs:
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Test Redis cache against real Redis
+        if: env.SPEC_ONLY != 'true'
         timeout-minutes: 5
         env:
           CACHE_REDIS_URL: redis://127.0.0.1:6379/1
@@ -1098,6 +1140,7 @@ jobs:
 
       - name: Test
         # Same scoping as typecheck, including full gates for workflow edits.
+        if: env.SPEC_ONLY != 'true'
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
             yarn test
@@ -1112,6 +1155,7 @@ jobs:
 
       - name: Test scripts
         # Turbo never picks up root-level scripts — run explicitly.
+        if: env.SPEC_ONLY != 'true'
         run: yarn test:scripts
 
       - name: Check DS token snapshot drift (always, unfiltered)
@@ -1120,6 +1164,7 @@ jobs:
         # the turbo-scoped Test step never guards it — check explicitly, like
         # the template-parity guard below: a PR that edits a token without
         # running `yarn ds:tokens` fails here instead of drifting silently.
+        if: env.SPEC_ONLY != 'true'
         run: yarn ds:tokens:check
 
       - name: Check lucide icon registry drift (always, unfiltered)
@@ -1131,6 +1176,7 @@ jobs:
         # so any guard living in ui's own suite is skipped on exactly the PRs
         # that break it — which is how #4391 added `icon: 'bot'` and left the
         # registry stale until #5651. Same reasoning as the DS token check above.
+        if: env.SPEC_ONLY != 'true'
         run: yarn ui:icons:check
 
       - name: Check create-app template parity (always, unfiltered)
@@ -1142,6 +1188,7 @@ jobs:
         # PRs the parity tests can silently skip while the post-merge push build (full,
         # unfiltered `yarn test`) turns main red (see #3779). Run the create-app unit
         # suite unconditionally here so template drift fails the PR, not main.
+        if: env.SPEC_ONLY != 'true'
         run: yarn workspace create-mercato-app test
 
       - name: Scaffold-and-lint DS module UI (always, unfiltered)
@@ -1154,6 +1201,7 @@ jobs:
         # uses --target packages/core because the backend-page rules in
         # eslint.ds.config.mjs scope their `files` globs to packages/**, so an
         # apps-target probe would skip them.
+        if: env.SPEC_ONLY != 'true'
         run: |
           trap 'rm -rf packages/core/src/modules/scaffold_ci' EXIT
           yarn mercato module scaffold scaffold_ci --entity ci_probe --fields "name:text:required,status:select(open|closed),notes:textarea" --with-ui --target packages/core
@@ -1592,6 +1640,7 @@ jobs:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
+          OM_INTEGRATION_SPECS: ${{ needs.prepare.outputs.integration_specs }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
@@ -1625,7 +1674,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify staff and portal auth rate limits
-        if: steps.shard-meta.outputs.shard_index == '1'
+        if: >-
+          steps.shard-meta.outputs.shard_index == '1' &&
+          (needs.prepare.outputs.spec_only != 'true' ||
+          needs.prepare.outputs.integration_specs == '' ||
+          contains(needs.prepare.outputs.integration_specs, 'TC-AUTH-016'))
         env:
           OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1'
           OM_TEST_RATE_LIMIT_MODE: enabled
@@ -1639,6 +1692,7 @@ jobs:
       - name: Verify Entities settings with Configs omitted
         # Rebuild the registry and app after all steps using the default profile.
         if: >-
+          needs.prepare.outputs.spec_only != 'true' &&
           steps.shard-meta.outputs.shard_index == '1' &&
           (needs.prepare.outputs.affected_modules == '' ||
           contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
@@ -1744,6 +1798,7 @@ jobs:
     # Also skip for CI/docs-only PRs — no app code changed, image is unchanged.
     if: |
       needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.spec_only != 'true' &&
       (github.event_name == 'push' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     steps:

@@ -82,15 +82,30 @@ test('integration steps read the shard from env, never by interpolating it into 
   }
 })
 
-test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
+function evaluateRateLimitCondition(shard, { specOnly = 'false', integrationSpecs = '' } = {}) {
   const condition = integrationStep('Verify staff and portal auth rate limits').if
+  const expression = condition
+    .replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index))
+    .replace(/==/g, '===')
+    .replace(/!=/g, '!==')
+  return vm.runInNewContext(expression, {
+    needs: { prepare: { outputs: { spec_only: specOnly, integration_specs: integrationSpecs } } },
+    contains: (haystack, needle) => String(haystack).includes(String(needle)),
+  }, { timeout: 1000 })
+}
+
+test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
   for (const count of [1, 4, 15]) {
-    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => {
-      const expression = condition.replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index)).replace(/==/g, '===')
-      return vm.runInNewContext(expression, {}, { timeout: 1000 })
-    })
+    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => evaluateRateLimitCondition(shard))
     assert.deepEqual(matches, [`1/${count}`])
   }
+})
+
+test('the auth rate-limit check skips on spec-only PRs unless TC-AUTH-016 or helper fallback is in scope', () => {
+  assert.equal(evaluateRateLimitCondition('1/1', { specOnly: 'true', integrationSpecs: 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts' }), false)
+  assert.equal(evaluateRateLimitCondition('1/1', { specOnly: 'true', integrationSpecs: 'packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts' }), true)
+  assert.equal(evaluateRateLimitCondition('1/1', { specOnly: 'true', integrationSpecs: '' }), true)
+  assert.equal(evaluateRateLimitCondition('2/2', { specOnly: 'true', integrationSpecs: 'packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts' }), false)
 })
 
 test('no integration step special-cases an unsharded run', () => {
