@@ -49,6 +49,8 @@ Implement the consumer-side capabilities defined in `.ai/specs/2026-11-05-struct
 
 ## Progress
 
+PR: #11438
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Prompt presentation
@@ -65,5 +67,5 @@ Implement the consumer-side capabilities defined in `.ai/specs/2026-11-05-struct
 
 ### Phase 3: Spec update, validation, and review
 
-- [ ] 3.1 Update spec status and verify full create-app test suite
-- [ ] 3.2 Run full validation gate and automated code review
+- [x] 3.1 Update spec status and verify full create-app test suite — 7d2c50635d
+- [x] 3.2 Run full validation gate and automated code review — da461102e0
