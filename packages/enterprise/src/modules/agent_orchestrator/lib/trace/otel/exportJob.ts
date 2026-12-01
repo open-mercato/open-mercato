@@ -220,8 +220,24 @@ export type DisposedProposalScope = {
   organizationId: string
 }
 
+export type DisposedProposalRun = {
+  runId: string
+  agentId: string
+  runCompletedAt: Date | null
+}
+
 export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEventDeps & {
-  findProposalRun: (scope: DisposedProposalScope) => Promise<{ runId: string; agentId: string } | null>
+  findProposalRun: (scope: DisposedProposalScope) => Promise<DisposedProposalRun | null>
+  now?: () => number
+}
+
+/**
+ * Whether the run's first export is still pending: it runs no earlier than
+ * `completedAt + delayMs`, and an unfinished run is exported when it completes.
+ */
+function isFirstExportPending(runCompletedAt: Date | null, delayMs: number, nowMs: number): boolean {
+  if (!runCompletedAt) return true
+  return nowMs < runCompletedAt.getTime() + delayMs
 }
 
 function readDisposedProposalScope(payload: unknown): DisposedProposalScope | null {
@@ -238,8 +254,11 @@ function readDisposedProposalScope(payload: unknown): DisposedProposalScope | nu
  * Re-export trigger for a proposal decision. A human decision usually lands
  * long after the run was exported, so this re-exports the proposal's run
  * (looked up tenant and organization scoped), whose export now carries the
- * `om.proposal.disposition` span. Ids are deterministic, so the repeated run
- * spans merge. Same gate and best-effort semantics as {@link enqueueOtelExportForRunEvent}.
+ * `om.proposal.disposition` span. A decision made while the run's first
+ * export is still pending (an auto-approval right after the run, or a quick
+ * human verdict) is skipped: that export already carries it. Ids are
+ * deterministic, so the repeated run spans merge. Same gate and best-effort
+ * semantics as {@link enqueueOtelExportForRunEvent}.
  */
 export async function enqueueOtelExportForDisposedProposal(
   payload: unknown,
@@ -248,11 +267,13 @@ export async function enqueueOtelExportForDisposedProposal(
 ): Promise<boolean> {
   let runEvent: { id: string; tenantId: string; agentId: string } | null = null
   try {
-    if (!resolveOtelExportDeployment(deps.env ?? process.env).enabled) return false
+    const deployment = resolveOtelExportDeployment(deps.env ?? process.env)
+    if (!deployment.enabled) return false
     const scope = readDisposedProposalScope(payload)
     if (!scope) return false
     const run = await deps.findProposalRun(scope)
     if (!run) return false
+    if (isFirstExportPending(run.runCompletedAt, deployment.delayMs, (deps.now ?? Date.now)())) return false
     runEvent = { id: run.runId, tenantId: scope.tenantId, agentId: run.agentId }
   } catch (error) {
     logger.warn('otel export disposed-proposal gate failed', {

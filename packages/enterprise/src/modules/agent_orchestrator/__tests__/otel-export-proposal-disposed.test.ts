@@ -11,15 +11,32 @@ jest.mock('../lib/queue', () => ({
   getAgentOrchestratorQueue: () => ({ enqueue: jest.fn() }),
 }))
 
-jest.mock('../data/entities', () => ({ AgentProposal: class AgentProposal {} }))
+jest.mock('../data/entities', () => ({
+  AgentProposal: class AgentProposal {},
+  AgentRun: class AgentRun {},
+}))
 
 import handler, { metadata } from '../subscribers/otel-export-proposal-disposed'
 import { findDisposedProposalRun } from '../lib/trace/otel/disposedProposalExport'
+import { AgentProposal, AgentRun } from '../data/entities'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const RUN_ID = '33333333-3333-4333-8333-333333333333'
 const PROPOSAL_ID = '44444444-4444-4444-8444-444444444444'
+const COMPLETED_AT = new Date('2026-10-27T10:00:00.000Z')
+
+function makeFindOne(rows: { proposal: unknown; run: unknown }) {
+  return jest.fn(async (entity: unknown, ..._args: unknown[]) => {
+    if (entity === AgentProposal) return rows.proposal
+    if (entity === AgentRun) return rows.run
+    return null
+  })
+}
+
+const proposalRow = { id: PROPOSAL_ID, runId: RUN_ID, agentId: 'sales.quote_drafter' }
+const runRow = { id: RUN_ID, completedAt: COMPLETED_AT }
+const scope = { proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
 
 beforeEach(() => {
   enqueueForDisposedProposal.mockReset()
@@ -36,10 +53,10 @@ describe('otel-export-proposal-disposed subscriber', () => {
   })
 
   test('hands the event to the disposed-proposal export gate with a proposal lookup', async () => {
-    const findOne = jest.fn(async (..._args: unknown[]) => ({ id: PROPOSAL_ID, runId: RUN_ID, agentId: 'sales.quote_drafter' }))
+    const findOne = makeFindOne({ proposal: proposalRow, run: runRow })
     const em = { fork: () => em, findOne }
     const ctx = { resolve: <T = unknown>(_name: string) => em as unknown as T }
-    const event = { proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    const event = { ...scope }
     await handler(event, ctx)
     expect(enqueueForDisposedProposal).toHaveBeenCalledTimes(1)
     const [payload, container, deps] = enqueueForDisposedProposal.mock.calls[0] as [
@@ -49,29 +66,45 @@ describe('otel-export-proposal-disposed subscriber', () => {
     ]
     expect(payload).toBe(event)
     expect(container).toBe(ctx)
-    await expect(deps.findProposalRun({ proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID })).resolves.toEqual({
+    await expect(deps.findProposalRun(scope)).resolves.toEqual({
       runId: RUN_ID,
       agentId: 'sales.quote_drafter',
+      runCompletedAt: COMPLETED_AT,
     })
   })
 })
 
 describe('findDisposedProposalRun', () => {
-  test('scopes the lookup to tenant, organization and live proposals', async () => {
-    const findOne = jest.fn(async (..._args: unknown[]) => ({ id: PROPOSAL_ID, runId: RUN_ID, agentId: 'sales.quote_drafter' }))
+  test('scopes both lookups to tenant, organization and live rows', async () => {
+    const findOne = makeFindOne({ proposal: proposalRow, run: runRow })
     const em = { findOne } as unknown as Parameters<typeof findDisposedProposalRun>[0]
-    const run = await findDisposedProposalRun(em, { proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
-    expect(run).toEqual({ runId: RUN_ID, agentId: 'sales.quote_drafter' })
-    expect(findOne).toHaveBeenCalledWith(
-      expect.anything(),
+    const run = await findDisposedProposalRun(em, scope)
+    expect(run).toEqual({ runId: RUN_ID, agentId: 'sales.quote_drafter', runCompletedAt: COMPLETED_AT })
+    expect(findOne).toHaveBeenNthCalledWith(
+      1,
+      AgentProposal,
       { id: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
       { fields: ['id', 'runId', 'agentId'] },
     )
+    expect(findOne).toHaveBeenNthCalledWith(
+      2,
+      AgentRun,
+      { id: RUN_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+      { fields: ['id', 'completedAt'] },
+    )
   })
 
-  test('returns null when the proposal is not in scope', async () => {
-    const findOne = jest.fn(async (..._args: unknown[]) => null)
-    const em = { findOne } as unknown as Parameters<typeof findDisposedProposalRun>[0]
-    expect(await findDisposedProposalRun(em, { proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID })).toBeNull()
+  test('reports a run that has not completed as runCompletedAt null', async () => {
+    const em = { findOne: makeFindOne({ proposal: proposalRow, run: { id: RUN_ID, completedAt: null } }) } as unknown as Parameters<
+      typeof findDisposedProposalRun
+    >[0]
+    expect(await findDisposedProposalRun(em, scope)).toEqual({ runId: RUN_ID, agentId: 'sales.quote_drafter', runCompletedAt: null })
+  })
+
+  test('returns null when the proposal or its run is not in scope', async () => {
+    const noProposal = { findOne: makeFindOne({ proposal: null, run: runRow }) } as unknown as Parameters<typeof findDisposedProposalRun>[0]
+    expect(await findDisposedProposalRun(noProposal, scope)).toBeNull()
+    const noRun = { findOne: makeFindOne({ proposal: proposalRow, run: null }) } as unknown as Parameters<typeof findDisposedProposalRun>[0]
+    expect(await findDisposedProposalRun(noRun, scope)).toBeNull()
   })
 })
