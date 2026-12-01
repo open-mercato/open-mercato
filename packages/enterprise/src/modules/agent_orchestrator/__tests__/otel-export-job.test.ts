@@ -36,7 +36,7 @@ import type { RunExportContent } from '../lib/trace/otel/loadRunExportContent'
 import type { OtelContentExportMode } from '../lib/trace/otel/exportSettings'
 import type { OtlpExportResult, PostOtlpTracesInput } from '../lib/trace/otel/otlpHttpClient'
 import type { OtelExportJobPayload } from '../lib/queue'
-import type { ExportableTopLevelRunFilter } from '../lib/trace/otel/exportJob'
+import type { DisposedProposalRun, ExportableTopLevelRunFilter } from '../lib/trace/otel/exportJob'
 import { metadata as workerMetadata } from '../workers/otel-export'
 import { metadata as completedMetadata } from '../subscribers/otel-export-run-completed'
 import { metadata as ingestedMetadata } from '../subscribers/otel-export-run-ingested'
@@ -278,9 +278,16 @@ describe('enqueueOtelExportForDisposedProposal', () => {
   }
   const COMPLETED_AT = new Date('2026-10-27T10:00:00.000Z')
   const AFTER_FIRST_EXPORT = () => COMPLETED_AT.getTime() + 60_000
-  const completedRun = { runId: RUN_ID, agentId: 'sales.quote_drafter', runCompletedAt: COMPLETED_AT }
+  const CREATED_AT = new Date('2026-10-27T09:59:00.000Z')
+  const completedRun: DisposedProposalRun = {
+    runId: RUN_ID,
+    agentId: 'sales.quote_drafter',
+    runStatus: 'ok',
+    runCreatedAt: CREATED_AT,
+    runCompletedAt: COMPLETED_AT,
+  }
 
-  function makeFindProposalRun(result: { runId: string; agentId: string; runCompletedAt: Date | null } | null) {
+  function makeFindProposalRun(result: DisposedProposalRun | null) {
     return jest.fn(async (_scope: { proposalId: string; tenantId: string; organizationId: string }) => result)
   }
 
@@ -312,7 +319,7 @@ describe('enqueueOtelExportForDisposedProposal', () => {
     expect(
       await enqueueOtelExportForDisposedProposal(event, container, {
         enqueue,
-        findProposalRun: makeFindProposalRun({ ...completedRun, runCompletedAt: null }),
+        findProposalRun: makeFindProposalRun({ ...completedRun, runStatus: 'running', runCompletedAt: null }),
         env: ENABLED_ENV,
         now: AFTER_FIRST_EXPORT,
       }),
@@ -326,6 +333,30 @@ describe('enqueueOtelExportForDisposedProposal', () => {
         now: atWindowEnd,
       }),
     ).toBe(true)
+  })
+
+  test('re-exports a terminal ingested run without a completion time once the ingest export window passed', async () => {
+    const { container } = makeContainer({ enabled: true })
+    const enqueue = jest.fn(async (_payload: OtelExportJobPayload, _options?: { delayMs?: number }) => 'job-id')
+    const ingestedWithoutEnd: DisposedProposalRun = { ...completedRun, runStatus: 'error', runCompletedAt: null }
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(ingestedWithoutEnd),
+        env: ENABLED_ENV,
+        now: () => CREATED_AT.getTime() + 1_499,
+      }),
+    ).toBe(false)
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(
+      await enqueueOtelExportForDisposedProposal(event, container, {
+        enqueue,
+        findProposalRun: makeFindProposalRun(ingestedWithoutEnd),
+        env: ENABLED_ENV,
+        now: AFTER_FIRST_EXPORT,
+      }),
+    ).toBe(true)
+    expect(enqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 0 }, { delayMs: 1500 })
   })
 
   test('skips the lookup when the deployment switch is off', async () => {

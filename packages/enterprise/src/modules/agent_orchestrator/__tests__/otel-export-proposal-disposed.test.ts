@@ -25,6 +25,7 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const RUN_ID = '33333333-3333-4333-8333-333333333333'
 const PROPOSAL_ID = '44444444-4444-4444-8444-444444444444'
 const COMPLETED_AT = new Date('2026-10-27T10:00:00.000Z')
+const CREATED_AT = new Date('2026-10-27T09:59:00.000Z')
 
 function makeFindOne(rows: { proposal: unknown; run: unknown }) {
   return jest.fn(async (entity: unknown, ..._args: unknown[]) => {
@@ -35,7 +36,14 @@ function makeFindOne(rows: { proposal: unknown; run: unknown }) {
 }
 
 const proposalRow = { id: PROPOSAL_ID, runId: RUN_ID, agentId: 'sales.quote_drafter' }
-const runRow = { id: RUN_ID, completedAt: COMPLETED_AT }
+const runRow = { id: RUN_ID, status: 'ok', createdAt: CREATED_AT, completedAt: COMPLETED_AT }
+const expectedRun = {
+  runId: RUN_ID,
+  agentId: 'sales.quote_drafter',
+  runStatus: 'ok',
+  runCreatedAt: CREATED_AT,
+  runCompletedAt: COMPLETED_AT,
+}
 const scope = { proposalId: PROPOSAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
 
 beforeEach(() => {
@@ -66,11 +74,7 @@ describe('otel-export-proposal-disposed subscriber', () => {
     ]
     expect(payload).toBe(event)
     expect(container).toBe(ctx)
-    await expect(deps.findProposalRun(scope)).resolves.toEqual({
-      runId: RUN_ID,
-      agentId: 'sales.quote_drafter',
-      runCompletedAt: COMPLETED_AT,
-    })
+    await expect(deps.findProposalRun(scope)).resolves.toEqual(expectedRun)
   })
 })
 
@@ -79,7 +83,7 @@ describe('findDisposedProposalRun', () => {
     const findOne = makeFindOne({ proposal: proposalRow, run: runRow })
     const em = { findOne } as unknown as Parameters<typeof findDisposedProposalRun>[0]
     const run = await findDisposedProposalRun(em, scope)
-    expect(run).toEqual({ runId: RUN_ID, agentId: 'sales.quote_drafter', runCompletedAt: COMPLETED_AT })
+    expect(run).toEqual(expectedRun)
     expect(findOne).toHaveBeenNthCalledWith(
       1,
       AgentProposal,
@@ -90,15 +94,15 @@ describe('findDisposedProposalRun', () => {
       2,
       AgentRun,
       { id: RUN_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
-      { fields: ['id', 'completedAt'] },
+      { fields: ['id', 'status', 'createdAt', 'completedAt'] },
     )
   })
 
-  test('reports a run that has not completed as runCompletedAt null', async () => {
-    const em = { findOne: makeFindOne({ proposal: proposalRow, run: { id: RUN_ID, completedAt: null } }) } as unknown as Parameters<
-      typeof findDisposedProposalRun
-    >[0]
-    expect(await findDisposedProposalRun(em, scope)).toEqual({ runId: RUN_ID, agentId: 'sales.quote_drafter', runCompletedAt: null })
+  test('reports a run without a completion time as runCompletedAt null, with its status', async () => {
+    const em = {
+      findOne: makeFindOne({ proposal: proposalRow, run: { ...runRow, status: 'running', completedAt: null } }),
+    } as unknown as Parameters<typeof findDisposedProposalRun>[0]
+    expect(await findDisposedProposalRun(em, scope)).toEqual({ ...expectedRun, runStatus: 'running', runCompletedAt: null })
   })
 
   test('returns null when the proposal or its run is not in scope', async () => {

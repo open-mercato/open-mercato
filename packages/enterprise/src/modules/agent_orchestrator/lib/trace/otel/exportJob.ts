@@ -223,6 +223,8 @@ export type DisposedProposalScope = {
 export type DisposedProposalRun = {
   runId: string
   agentId: string
+  runStatus: string
+  runCreatedAt: Date
   runCompletedAt: Date | null
 }
 
@@ -232,12 +234,16 @@ export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEv
 }
 
 /**
- * Whether the run's first export is still pending: it runs no earlier than
- * `completedAt + delayMs`, and an unfinished run is exported when it completes.
+ * Whether the run's first export is still pending. A running run is exported
+ * when it completes. A terminal run is exported no earlier than
+ * `completedAt + delayMs`; a terminal run without `completedAt` (an ingest
+ * whose spans carry no end) was exported from `run.ingested`, so its creation
+ * time anchors the window instead.
  */
-function isFirstExportPending(runCompletedAt: Date | null, delayMs: number, nowMs: number): boolean {
-  if (!runCompletedAt) return true
-  return nowMs < runCompletedAt.getTime() + delayMs
+function isFirstExportPending(run: DisposedProposalRun, delayMs: number, nowMs: number): boolean {
+  if (run.runStatus === 'running') return true
+  const exportAnchor = run.runCompletedAt ?? run.runCreatedAt
+  return nowMs < exportAnchor.getTime() + delayMs
 }
 
 function readDisposedProposalScope(payload: unknown): DisposedProposalScope | null {
@@ -273,7 +279,7 @@ export async function enqueueOtelExportForDisposedProposal(
     if (!scope) return false
     const run = await deps.findProposalRun(scope)
     if (!run) return false
-    if (isFirstExportPending(run.runCompletedAt, deployment.delayMs, (deps.now ?? Date.now)())) return false
+    if (isFirstExportPending(run, deployment.delayMs, (deps.now ?? Date.now)())) return false
     runEvent = { id: run.runId, tenantId: scope.tenantId, agentId: run.agentId }
   } catch (error) {
     logger.warn('otel export disposed-proposal gate failed', {

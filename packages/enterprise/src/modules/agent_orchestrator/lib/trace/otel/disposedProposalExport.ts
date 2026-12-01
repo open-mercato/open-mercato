@@ -18,10 +18,16 @@ export async function findDisposedProposalRun(
   const run = await em.findOne(
     AgentRun,
     { id: proposal.runId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { fields: ['id', 'completedAt'] },
+    { fields: ['id', 'status', 'createdAt', 'completedAt'] },
   )
   if (!run) return null
-  return { runId: run.id, agentId: proposal.agentId, runCompletedAt: run.completedAt ?? null }
+  return {
+    runId: run.id,
+    agentId: proposal.agentId,
+    runStatus: run.status,
+    runCreatedAt: run.createdAt,
+    runCompletedAt: run.completedAt ?? null,
+  }
 }
 
 /** Called by the `proposal.disposed` subscriber so the run's export carries the decision. */
