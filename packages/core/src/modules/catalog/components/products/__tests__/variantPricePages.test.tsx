@@ -21,6 +21,10 @@ type FormProps = {
 let mockForm: FormProps | null = null
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ loading: false, error: null }),
+}))
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: FormProps) => { mockForm = props; return null },
 }))

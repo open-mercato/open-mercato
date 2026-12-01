@@ -101,6 +101,7 @@ import {
   type ProductUnitConversionInput,
 } from "@open-mercato/core/modules/catalog/components/products/productFormUtils";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { transferDraftMedia } from "@open-mercato/core/modules/catalog/components/products/mediaTransfer";
 
 const logger = createLogger('catalog')
@@ -335,6 +336,7 @@ export default function CreateCatalogProductPage() {
         );
       } catch (err) {
         logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };

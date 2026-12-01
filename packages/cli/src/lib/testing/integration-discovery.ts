@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import ts from 'typescript-js'
-import { inferLegacyWmsIntegrations, type WmsModuleRegistration } from '../legacy-wms-integrations'
-import { readEnabledModulesFromConfig } from '../resolver'
+import type { WmsModuleRegistration } from '../legacy-wms-integrations'
 
 export type IntegrationSpecDiscoveryItem = {
   path: string
@@ -222,7 +222,12 @@ function resolveTestAppRoot(): string | null {
  * The active app registrations drive dependency filtering. The declarations also
  * include inactive branches and official modules for filtering spec ownership.
  */
-function resolveTestAppModuleSelection(testAppRoot: string): { enabled: Set<string>; possible: Set<string> } {
+function resolveTestAppModuleSelection(projectRoot: string, testAppRoot: string): { enabled: Set<string>; possible: Set<string> } {
+  const isCommonJs = typeof require === 'function'
+  const loadModule = isCommonJs ? require : createRequire(path.join(projectRoot, 'package.json'))
+  const moduleRoot = isCommonJs ? '..' : '@open-mercato/cli/lib'
+  const { readEnabledModulesFromConfig }: typeof import('../resolver') = loadModule(`${moduleRoot}/resolver`)
+  const { inferLegacyWmsIntegrations }: typeof import('../legacy-wms-integrations') = loadModule(`${moduleRoot}/legacy-wms-integrations`)
   const configPath = path.join(testAppRoot, 'src', 'modules.ts')
   const enabled = readEnabledModulesFromConfig(configPath)
   const declared = new Set([
@@ -551,7 +556,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     return selected
   }
   const testAppRoot = resolveTestAppRoot()
-  const testAppModules = testAppRoot ? resolveTestAppModuleSelection(testAppRoot) : null
+  const testAppModules = testAppRoot ? resolveTestAppModuleSelection(projectRoot, testAppRoot) : null
   const enabledModules = testAppModules?.enabled ?? resolveEnabledModuleIds(projectRoot)
   const enabledModuleNames = new Set<string>()
   for (const file of discovered) {

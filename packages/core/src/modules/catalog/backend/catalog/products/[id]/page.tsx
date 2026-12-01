@@ -146,6 +146,7 @@ import {
 } from "@open-mercato/ui/primitives/dialog";
 import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -582,6 +583,7 @@ export default function EditCatalogProductPage({
         );
       } catch (err) {
         logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };

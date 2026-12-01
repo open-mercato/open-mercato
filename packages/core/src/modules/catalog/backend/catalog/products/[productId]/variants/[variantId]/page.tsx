@@ -50,6 +50,7 @@ import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercat
 import { fetchOptionSchemaTemplate } from '../../../optionSchemaClient'
 import CreateVariantPage from '../create/page'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -190,6 +191,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
         )
       } catch (err) {
         logger.error('catalog.tax-rates.fetch failed', { err })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([])
       }
     }

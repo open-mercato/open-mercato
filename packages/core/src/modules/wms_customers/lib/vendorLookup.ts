@@ -1,13 +1,9 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import type { WmsVendorLookup } from '@open-mercato/core/modules/wms/lib/integrationLabels'
 import { batchLoadById } from '@open-mercato/core/modules/wms/lib/listLabelLookup'
-
-function mapVendorLookupFailure(error: unknown): CrudHttpError {
-  if (error instanceof CrudHttpError) return error
-  return new CrudHttpError(503, { error: 'vendor_lookup_unavailable' })
-}
 
 export const wmsCustomerVendorLookup: WmsVendorLookup = {
   async assertVendor(vendorId, scope, resolver) {
@@ -24,7 +20,9 @@ export const wmsCustomerVendorLookup: WmsVendorLookup = {
         throw new CrudHttpError(422, { error: 'invalid_vendor' })
       }
     } catch (error) {
-      throw mapVendorLookupFailure(error)
+      if (error instanceof CrudHttpError) throw error
+      getTelemetryRuntime()?.reportError(error, { module: 'wms', code: 'wms.vendor_lookup_failed' })
+      throw new CrudHttpError(503, { error: 'vendor_lookup_unavailable' })
     }
   },
   async loadLabels(ctx, ids) {

@@ -1,6 +1,7 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('wms')
 const LOOKUP_BATCH_SIZE = 500
@@ -41,6 +42,7 @@ export async function batchLoadById(
       }
     } catch (err) {
       logger.warn('batch lookup failed', { source, entityId, err })
+      getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.list_label_lookup_failed' })
     }
   }
   return map
