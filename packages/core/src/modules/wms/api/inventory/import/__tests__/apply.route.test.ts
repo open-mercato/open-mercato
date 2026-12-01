@@ -38,7 +38,7 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const keyId = '44444444-4444-4444-8444-444444444444'
 
-function importRequest() {
+function importRequest(rowNumbers = [1]) {
   return new Request('https://example.test/api/wms/inventory/import/apply', {
     method: 'POST',
     body: JSON.stringify({
@@ -46,14 +46,14 @@ function importRequest() {
       organizationId,
       importBatchId: '55555555-5555-4555-8555-555555555555',
       continueOnError: true,
-      rows: [{
-        rowNumber: 1,
+      rows: rowNumbers.map((rowNumber) => ({
+        rowNumber,
         warehouseId: '66666666-6666-4666-8666-666666666666',
         locationId: '77777777-7777-4777-8777-777777777777',
         catalogVariantId: '99999999-9999-4999-8999-999999999999',
         quantity: 5,
         delta: 5,
-      }],
+      })),
     }),
   })
 }
@@ -70,6 +70,19 @@ describe('WMS inventory import apply attribution', () => {
   })
 
   afterEach(() => registerMutationGuards([]))
+
+  it('rejects repeated row numbers before applying any adjustments', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+
+    const response = await POST(importRequest([1, 2, 1]))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      details: [{ code: 'custom', path: ['rows', 2, 'rowNumber'] }],
+    })
+    expect(validate).not.toHaveBeenCalled()
+    expect(executeAdjustment).not.toHaveBeenCalled()
+  })
 
   it('returns a registry rejection before applying adjustments', async () => {
     jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })

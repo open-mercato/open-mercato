@@ -676,7 +676,19 @@ export const inventoryImportApplySchema = scopedSchema.extend({
   reason: z.string().trim().min(1).max(500).default('CSV import inventory receipt'),
   continueOnError: z.boolean().optional(),
   mode: inventoryImportModeSchema,
-  rows: z.array(inventoryImportApplyRowSchema).min(1).max(5000),
+  rows: z.array(inventoryImportApplyRowSchema).min(1).max(5000).superRefine((rows, context) => {
+    const seenRowNumbers = new Set<number>()
+    for (const [index, row] of rows.entries()) {
+      if (seenRowNumbers.has(row.rowNumber)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'rowNumber'],
+          message: 'duplicate_row_number',
+        })
+      }
+      seenRowNumbers.add(row.rowNumber)
+    }
+  }),
 })
 
 export type InventoryImportApplyServerInput = z.infer<typeof inventoryImportApplySchema> & {
