@@ -1,6 +1,6 @@
 # Structured Catalog Module Installation
 
-- **Status:** Draft proposal. Runtime implementation is pending.
+- **Status:** Consumer implemented in `packages/create-app` (searchable terminal picker, validated `installationByLine` recipes with exact legacy parity gate, local disabled-core advice). External catalog publisher dual-publication rollout remains follow-up.
 - **Date:** 2026-11-05. Revisited 2026-12-01.
 - **Scope:** OSS, create-mercato-app and coordinated catalog publication.
 - **Requested architectural reviewer:** @wojciechszyjka
@@ -133,3 +133,4 @@ The updated draft covers the existing catalog and CLI contracts, carries forward
 
 - **2026-11-05:** Proposed per-line structured installation data, local rendering and a compatibility bridge.
 - **2026-12-01:** Aligned the spec with #8777, preserved compound recipes and catalog eligibility, and added the searchable terminal prototype with required and optional dependency handling.
+- **2026-12-01 (implementation):** Implemented the searchable terminal picker with numbered-prompt fallback, validated typed `installationByLine` recipes with exact legacy parity gating and publisher parity checker, locally rendered disabled-core advice, and PTY/unit/CLI-parity test coverage in `packages/create-app`. External catalog publisher dual-publication remains a follow-up.
