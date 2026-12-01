@@ -266,6 +266,7 @@ export function createLocalQueue<T = unknown>(
     await ensureDir()
     const release = await acquireDirectoryLock()
     try {
+      await createMissingQueueFiles()
       return await fn()
     } finally {
       await release()
@@ -418,22 +419,28 @@ export function createLocalQueue<T = unknown>(
       const error = e as NodeJS.ErrnoException
       if (error.code !== 'EEXIST') throw error
     }
+  }
 
-    // Initialize queue file with exclusive create flag
+  async function isFileMissing(targetFile: string): Promise<boolean> {
     try {
-      await fsp.writeFile(queueFile, '[]', { encoding: 'utf8', flag: 'wx' })
+      await fsp.access(targetFile)
+      return false
     } catch (e: unknown) {
       const error = e as NodeJS.ErrnoException
-      if (error.code !== 'EEXIST') throw error
+      if (error.code !== 'ENOENT') throw error
+      return true
     }
+  }
 
-    // Initialize state file with exclusive create flag
-    try {
-      await fsp.writeFile(stateFile, '{}', { encoding: 'utf8', flag: 'wx' })
-    } catch (e: unknown) {
-      const error = e as NodeJS.ErrnoException
-      if (error.code !== 'EEXIST') throw error
-    }
+  /**
+   * Publishes `queue.json` and `state.json` when absent. Call it only while
+   * holding `queue.lock`: the lock keeps another instance from writing the same
+   * file between the existence check and the rename, and the rename keeps every
+   * reader from seeing a half-created file.
+   */
+  async function createMissingQueueFiles(): Promise<void> {
+    if (await isFileMissing(queueFile)) await writeFileAtomic(queueFile, '[]')
+    if (await isFileMissing(stateFile)) await writeFileAtomic(stateFile, '{}')
   }
 
   /**
@@ -914,7 +921,7 @@ export function createLocalQueue<T = unknown>(
     const refresh = watcherRefreshChain.then(async () => {
       if (!activeHandler) return
       try {
-        await ensureDir()
+        if (await isFileMissing(queueFile)) await withFileLock(createMissingQueueFiles)
         const stats = await fsp.stat(queueFile)
         const nextIdentity = { device: stats.dev, inode: stats.ino }
         if (
