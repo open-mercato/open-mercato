@@ -23,6 +23,7 @@ import readline from 'node:readline'
 
 import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runStreaming, spawnStreaming } from './compose.mjs'
 import { readEnvValue } from './env-file.mjs'
+import { ensureOpenCodePassword, openCodeProbeOptions } from './env-setup.mjs'
 import { chooseServiceMode, printManualSetup } from './service-modes.mjs'
 import { FRESH_CLONE_NO_INFRA_COMMAND, acquireSetupSession, selectStarterServiceMode } from './setup-session.mjs'
 import { FULLAPP_DEV_COMPOSE_FILE, STARTER_STATE_DIR, resolveStackPorts, stackUrls } from './constants.mjs'
@@ -179,7 +180,7 @@ async function commandUp(flags) {
   let session = null
   if (!containerized) {
     try {
-      session = await acquireSetupSession(repoRoot)
+      session = await acquireSetupSession(repoRoot, { interactive: flags.nonInteractive ? false : undefined })
     } catch (error) {
       console.error(`❌ ${error instanceof Error ? error.message : String(error)}`)
       console.error('   No service configuration, .env file or container was changed.')
@@ -350,11 +351,13 @@ async function commandUpDocker(ctx, flags) {
   log(color.dim('  First boot runs migrations + seed inside the app container — expect several minutes.'))
   if (!(await waitForHttp(urls.app, { label: `app ${urls.app}`, timeoutMs: 30 * 60 * 1000, log }))) process.exit(1)
   const mcpOk = await waitForHttp(urls.mcpHealth, { label: 'MCP /health', log })
-  const opencodeOk = await waitForHttp(urls.opencodeHealth, { label: 'OpenCode /global/health', log })
+  const request = openCodeProbeOptions(repoRoot, ctx.env)
+  const opencodeOk = await waitForHttp(urls.opencodeHealth, { label: 'OpenCode /global/health', log, request })
   if (mcpOk && opencodeOk) {
     await waitForHttp(urls.opencodeMcpStatus, {
       label: 'OpenCode <-> MCP wiring',
       log,
+      request,
       timeoutMs: 2 * 60 * 1000,
       validate: (body) => body.includes('connected'),
     })
@@ -387,7 +390,7 @@ async function commandStop(flags) {
       process.exit(status)
     }
   }
-  console.log('ℹ️ Infra containers left running (--keep-infra or no docker). Foreground `yarn dev` sessions stop with Ctrl+C.')
+  console.log('💡 Infra containers left running (--keep-infra or no docker). Foreground `yarn dev` sessions stop with Ctrl+C.')
 }
 
 async function commandStatus(flags) {
@@ -431,7 +434,7 @@ async function commandReset(flags) {
     // down only sees THIS project's resources; fixed-name containers/volumes
     // created by another checkout of the repo survive it — sweep by name.
     if (!removeLeftoverComposeResources(repoRoot, { composeFile })) {
-      console.warn('⚠️ Some volumes could not be removed — the next run would reuse the old data. Fix the items above and re-run reset.')
+      console.warn('❗ Some volumes could not be removed — the next run would reuse the old data. Fix the items above and re-run reset.')
     }
   }
   fs.rmSync(path.join(repoRoot, STARTER_STATE_DIR), { recursive: true, force: true })
@@ -471,6 +474,7 @@ async function commandInfra(flags) {
       return
     }
     statusLine('info', 'Starting infrastructure containers (first run may pull and build images)', { log })
+    ensureOpenCodePassword(repoRoot)
     const outcome = await startInfra(repoRoot, {
       profiles: flags.profiles,
       logs,
