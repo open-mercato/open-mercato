@@ -76,3 +76,4 @@ PR: #11384
 
 - [x] 3.1 Docs and spec status update — 0feefa121e
 - [x] 3.2 Integration test for rubric content — 6f20bac9e0
+- [x] 3.3 Review fixes — 03ea5f09bc
