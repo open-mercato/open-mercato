@@ -119,6 +119,9 @@ services:
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
       - pkg_queue_dist:/app/packages/queue/dist
+      - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
+      - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
+      - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
       - pkg_search_dist:/app/packages/search/dist
       - pkg_scheduler_dist:/app/packages/scheduler/dist
       - pkg_ai_assistant_dist:/app/packages/ai-assistant/dist
@@ -265,6 +268,9 @@ services:
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
       - pkg_queue_dist:/app/packages/queue/dist
+      - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
+      - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
+      - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
       - pkg_search_dist:/app/packages/search/dist
       - pkg_scheduler_dist:/app/packages/scheduler/dist
       - pkg_ai_assistant_dist:/app/packages/ai-assistant/dist
@@ -613,6 +619,12 @@ volumes:
     name: mercato-pkg-onboarding-dist-${DEPLOY_ENV:-local}
   pkg_queue_dist:
     name: mercato-pkg-queue-dist-${DEPLOY_ENV:-local}
+  pkg_queue_provider_bullmq_dist:
+    name: mercato-pkg-queue-provider-bullmq-dist-${DEPLOY_ENV:-local}
+  pkg_queue_provider_kit_dist:
+    name: mercato-pkg-queue-provider-kit-dist-${DEPLOY_ENV:-local}
+  pkg_queue_provider_local_dist:
+    name: mercato-pkg-queue-provider-local-dist-${DEPLOY_ENV:-local}
   pkg_search_dist:
     name: mercato-pkg-search-dist-${DEPLOY_ENV:-local}
   pkg_scheduler_dist:
