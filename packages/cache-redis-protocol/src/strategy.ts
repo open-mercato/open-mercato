@@ -281,6 +281,22 @@ export async function createRespCacheStrategy(
     return removed
   }
 
+  async function reapMissingTagMembers(): Promise<void> {
+    await scanEach(layout.tagScanPattern(), async (tagKeys) => {
+      for (const tagKey of tagKeys) {
+        await sscanEach(tagKey, async (members) => {
+          const valueKeys = members.map((member) => layout.valueKey(member))
+          const raws = await readValues(valueKeys)
+          const missing: StaleMember[] = []
+          raws.forEach((raw, index) => {
+            if (!raw) missing.push({ valueKey: valueKeys[index], member: members[index], digest: '' })
+          })
+          await reapMembers(tagKey, missing)
+        })
+      }
+    })
+  }
+
   let closing: Promise<void> | null = null
 
   return {
@@ -342,8 +358,9 @@ export async function createRespCacheStrategy(
     },
 
     async clear() {
-      await unlinkAll(layout.tagScanPattern())
-      return unlinkAll(layout.valueScanPattern())
+      const removed = await unlinkAll(layout.valueScanPattern())
+      await reapMissingTagMembers()
+      return removed
     },
 
     async keys(pattern?: string) {
@@ -368,19 +385,7 @@ export async function createRespCacheStrategy(
     },
 
     async cleanup() {
-      await scanEach(layout.tagScanPattern(), async (tagKeys) => {
-        for (const tagKey of tagKeys) {
-          await sscanEach(tagKey, async (members) => {
-            const valueKeys = members.map((member) => layout.valueKey(member))
-            const raws = await readValues(valueKeys)
-            const missing: StaleMember[] = []
-            raws.forEach((raw, index) => {
-              if (!raw) missing.push({ valueKey: valueKeys[index], member: members[index], digest: '' })
-            })
-            await reapMembers(tagKey, missing)
-          })
-        }
-      })
+      await reapMissingTagMembers()
       return 0
     },
 

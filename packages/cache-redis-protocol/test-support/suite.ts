@@ -237,6 +237,34 @@ export function defineRespProviderContainerSuite(options: RespProviderSuiteOptio
         }
       })
 
+      it('preserves tag invalidation when a namespace clear fails', async () => {
+        const namespace = randomNamespace('interrupted-clear')
+        const layout = buildRespKeyLayout(namespace)
+        const managed = await createIoredisClientFactory(settingsFor())()
+        const strategy = await createRespCacheStrategy(() => managed, {
+          namespace,
+          helpers: createCacheProviderHostContext(await resolve(namespace)).helpers,
+        })
+        try {
+          await strategy.set('entry', 1, { tags: ['tag'] })
+          const unlink = managed.client.unlink.bind(managed.client)
+          const failure = jest.spyOn(managed.client, 'unlink').mockImplementation((...keys) => {
+            if (keys.includes(layout.valueKey('entry'))) return Promise.reject(new Error('[internal] simulated clear interruption'))
+            return unlink(...keys)
+          })
+          try {
+            await expect(strategy.clear()).rejects.toThrow('simulated clear interruption')
+          } finally {
+            failure.mockRestore()
+          }
+          expect(await strategy.deleteByTags(['tag'])).toBe(1)
+          expect(await strategy.get('entry')).toBeNull()
+        } finally {
+          await strategy.close?.()
+          await dropNamespace(context().admin, namespace)
+        }
+      })
+
       it('rejects wrong credentials without leaking them', async () => {
         const secret = 'wrong-password-9f3e1d'
         const failure = await openStrategy(randomNamespace('auth'), settingsFor({ password: secret, connectTimeoutMs: 3_000 }))
