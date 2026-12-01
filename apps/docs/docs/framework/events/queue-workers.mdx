@@ -507,6 +507,8 @@ The **baseline** is the Local (`local`) or BullMQ (`async`) provider configured 
 
 Application code that opts a workload into routing uses `createRoutedQueueProducer`. Existing `createQueue` and `createModuleQueue` callers continue to use Local or BullMQ.
 
+The Queue Status Dashboard and Job Inspector read Local and BullMQ queues. For an externally routed queue, use `yarn mercato queue status <queue>` to see the metrics the driver exposes.
+
 ### Add a queue driver
 
 1. Create a separate npm package with a peer dependency on the compatible `@open-mercato/queue` host. Export the package manifest and declare `openMercato.queueDriver` with `contractVersion: 1` and `edition: "oss"` or `"enterprise"`.
