@@ -206,6 +206,13 @@ export const dealUpdateSchema = z
   })
   .merge(dealCreateSchema.partial())
 
+export const dealReopenSchema = z.strictObject({
+  id: uuid(),
+  pipelineStageId: uuid().nullable(),
+})
+
+export type DealReopenInput = z.infer<typeof dealReopenSchema>
+
 // Bulk update schemas — used by `api/deals/bulk-update-{owner,stage}/route.ts`. Kept here
 // so all deal-write contracts live next to `dealCreateSchema` / `dealUpdateSchema`.
 export const dealsBulkUpdateOwnerSchema = z.object({
@@ -380,7 +387,11 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   color: dictionaryColorSchema.nullable().optional(),
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
-}).superRefine(validateDictionaryBehavior)
+  createOnly: z.boolean().optional(),
+}).superRefine(validateDictionaryBehavior).refine(
+  (entry) => !entry.createOnly || entry.kind === 'activity_type',
+  { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
+)
 
 export type CustomerDictionaryEntryCreateInput = z.infer<typeof customerDictionaryEntryCreateSchema>
 
@@ -506,6 +517,9 @@ const interactionGuestPermissionsSchema = z
 
 export const calendarTimezoneSchema = z.string().trim().min(1).max(120).refine(isCalendarTimezone, { message: 'customers.calendar.editor.validation.timezoneInvalid' })
 
+export const interactionBodyFormatSchema = z.enum(['text', 'markdown'])
+export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
+
 const interactionExtendedFields = {
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
@@ -527,6 +541,7 @@ const interactionCreateBaseSchema = scopedSchema.extend({
   enforceSelectableType: z.boolean().optional(),
   title: z.string().trim().max(500).optional().nullable(),
   body: z.string().trim().max(10000).optional().nullable(),
+  bodyFormat: interactionBodyFormatSchema.nullish(),
   // Lenient like `deal_status` (status: z.string().max(50)). The `interaction-statuses`
   // dictionary drives the UI dropdown; the API accepts any string <=50 chars so existing
   // rows, external writers, and the dispatch-crm MCP keep working. Open/terminal semantics
@@ -613,6 +628,7 @@ const interactionUpdateBaseSchema = z
         confirmDiscardInapplicableValues: z.boolean().optional(),
         title: z.string().trim().max(500).optional().nullable(),
         body: z.string().trim().max(10000).optional().nullable(),
+        bodyFormat: interactionBodyFormatSchema.nullish(),
         status: z.string().max(50).optional(),
         date: z.string().trim().min(1, ACTIVITY_DATE_REQUIRED_MESSAGE_KEY).optional().nullable(),
         time: z.string().trim().min(1, ACTIVITY_TIME_REQUIRED_MESSAGE_KEY).optional().nullable(),
@@ -902,3 +918,28 @@ export const personCompanyLinkDeleteSchema = scopedSchema
 export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreateSchema>
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
+
+export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_SEARCH_LENGTH = 200
+
+export const dealTimelineSavedViewSchema = z.object({
+  v: z.literal(DEAL_TIMELINE_SAVED_VIEW_VERSION),
+  status: z
+    .array(z.string().min(1).max(DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH))
+    .max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES)
+    .default([]),
+  pipelineId: uuid().nullable().default(null),
+  ownerUserId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  personId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  companyId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  excludeClosed: z.boolean().default(true),
+  groupBy: z.enum(['owner', 'stage']).default('owner'),
+  bucket: z.enum(['week', 'month', 'quarter']).default('week'),
+})
+
+export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
