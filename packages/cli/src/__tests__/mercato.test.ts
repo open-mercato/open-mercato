@@ -775,6 +775,26 @@ describe('--help never triggers side effects (issue #5581)', () => {
 describe('db command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
 
+  it('refuses opt-in migration if bootstrap did not register the database runtime', async () => {
+    const originalTenantRls = process.env.OM_TENANT_RLS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      registerCliModules([])
+      process.env.OM_TENANT_RLS = 'on'
+
+      const exitCode = await run(['node', 'mercato', 'db', 'migrate'])
+
+      expect(exitCode).toBe(1)
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant boundaries were requested but are not registered.'))
+    } finally {
+      if (originalTenantRls === undefined) delete process.env.OM_TENANT_RLS
+      else process.env.OM_TENANT_RLS = originalTenantRls
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
+
   beforeEach(() => {
     jest.restoreAllMocks()
     process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
