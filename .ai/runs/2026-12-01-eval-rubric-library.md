@@ -57,20 +57,22 @@ Close gap C-9 of the #9648 coverage audit ("Judge rubric library"): make the rub
 
 ## Progress
 
+PR: #11384
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Browsable library
 
-- [ ] 1.1 Rubric descriptors carry the rubric content
-- [ ] 1.2 Assertion form rubric picker and preview
+- [x] 1.1 Rubric descriptors carry the rubric content — bd70fee991
+- [x] 1.2 Assertion form rubric picker and preview — 085b2f1cec
 
 ### Phase 2: File-agent rubrics
 
-- [ ] 2.1 Generator emits evalRubrics
-- [ ] 2.2 Loader registers file-agent rubrics
-- [ ] 2.3 Regenerate the committed manifest
+- [x] 2.1 Generator emits evalRubrics — 5896839193
+- [x] 2.2 Loader registers file-agent rubrics — 1730510fab
+- [x] 2.3 Regenerate the committed manifest — 128468fe85
 
 ### Phase 3: Docs and integration coverage
 
-- [ ] 3.1 Docs and spec status update
-- [ ] 3.2 Integration test for rubric content
+- [x] 3.1 Docs and spec status update — 0feefa121e
+- [x] 3.2 Integration test for rubric content — 6f20bac9e0
