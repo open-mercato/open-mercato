@@ -37,7 +37,7 @@ const endpoints = [
 function request() {
   return new Request('http://localhost/api/customer_accounts/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-tenant-id': 'untrusted' },
-    body: JSON.stringify({ token: 'opaque-token', password: 'Secret123!' }),
+    body: JSON.stringify({ token: 'opaque-token', password: 'Secret12345!' }),
   })
 }
 

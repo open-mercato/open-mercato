@@ -207,7 +207,7 @@ describe('POST /api/customer_accounts/signup', () => {
   })
   test('does not create a tenant continuation for a mismatched persisted organization binding', async () => {
     mockExecute.mockResolvedValue([])
-    const response = await POST(makeRequest({ email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId }))
+    const response = await POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId }))
     expect(response.status).toBe(400)
     expect(mockRunDatabaseContext).not.toHaveBeenCalled()
     expect(mockCreateUser).not.toHaveBeenCalled()
@@ -223,7 +223,7 @@ describe('POST /api/customer_accounts/signup', () => {
       return new Promise<void>((resolve) => { releaseEvent = resolve })
     })
     let completed = false
-    const response = POST(makeRequest({ email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId })).then((value) => { completed = true; return value })
+    const response = POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId })).then((value) => { completed = true; return value })
     await started
     expect(completed).toBe(false)
     expect(mockRunDatabaseContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-signup' }, expect.any(Function))
