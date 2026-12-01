@@ -1,5 +1,26 @@
 # Upgrade Notes
 
+## Opt-in enterprise tenant RLS (#9424)
+
+Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
+remain unchanged with `OM_TENANT_RLS` absent or off. Before enabling it, follow the
+[operator rollout and rollback guide](packages/enterprise/README.md#tenant-rls-operations).
+The initial enforced table is `customer_entities`; other declared tables retain their
+existing application scoping. This is not automatic protection for every tenant table.
+
+Generate registries with enterprise modules enabled, provision distinct restricted runtime
+and reviewed maintenance logins, and run the existing migration workflow before starting
+protected traffic. Runtime connections must use PostgreSQL 16–18 with direct or session
+pooling; transaction pooling is unsupported. PUBLIC TEMP and schema CREATE grants can
+make an otherwise restricted login unsafe. Activation rejects unsafe grants, missing
+policies and unclassified tenant tables. Configuration changes require draining work,
+closing pools and restarting every app/worker process. Do not disable the adapter while
+FORCE policies remain installed: roll back the exact policy migration under maintenance
+authority first, after draining traffic. See the guide for the security tradeoff.
+
+The pool-40 before/after acceptance comparison passed isolation but measured a slowdown;
+review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
+
 ## Re-seeding sales status dictionaries keeps tenant-set colors and icons
 
 `mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
@@ -188,7 +209,8 @@ request saves one full auth pass.
   dispatcher's result, not a fresh one. Resolve the new state from the database directly,
   or pass a new `Request`.
 - **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
-  before. App code: `shareDispatcherAuthResolution` from
+  before, when tenant RLS is off. With tenant RLS enabled, the dispatcher keeps the authenticated result
+  for the selected database scope. App code: `shareDispatcherAuthResolution` from
   `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
   dispatcher, so copy the one-line call from the template to get the saving.
 

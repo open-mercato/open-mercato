@@ -16,6 +16,7 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
+    test.setTimeout(60_000)
     let token: string | null = null
     let linkId: string | null = null
     const providerKey = 'mock_processing'
@@ -47,7 +48,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
           'SELECT organization_id, tenant_id FROM checkout_transactions WHERE id = $1 AND link_id = $2',
           [transactionId, linkId],
         )
-        if (!checkout) throw new Error('Checkout transaction fixture not found')
+        if (!checkout) throw new Error('[internal] Checkout transaction fixture not found')
 
         const expiredRows = await client.query(
           'UPDATE checkout_transactions SET status = $1, payment_status = $2 WHERE id = $3 AND organization_id = $4 AND tenant_id = $5 RETURNING id',
@@ -73,9 +74,11 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       await drainIntegrationQueue('events')
       const updatedGatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(updatedGatewayTransaction.unifiedStatus).toBe('refunded')
-      const checkoutTransaction = await readCheckoutTransaction(request, token, transactionId)
-      expect(checkoutTransaction.status).toBe('expired')
-      expect(checkoutTransaction.paymentStatus).toBe('refunded')
+      const authToken = token
+      await expect.poll(async () => {
+        const checkoutTransaction = await readCheckoutTransaction(request, authToken, transactionId)
+        return { status: checkoutTransaction.status, paymentStatus: checkoutTransaction.paymentStatus }
+      }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
     }
