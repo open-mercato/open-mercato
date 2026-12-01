@@ -36,7 +36,7 @@ The site runs as a Cloudflare Worker that serves only static assets. It is confi
 - the workflow file
 - `package.json`, `yarn.lock` or `.yarnrc.yml` in the repository root
 
-You can also start it by hand from *Actions → Docs Deploy → Run workflow*.
+You can also start it by hand from *Actions → Docs Deploy → Run workflow*. The job deploys only from `main`, so a run started on any other branch is skipped.
 
 - Files in `build/` are served directly. Unknown paths return `404.html` with status 404.
 - Pages are served without a trailing slash, matching the canonical URLs Docusaurus emits. A URL ending in `/` redirects to the same URL without it.

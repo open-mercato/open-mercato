@@ -47,6 +47,8 @@ test('deploy workflow builds apps/docs and deploys it with the locked wrangler',
   for (const expected of [
     '- apps/docs/**',
     'workflow_dispatch:',
+    "if: github.ref == 'refs/heads/main'",
+    'timeout-minutes: 30',
     'yarn workspaces focus open-mercato-docs',
     'apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}',
     'accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',

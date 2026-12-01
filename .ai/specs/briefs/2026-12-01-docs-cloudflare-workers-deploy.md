@@ -6,6 +6,13 @@
 - Risk signal: medium — touches production hosting and DNS cutover of docs.openmercato.com; no app code changes
 - Routing: Next: om-auto-create-pr "Deploy Docusaurus docs (apps/docs) to Cloudflare Workers static assets via a dedicated GitHub workflow, 1:1 with cezar-landing — brief: .ai/specs/briefs/2026-12-01-docs-cloudflare-workers-deploy.md"
 
+> **Superseded during implementation (PR #11447).** Three points below were reversed on purpose:
+> - `wrangler` is now an `apps/docs` devDependency, run with `packageManager: yarn`. The brief said not to add it.
+> - The workflow does not set `wranglerVersion`.
+> - `assets.html_handling` is `drop-trailing-slash`. The brief said to keep the default.
+>
+> The reasons are in the *Deviations from the brief* section of `.ai/runs/2026-12-01-docs-cloudflare-workers-deploy.md`.
+
 ## Problem
 
 The docs site (`apps/docs`, Docusaurus, served at `https://docs.openmercato.com`) is deployed on Dokploy. The team wants to host it on Cloudflare. A GitHub workflow should deploy it after each merge to `main` that changes the docs. The reference implementation is `open-mercato/cezar-landing`: `wrangler.jsonc`, `.github/workflows/deploy.yml` and the README "Deployment / One-time setup" section. Copy it 1:1 where it applies. Ship it as one PR.
