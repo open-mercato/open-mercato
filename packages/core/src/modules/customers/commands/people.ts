@@ -63,6 +63,7 @@ import {
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
+  resolveCreatorUserId,
   ensureDictionaryEntry,
   invalidateDictionaryKindCaches,
   emitQueryIndexDeleteEvents,
@@ -180,6 +181,7 @@ type PersonSnapshot = {
     displayName: string
     description: string | null
     ownerUserId: string | null
+    createdByUserId: string | null
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
@@ -322,6 +324,7 @@ function serializePersonSnapshot(
       displayName: entity.displayName,
       description: entity.description ?? null,
       ownerUserId: entity.ownerUserId ?? null,
+      createdByUserId: entity.createdByUserId ?? null,
       primaryEmail: entity.primaryEmail ?? null,
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
@@ -421,6 +424,16 @@ function serializePersonSnapshot(
     interactions,
     custom,
   }
+}
+
+async function lockPersonRow(em: EntityManager, entity: CustomerEntity): Promise<void> {
+  await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: entity.id, tenantId: entity.tenantId, organizationId: entity.organizationId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { tenantId: entity.tenantId, organizationId: entity.organizationId },
+  )
 }
 
 async function loadPersonSnapshot(
@@ -617,6 +630,7 @@ type PersonGraphValues = {
   displayName: string
   description: string | null
   ownerUserId: string | null
+  createdByUserId: string | null
   primaryEmail: string | null
   primaryPhone: string | null
   status: string | null
@@ -656,6 +670,7 @@ function buildPersonGraph(
     displayName: values.displayName,
     description: values.description,
     ownerUserId: values.ownerUserId,
+    createdByUserId: values.createdByUserId,
     primaryEmail: values.primaryEmail,
     primaryPhone: values.primaryPhone,
     status: values.status,
@@ -720,6 +735,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     const nextInteractionRefId = normalizeOptionalString(parsed.nextInteraction?.refId)
     const nextInteractionIcon = normalizeOptionalString(parsed.nextInteraction?.icon)
     const nextInteractionColor = normalizeHexColor(parsed.nextInteraction?.color)
+    const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     if (!firstName || !lastName) {
       throw new CrudHttpError(400, { error: 'First and last name are required' })
     }
@@ -738,6 +754,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           displayName,
           description,
           ownerUserId: parsed.ownerUserId ?? null,
+          createdByUserId,
           primaryEmail,
           primaryPhone,
           status,
@@ -906,6 +923,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
             displayName: after.entity.displayName,
             description: after.entity.description,
             ownerUserId: after.entity.ownerUserId,
+            createdByUserId: after.entity.createdByUserId ?? null,
             primaryEmail: after.entity.primaryEmail,
             primaryPhone: after.entity.primaryPhone,
             status: after.entity.status,
@@ -947,6 +965,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       profile = existingProfile
       const survivingEntity = entity
       await withAtomicFlush(em, [
+        () => lockPersonRow(em, survivingEntity),
         () => {
           survivingEntity.deletedAt = null
           survivingEntity.displayName = after.entity.displayName
@@ -1225,6 +1244,7 @@ const updatePersonCommand = {
             displayName: before.entity.displayName,
             description: before.entity.description,
             ownerUserId: before.entity.ownerUserId,
+            createdByUserId: before.entity.createdByUserId ?? null,
             primaryEmail: before.entity.primaryEmail,
             primaryPhone: before.entity.primaryPhone,
             status: before.entity.status,
@@ -1260,6 +1280,7 @@ const updatePersonCommand = {
       ], { transaction: true })
     } else {
       await withAtomicFlush(em, [
+        () => lockPersonRow(em, entity),
         () => {
           entity.displayName = before.entity.displayName
           entity.description = before.entity.description
@@ -1567,7 +1588,7 @@ const deletePersonCommand: CommandHandler<
             tenantId: before.entity.tenantId,
             organizationId: before.entity.organizationId,
           },
-          {},
+          { lockMode: LockMode.PESSIMISTIC_WRITE },
           decryptionScope,
         )
       if (!entity) {
@@ -1579,6 +1600,7 @@ const deletePersonCommand: CommandHandler<
           displayName: before.entity.displayName,
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
+          createdByUserId: before.entity.createdByUserId ?? null,
           primaryEmail: before.entity.primaryEmail,
           primaryPhone: before.entity.primaryPhone,
           status: before.entity.status,
