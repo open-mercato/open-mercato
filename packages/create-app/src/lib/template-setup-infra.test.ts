@@ -14,7 +14,7 @@ import test from 'node:test'
 // what setup forwarded to it.
 
 const TEMPLATE_SCRIPTS = fileURLToPath(new URL('../../template/scripts/', import.meta.url))
-const SHIPPED_SCRIPTS = ['setup.mjs', 'infra.mjs', 'dev-infra-preflight.mjs', 'dev-database-url.mjs', 'dev-service-modes.mjs', 'dev-service-connections.mjs', 'dev-database-write-guard.mjs', 'dev-session-guard.mjs']
+const SHIPPED_SCRIPTS = ['setup.mjs', 'infra.mjs', 'dev-infra-preflight.mjs', 'dev-database-url.mjs', 'dev-env-secrets.mjs', 'dev-env-file.mjs', 'dev-service-modes.mjs', 'dev-service-connections.mjs', 'dev-database-write-guard.mjs', 'dev-session-guard.mjs', 'dev-session-recovery.mjs']
 const skip = process.platform === 'win32' ? 'fake docker shim is a POSIX shell script' : false
 
 const FAKE_DOCKER = `#!/bin/sh
@@ -70,7 +70,7 @@ async function freePort(): Promise<number> {
 async function makeApp() {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-setup-infra-'))
   fs.mkdirSync(path.join(appDir, 'scripts'))
-  for (const file of SHIPPED_SCRIPTS) {
+  for (const file of [...SHIPPED_SCRIPTS, 'dev-encryption-preflight.mjs']) {
     fs.copyFileSync(path.join(TEMPLATE_SCRIPTS, file), path.join(appDir, 'scripts', file))
   }
   fs.writeFileSync(path.join(appDir, 'scripts', 'dev.mjs'), DEV_STUB)
@@ -141,7 +141,7 @@ test('yarn setup --no-infra makes zero docker calls and forwards the opt-out to 
     assert.equal(run.code, 0, run.output)
     assert.deepEqual(run.dockerCalls, [])
     assert.deepEqual(run.devArgs, ['--setup', '--no-infra'])
-    assert.match(run.output, /--no-infra: skipping Docker Compose/)
+    assert.match(run.output, /^⚙️ --no-infra: skipping Docker Compose, using the services configured in \.env$/m)
   } finally {
     fs.rmSync(app.appDir, { recursive: true, force: true })
   }
@@ -153,12 +153,37 @@ test('yarn setup creates .env from .env.example only when it is missing', { skip
     fs.writeFileSync(path.join(app.appDir, '.env.example'), 'DATABASE_URL=postgres://postgres:postgres@localhost:5432/example\n')
     const first = await runScript(app, 'setup.mjs', ['--no-infra'])
     assert.equal(first.code, 0, first.output)
+    assert.match(first.output, /^📄 Copied \.env\.example to \.env /m)
     assert.match(fs.readFileSync(path.join(app.appDir, '.env'), 'utf8'), /localhost:5432\/example/)
 
     fs.writeFileSync(path.join(app.appDir, '.env'), 'DATABASE_URL=postgres://me:pw@db.example.com:5432/custom\n')
     const second = await runScript(app, 'setup.mjs', ['--no-infra'])
     assert.equal(second.code, 0, second.output)
     assert.equal(fs.readFileSync(path.join(app.appDir, '.env'), 'utf8'), 'DATABASE_URL=postgres://me:pw@db.example.com:5432/custom\n')
+  } finally {
+    fs.rmSync(app.appDir, { recursive: true, force: true })
+  }
+})
+
+test('yarn setup replaces placeholder secrets when it creates .env, and only then', { skip }, async () => {
+  const app = await makeApp()
+  try {
+    fs.writeFileSync(
+      path.join(app.appDir, '.env.example'),
+      'JWT_SECRET=change-me-dev-secret\nAUTH_SECRET=change-me-dev-auth-secret\nLOOKUP_HASH_PEPPER=\n# JWT_SECRET=commented-stays\n',
+    )
+    const first = await runScript(app, 'setup.mjs', ['--no-infra'])
+    assert.equal(first.code, 0, first.output)
+    const created = fs.readFileSync(path.join(app.appDir, '.env'), 'utf8')
+    assert.match(created, /^JWT_SECRET=[0-9a-f]{64}$/m)
+    assert.match(created, /^AUTH_SECRET=[0-9a-f]{64}$/m)
+    assert.match(created, /^LOOKUP_HASH_PEPPER=[0-9a-f]{32}$/m)
+    assert.match(created, /^# JWT_SECRET=commented-stays$/m)
+    assert.doesNotMatch(created, /change-me/)
+
+    const second = await runScript(app, 'setup.mjs', ['--no-infra'])
+    assert.equal(second.code, 0, second.output)
+    assert.equal(fs.readFileSync(path.join(app.appDir, '.env'), 'utf8'), created)
   } finally {
     fs.rmSync(app.appDir, { recursive: true, force: true })
   }
@@ -378,6 +403,7 @@ test('ephemeral cleanup failures print manual recovery instructions and fail set
     `)
     const run = await runScript(app, 'setup.mjs', ['--ephemeral'])
     assert.equal(run.code, 1, run.output)
+    assert.match(run.output, /^⚙️ --no-infra: skipping Docker Compose, using the ephemeral Testcontainers services$/m)
     assert.match(run.output, /Could not fully restore/)
     assert.match(run.output, /Manual setup:[\s\S]*yarn dev --no-infra/)
     assert.deepEqual(run.devArgs, ['--setup', '--no-infra'])
