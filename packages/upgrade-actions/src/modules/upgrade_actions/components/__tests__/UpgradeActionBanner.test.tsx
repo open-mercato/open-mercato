@@ -112,7 +112,7 @@ describe('UpgradeActionBanner — feature guard', () => {
 
     await waitFor(() => {
       expect(apiCall).toHaveBeenCalledWith(
-        '/api/configs/upgrade-actions',
+        '/api/upgrade_actions/actions',
         { headers: { 'x-om-forbidden-redirect': '0' } },
       )
     })
@@ -130,7 +130,7 @@ describe('UpgradeActionBanner — feature guard', () => {
 
     await waitFor(() => {
       expect(apiCall).toHaveBeenCalledWith(
-        '/api/configs/upgrade-actions',
+        '/api/upgrade_actions/actions',
         { headers: { 'x-om-forbidden-redirect': '0' } },
       )
     })
@@ -154,7 +154,7 @@ describe('UpgradeActionBanner — feature guard', () => {
 
     await waitFor(() => {
       expect(apiCall).toHaveBeenCalledWith(
-        '/api/configs/upgrade-actions',
+        '/api/upgrade_actions/actions',
         { headers: { 'x-om-forbidden-redirect': '0' } },
       )
     })
@@ -175,7 +175,7 @@ it('retains the action on a failed write and refreshes after a successful retry'
   await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not apply.', 'error'))
 
   fireEvent.click(await screen.findByRole('button', { name: 'Install now' }))
-  expect(mockedCall).toHaveBeenNthCalledWith(3, '/api/configs/upgrade-actions', {
+  expect(mockedCall).toHaveBeenNthCalledWith(3, '/api/upgrade_actions/actions', {
     method: 'POST',
     headers: { 'x-om-forbidden-redirect': '0', 'Content-Type': 'application/json' },
     body: JSON.stringify({ actionId: 'seed-catalog' }),

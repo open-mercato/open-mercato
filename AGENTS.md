@@ -1,7 +1,5 @@
 # Agents Guidelines
 
-Leverage the module system and follow strict naming and coding conventions to keep the system consistent and safe to extend.
-
 > **Instruction budget:** this file must stay under **32,768 bytes** (Codex's default
 > `project_doc_max_bytes`, shared with the nested `AGENTS.md` files below it) — anything past
 > that byte offset never reaches the agent. Keep hard rules and routing here, put long-form
@@ -33,6 +31,7 @@ Leverage the module system and follow strict naming and coding conventions to ke
 
 - Never expose cross-tenant data or skip tenant/organization scoping.
 - Never edit generated files by hand.
+- Never add one-off upgrade commands to the CLI. Use upgrade actions or `UPGRADE_NOTES.md` with a script or AI skill.
 - Never put app source outside its [allowed locations](#where-to-put-code).
 - Never create direct ORM relationships between modules.
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
@@ -246,7 +245,7 @@ These are critical project-wide rules. The top-level `Always`, `Ask First`, and 
 -   Use `findWithDecryption`/`findOneWithDecryption` instead of `em.find`/`em.findOne`
 -   Default migration workflow: update ORM entities, run `yarn db:generate`, and review the generated SQL plus `migrations/.snapshot-open-mercato.json`
 -   Coding-agent exception: if `yarn db:generate` emits unrelated migrations, delete the unrelated output, keep or write only the intended SQL migration for this entity change, and update the affected module's `.snapshot-open-mercato.json`. Never run `yarn db:migrate` just to make the generator quiet.
--   Hash passwords with bcryptjs (cost >=10), never log credentials
+-   Hash passwords via `getPasswordHasher()`, never log credentials
 -   Return minimal error messages for auth (avoid revealing whether email exists)
 -   RBAC: prefer declarative guards (`requireAuth`, `requireFeatures`) in page metadata; avoid `requireRoles` — role names are mutable and can be spoofed; use feature-based guards with immutable IDs from `acl.ts` instead
 -   Portal RBAC: use `requireCustomerAuth` and `requireCustomerFeatures` in page metadata for portal pages
