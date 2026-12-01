@@ -14,8 +14,8 @@ export type ComboboxOption = {
 }
 
 export type ComboboxInputProps = {
-  id?: string
   value: string
+  id?: string
   onChange: (next: string) => void
   placeholder?: string
   suggestions?: Array<string | ComboboxOption>
@@ -373,6 +373,7 @@ export function ComboboxInput({
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         if (!showSuggestions) {
+          setTouched(true)
           setShowSuggestions(true)
           setSelectedIndex(0)
         } else {
@@ -433,8 +434,8 @@ export function ComboboxInput({
               input element. The DS wrapper introduces a <div> that desyncs autocomplete
               on this specific surface. Keeps the rest of the form on Input primitive. */}
           <input
-            ref={inputRef}
             id={id}
+            ref={inputRef}
             type="text"
             className={[
               'w-full h-9 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus-visible:shadow-focus focus-visible:border-foreground disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-muted-foreground disabled:cursor-not-allowed',
@@ -459,11 +460,11 @@ export function ComboboxInput({
             aria-required={ariaRequired}
             aria-activedescendant={listboxVisible && selectedIndex >= 0 ? optionDomId(selectedIndex) : undefined}
             onFocus={() => {
-              setTouched(true)
               if (suppressOpenOnFocusRef.current) {
                 suppressOpenOnFocusRef.current = false
                 return
               }
+              setTouched(true)
               resetBlurCloseState()
               if (loadSuggestions && availableOptions.length === 0) {
                 setLoading(true)

@@ -1,3 +1,7 @@
+jest.mock('../modules/onboarding/lib/tenant-continuation', () => ({
+  ...jest.requireActual('../modules/onboarding/lib/tenant-continuation'),
+  hasPersistedWorkspace: jest.fn(async () => true),
+}))
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
 const findLatestByTenantId = jest.fn()
@@ -19,6 +23,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
+    dispose: jest.fn(async () => undefined),
     resolve: (name: string) => {
       if (name === 'em') return {}
       throw new Error(`unexpected resolve(${name})`)
@@ -39,6 +44,7 @@ jest.mock('@open-mercato/shared/lib/url', () => ({
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
     findLatestByTenantId,
+    findById: () => findLatestByTenantId(),
     markCompleted,
   })),
 }))
@@ -226,7 +232,7 @@ describe('onboarding status endpoint authorization', () => {
       userId: '55555555-5555-4555-8555-555555555555',
       completedAt: null,
       preparationCompletedAt: null,
-      processingStartedAt: new Date(),
+      processingStartedAt: new Date(Date.now() - 2 * 60 * 1000),
     })
     findLatestByTenantId.mockResolvedValue(request)
 
@@ -244,5 +250,29 @@ describe('onboarding status endpoint authorization', () => {
       organizationId: '44444444-4444-4444-8444-444444444444',
       userId: '55555555-5555-4555-8555-555555555555',
     })
+  })
+
+  it('does not complete a processing request whose verify is still provisioning', async () => {
+    const request = makeRequest({
+      status: 'processing',
+      tenantId: TENANT_ID,
+      organizationId: '44444444-4444-4444-8444-444444444444',
+      userId: '55555555-5555-4555-8555-555555555555',
+      completedAt: null,
+      preparationCompletedAt: null,
+      processingStartedAt: new Date(),
+    })
+    findLatestByTenantId.mockResolvedValue(request)
+
+    const res = await GET(
+      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.status).toBe('processing')
+    expect(body.ready).toBe(false)
+    expect(markCompleted).not.toHaveBeenCalled()
+    expect(runDeferredProvisioning).not.toHaveBeenCalled()
   })
 })
