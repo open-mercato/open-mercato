@@ -1618,6 +1618,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           if (serialNumbers.length > 0 && priorReceivedQty > 0.000001) {
             assertIncomingSerialsAreNew(serialNumbers, line.serialNumbers)
           }
+          if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
+            throw new CrudHttpError(422, { error: 'tracking_required' })
+          }
           line.receivedQty = toNumericString(attempt.targetReceivedQty)
           line.qcStatus = 'failed'
           line.rejectionReason =

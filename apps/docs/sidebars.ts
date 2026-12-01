@@ -70,6 +70,7 @@ const sidebars: SidebarsConfig = {
       items: [
         "deployment/production-readiness",
         "deployment/readiness-scanner",
+        "deployment/enterprise-backup-recovery",
         "deployment/railway",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
@@ -94,6 +95,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/user-entities",
         "user-guide/system-status",
         "user-guide/products-and-sales-channels",
+        "user-guide/ai-category-suggestions",
         "user-guide/price-kinds",
         "user-guide/attachments",
         "user-guide/cache-management",
@@ -189,6 +191,7 @@ const sidebars: SidebarsConfig = {
         },
         "user-guide/inbox-ops",
         "user-guide/audit-logs",
+        "user-guide/key-rotation-protection",
         "user-guide/scheduler",
       ],
     },
@@ -202,6 +205,8 @@ const sidebars: SidebarsConfig = {
         "architecture/generators",
         "architecture/standalone-ai-development-harness",
         "architecture/cache-cli",
+        "architecture/infrastructure-providers",
+        "architecture/cache-providers",
         "architecture/data-encryption",
       ],
     },
@@ -211,6 +216,7 @@ const sidebars: SidebarsConfig = {
       items: [
         "enterprise/overview",
         "enterprise/record-locks",
+        "enterprise/maintenance-mode",
         {
           type: "category",
           label: "Security",
@@ -348,7 +354,7 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Module commands",
-          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/eject"],
+          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/module-list", "cli/module-doctor", "cli/eject"],
         },
       ],
     },
@@ -525,6 +531,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "framework/security/rate-limiting",
             "framework/security/cross-site-login",
+            "framework/security/password-hashing",
           ],
         },
         {

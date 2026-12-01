@@ -507,7 +507,8 @@ describe('Workflow Instances API', () => {
           initialContext: { cartId: '123' },
           tenantId: testTenantId,
           organizationId: testOrgId,
-        })
+        }),
+        mockContainer,
       )
     })
 
@@ -522,7 +523,8 @@ describe('Workflow Instances API', () => {
 
       expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
         mockEm,
-        expect.objectContaining({ isDryRun: false })
+        expect.objectContaining({ isDryRun: false }),
+        mockContainer,
       )
     })
 
@@ -543,7 +545,8 @@ describe('Workflow Instances API', () => {
       )
       expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
         mockEm,
-        expect.objectContaining({ isDryRun: true })
+        expect.objectContaining({ isDryRun: true }),
+        mockContainer,
       )
     })
 
@@ -581,7 +584,8 @@ describe('Workflow Instances API', () => {
           metadata: expect.objectContaining({
             initiatedBy: testUserId,
           }),
-        })
+        }),
+        mockContainer,
       )
     })
 
@@ -613,7 +617,8 @@ describe('Workflow Instances API', () => {
             entityId: 'order-123',
             initiatedBy: testUserId,
           }),
-        })
+        }),
+        mockContainer,
       )
       expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(
         mockEm,
@@ -906,6 +911,33 @@ describe('Workflow Instances API', () => {
       expect(data.error).toContain('Cannot cancel workflow in COMPLETED status')
     })
 
+    test('should return the current status when completion wins the cancellation race', async () => {
+      mockEm.findOne.mockResolvedValue({
+        id: testInstanceId,
+        status: 'RUNNING',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      })
+      jest.mocked(workflowExecutor.completeWorkflow).mockRejectedValueOnce(
+        new workflowExecutor.WorkflowExecutionError(
+          '[internal] Workflow is no longer cancellable',
+          'INVALID_INSTANCE_STATUS',
+          { instanceId: testInstanceId, status: 'COMPLETED' },
+        ),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/cancel`, {
+        method: 'POST',
+      })
+      const response = await cancelInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: 'Cannot cancel workflow in COMPLETED status. Only RUNNING or PAUSED workflows can be cancelled.',
+      })
+      expect(mockEm.refresh).not.toHaveBeenCalled()
+    })
+
     test('should reject cancelling failed workflow', async () => {
       const mockInstance = {
         id: testInstanceId,
@@ -1175,7 +1207,7 @@ describe('Workflow Instances API', () => {
           organizationId: { $in: [testOrgId] },
         }),
         expect.objectContaining({
-          orderBy: { occurredAt: 'DESC' },
+          orderBy: { occurredAt: 'DESC', id: 'DESC' },
         })
       )
     })
