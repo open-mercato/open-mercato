@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
@@ -17,7 +18,7 @@ import { RUN_ACTIONS_AGENT_ID, runActionsPath } from './helpers/runActionFixture
  * `action_logs` naming the operator and the run, so they show up on the run's actions.
  *
  * No model needed. Fixtures: one run and its pending proposal, seeded through dbFixtures. The
- * reject goes through the real dispose API; both entries must carry a translated action label,
+ * reject goes through the caseload detail; both entries must carry a translated action label,
  * never the raw command id (UI QA step 11); the audit rows, correction and draft eval case it
  * writes are removed in `finally` by the proposal's correlation key.
  */
@@ -49,7 +50,7 @@ async function cleanup(runId: string | null, proposalId: string | null): Promise
 }
 
 test.describe('TC-AGENT-ACC-016: proposal verdicts are audited', () => {
-  test('a reject writes the verdict and the correction to the run actions, by the operator', async ({ request }) => {
+  test('a reject writes the verdict and the correction to the run actions, by the operator', async ({ page, request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId, userId } = getTokenScope(adminToken)
     let runId: string | null = null
@@ -63,10 +64,17 @@ test.describe('TC-AGENT-ACC-016: proposal verdicts are audited', () => {
         { tenantId, organizationId, agentId: RUN_ACTIONS_AGENT_ID, runId, disposition: 'pending', createdAt },
       ])
 
-      const dispose = await apiRequest(request, 'POST', `/api/agent_orchestrator/proposals/${proposalId}/dispose`, {
-        token: adminToken,
-        data: { disposition: 'rejected', reason: 'TC-AGENT-ACC-016 not actionable' },
-      })
+      await login(page, 'admin')
+      await page.context().addCookies([{ name: 'locale', value: 'en', url: new URL('/', page.url()).toString() }])
+      await page.goto(`/backend/caseload/${proposalId}`)
+      await page.getByRole('button', { name: 'Reject', exact: true }).click()
+      await page.locator('#ao-reject-reason').fill('TC-AGENT-ACC-016 not actionable')
+      const disposeResponse = page.waitForResponse((response) =>
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname === `/api/agent_orchestrator/proposals/${proposalId}/dispose`,
+      )
+      await page.getByRole('button', { name: 'Reject proposal', exact: true }).click()
+      const dispose = await disposeResponse
       expect(dispose.status(), await dispose.text()).toBe(200)
 
       const runActions = await apiRequest(request, 'GET', runActionsPath(runId), { token: adminToken })
@@ -82,8 +90,7 @@ test.describe('TC-AGENT-ACC-016: proposal verdicts are audited', () => {
         agentId: RUN_ACTIONS_AGENT_ID,
       })
       expect(verdict?.correlation).toMatchObject({ proposalId, agentRunId: runId })
-      expect(verdict?.actionLabel).toEqual(expect.any(String))
-      expect(verdict?.actionLabel).not.toMatch(/^agent_orchestrator\./)
+      expect(verdict?.actionLabel).toBe('Reject proposal')
 
       const correction = items.find((item) => item.commandId === 'agent_orchestrator.corrections.create')
       expect(correction, JSON.stringify(items)).toBeTruthy()
@@ -93,8 +100,14 @@ test.describe('TC-AGENT-ACC-016: proposal verdicts are audited', () => {
         agentId: RUN_ACTIONS_AGENT_ID,
       })
       expect(correction?.correlation).toMatchObject({ proposalId, agentRunId: runId })
-      expect(correction?.actionLabel).toEqual(expect.any(String))
-      expect(correction?.actionLabel).not.toMatch(/^agent_orchestrator\./)
+      expect(correction?.actionLabel).toBe('Record correction')
+
+      await page.goto(`/backend/traces/${runId}`)
+      for (const [label, logId] of [['Reject proposal', verdict?.id], ['Record correction', correction?.id]] as const) {
+        expect(logId).toBeTruthy()
+        const row = page.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) })
+        await expect(row.getByTestId('run-action-audit-link')).toHaveAttribute('href', `/backend/audit-logs?logId=${logId}`)
+      }
     } finally {
       await cleanup(runId, proposalId).catch(() => undefined)
     }

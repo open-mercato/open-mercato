@@ -87,14 +87,14 @@ function createFakeEm() {
         if (!store.includes(row)) store.push(row)
       }
     },
-    async findOne(entity: unknown, where: Record<string, unknown>) {
-      return storeFor(entity).find((row) => matches(row, where)) ?? null
-    },
+    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) =>
+      storeFor(entity).find((row) => matches(row, where)) ?? null,
+    ),
     async find(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).filter((row) => matches(row, where))
     },
   }
-  return { em: em as unknown as EntityManager, storeFor }
+  return { em: em as unknown as EntityManager, storeFor, findOne: em.findOne }
 }
 
 function seed(
@@ -130,7 +130,7 @@ function seed(
 }
 
 function setup(overrides: Record<string, unknown> = {}) {
-  const { em, storeFor } = createFakeEm()
+  const { em, storeFor, findOne } = createFakeEm()
   seed(storeFor, overrides)
   const logged: LoggedEntry[] = []
   const actionLogService = {
@@ -162,7 +162,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       ctx: ctxFor(systemActor),
     })
   const entriesFor = (commandId: string) => logged.filter((entry) => entry.commandId === commandId)
-  return { dispose, logged, entriesFor }
+  return { dispose, logged, entriesFor, findOne }
 }
 
 const DISPOSE = 'agent_orchestrator.proposals.dispose'
@@ -334,12 +334,13 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
   })
 
   it('writes no entry for an idempotent re-dispose of an already-disposed proposal', async () => {
-    const { dispose, logged } = setup()
+    const { dispose, logged, findOne } = setup()
 
     await dispose({ userId: USER, disposition: 'approved', selectedOptionId: OPTION_ID })
     const afterFirst = logged.length
     await dispose({ userId: USER, disposition: 'approved', selectedOptionId: OPTION_ID })
 
     expect(logged).toHaveLength(afterFirst)
+    expect(findOne.mock.calls.filter(([entity]) => entity === AgentProposal)).toHaveLength(2)
   })
 })

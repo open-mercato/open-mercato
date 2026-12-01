@@ -12,7 +12,7 @@ Every verdict on an agent proposal (approve, edit, reject, auto-approve) and eve
 
 ## Scope
 
-- `packages/enterprise/src/modules/agent_orchestrator/commands/dispose.ts` — `prepare` (org-scoped decrypted snapshot), `captureAfter` (re-read), `buildLog` (non-replayable, `agent_orchestrator.proposal`, correlation `proposalId`/`agentRunId`/`agentId`/`workflowInstanceId`; skipped when the proposal was not pending, i.e. the idempotent re-dispose no-op). Payload is included in the snapshot only for `edited` verdicts.
+- `packages/enterprise/src/modules/agent_orchestrator/commands/dispose.ts` — capture snapshots from the org-scoped proposal immediately around the write and pass them to `buildLog` (non-replayable, `agent_orchestrator.proposal`, correlation `proposalId`/`agentRunId`/`agentId`/`workflowInstanceId`; skipped when the proposal was not pending, i.e. the idempotent re-dispose no-op). Payload is included in the snapshot only for `edited` verdicts.
 - `packages/enterprise/src/modules/agent_orchestrator/commands/corrections.ts` — `buildLog` for `corrections.create` (non-replayable, `agent_orchestrator.correction`, actor = corrector, related eval case).
 - Unit tests for both.
 

@@ -130,22 +130,7 @@ type ProposalAuditSnapshot = {
   payload?: unknown
 }
 
-async function loadProposalAuditSnapshot(
-  ctx: CommandRuntimeContext,
-  rawInput: unknown,
-): Promise<ProposalAuditSnapshot | null> {
-  const parsed = disposeCommandInputSchema.safeParse(rawInput)
-  if (!parsed.success) return null
-  const input = parsed.data
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const proposal = await findOneWithDecryption(
-    em,
-    AgentProposal,
-    { id: input.proposalId, tenantId: input.tenantId, organizationId: input.organizationId, deletedAt: null },
-    undefined,
-    { tenantId: input.tenantId, organizationId: input.organizationId },
-  )
-  if (!proposal) return null
+function snapshotProposal(proposal: AgentProposal, includePayload: boolean): ProposalAuditSnapshot {
   const snapshot: ProposalAuditSnapshot = {
     id: proposal.id,
     disposition: proposal.disposition,
@@ -158,15 +143,14 @@ async function loadProposalAuditSnapshot(
     workflowInstanceId: proposal.workflowInstanceId ?? null,
     stepId: proposal.stepId ?? null,
   }
-  if (input.disposition === 'edited') snapshot.payload = proposal.payload
+  if (includePayload) snapshot.payload = proposal.payload
   return snapshot
 }
 
-function isProposalAuditSnapshot(value: unknown): value is ProposalAuditSnapshot {
-  if (!value || typeof value !== 'object') return false
-  const record = value as Record<string, unknown>
-  return typeof record.id === 'string' && typeof record.disposition === 'string'
-}
+const proposalAuditSnapshots = new WeakMap<
+  DisposeProposalCommandResult,
+  { before: ProposalAuditSnapshot; after: ProposalAuditSnapshot }
+>()
 
 const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition'], { key: string; fallback: string }> = {
   approved: { key: 'agent_orchestrator.audit.proposals.approve', fallback: 'Approve proposal' },
@@ -177,20 +161,10 @@ const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition
 
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
-  async prepare(rawInput, ctx) {
-    const before = await loadProposalAuditSnapshot(ctx, rawInput)
-    return before ? { before } : null
-  },
-  async captureAfter(rawInput, _result, ctx) {
-    return loadProposalAuditSnapshot(ctx, rawInput)
-  },
-  async buildLog({ input, result, snapshots }) {
-    const before = snapshots.before
-    // Only a verdict that moved the proposal out of `pending` is a data change;
-    // the idempotent re-dispose of an already-terminal proposal writes nothing.
-    // `skipLog`, not `null`: the bus still persists the prepare/captureAfter
-    // snapshots when `buildLog` returns nothing.
-    if (!isProposalAuditSnapshot(before) || before.disposition !== 'pending') return { skipLog: true }
+  async buildLog({ input, result }) {
+    const snapshots = proposalAuditSnapshots.get(result)
+    if (!snapshots) return { skipLog: true }
+    const { before, after } = snapshots
     const correlation = buildProposalAuditCorrelation({
       id: before.id,
       runId: before.runId,
@@ -207,6 +181,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       actorUserId: input.userId ?? null,
       resourceKind: RESOURCE_KIND,
       resourceId: result.proposalId,
+      snapshotBefore: before,
+      snapshotAfter: after,
       context: {
         disposition: result.disposition,
         dispositionBy: result.dispositionBy,
@@ -327,6 +303,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
+    const includePayload = input.disposition === 'edited'
+    const before = snapshotProposal(proposal, includePayload)
     const nextDispositionBy = isAuto ? (input.dispositionBy ?? 'rule:threshold') : actorUserId
 
     // 6. Transition pending → auto_approved | approved | edited | rejected.
@@ -356,6 +334,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       ],
       { transaction: true, label: 'agent_orchestrator.proposals.dispose' },
     )
+
+    const after = snapshotProposal(proposal, includePayload)
 
     // 6b. Flush the cached caseload/detail reads. The verdict is committed, but
     // the list route these are read through is a cached CRUD GET whose tags only
@@ -458,13 +438,15 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
-    return {
+    const result: DisposeProposalCommandResult = {
       proposalId: proposal.id,
       disposition: proposal.disposition,
       dispositionBy: nextDispositionBy,
       selectedOptionId: proposal.selectedOptionId ?? null,
       updatedAt: proposal.updatedAt.toISOString(),
     }
+    proposalAuditSnapshots.set(result, { before, after })
+    return result
   },
 }
 
