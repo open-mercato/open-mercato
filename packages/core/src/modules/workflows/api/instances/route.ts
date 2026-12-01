@@ -29,6 +29,7 @@ import {
   paginationSchema,
 } from '../openapi'
 import * as workflowExecutor from '../../lib/workflow-executor'
+import { scheduleBackgroundWorkflow } from '../../lib/background-execution'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from '../../lib/find-definition'
 import { isComponentKind } from '../../lib/component-guard'
@@ -381,18 +382,7 @@ export async function POST(request: NextRequest) {
     // this process — NOT a durable queue job — so it does not survive a process
     // restart; the executor durably marks the instance FAILED on error, and the
     // async-activity worker / retry endpoint resume any instance left mid-flight.
-    setImmediate(async () => {
-      try {
-        // Create new container and EM for background execution
-        const bgContainer = await createRequestContainer()
-        const bgEm = bgContainer.resolve('em')
-        await workflowExecutor.executeWorkflow(bgEm, bgContainer, instance.id, {
-          userId: auth.sub,
-        })
-      } catch (error) {
-        logger.error('Background workflow execution error', { err: error })
-      }
-    })
+    await scheduleBackgroundWorkflow(instance.id, tenantId, { userId: auth.sub })
 
     return NextResponse.json(
       {
