@@ -4857,7 +4857,7 @@ export default function SalesDocumentDetailPage({
           data={record}
           onDataChange={setRecord}
         />
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           <div className="md:col-span-3">
             <CustomerInlineEditor
               label={t('sales.documents.detail.customer', 'Customer')}
@@ -4899,7 +4899,7 @@ export default function SalesDocumentDetailPage({
           />
         </div>
 
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           {summaryCards.map((card) => {
             if (card.key === 'email') {
               return (
@@ -5149,7 +5149,7 @@ export default function SalesDocumentDetailPage({
         >
           <DialogHeader>
             <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="wrap-anywhere">
               {t('sales.quotes.send.description', 'Email will be sent to:')} {contactEmail ?? t('sales.quotes.send.noEmail', 'No email')}
               <span className="mt-1 block">
                 {t('sales.quotes.send.ccHint', 'Each copy is sent as a separate email. Only the main recipient gets the link to accept the quote.')}

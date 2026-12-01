@@ -15,7 +15,7 @@ No database, route, ACL or successful response changes. HTTP 400 and its `error`
 - Detail page regression: successful and failed delivery both close the dialog, reload validity and version, and use the refreshed optimistic-lock header for another send.
 - Existing email integration flow: warm the exact quote detail URL, send, re-read the same URL without cache busting, assert cache miss and fresh status/version/validity. Run with `ENABLE_CRUD_API_CACHE=true` to exercise cache invalidation.
 - Separate send/edit integration regression: warm detail, send, read the same URL, then edit using the refreshed optimistic-lock version.
-- Browser regression: resend uses the refreshed version after successful delivery and a simulated postcommit delivery failure; failure recovery also runs at a narrow viewport. Real SMTP failure is covered by the route unit test.
+- Browser regression: resend uses the refreshed version after successful delivery and a simulated postcommit delivery failure. At a narrow viewport, a long address fits in the send dialog and the refreshed detail page stays within the viewport. The route unit test exercises a delivery exception.
 - Permission regression: a user with only quote-view access can open the page, lacks the send action, and gets HTTP 403 from a direct send request.
 - Existing quote editing regression retains intentional token invalidation on edits.
 

@@ -234,7 +234,7 @@ for (const emailFailed of [false, true]) {
     const quoteId = await createSalesQuoteFixture(request, token)
     try {
       const prepare = await apiRequest(request, 'PUT', '/api/sales/quotes', {
-        token, data: { id: quoteId, metadata: { customerEmail: `quote-ui-${quoteId}@example.test` } },
+        token, data: { id: quoteId, metadata: { customerEmail: `quote-ui-${quoteId}@mail-long-recipient.example.test` } },
       })
       expect(prepare.status()).toBe(200)
       if (emailFailed) await page.setViewportSize({ width: 390, height: 844 })
@@ -259,9 +259,19 @@ for (const emailFailed of [false, true]) {
         await expect(page.getByRole('dialog')).toBeVisible()
       }
       await openSend()
+      if (emailFailed) {
+        await expect.poll(() => page.getByRole('dialog').evaluate((dialog) =>
+          dialog.scrollWidth <= dialog.clientWidth,
+        )).toBe(true)
+      }
       await page.getByRole('button', { name: 'Send quote', exact: true }).click()
       await expect(page.getByRole('dialog')).toBeHidden()
       await expect(page.getByText(emailFailed ? 'Quote marked as sent, but the email could not be delivered.' : 'Quote sent.', { exact: true })).toBeVisible()
+      if (emailFailed) {
+        await expect.poll(() => page.evaluate(() =>
+          document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        )).toBe(true)
+      }
       await page.screenshot({ path: testInfo.outputPath(`quote-send-${emailFailed ? 'delivery-failed' : 'success'}.png`), fullPage: true })
       const refreshed = await apiRequest(request, 'GET', `/api/sales/quotes?id=${quoteId}`, { token })
       const body = await readJsonSafe<{ items: Array<{ updatedAt: string; status: string }> }>(refreshed)
