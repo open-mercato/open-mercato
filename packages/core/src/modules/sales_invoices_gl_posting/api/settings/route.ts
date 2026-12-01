@@ -6,7 +6,6 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -22,9 +21,9 @@ import {
   type SalesInvoiceGlPostingSettings,
   type SettingsScope,
 } from '../../lib/moduleConfig'
-import { readJsonBody } from '../../lib/routeRequest'
+import { readJsonBody, reportUnexpectedRouteError } from '../../lib/routeRequest'
 
-const logger = createLogger('sales_invoices_gl_posting')
+const SETTINGS_ROUTE_FAILED = 'sales_invoices_gl_posting.settings_route_failed'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['sales_invoices_gl_posting.settings.manage'] },
@@ -127,7 +126,7 @@ async function errorResponse(err: unknown, method: string) {
       { status: 503 },
     )
   }
-  logger.error(`sales_invoices_gl_posting.settings.${method} Unexpected error`, { err })
+  reportUnexpectedRouteError(err, `sales_invoices_gl_posting.settings.${method}`, SETTINGS_ROUTE_FAILED)
   return NextResponse.json(
     { error: translate('sales_invoices_gl_posting.errors.unexpected', 'Internal server error') },
     { status: 500 },
