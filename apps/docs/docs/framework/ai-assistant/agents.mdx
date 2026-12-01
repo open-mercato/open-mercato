@@ -378,6 +378,8 @@ Agent Orchestrator agents accept the same HTTP contract (strict keys, capped val
 
 File-defined agents (`agents/<id>/`) run on the native runtime by default and accept `callSettings` like code agents. OpenCode cannot apply per-call settings, so for an agent that runs there these doors refuse non-empty `callSettings` with `422` and `code: "agent_call_settings_unsupported"` instead of running on the agent's defaults. The ai-assistant dispatcher path refuses them too: `agent_call_settings_unsupported` for MCP agent tools, `422 dispatch_option_unsupported` on `run-object`.
 
+`defineAgent` accepts `allowRuntimeOverride` (and the deprecated `allowRuntimeModelOverride` alias) and forwards it to the projected ai-assistant definition. An agent that sets `allowRuntimeOverride: false` runs only on its own `modelSettings`: the three HTTP doors above refuse non-empty `callSettings` with `400` and `code: "runtime_override_disabled"`.
+
 ```ts
 const result = await runAiAgentObject({
   agentId: 'catalog.extract',
