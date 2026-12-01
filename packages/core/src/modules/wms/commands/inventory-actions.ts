@@ -1504,6 +1504,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
  * Used by `wms.inventory.receive` and by ASN QC-pass receive so stock + line
  * qty + putaway can share one transactional boundary (nested commandBus
  * receives cannot participate in the ASN row lock).
+ * An idempotent replay returns the original movement before the tracking
+ * policy is re-checked, so a receipt accepted before the profile started
+ * requiring lot/serial data can still be retried with the same identity.
  */
 export type InventoryReceiveMutationResult = {
   movementId: string
@@ -1592,10 +1595,6 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
-  // A movement replay must win over the current tracking policy: a receipt
-  // accepted before the profile started requiring lot/serial data is still
-  // retried with the same identity and must return the original movement
-  // rather than a fresh 422.
   enforceInventoryTrackingRequirements(profile, {
     lotId: resolvedLotId ?? null,
     serialNumber: input.serialNumber ?? null,
