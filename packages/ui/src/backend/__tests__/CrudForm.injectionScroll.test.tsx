@@ -33,6 +33,7 @@ import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
 import * as customFieldForms from '../utils/customFieldForms'
+import { createCrudFormError } from '../utils/serverErrors'
 
 const originalResponse = Object.getOwnPropertyDescriptor(globalThis, 'Response')
 beforeAll(() => {
@@ -58,6 +59,31 @@ describe('CrudForm injection-block scroll behavior', () => {
     scrollSpy = jest.fn()
     // jsdom does not implement scrollIntoView
     ;(Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrollSpy
+  })
+
+  it('shows a localized rejection when the validation transformer removes every field error', async () => {
+    triggerEventMock.mockImplementation(async (event: string, data: Record<string, unknown>) => (
+      event === 'transformValidation' ? { ok: true, data: {} } : { ok: true, data }
+    ))
+    const message = 'Update the description before saving.'
+    const { container } = renderWithProviders(
+      <CrudForm
+        fields={fields}
+        injectionSpotId="crud-form:catalog.product"
+        onSubmit={() => { throw createCrudFormError('Invalid input', { description: 'catalog.errors.description' }) }}
+      />,
+      { dict: { 'catalog.errors.description': message } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    await waitFor(() => expect(triggerEventMock).toHaveBeenCalledWith(
+      'transformValidation', { description: 'catalog.errors.description' }, expect.anything(), expect.anything(),
+    ))
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+    expect(container.querySelector('[data-crud-field-id="description"]')).not.toHaveTextContent(message)
   })
 
   it('reveals the actual blocking message when an injection widget supplies field errors', async () => {

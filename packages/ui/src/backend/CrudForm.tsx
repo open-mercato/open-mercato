@@ -3503,9 +3503,12 @@ function CrudFormImpl<
         mapCrudServerErrorToFormErrors(err, { customEntity, sectionDescriptors: acceptedSectionPolicy?.descriptors })
       const combinedFieldErrors = serverFieldErrors ?? {}
       const hasFieldErrors = Object.keys(combinedFieldErrors).length > 0
+      let hasDisplayableFieldErrors = false
       if (hasFieldErrors) {
         const transformedErrors = await transformValidationErrors(combinedFieldErrors)
-        setErrors(translateValidationErrors(transformedErrors, serverFieldIssues))
+        const translatedErrors = translateValidationErrors(transformedErrors, serverFieldIssues)
+        hasDisplayableFieldErrors = Object.values(translatedErrors).some(Boolean)
+        setErrors(translatedErrors)
         if (process.env.NODE_ENV !== 'production') {
           logger.debug('Submission failed with field errors', { fieldErrors: transformedErrors })
         }
@@ -3532,8 +3535,10 @@ function CrudFormImpl<
           !displayMessage || lowered === 'invalid input' || lowered === highlightedLower
           || matchesFieldMessage || isSectionFieldRejection
         ) {
-          displayMessage = highlightedMessage
-          summarizeFieldErrors = true
+          summarizeFieldErrors = hasDisplayableFieldErrors
+          displayMessage = summarizeFieldErrors
+            ? highlightedMessage
+            : Object.values(translateValidationErrors(combinedFieldErrors, serverFieldIssues)).find(Boolean) || saveErrorMessage
         }
       }
       if (!displayMessage && err instanceof Error && typeof err.message === 'string' && err.message.trim()) {
@@ -3898,8 +3903,8 @@ function CrudFormImpl<
 
   let rejectionMessage: string | undefined
   if (formError && typeof formError !== 'string') {
-    const applicableErrors = Object.entries(errors).filter(([id]) => (
-      !formError.inlineFieldsAtSubmit.has(id) || inlineErrorFieldIds.has(id)
+    const applicableErrors = Object.entries(errors).filter(([id, message]) => (
+      message && (!formError.inlineFieldsAtSubmit.has(id) || inlineErrorFieldIds.has(id))
     ))
     const unmarkedError = applicableErrors.find(([id]) => !inlineErrorFieldIds.has(id))
     rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
