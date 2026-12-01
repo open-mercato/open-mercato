@@ -1068,8 +1068,8 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expectedAssignment: { type: 'documents:document', id: 'document-1' },
   }
 
-  function harness(withContext = true) {
-    const base = createHarness({ partition: partition({
+  function harness(withContext = true, attachments?: Attachment[]) {
+    const base = createHarness({ attachments, partition: partition({
       accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
     }) })
     const container = { resolve: () => ({
@@ -1096,6 +1096,115 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'read' }))
     expect(factory.resolveForPartition).not.toHaveBeenCalled()
     expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('checks metadata authorization for descriptions that include owner metadata', async () => {
+    const { service, driver } = harness()
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'metadata_denied' },
+    )
+
+    await expectStatus(service.describeScoped({ ...readInput, access: 'metadata-and-read' }), 403)
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'metadata' }))
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('evaluates and persists the destination assignments together with the new owner', async () => {
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const destination = { entityId: 'documents:document', recordId: 'document-2' }
+    resolveOwner.mockImplementation(async ({ attachment: candidate, targets }) => (
+      targets.every((target) => target.recordId === candidate.recordId)
+        ? { ok: true }
+        : { ok: false, status: 403, reason: 'unexpected_assignment' }
+    ))
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+        moveAssignments: true,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+    expect(row).toMatchObject({
+      ...destination,
+      storageMetadata: { assignments: [{ type: destination.entityId, id: destination.recordId }] },
+    })
+  })
+
+  it('loads a shared partition once when moving multiple attachments', async () => {
+    const first = attachment()
+    const second = attachment({ id: 'attachment-2' })
+    const { service, em } = harness(true, [first, second])
+    const destination = { entityId: 'messages:message', recordId: 'sent-message' }
+    resolveOwner.mockResolvedValue({ ok: true })
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [first.id, second.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+
+    expect(em.find.mock.calls.filter(([entity]: [unknown]) => entity === AttachmentPartition)).toHaveLength(1)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(first).toMatchObject(destination)
+    expect(second).toMatchObject(destination)
+  })
+
+  it('leaves the attachment with its owner when read is allowed and reassignment is denied', async () => {
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'reassign_denied' },
+    )
+    const { service, em } = harness()
+    await expect(service.describeScoped(readInput)).resolves.toMatchObject({ id: readInput.attachmentId })
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [readInput.attachmentId],
+        expectedOwner: readInput.expectedOwner,
+        destination: { entityId: 'messages:message', recordId: 'sent-message' },
+      }, em)
+    }], { transaction: true }), 403)
+    await expect(service.describeScoped(readInput)).resolves.toMatchObject({ id: readInput.attachmentId })
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign' }))
+  })
+
+  it('uses the protected organization partition when another partition has the same code', async () => {
+    registerAttachmentAccessResolvers([])
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const organizationPartition = partition({
+      tenantId: row.tenantId,
+      organizationId: row.organizationId,
+      accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
+    })
+    const sharedPartition = partition({ tenantId: null, organizationId: null })
+    em.find.mockResolvedValueOnce([row]).mockResolvedValueOnce([organizationPartition, sharedPartition])
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination: { entityId: 'messages:message', recordId: 'sent-message' },
+      }, em)
+    }], { transaction: true }), 403)
+
+    expect(em.find).toHaveBeenCalledWith(AttachmentPartition, {
+      code: { $in: ['privateAttachments'] },
+      $or: [
+        { tenantId: null, organizationId: null },
+        { tenantId: row.tenantId, organizationId: null },
+        { tenantId: row.tenantId, organizationId: row.organizationId },
+      ],
+    }, undefined, { tenantId: row.tenantId, organizationId: row.organizationId })
+    expect(row).toMatchObject(readInput.expectedOwner)
   })
 
   it.each(['missing-context', 'missing-provider'])('fails closed with %s for a protected read', async (failure) => {

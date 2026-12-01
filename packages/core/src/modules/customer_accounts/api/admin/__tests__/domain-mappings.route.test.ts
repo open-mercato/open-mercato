@@ -24,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
+      if (name === 'crudMutationGuardService') return { validateMutation: mockGuard, afterMutationSuccess: mockAfterSuccess }
       if (name === 'rbacService') return {
         userHasAllFeatures: mockUserHasAllFeatures,
         resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
@@ -37,11 +38,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFind(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockAfterSuccess(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/services/domainMappingService', () => ({
@@ -220,7 +216,7 @@ describe('domain registration authorization', () => {
     expect(mockService.register).toHaveBeenCalledWith({
       hostname: 'portal.example.test', tenantId, organizationId: organizationA, replacesDomainId: undefined,
     })
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: organizationA, resourceId: mappingId, operation: 'create',
     }))
   })
@@ -250,8 +246,8 @@ describe.each(actions)('domain $name authorization', ({ invoke, mutation }) => {
 
     expect((await invoke()).status).toBe(200)
     expect(mutation).toHaveBeenCalled()
-    expect(mockGuard).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
+    expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
   })
 
   it('preserves tenant-scoped not-found handling', async () => {
