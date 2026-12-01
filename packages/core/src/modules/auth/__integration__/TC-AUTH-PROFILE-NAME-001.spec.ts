@@ -7,6 +7,8 @@ import {
   deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 
+export const integrationMeta = { optionalModules: ['security'] };
+
 /**
  * TC-AUTH-PROFILE-NAME-001: `GET /api/auth/profile` returns the signed-in user's display name.
  * Source spec: .ai/specs/2026-05-09-auth-user-display-name-exposure.md ("Profile Self-Read").
