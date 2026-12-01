@@ -31,6 +31,14 @@ Stop the product-create variant price inputs from losing characters while typing
 
 - `CrudForm` is shared by every backend form; a fix there needs broad unit coverage.
 
+## Investigation findings (2026-12-01, run blocked)
+
+- **Not caused by ffbcdae276 (#8754).** Main's own CI already failed the first attempt of `preserves Polish decimal-comma price magnitudes` before #8754 merged: run 46665539102 (bcc0181e19), 46633552312 (f0ecd16b93, also failed `rejects negative and malformed prices`), 46609103958 (aa6a33e724) and 46604561234 (abc08b63e3, 08:10Z). Runs on near-identical code pass (07:22Z, 22:01Z), so the test is intermittent (roughly half of recent main runs). Main passes only through the retry; PR runs fail when both attempts lose. #8754's own branch failed before and after its test edit.
+- **Mechanism, from the CI trace** (run 46681212906, artifact `integration-test-results-4`, `...imal-comma-price-magnitudes-retry1/trace.zip`): the DOM snapshot taken right after `pressSequentially('12,50')` returns shows the input at `12,`; about 90 ms later it shows `12,0`. So keystroke state updates were not committed before the next key event. React restored the controlled input to the last committed value (dropping `5`), and the late commit applied the value built from the restored DOM (`12,` + `0`). The failures `1250`, `2,50`, `,50` and the lost `fill('abc')` in the malformed-price test fit the same pattern.
+- **Not reproduced locally** (macOS, headless Chromium, ephemeral env): 30+ runs across these setups all passed: the plain file, CPU throttling up to 8x, 6 to 30 extra price kinds, a default tax rate, `feature-check` delayed by 1.5 s, `/_next/static/chunks/` delayed by 0.9 s, and CI's enterprise flags with `OM_OPTIMISTIC_LOCK=all` (18/18).
+- **Ruled out by code reading:** ProductBuilder effects; the CrudForm initial-values merge, custom-field defaults and onFieldChange dispatcher (revision guards hold); `setInjectedFormValue` and `onDataChange` callers (no widget on `crud-form:catalog.product` or `crud-form:*` writes values); the record_locks widget; the lazy AI chat (has its own Suspense boundary); the `Input` primitive (plain passthrough).
+- **Next step:** find what keeps a discrete-input render from committing synchronously on CI's Linux runners. Candidates: a component suspending during the keystroke re-render, or a parent re-render racing ProductBuilder's closure-based `setVariantPrice`/`setVariantField`. A Linux Playwright container against the ephemeral app, or React Profiler/console instrumentation in a CI-only debug build, is the most direct way to capture it.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
