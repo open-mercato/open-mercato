@@ -45,6 +45,22 @@ function normalizeModuleId(moduleId: string): string {
   return moduleId.trim().toLowerCase()
 }
 
+export function parseIntegrationModuleList(value: string | undefined): Set<string> {
+  return new Set((value ?? '').split(',').map(normalizeModuleId).filter(Boolean))
+}
+
+export function filterIntegrationSpecsForModules<T extends Pick<IntegrationSpecDiscoveryItem, 'moduleName' | 'requiredModules'>>(
+  specs: T[],
+  modules: Set<string>,
+): T[] {
+  if (modules.size === 0) return specs
+  return specs.filter((spec) => {
+    if (spec.moduleName === null) return true
+    if (modules.has(normalizeModuleId(spec.moduleName))) return true
+    return spec.requiredModules.some((moduleId) => modules.has(normalizeModuleId(moduleId)))
+  })
+}
+
 function isEnterpriseModulesEnabled(): boolean {
   const rawValue = process.env.OM_ENABLE_ENTERPRISE_MODULES?.trim().toLowerCase()
   return rawValue === 'true' || rawValue === '1' || rawValue === 'yes' || rawValue === 'on'
