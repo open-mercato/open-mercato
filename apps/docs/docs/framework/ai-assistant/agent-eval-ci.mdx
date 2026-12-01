@@ -194,7 +194,7 @@ An `llm_judge` assertion can reference a reusable rubric with `config: { rubricR
 - Built-ins: `rationale_quality`, `groundedness`, `appropriate_abstention`.
 - A code agent can declare more through `evalRubrics` in `defineAgent`. A file-based agent declares them as `agents/<id>/rubrics/<key>.json`, one rubric object per file; the file name is the key. An agent rubric shadows a built-in of the same key.
 - A `rubricRef` that resolves to neither is rejected by `eval-set validate`.
-- The assertion form's **Library rubric** field lists the agent's rubrics and the built-ins by title and shows the selected rubric's wording, evaluation steps and scoring. `GET /api/agent_orchestrator/eval-scorers?agentDefinitionId=<id>` returns the same library, each entry with its full `rubric`.
+- The assertion form's **Library rubric** field lists rubrics for the selected agent and the built-ins it does not shadow. The preview shows the selected rubric's wording, evaluation steps, and scoring. `GET /api/agent_orchestrator/eval-scorers?agentDefinitionId=<id>` requires `agent_orchestrator.eval.manage`. Agent rubric entries include their full `rubric` only when the caller also has `agent_orchestrator.agents.view` in the active organization scope. Other eval managers can still select those entries by key or title.
 - A reference may be tuned with `threshold`, `samples`, `model`, `temperature`, `seed`, `aggregation`, `direction` and `requireReasoning`. The wording and scoring always come from the library.
 
 A rubric file for a file-based agent, for example `agents/deal_summary/rubrics/house_style.json`:
