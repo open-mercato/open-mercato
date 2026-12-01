@@ -22,6 +22,7 @@ import {
   type SalesInvoiceGlPostingSettings,
   type SettingsScope,
 } from '../../lib/moduleConfig'
+import { readJsonBody } from '../../lib/routeRequest'
 
 const logger = createLogger('sales_invoices_gl_posting')
 
@@ -147,7 +148,7 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
-    const body = settingsUpdateSchema.parse(await req.json())
+    const body = settingsUpdateSchema.parse(await readJsonBody(req, context.translate))
     const { updatedAt, ...requested } = body
     const guarded = await runRouteMutationGuards({
       container: context.container,

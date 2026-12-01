@@ -153,6 +153,21 @@ describe('PUT /api/sales_invoices_gl_posting/settings', () => {
     expect(mockSave).not.toHaveBeenCalled()
   })
 
+  it('answers a translated 400 INVALID_JSON for a body that is not JSON, before the schema and the guards', async () => {
+    const { PUT } = await import('../route')
+    const response = await PUT(
+      new Request('http://localhost/api/sales_invoices_gl_posting/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: '{"receivableAccountId":',
+      }),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'The request body is not valid JSON.', code: 'INVALID_JSON' })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockSave).not.toHaveBeenCalled()
+  })
+
   it('returns the guard rejection and does not save', async () => {
     mockGuard.mockResolvedValue({
       ok: false,
