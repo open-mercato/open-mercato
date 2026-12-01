@@ -65,8 +65,8 @@ function isReceiptChecked(delivery: PushNotificationDelivery): boolean {
 
 function readSentTokenGeneration(delivery: PushNotificationDelivery): { hash: string; updatedAt: Date } | null {
   const generation = delivery.providerResponse?.sentTokenGeneration
-  if (!generation || typeof generation !== 'object') return null
-  const { hash, updatedAt } = generation as Record<string, unknown>
+  if (!generation || typeof generation !== 'object' || !('hash' in generation) || !('updatedAt' in generation)) return null
+  const { hash, updatedAt } = generation
   if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || typeof updatedAt !== 'string') return null
   const version = new Date(updatedAt)
   return Number.isNaN(version.getTime()) ? null : { hash, updatedAt: version }

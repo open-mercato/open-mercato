@@ -58,7 +58,6 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
     userId: 'user-1',
     organizationId: null,
     pushToken: 'tok-123456789',
-    pushTokenUpdatedAt: null as Date | null,
     platform: 'ios',
     deletedAt: null,
     ...overrides,
