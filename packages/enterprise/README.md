@@ -45,8 +45,8 @@ Three tiers scale the level of service with company size. Every tier includes th
 | Capability | Basic | Medium | Enterprise |
 |---|---|---|---|
 | Company revenue band | below $25M | $25M–$250M | above $250M |
-| [Enterprise Security Bundle](#enterprise-security-bundle) | Included | Included | Included |
-| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including database backup and restore and protected key rotation | Included | Included | Included |
+| [Enterprise Security Bundle](#enterprise-security-bundle), including MFA, SSO, record locking, and PostgreSQL row-level security (RLS) | Included | Included | Included |
+| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore, safe (protected) key rotation, and maintenance mode | Included | Included | Included |
 | [Enterprise AI Toolkit](#enterprise-ai-toolkit) | Included | Included | Included |
 | Unlimited users & servers (per project / monorepo) | Included | Included | Included |
 | Project sandboxes — *time-limited offer* (dev/staging + prod env, CI/CD, AI SDLC pipeline, 7-day restore) | 1 active project | 3 active projects | 10 active projects |
@@ -94,16 +94,17 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 - **Single sign-on and directory sync** — Connect each organization to its OIDC identity provider. Provision users through SCIM 2.0 or at first sign-in, and map directory groups to application roles. [SSO and directory sync](../../apps/docs/docs/enterprise/sso/index.mdx) · setup guides for [Microsoft Entra ID](../../apps/docs/docs/enterprise/sso/entra-id-setup.mdx), [Google Workspace](../../apps/docs/docs/enterprise/sso/google-workspace-setup.mdx), and [Zitadel](../../apps/docs/docs/enterprise/sso/zitadel-setup.mdx)
 - **Self-service password changes** — Let users change their passwords with current-password verification, password policy checks, and a change notification. Other sessions and outstanding reset links are revoked when the password changes. [Password changes](../../apps/docs/docs/enterprise/security/change-password.mdx)
 - **Record locking** — Prevent accidental overwrites when teams edit the same records. Choose optimistic or exclusive locking, see who is editing, resolve field-level conflicts, and let authorized administrators release locks. [Record locking](../../apps/docs/docs/enterprise/record-locks.mdx)
+- **PostgreSQL row-level security (RLS)** — Enforce an opt-in database-level tenant boundary (`tenant_boundaries`, `OM_TENANT_RLS=on`) alongside application tenant filters, RBAC, encryption, and optimistic locking. Uses a restricted runtime login, a separate privileged maintenance role, and a reviewed table manifest with `FORCE ROW LEVEL SECURITY` (starting with the `customer_entities` canary). [Tenant RLS operations](#tenant-rls-operations) · [Specification](../../.ai/specs/enterprise/2026-11-12-row-level-security.md)
 
 ### Enterprise Maintenance and Deployment Toolkit
 
-- **Maintenance Mode** — schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. See the [maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx).
-- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups, verify archive integrity, and restore into an isolated database. Archives are encrypted by default. Run a recovery exercise with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
-- **Protected Key Rotation and Data Verification** — Rotate between environment-derived keys and Vault KV v2, or replace keys within either provider. The command creates and verifies an encrypted backup before rotation and compares persisted data against the original values afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
+- **Maintenance Mode** — Schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. [Maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx)
+- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups encrypted by default, verify archive integrity, and restore or run recovery exercises into an isolated database with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
+- **Protected (Safe) Key Rotation and Data Verification** — Safely rotate tenant encryption keys offline between environment-derived keys and Vault KV v2, or replace keys within either provider, for one or an explicitly selected all-tenant scope. The command creates and verifies an encrypted backup before rewriting data and independently compares persisted data against the original baseline afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
 - **Edition and version visibility** — See the Enterprise edition and running application version in System Status when verifying a deployment or troubleshooting an environment.
 
-Backup, restore, and protected key rotation use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`
-and `OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and attest commercial rights to run the
+Backup, restore, and protected key rotation use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`,
+`OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and `OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED=true` to run the
 protected commands. Keep recovery artifacts and keys in operator-controlled storage.
 Maintenance mode uses the Enterprise `maintenance` module and needs only `OM_ENABLE_ENTERPRISE_MODULES`.
 
