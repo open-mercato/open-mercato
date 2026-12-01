@@ -4,13 +4,18 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { TimelineSavedViews } from '../TimelineSavedViews'
+import { TimelineSavedViews, type TimelineSavedViewsProps } from '../TimelineSavedViews'
 import type { DealTimelineSavedView } from '../../../../../../lib/dealsTimelineSavedView'
 
 const mockReadApiResultOrThrow = jest.fn()
 const mockApiCallOrThrow = jest.fn()
 const mockFlash = jest.fn()
 let mockScopeVersion = 1
+let mockPerspectivesEnabled: boolean | null = true
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: () => mockPerspectivesEnabled,
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useLocale: () => 'en',
@@ -92,10 +97,10 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function renderViews(client: QueryClient, onApply = jest.fn()) {
+function renderViews(client: QueryClient, onApply = jest.fn(), vocabulary?: TimelineSavedViewsProps['vocabulary']) {
   return render(
     <QueryClientProvider client={client}>
-      <TimelineSavedViews currentView={currentView} onApply={onApply} />
+      <TimelineSavedViews currentView={currentView} onApply={onApply} vocabulary={vocabulary} />
     </QueryClientProvider>,
   )
 }
@@ -106,6 +111,17 @@ describe('TimelineSavedViews', () => {
     mockApiCallOrThrow.mockReset()
     mockFlash.mockClear()
     mockScopeVersion = 1
+    mockPerspectivesEnabled = true
+  })
+
+  it.each([false, null])('does not render or call perspectives APIs when enablement is %s', (enabled) => {
+    mockPerspectivesEnabled = enabled
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = renderViews(client)
+
+    expect(container.childElementCount).toBe(0)
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
   })
 
   it('drops the previous organization views as soon as the scope switches', async () => {
@@ -199,6 +215,23 @@ describe('TimelineSavedViews', () => {
     renderViews(client)
     expect(await screen.findByTestId('timeline-saved-views-empty')).toBeTruthy()
     expect(screen.queryByTestId('timeline-saved-views-error')).toBeNull()
+  })
+
+  it('excludes the tenant’s closed status aliases when applying a saved view that hides closed deals', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onApply = jest.fn()
+    const view = perspective('view-a', 'Pipeline')
+    mockReadApiResultOrThrow.mockResolvedValueOnce({
+      perspectives: [{
+        ...view,
+        settings: { filters: { __namespaced: true, timeline: { v: 1, status: ['open', 'booked'], excludeClosed: true } } },
+      }],
+    })
+
+    renderViews(client, onApply, { won: ['booked'], lost: ['lost'], closed: ['closed'] })
+    fireEvent.click(await screen.findByText('Pipeline'))
+
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ status: ['open'] }))
   })
 
   it('applies the chosen view through onApply', async () => {

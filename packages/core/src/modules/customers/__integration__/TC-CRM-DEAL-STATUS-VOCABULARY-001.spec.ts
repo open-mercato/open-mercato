@@ -25,7 +25,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import { DEAL_STATUS_RECLASSIFICATION_CODE, DEAL_STATUS_RECLASSIFICATION_HEADER, dealStatusReclassificationErrorSchema } from '../data/dealStatusVocabulary'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { formatDealStatusAliases } from '../lib/dealStatusVocabularyInput'
-import { buildPipelineDataRequest } from '../../dashboards/widgets/dashboard/pipeline-summary/config'
+import { buildPipelineDataRequest } from '../widgets/dashboard/pipeline-summary/config'
 
 const SETTINGS_PATH = '/api/customers/settings/deal-status-vocabulary'
 const VOCABULARY = { won: ['acquired', 'delivered'], lost: ['declined'], closed: ['finished'] }
