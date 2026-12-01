@@ -12,6 +12,7 @@ import {
   type SalesInvoiceGlPostingSettings,
 } from '../../lib/moduleConfig'
 import { resolveScopedRouteContext, routeErrorResponse, type ScopedRouteContext } from '../../lib/routeContext'
+import { readJsonBody } from '../../lib/routeRequest'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['sales_invoices_gl_posting.settings.manage'] },
@@ -35,6 +36,7 @@ const SETTINGS_ERRORS = {
     key: 'sales_invoices_gl_posting.errors.invalidRequest',
     fallback: 'The settings request is invalid.',
   },
+  failureCode: 'sales_invoices_gl_posting.settings_route_failed',
 }
 
 function tryResolveConfigService(container: ScopedRouteContext['container']): ModuleConfigService | null {
@@ -73,7 +75,7 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveScopedRouteContext(req)
-    const body = settingsUpdateSchema.parse(await req.json())
+    const body = settingsUpdateSchema.parse(await readJsonBody(req, context.translate))
     const { updatedAt, ...requested } = body
     const guarded = await runRouteMutationGuards({
       container: context.container,

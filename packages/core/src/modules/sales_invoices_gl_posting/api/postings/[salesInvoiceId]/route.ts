@@ -20,6 +20,7 @@ const READ_ERRORS = {
     key: 'sales_invoices_gl_posting.errors.invalidPostingRequest',
     fallback: 'The posting request is invalid.',
   },
+  failureCode: 'sales_invoices_gl_posting.posting_route_failed',
 }
 
 const salesInvoiceIdSchema = z.uuid()

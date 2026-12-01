@@ -1007,7 +1007,10 @@ the `GET` route; both are ordinary authenticated, feature-gated routes.
   `@open-mercato/ui/backend/CrudForm`) with three `<FormField>`-wrapped
   `LedgerAccount` pickers (`receivableAccountId`, `vatOutputAccountId`,
   optional `roundingAccountId`) and a `postingEnabled` checkbox, off by
-  default, for the **active organization**. It loads
+  default, for the **active organization**. The pickers load their options
+  from `GET /api/sales_invoices_gl_posting/settings/accounts` (API
+  Contracts), not from the ledger account list, so they offer only accounts
+  of the active organization and need no ledger feature. It loads
   `GET /api/sales_invoices_gl_posting/settings` into `initialValues`
   (including `updatedAt`) and saves through
   `PUT /api/sales_invoices_gl_posting/settings`; `CrudForm` derives the
@@ -1188,6 +1191,19 @@ readers. No cache operation publishes uncommitted values.
   active organization, read through `lib/moduleConfig.ts`; `updatedAt` is the
   newest `ModuleConfig.updatedAt` among the four rows (`null` when none is
   set) and is the version the PUT compares against.
+- `GET /api/sales_invoices_gl_posting/settings/accounts` — the account
+  options of the settings pickers. `metadata` with `GET: { requireAuth: true,
+  requireFeatures: ['sales_invoices_gl_posting.settings.manage'] }`, the same
+  feature as the settings page and routes, so a settings manager needs no
+  `ledger.accounts.view`. **Query**: optional `search` (matches the account
+  number or description). **Response 200**: `{ items: [{ id, number,
+  description }] }`, at most 50, ordered by number: the active (not deleted)
+  `LedgerAccount`s of exactly the selected organization and tenant, the rule
+  the save enforces with `ACCOUNT_OUT_OF_SCOPE`. It resolves the organization
+  like the settings routes (`resolveOrganizationScopeForRequest().selectedId`,
+  403 outside the caller's filter, 422 `ORGANIZATION_REQUIRED`). The ledger's
+  own list (`GET /api/ledger/accounts`) searches every organization in the
+  caller's scope and requires `ledger.accounts.view`, so it does not fit.
 - `PUT /api/sales_invoices_gl_posting/settings` — the settings write route.
   `metadata` with `PUT: { requireAuth: true, requireFeatures:
   ['sales_invoices_gl_posting.settings.manage'] }`. **Body** (zod,
@@ -1288,7 +1304,7 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `commands/interceptors.ts` | Create | Command interceptor on `sales.invoices.*` refusing changes to a posted invoice (`beforeExecute`, `beforeUndo`) |
 | `lib/moduleConfig.ts` | Create | Reads one settings snapshot and atomically saves the four organization-scoped values (three account IDs and `postingEnabled`) |
 | `lib/accounts.ts` | Create | Shared check that account ids are live `LedgerAccount`s of the organization (422 `ACCOUNT_OUT_OF_SCOPE`), used by settings and posting |
-| `lib/routeContext.ts` | Create | Shared route context (tenant, selected organization, 401/403/422) and error mapping (CrudHttpError, 400, interceptor rejection, 503, 500) |
+| `lib/routeContext.ts` | Create | Shared route context (tenant, selected organization, 401/403/422) and error mapping (CrudHttpError, 400, interceptor rejection, 503, 500 reported to telemetry under a stable code) |
 | `lib/postingAmounts.ts` | Create | Pure functions: balance identity, ledger scale check and journal lines built from the exact decimal strings |
 | `lib/postingDates.ts` | Create | Pure, time-zone-independent resolution of the posting day (explicit `operationDate`, UTC-midnight issue date, else `OPERATION_DATE_REQUIRED`) |
 | `acl.ts` | Create | Invoice posting and settings management features |
@@ -1297,6 +1313,9 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `api/postings/[salesInvoiceId]/route.ts` | Create | `openApi`-documented read route, served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId` |
 | `api/postings/[salesInvoiceId]/post/route.ts` | Create | Custom write route (served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`), dispatches `postSalesInvoiceToLedger` via `commandBus`, mapped to `update` |
 | `api/settings/route.ts` | Create | `GET`/`PUT` module settings (served at `/api/sales_invoices_gl_posting/settings`), organization-qualified keys via `lib/moduleConfig.ts`, mutation guard on `PUT`, `openApi`-documented |
+| `api/settings/accounts/route.ts` | Create | `GET` account options of the settings pickers (served at `/api/sales_invoices_gl_posting/settings/accounts`), active accounts of the selected organization only, `settings.manage`, `openApi`-documented |
+| `lib/settingsAccounts.ts` | Create | Account options query for the settings pickers |
+| `lib/routeRequest.ts` | Create | JSON body reading (400 `INVALID_JSON`) and reporting of unexpected route failures to telemetry |
 | `backend/sales_invoices_gl_posting/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId`/`postingEnabled` config UI, served at `/backend/sales_invoices_gl_posting/settings` |
 | `i18n/{en,pl,de,es,ko}.json` | Create | Settings page labels, settings and posting error messages, the journal entry description and the audit label |
 | `__integration__/TC-SIGP-003-posting.spec.ts`, `__integration__/TC-SIGP-004-posted-invoice-guard.spec.ts` | Create | Posting route and posted-invoice guard integration coverage |
@@ -1887,7 +1906,7 @@ review above hasn't already covered.
 |-------------|------|--------|-------|
 | root AGENTS.md | No direct ORM relationships between modules | Compliant | `SalesInvoiceGlPosting.salesInvoiceId`/`journalEntryId`/`contractorId` and `SalesInvoiceLineRevenueAccount.salesInvoiceLineId`/`accountId` are all plain FK-ids, explicitly "no ORM relation" (Architecture → Entities) |
 | root AGENTS.md | Filter by `organization_id` | Compliant | Both new entities are tenant/org-scoped (Data Models); the command scopes every `sales`/`ledger`/`currencies` read by `tenantId`/`organizationId`, and the module config uses organization-qualified keys so one organization's accounts never configure another's (Module Config, Commands) |
-| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All four routes — `GET`/`POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId[/post]` and `GET`/`PUT /api/sales_invoices_gl_posting/settings` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
+| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All routes — `GET`/`POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId[/post]`, `GET`/`PUT /api/sales_invoices_gl_posting/settings` and `GET /api/sales_invoices_gl_posting/settings/accounts` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
 | packages/core/AGENTS.md → API Routes | `metadata` export with per-method `requireAuth`/`requireFeatures` | Compliant | Each route exports `metadata` with `requireAuth: true` and a feature on its method: `invoices.post` for the two posting routes, `settings.manage` for both settings routes; no top-level `export const requireAuth` |
 | packages/core/AGENTS.md → CRUD Factory | CRUD APIs use `makeCrudRoute` | N/A | No CRUD collection in Phase 1 — the mutation is a custom write route (`POST .../post`, mapped to `update` in the mutation guard registry, mirroring Accounts Payable's own `.../post` route) dispatching `postSalesInvoiceToLedger` via `commandBus`, not a `makeCrudRoute` list/detail surface; the other route is a bespoke single-record GET |
 | packages/core/AGENTS.md | All user input validated with zod before persistence | Compliant | `postSalesInvoiceToLedger`'s input shape and the settings `PUT` body are validated via `data/validators.ts` before any business-rule check or write (Commands, API Contracts) |
@@ -2371,3 +2390,16 @@ Not yet re-reviewed after these edits.
 - Edge Cases: new subsection "Operation date of an issue date with a time of day" with the sales, ledger and time-zone facts and the rule; the art. 20 UoR question (issue date or date of sale, one day for both dates) is ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
 - Risks: the UTC-day risk is replaced by the explicit-day mitigation; whether an organization time zone should replace it later stays ⚠ NEEDS HUMAN CONFIRMATION for architecture.
 - File Manifest: `lib/postingDates.ts`.
+
+### 2026-12-01 — PR 11389 review fixes (settings)
+
+- Settings pickers: a new route `GET /api/sales_invoices_gl_posting/settings/accounts` (feature `sales_invoices_gl_posting.settings.manage`) lists only the active accounts of the selected organization. The pickers no longer use `GET /api/ledger/accounts`, which searches every organization in the caller's scope and requires `ledger.accounts.view`. The route context and error mapping come from `lib/routeContext.ts`.
+- Settings `PUT`: a body that is not JSON answers a translated 400 `INVALID_JSON` (`errors.invalidJson`) before the schema runs.
+- Settings routes: an unexpected failure is reported to telemetry with the stable code `sales_invoices_gl_posting.settings_route_failed` before the translated 500.
+- Module Config: the four settings rows are written by one `insert … on conflict` statement through the lock transaction, on the partial unique index `module_configs_scoped_unique`; the version check, the common version and the error codes are unchanged.
+
+### 2026-12-01 — PR 11389 review fixes carried into the posting routes (AR-3)
+
+- The settings routes and the account options route share `lib/routeContext.ts` (`resolveScopedRouteContext`, `routeErrorResponse`) with the posting routes; the AR-2 `lib/settingsContext.ts` is removed.
+- `routeErrorResponse` takes a stable `failureCode` and reports an unexpected failure to telemetry before the translated 500: `sales_invoices_gl_posting.settings_route_failed` for the settings and account options routes, `sales_invoices_gl_posting.posting_route_failed` for the posting routes.
+- `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post` reads its body with `readJsonBody`: a body that is not JSON answers a translated 400 `INVALID_JSON` before the schema and the mutation guards run.

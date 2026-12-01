@@ -5,6 +5,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { postInvoiceBodySchema } from '../../../../data/validators'
 import { resolveScopedRouteContext, routeErrorResponse } from '../../../../lib/routeContext'
+import { readJsonBody } from '../../../../lib/routeRequest'
 import {
   POST_SALES_INVOICE_COMMAND_ID,
   POSTING_RESOURCE_KIND,
@@ -24,6 +25,7 @@ const POSTING_ERRORS = {
     key: 'sales_invoices_gl_posting.errors.invalidPostingRequest',
     fallback: 'The posting request is invalid.',
   },
+  failureCode: 'sales_invoices_gl_posting.posting_route_failed',
 }
 
 const salesInvoiceIdSchema = z.uuid()
@@ -42,7 +44,7 @@ async function POST(req: Request, context: RouteParams) {
     const params = await context.params
     const salesInvoiceId = salesInvoiceIdSchema.parse(params.salesInvoiceId)
     const route = await resolveScopedRouteContext(req)
-    const body = postInvoiceBodySchema.parse(await req.json())
+    const body = postInvoiceBodySchema.parse(await readJsonBody(req, route.translate))
     const guarded = await runRouteMutationGuards({
       container: route.container,
       req,

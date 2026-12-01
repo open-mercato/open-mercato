@@ -8,6 +8,7 @@
   "sales_invoices_gl_posting.errors.currencyUnresolved": "Die Rechnungswährung ist für diese Organisation nicht eingerichtet.",
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Rechnungen in Fremdwährung können gebucht werden, sobald der Verkauf den Rechnungskurs speichert.",
   "sales_invoices_gl_posting.errors.forbidden": "Zugriff verweigert",
+  "sales_invoices_gl_posting.errors.invalidJson": "Der Anfragetext ist kein gültiges JSON.",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Weisen Sie jeder Rechnungsposition genau ein Erlöskonto zu.",
   "sales_invoices_gl_posting.errors.invalidPostingRequest": "Die Buchungsanfrage ist ungültig.",
   "sales_invoices_gl_posting.errors.invalidRequest": "Die Anfrage für die Einstellungen ist ungültig.",

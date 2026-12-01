@@ -63,15 +63,38 @@ const scopeA = { tenantId: TENANT, organizationId: ORG_A }
 const scopeB = { tenantId: TENANT, organizationId: ORG_B }
 const translate = (_key: string, fallback: string) => fallback
 
+const UPSERT_COLUMNS = 7
+
+function applyUpsert(params: unknown[]) {
+  for (let offset = 0; offset < params.length; offset += UPSERT_COLUMNS) {
+    const [moduleId, name, valueJson, organizationId, tenantId, createdAt, updatedAt] = params.slice(offset, offset + UPSERT_COLUMNS) as [
+      string,
+      string,
+      string | null,
+      string,
+      string,
+      Date,
+      Date,
+    ]
+    const value = valueJson === null ? null : JSON.parse(valueJson)
+    const existing = store.configs.find(
+      (row) => row.moduleId === moduleId && row.name === name && row.tenantId === tenantId,
+    )
+    if (existing) {
+      Object.assign(existing, { valueJson: value, organizationId, updatedAt })
+    } else {
+      store.configs.push({ id: randomUUID(), moduleId, name, valueJson: value, organizationId, tenantId, createdAt, updatedAt })
+    }
+  }
+}
+
 const em = {
-  nativeUpdate: jest.fn(async (_entity: unknown, where: { id: string }, data: Partial<ConfigRow>) => {
-    const row = store.configs.find((candidate) => candidate.id === where.id)
-    if (row) Object.assign(row, data)
-    return row ? 1 : 0
+  execute: jest.fn(async (_sql: string, params: unknown[]) => {
+    applyUpsert(params)
+    return []
   }),
-  insert: jest.fn(async (_entity: unknown, data: Omit<ConfigRow, 'id'>) => {
-    store.configs.push({ id: randomUUID(), ...data })
-  }),
+  nativeUpdate: jest.fn(),
+  insert: jest.fn(),
 } as unknown as EntityManager
 
 const input = {
@@ -130,6 +153,28 @@ describe('saveSettings', () => {
       `roundingAccountId:${ORG_A}`,
       `postingEnabled:${ORG_A}`,
     ])
+  })
+
+  it('writes the four settings with one upsert on the lock transaction, on the first save and on later saves', async () => {
+    const execute = em.execute as unknown as jest.Mock
+    const first = await saveSettings(em, scopeA, input, null, { translate })
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [sql, params] = execute.mock.calls[0] as [string, unknown[]]
+    expect(sql).toContain('on conflict (module_id, name, tenant_id) where tenant_id is not null')
+    expect(params).toHaveLength(4 * UPSERT_COLUMNS)
+    const versions = params.filter((param): param is Date => param instanceof Date)
+    expect(versions).toHaveLength(8)
+    expect(new Set(versions.map((value) => value.getTime())).size).toBe(1)
+
+    execute.mockClear()
+    const createdAtBefore = store.configs.map((row) => row.createdAt.getTime())
+    const second = await saveSettings(em, scopeA, { ...input, postingEnabled: false }, first.updatedAt!.toISOString(), { translate })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(store.configs).toHaveLength(4)
+    expect(store.configs.map((row) => row.createdAt.getTime())).toEqual(createdAtBefore)
+    expect(second.updatedAt!.getTime()).toBeGreaterThan(first.updatedAt!.getTime())
+    expect((em.nativeUpdate as unknown as jest.Mock)).not.toHaveBeenCalled()
+    expect((em.insert as unknown as jest.Mock)).not.toHaveBeenCalled()
   })
 
   it('keeps each organization apart', async () => {

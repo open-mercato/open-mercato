@@ -133,15 +133,56 @@ function valueFor(name: SettingsKeyName, input: SalesInvoiceGlPostingSettingsInp
   return input[name]
 }
 
+const UPSERT_ROW_PLACEHOLDERS = '(?, ?, ?::jsonb, ?, ?, ?, ?)'
+
+/**
+ * Writes the four settings rows in one statement on the lock transaction
+ * (`txEm.execute`, never `getConnection().execute`). It relies on the partial
+ * unique index `module_configs_scoped_unique` (`module_id`, `name`,
+ * `tenant_id` where `tenant_id` is not null): a missing row is inserted with the
+ * version as `created_at` and `updated_at`, an existing row keeps its
+ * `created_at` and takes the new value, organization and version.
+ */
+async function upsertSettingsRows(
+  txEm: EntityManager,
+  scope: SettingsScope,
+  input: SalesInvoiceGlPostingSettingsInput,
+  version: Date,
+): Promise<void> {
+  const params: unknown[] = []
+  for (const name of SETTINGS_KEY_NAMES) {
+    const value = valueFor(name, input)
+    params.push(
+      SETTINGS_MODULE_ID,
+      organizationConfigKey(name, scope.organizationId),
+      value === null || value === undefined ? null : JSON.stringify(value),
+      scope.organizationId,
+      scope.tenantId,
+      version,
+      version,
+    )
+  }
+  await txEm.execute(
+    `insert into module_configs (module_id, name, value_json, organization_id, tenant_id, created_at, updated_at)
+      values ${SETTINGS_KEY_NAMES.map(() => UPSERT_ROW_PLACEHOLDERS).join(', ')}
+      on conflict (module_id, name, tenant_id) where tenant_id is not null
+      do update set value_json = excluded.value_json,
+                    organization_id = excluded.organization_id,
+                    updated_at = excluded.updated_at`,
+    params,
+  )
+}
+
 /**
  * Saves the four settings of one organization atomically. Inside a
  * transaction-scoped advisory lock (module, tenant, organization) it reads the
  * rows, compares their newest `updatedAt` with `expectedUpdatedAt` (`null`
  * requires that no row exists yet), validates the accounts and writes all four
  * values with one common timestamp strictly greater than the previous version.
- * Rows are written with native inserts and updates so the entity's `onUpdate`
- * hook cannot replace that timestamp. The four qualified keys are invalidated in
- * `ModuleConfigService` only after the lock transaction has committed.
+ * The four rows are written by one upsert statement on the transaction, so the
+ * entity's `onUpdate` hook cannot replace that timestamp. The four qualified
+ * keys are invalidated in `ModuleConfigService` only after the lock transaction
+ * has committed.
  */
 export async function saveSettings(
   em: EntityManager,
@@ -161,24 +202,7 @@ export async function saveSettings(
       options.translate,
     )
     const version = nextVersion(current.updatedAt)
-    const existing = new Map(rows.map((row) => [row.name, row]))
-    for (const name of SETTINGS_KEY_NAMES) {
-      const qualified = organizationConfigKey(name, scope.organizationId)
-      const row = existing.get(qualified)
-      if (row) {
-        await txEm.nativeUpdate(ModuleConfig, { id: row.id }, { valueJson: valueFor(name, input), updatedAt: version })
-      } else {
-        await txEm.insert(ModuleConfig, {
-          moduleId: SETTINGS_MODULE_ID,
-          name: qualified,
-          valueJson: valueFor(name, input),
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          createdAt: version,
-          updatedAt: version,
-        })
-      }
-    }
+    await upsertSettingsRows(txEm, scope, input, version)
     return { ...input, updatedAt: version }
   })
   if (options.invalidate) {

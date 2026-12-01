@@ -7,6 +7,7 @@ const mockAfterSuccess = jest.fn()
 const mockRead = jest.fn()
 const mockSave = jest.fn()
 const mockInvalidate = jest.fn()
+const mockReportError = jest.fn()
 const em = { name: 'em' }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -33,6 +34,10 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('../../../lib/moduleConfig', () => ({
@@ -151,6 +156,43 @@ describe('PUT /api/sales_invoices_gl_posting/settings', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({ error: 'The settings request is invalid.' })
     expect(mockSave).not.toHaveBeenCalled()
+  })
+
+  it('answers a translated 400 INVALID_JSON for a body that is not JSON, before the schema and the guards', async () => {
+    const { PUT } = await import('../route')
+    const response = await PUT(
+      new Request('http://localhost/api/sales_invoices_gl_posting/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: '{"receivableAccountId":',
+      }),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'The request body is not valid JSON.', code: 'INVALID_JSON' })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockSave).not.toHaveBeenCalled()
+  })
+
+  it('reports an unexpected save failure to telemetry under a stable code and answers a translated 500', async () => {
+    const failure = new Error('connection reset')
+    mockSave.mockRejectedValueOnce(failure)
+    const { PUT } = await import('../route')
+    const response = await PUT(put(body))
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Internal server error' })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'sales_invoices_gl_posting',
+      code: 'sales_invoices_gl_posting.settings_route_failed',
+      attributes: { route: 'sales_invoices_gl_posting.settings.PUT', errorName: 'Error' },
+    })
+  })
+
+  it('does not report a mapped rejection to telemetry', async () => {
+    const { PUT } = await import('../route')
+    const response = await PUT(put({ ...body, receivableAccountId: 'not-a-uuid' }))
+    expect(response.status).toBe(400)
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 
   it('returns the guard rejection and does not save', async () => {

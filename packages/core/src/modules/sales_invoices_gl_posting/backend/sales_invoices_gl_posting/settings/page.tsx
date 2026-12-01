@@ -2,16 +2,38 @@
 
 import * as React from 'react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { CrudForm, type CrudFieldOption, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { loadLedgerAccountOptions } from '@open-mercato/core/modules/ledger/backend/lib/optionLoaders'
 
 const SETTINGS_API_PATH = 'sales_invoices_gl_posting/settings'
+const ACCOUNT_OPTIONS_PATH = '/api/sales_invoices_gl_posting/settings/accounts'
+
+type AccountOptionItem = { id?: unknown; number?: unknown; description?: unknown }
+
+async function loadSettingsAccountOptions(query?: string): Promise<CrudFieldOption[]> {
+  const searchParams = new URLSearchParams()
+  const trimmed = query?.trim()
+  if (trimmed) searchParams.set('search', trimmed)
+  const suffix = searchParams.toString()
+  const response = await apiCall<{ items?: AccountOptionItem[] }>(
+    suffix ? `${ACCOUNT_OPTIONS_PATH}?${suffix}` : ACCOUNT_OPTIONS_PATH,
+    undefined,
+    { fallback: { items: [] } },
+  )
+  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  return items.flatMap((item) => {
+    const id = typeof item.id === 'string' ? item.id : null
+    const number = typeof item.number === 'string' ? item.number : null
+    if (!id || !number) return []
+    const description = typeof item.description === 'string' && item.description.length > 0 ? item.description : null
+    return [{ value: id, label: description ? `${number} — ${description}` : number }]
+  })
+}
 
 type SettingsData = {
   receivableAccountId: string | null
@@ -70,14 +92,14 @@ export default function SalesInvoiceGlPostingSettingsPage() {
             type: 'select',
             label: t('sales_invoices_gl_posting.settings.form.field.receivableAccount', 'Receivable account'),
             required: true,
-            loadOptions: (query?: string) => loadLedgerAccountOptions(query),
+            loadOptions: (query?: string) => loadSettingsAccountOptions(query),
           },
           {
             id: 'vatOutputAccountId',
             type: 'select',
             label: t('sales_invoices_gl_posting.settings.form.field.vatOutputAccount', 'Output VAT account'),
             required: true,
-            loadOptions: (query?: string) => loadLedgerAccountOptions(query),
+            loadOptions: (query?: string) => loadSettingsAccountOptions(query),
           },
           {
             id: 'roundingAccountId',
@@ -87,7 +109,7 @@ export default function SalesInvoiceGlPostingSettingsPage() {
               'sales_invoices_gl_posting.settings.form.field.roundingAccountHelp',
               'Needed only for foreign-currency invoices that leave a rounding difference.',
             ),
-            loadOptions: (query?: string) => loadLedgerAccountOptions(query),
+            loadOptions: (query?: string) => loadSettingsAccountOptions(query),
           },
         ],
       },

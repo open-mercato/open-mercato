@@ -8,6 +8,7 @@
   "sales_invoices_gl_posting.errors.currencyUnresolved": "La moneda de la factura no está configurada para esta organización.",
   "sales_invoices_gl_posting.errors.exchangeRateMissing": "Las facturas en moneda extranjera podrán contabilizarse cuando ventas guarde el tipo de cambio de la factura.",
   "sales_invoices_gl_posting.errors.forbidden": "Prohibido",
+  "sales_invoices_gl_posting.errors.invalidJson": "El cuerpo de la solicitud no es un JSON válido.",
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Asigna exactamente una cuenta de ingresos a cada línea de la factura.",
   "sales_invoices_gl_posting.errors.invalidPostingRequest": "La solicitud de contabilización no es válida.",
   "sales_invoices_gl_posting.errors.invalidRequest": "La solicitud de configuración no es válida.",
