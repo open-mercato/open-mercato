@@ -29,7 +29,6 @@ import { LastOperationBanner } from './operations/LastOperationBanner'
 import { RecordConflictBanner } from './conflicts/RecordConflictBanner'
 import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
-import { UpgradeActionBanner } from './upgrades/UpgradeActionBanner'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -98,6 +97,7 @@ export type AppShellProps = {
   productName?: string
   logo?: ShellLogo
   email?: string
+  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. */
   canManageUpgradeActions?: boolean
   groups: {
     id?: string
@@ -586,7 +586,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, email, canManageUpgradeActions = false, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -645,6 +645,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>(() =>
     Object.fromEntries(resolvedGroups.map((g) => [resolveGroupKey(g), true])) as Record<string, boolean>
   )
+  const [openGroupsLoaded, setOpenGroupsLoaded] = React.useState(false)
   const [headerTitle, setHeaderTitle] = React.useState<string | undefined>(currentTitle)
   const [headerBreadcrumb, setHeaderBreadcrumb] = React.useState<Breadcrumb | undefined>(breadcrumb)
   const [navQuery, setNavQuery] = React.useState('')
@@ -761,6 +762,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
     [pathname, searchParams],
   )
 
+  const layoutTopInjectionContext = React.useMemo(
+    () => canManageUpgradeActions === false ? { ...injectionContext, canManageUpgradeActions } : injectionContext,
+    [canManageUpgradeActions, injectionContext],
+  )
+
   // AppShell-owned transport for the current detail record (Phase 0 / S2).
   // Detail pages publish here; the merged context feeds the global
   // `backend:record:current` mount so the record_locks widget can resolve the
@@ -809,6 +815,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
   }, [mobileOpen])
 
   React.useEffect(() => {
+    if (!isChromeReady && resolvedGroups.length === 0) return
     const parsed = readVersionedPreference<Record<string, boolean>>(
       SIDEBAR_OPEN_GROUPS_KEY,
       SIDEBAR_OPEN_GROUPS_VERSION,
@@ -816,6 +823,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       {},
       { legacyIsValid: isBooleanRecord },
     )
+    setOpenGroupsLoaded(true)
     if (Object.keys(parsed).length === 0) return
     setOpenGroups((prev) => {
       const next = { ...prev }
@@ -826,7 +834,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       }
       return next
     })
-  }, [resolvedGroups])
+  }, [isChromeReady, resolvedGroups])
 
   const toggleGroup = (groupId: string) => setOpenGroups((prev) => ({ ...prev, [groupId]: prev[groupId] === false }))
 
@@ -867,8 +875,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
     previousSidebarModeRef.current = sidebarMode
   }, [sidebarMode, collapsed])
   React.useEffect(() => {
+    if (!openGroupsLoaded) return
     writeVersionedPreference(SIDEBAR_OPEN_GROUPS_KEY, SIDEBAR_OPEN_GROUPS_VERSION, openGroups)
-  }, [openGroups])
+  }, [openGroups, openGroupsLoaded])
 
   // Ensure current route's group is expanded on load
   React.useEffect(() => {
@@ -1028,7 +1037,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   <Button
                     variant="muted"
                     onClick={() => toggleGroup(sectionKey)}
-                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                     aria-expanded={open}
                   >
                     <span>{sectionLabel}</span>
@@ -1211,7 +1220,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                             <Button
                               variant="muted"
                               onClick={() => toggleGroup(groupId)}
-                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                               aria-expanded={open}
                             >
                               <span>{g.name}</span>
@@ -1256,6 +1265,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                                         )}
                                       </span>
                                       {!compact && <span>{i.title}</span>}
+                                      <NavItemBadge href={i.href} compact={compact} />
                                     </Link>
                                     {showChildren ? (
                                       <div className={`relative flex flex-col ${compact ? 'items-center' : ''} gap-1`}>
@@ -1289,6 +1299,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                                                 )}
                                               </span>
                                               {!compact && <span>{c.title}</span>}
+                                              <NavItemBadge href={c.href} compact={compact} />
                                             </Link>
                                           )
                                         })}
@@ -1474,7 +1485,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   ? t('ui.sidebar.chevron.scrollTop', 'Scroll to top')
                   : t('ui.sidebar.chevron.scrollBottom', 'Scroll to bottom')
               }
-              className="pointer-events-auto text-muted-foreground/70 hover:text-foreground"
+              className="pointer-events-auto text-muted-foreground hover:text-foreground"
               onClick={() => handleSidebarChevronScroll(sidebarScrollState === 'up' ? 'top' : 'bottom')}
             >
               <span
@@ -1548,8 +1559,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                           </Link>
                         </BreadcrumbLink>
                       ) : (
-                        <BreadcrumbPage aria-label={home.label}>
+                        <BreadcrumbPage>
                           <Home className="size-4" aria-hidden="true" />
+                          <span className="sr-only">{home.label}</span>
                         </BreadcrumbPage>
                       )}
                     </BreadcrumbItem>
@@ -1611,10 +1623,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
         <ProgressTopBar t={t} className="sticky top-0 z-sticky" completedAutoHideMs={progressCompletedAutoHideMs} />
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
-          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
+          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
-          {canManageUpgradeActions ? <UpgradeActionBanner /> : null}
           <LastOperationBanner />
           <RecordConflictBanner />
           <InjectionSpot spotId={BACKEND_RECORD_CURRENT_INJECTION_SPOT_ID} context={recordInjectionContext} />
@@ -1622,7 +1633,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
             spotId={LEGACY_GLOBAL_MUTATION_INJECTION_SPOT_ID}
             context={injectionContext}
           />
-          <div id="om-top-banners" className="mb-3 space-y-2" />
+          <div id="om-top-banners" className="mb-3 space-y-2 empty:hidden" />
           <OrganizationScopeBoundary active={isOnSettingsPath}>
             <BackendRecordInjectionContextProvider setCurrentRecordInjectionContext={setCurrentRecordInjectionContext}>
               {children}
@@ -1631,7 +1642,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
           <InjectionSpot spotId={BACKEND_LAYOUT_FOOTER_INJECTION_SPOT_ID} context={injectionContext} />
         </main>
         {hideFooter ? null : (
-          <footer className="border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-4 py-3 flex flex-wrap items-center justify-end gap-4">
+          <footer className="border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-4 py-1 flex flex-wrap items-center justify-end gap-4">
             {version ? (
               <span className="text-xs text-muted-foreground">
                 {t('appShell.version', { version })}

@@ -58,11 +58,11 @@ export async function POST(request: Request) {
     const container = await createRequestContainer()
     const token = readCartToken(request)
 
-    const limited = await enforceCartRateLimit(container, request, 'mutate', token)
-    if (limited) return limited
-
     const resolved = await resolveRouteContextOrError(request, container)
     if (!resolved.ok) return resolved.response
+
+    const limited = await enforceCartRateLimit(container, request, 'mutate', token, resolved.routeContext.storeId)
+    if (limited) return limited
     if (!token) return notFoundCartResponse()
 
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -179,12 +179,12 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: cartLineBulkAddRequestSchema },
       responses: [{ status: 200, description: 'Batch processed — see `outcome.results` for per-entry outcomes' }],
       errors: [
-        { status: 400, description: 'Invalid request body, or more than 100 entries' },
+        { status: 400, description: 'Invalid request body, more than 100 entries, or cart_quantity_invalid for an unsupported computed quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
         { status: 409, description: 'Optimistic-lock conflict' },
         { status: 422, description: 'Idempotency key mismatch' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable for this request (§6a.1a)' },
+        { status: 503, description: 'No store context resolvable, or cart_busy after 15 seconds waiting for the line lock. The requested line add/bulk-add phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second, preserving Idempotency-Key.' },
       ],
     },
   },
