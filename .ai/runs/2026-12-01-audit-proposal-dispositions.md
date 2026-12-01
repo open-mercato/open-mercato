@@ -50,6 +50,7 @@ PR: #11380
 - [x] 1.1 Add prepare/captureAfter/buildLog to the dispose command — e130ff4b7d
 - [x] 1.2 Add buildLog to the corrections.create command — a5e72cc340
 - [x] 1.3 Unit tests for the new audit metadata — 3798d115a9
+- [x] 1.4 Integration check that a reject is listed on the run actions — 5edabb9006
 
 ### Phase 2: Validation
 
