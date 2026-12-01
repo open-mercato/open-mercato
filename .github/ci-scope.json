@@ -23,6 +23,7 @@
       "channel_fcm",
       "channel_gmail",
       "channel_imap",
+      "channel_ms365",
       "channel_resend",
       "channel_ses",
       "channel_smtp",
