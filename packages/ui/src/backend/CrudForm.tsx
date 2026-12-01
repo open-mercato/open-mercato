@@ -943,7 +943,7 @@ function CrudFormImpl<
   // the next render; a ref flips on the first call and rejects duplicates.
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
-  const [formError, setFormError] = React.useState<string | null>(null)
+  const [formError, setFormError] = React.useState<string | { fieldSummary: string } | null>(null)
   const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
   const rejectionRef = React.useRef<HTMLDivElement>(null)
   const [activeRejection, setActiveRejection] = React.useState(false)
@@ -2761,7 +2761,7 @@ function CrudFormImpl<
           .filter((message) => message.trim().length > 0),
       )
       setFormError((prev) => {
-        if (!prev) return prev
+        if (typeof prev !== 'string' || !prev) return prev
         const normalized = prev.trim()
         if (!normalized) return null
         if (normalized === highlightedMessage || translatedMessages.has(normalized)) {
@@ -3108,6 +3108,7 @@ function CrudFormImpl<
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
+    if (e.target !== e.currentTarget) return
     e.preventDefault()
     if (formReadOnly || !canSubmit) return
     if (submittingRef.current) return
@@ -3499,7 +3500,8 @@ function CrudFormImpl<
       let displayMessage = optimisticLockConflict
         ? t('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.')
         : typeof helperMessage === 'string' && helperMessage.trim() ? helperMessage.trim() : ''
-      if (hasFieldErrors) {
+      let summarizeFieldErrors = false
+      if (hasFieldErrors && !optimisticLockConflict) {
         const lowered = displayMessage.toLowerCase()
         const highlightedLower = highlightedMessage.toLowerCase()
         // When the only message we have is one that already duplicates a field's
@@ -3516,6 +3518,7 @@ function CrudFormImpl<
           || matchesFieldMessage || isSectionFieldRejection
         ) {
           displayMessage = highlightedMessage
+          summarizeFieldErrors = true
         }
       }
       if (!displayMessage && err instanceof Error && typeof err.message === 'string' && err.message.trim()) {
@@ -3539,9 +3542,7 @@ function CrudFormImpl<
       } else if (!hasFieldErrors) {
         flash(displayMessage, 'error')
       }
-      // Always set the inline banner, even with field errors — it is the only
-      // top-level signal the save failed when the toast above is suppressed.
-      setFormError(displayMessage)
+      setFormError(summarizeFieldErrors ? { fieldSummary: displayMessage } : displayMessage)
     } finally {
       // A successful submit that kicks off the success-redirect keeps the form
       // "pending"/locked until it actually unmounts, so a second submit fired
@@ -3878,7 +3879,16 @@ function CrudFormImpl<
     t,
   ])
 
-  const rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+  let rejectionMessage: string | undefined
+  if (formError && typeof formError !== 'string') {
+    const applicableErrors = Object.entries(errors).filter(([id]) => (
+      !hiddenBaseFieldIds.has(id) && !hiddenGroupFieldIds.has(id) && !hiddenInjectedFieldIds.has(id)
+    ))
+    const unmarkedError = applicableErrors.find(([id]) => !fieldById.has(id) || fieldById.get(id)?.disabled)
+    rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
+  } else {
+    rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+  }
   const rejectionBanner = rejectionMessage ? (
     <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24" data-crud-form-error>
       <ErrorMessage label={rejectionMessage} />
