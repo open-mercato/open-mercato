@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createQueue } from '../factory'
 import type { QueuedJob } from '../types'
+import { QueueIntrospectionUnavailableError } from '../introspection'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -372,6 +373,118 @@ describe('Queue - local strategy', () => {
     await writerB.close()
   }, 60_000)
 
+  // Regression (#10630): `queue.json` was created before the queue lock with an
+  // exclusive `writeFile`, which is an open followed by a write. An instance
+  // holding the lock could read the still empty file and quarantine it.
+  test('an instance never reads the queue file while another one is still creating it', async () => {
+    const queueDir = path.join('.mercato', 'queue', 'creation-race-queue')
+    const queuePath = path.join(queueDir, 'queue.json')
+    const creator = createQueue<{ writer: string }>('creation-race-queue', 'local')
+    const contender = createQueue<{ writer: string }>('creation-race-queue', 'local')
+
+    let resumeCreation = () => {}
+    const creationResumed = new Promise<void>((resolve) => { resumeCreation = resolve })
+    let creationPaused = false
+    const realWriteFile = fs.promises.writeFile
+    const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
+      async (target, content, options) => {
+        if (creationPaused || !path.basename(String(target)).startsWith('queue.json')) {
+          return realWriteFile(target, content, options)
+        }
+        const handle = await fs.promises.open(String(target), 'wx')
+        await handle.close()
+        creationPaused = true
+        await creationResumed
+        return realWriteFile(target, content, 'utf8')
+      },
+    )
+    let blockedLockAttempts = 0
+    const realMkdir = fs.promises.mkdir
+    const mkdirSpy = jest.spyOn(fs.promises, 'mkdir').mockImplementation(
+      async (target, options) => {
+        try {
+          return await realMkdir(target, options)
+        } catch (error: unknown) {
+          if (String(target).endsWith('queue.lock')) blockedLockAttempts++
+          throw error
+        }
+      },
+    )
+
+    try {
+      const created = creator.enqueue({ writer: 'creator' })
+      await waitUntil(() => creationPaused)
+
+      let contenderSettled = false
+      const contended = contender.enqueue({ writer: 'contender' })
+      const observedContender = contended.finally(() => { contenderSettled = true })
+      observedContender.catch(() => {})
+      await waitUntil(() => contenderSettled || blockedLockAttempts > 0)
+
+      const publishedWhilePaused = fs.existsSync(queuePath)
+      resumeCreation()
+
+      await expect(Promise.all([created, observedContender])).resolves.toHaveLength(2)
+      expect(publishedWhilePaused).toBe(false)
+      expect(readJson(queuePath).map((job: { payload: { writer: string } }) => job.payload.writer).sort())
+        .toEqual(['contender', 'creator'])
+      expect(fs.readdirSync(queueDir)
+        .filter((fileName) => fileName.startsWith('queue.corrupted.') || fileName.endsWith('.tmp')))
+        .toEqual([])
+    } finally {
+      resumeCreation()
+      writeFileSpy.mockRestore()
+      mkdirSpy.mockRestore()
+      await creator.close()
+      await contender.close()
+    }
+  })
+
+  test('the queue files are created only while the queue lock is held', async () => {
+    const queueDir = path.join('.mercato', 'queue', 'locked-creation-queue')
+    const lockPath = path.join(queueDir, 'queue.lock')
+    const queue = createQueue<{ value: number }>('locked-creation-queue', 'local')
+    const writesWithoutLock: string[] = []
+    const realWriteFile = fs.promises.writeFile
+    const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
+      async (target, content, options) => {
+        const fileName = path.basename(String(target))
+        if (/^(queue|state)\.json/.test(fileName) && !fs.existsSync(lockPath)) {
+          writesWithoutLock.push(fileName)
+        }
+        return realWriteFile(target, content, options)
+      },
+    )
+
+    try {
+      await queue.enqueue({ value: 1 })
+      expect(writesWithoutLock).toEqual([])
+      expect(readJson(path.join(queueDir, 'state.json'))).toEqual({})
+    } finally {
+      writeFileSpy.mockRestore()
+      await queue.close()
+    }
+  })
+
+  test('a worker starting on a fresh queue directory creates the queue file and watches it', async () => {
+    const queue = createQueue<{ value: number }>('fresh-worker-queue', 'local')
+    const queuePath = path.join('.mercato', 'queue', 'fresh-worker-queue', 'queue.json')
+    const watchSpy = jest.spyOn(fs, 'watch')
+    queueLoggerError.mockClear()
+
+    try {
+      await queue.process(() => {})
+
+      expect(readJson(queuePath)).toEqual([])
+      expect(watchSpy.mock.calls.map(([target]) => path.resolve(String(target))))
+        .toContain(path.resolve(queuePath))
+      expect(queueLoggerError).not.toHaveBeenCalled()
+    } finally {
+      await queue.close()
+      watchSpy.mockRestore()
+    }
+  })
+
   // Regression (#5149): `queue.json` was persisted with a plain `writeFile`,
   // which truncates the existing inode and then streams the payload into it.
   // Persisting through a temp file plus `rename` replaces the inode instead, so
@@ -386,13 +499,12 @@ describe('Queue - local strategy', () => {
       await queue.enqueue({ value: 1 })
       await queue.enqueue({ value: 2 })
 
-      // The invariant, asserted portably: queue.json is only ever created with
-      // the exclusive `wx` flag by ensureDir, never written in place. Every
-      // persist goes to a temp file that is then renamed over it.
-      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target, , options]) => {
-        if (typeof target !== 'string' || path.resolve(target) !== path.resolve(queuePath)) return false
-        return (options as { flag?: string } | undefined)?.flag !== 'wx'
-      })
+      // The invariant, asserted portably: queue.json is never written in place.
+      // Its creation and every persist go to a temp file that is then renamed
+      // over it.
+      const inPlaceWrites = writeFileSpy.mock.calls.filter(
+        ([target]) => typeof target === 'string' && path.resolve(target) === path.resolve(queuePath),
+      )
       expect(inPlaceWrites).toEqual([])
 
       expect(readJson(queuePath)).toHaveLength(2)
@@ -1054,6 +1166,27 @@ describe('Queue - local strategy', () => {
       await queue.close()
     })
 
+    test('stable publication retries do not park a coalesced follow-up but a new identity does', async () => {
+      const queue = createQueue<Payload>(queueName, 'local', {
+        coalesceBy: () => 'order-totals:42',
+      })
+      await queue.enqueue({ value: 1 }, { jobId: 'receipt-first', timeoutMs: 2000 })
+
+      const runs = await whileFirstJobIsRunning(queue, async () => {
+        expect(await queue.enqueue({ value: 2 }, { jobId: 'receipt-first', timeoutMs: 2000 })).toBe('receipt-first')
+        expect(readJson(queuePath)[0].coalesceNext).toBeUndefined()
+        expect(await queue.enqueue({ value: 3 }, { jobId: 'receipt-next', timeoutMs: 2000 })).toBe('receipt-first')
+      })
+
+      expect(runs).toEqual([1])
+      expect(readJson(queuePath)).toEqual([
+        expect.objectContaining({ id: 'receipt-next', payload: { value: 3 }, coalesceKey: 'order-totals:42' }),
+      ])
+      await queue.process((job) => { runs.push(job.payload.value) }, { limit: 1 })
+      expect(runs).toEqual([1, 3])
+      await queue.close()
+    })
+
     test('separate keys and uncoalesced jobs are untouched', async () => {
       const queue = createQueue<Payload>(queueName, 'local')
       const runs: number[] = []
@@ -1558,5 +1691,208 @@ describe('Queue - local strategy', () => {
         await producer.close()
       }
     })
+  })
+})
+
+describe('Queue - local strategy - introspection (#3105)', () => {
+  const origCwd = process.cwd()
+  let tmp: string
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-'))
+    process.chdir(tmp)
+  })
+
+  afterEach(() => {
+    process.chdir(origCwd)
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+  })
+
+  test('getProcessingStats reports an honest empty/partial result (no completed-job store is retained)', async () => {
+    const queue = createQueue('test-queue', 'local')
+
+    const stats = await queue.getProcessingStats!()
+
+    expect(stats).toEqual({ sampleSize: 0, fidelity: 'partial' })
+  })
+
+  test('getInFlightJobsSummary reports waiting jobs oldest-first with a non-negative ageMs, and never reads payload', async () => {
+    const queue = createQueue<{ secret: string }>('test-queue', 'local')
+    await queue.enqueue({ secret: 'first' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await queue.enqueue({ secret: 'second' })
+
+    const inFlight = await queue.getInFlightJobsSummary!({ state: 'waiting', limit: 10 })
+
+    expect(inFlight).toHaveLength(2)
+    expect(inFlight[0].state).toBe('waiting')
+    expect(inFlight[0].ageMs).toBeGreaterThanOrEqual(inFlight[1].ageMs!)
+    expect(JSON.stringify(inFlight)).not.toContain('secret')
+
+    await queue.close()
+  })
+
+  test('getInFlightJobsSummary always reports empty for "active" (no cross-process visibility)', async () => {
+    const queue = createQueue('test-queue', 'local')
+    await queue.enqueue({ value: 1 })
+
+    await expect(queue.getInFlightJobsSummary!({ state: 'active', limit: 10 })).resolves.toEqual([])
+
+    await queue.close()
+  })
+
+  test('getInFlightJobsSummary clamps a client-supplied limit to the server cap', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    for (let i = 0; i < 5; i++) await queue.enqueue({ n: i })
+
+    const inFlight = await queue.getInFlightJobsSummary!({ state: 'waiting', limit: 2 })
+
+    expect(inFlight).toHaveLength(2)
+
+    await queue.close()
+  })
+
+  test('getRecentJobs returns pending jobs newest-first, bounded, including the raw payload (Tier 2 only)', async () => {
+    const queue = createQueue<{ secret: string }>('test-queue', 'local')
+    await queue.enqueue({ secret: 'first' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const secondId = await queue.enqueue({ secret: 'second' })
+
+    const jobs = await queue.getRecentJobs!({ limit: 1 })
+
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({ id: secondId, data: { secret: 'second' } })
+
+    await queue.close()
+  })
+
+  test('getRecentJobs resolves a single job by id', async () => {
+    const queue = createQueue<{ secret: string }>('test-queue', 'local')
+    await queue.enqueue({ secret: 'first' })
+    const targetId = await queue.enqueue({ secret: 'target' })
+
+    const jobs = await queue.getRecentJobs!({ id: targetId, limit: 50 })
+
+    expect(jobs).toEqual([expect.objectContaining({ id: targetId, data: { secret: 'target' } })])
+
+    await queue.close()
+  })
+
+  test('getRecentJobs returns an empty array for an unknown id', async () => {
+    const queue = createQueue('test-queue', 'local')
+
+    await expect(queue.getRecentJobs!({ id: 'missing', limit: 10 })).resolves.toEqual([])
+
+    await queue.close()
+  })
+})
+
+describe('Queue - local strategy - introspection state, type and bounds (#3105)', () => {
+  const origCwd = process.cwd()
+  let tmp: string
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-'))
+    process.chdir(tmp)
+  })
+
+  afterEach(() => {
+    process.chdir(origCwd)
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+  })
+
+  test('waiting and delayed partition the pending jobs — no job is listed under both', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    const waitingId = await queue.enqueue({ n: 1 })
+    const delayedId = await queue.enqueue({ n: 2 }, { delayMs: 60_000 })
+
+    const waiting = await queue.getInFlightJobsSummary!({ state: 'waiting', limit: 10 })
+    const delayed = await queue.getInFlightJobsSummary!({ state: 'delayed', limit: 10 })
+
+    expect(waiting.map((job) => job.id)).toEqual([waitingId])
+    expect(delayed.map((job) => job.id)).toEqual([delayedId])
+    expect(delayed[0].state).toBe('delayed')
+
+    await queue.close()
+  })
+
+  test('getRecentJobs reports each pending job under its real state and returns nothing for unretained states', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    const waitingId = await queue.enqueue({ n: 1 })
+    const delayedId = await queue.enqueue({ n: 2 }, { delayMs: 60_000 })
+
+    const all = await queue.getRecentJobs!({ limit: 10 })
+    expect(all.map((job) => [job.id, job.state])).toEqual([[delayedId, 'delayed'], [waitingId, 'waiting']])
+    await expect(queue.getRecentJobs!({ state: 'waiting', limit: 10 })).resolves.toEqual([
+      expect.objectContaining({ id: waitingId, state: 'waiting' }),
+    ])
+    await expect(queue.getRecentJobs!({ state: 'delayed', limit: 10 })).resolves.toEqual([
+      expect.objectContaining({ id: delayedId, state: 'delayed' }),
+    ])
+    for (const state of ['failed', 'completed', 'active'] as const) {
+      await expect(queue.getRecentJobs!({ state, limit: 10 })).resolves.toEqual([])
+    }
+    // A direct id reports the actual state with no state query.
+    await expect(queue.getRecentJobs!({ id: delayedId, limit: 1 })).resolves.toEqual([
+      expect.objectContaining({ id: delayedId, state: 'delayed' }),
+    ])
+
+    await queue.close()
+  })
+
+  test('filters by the payload-free job type', async () => {
+    const queue = createQueue<{ jobType: string }>('test-queue', 'local')
+    await queue.enqueue({ jobType: 'index' })
+    const purgeId = await queue.enqueue({ jobType: 'purge' })
+
+    const waiting = await queue.getInFlightJobsSummary!({ state: 'waiting', type: 'purge', limit: 10 })
+    const recent = await queue.getRecentJobs!({ type: 'purge', limit: 10 })
+
+    expect(waiting.map((job) => [job.id, job.type])).toEqual([[purgeId, 'purge']])
+    expect(recent.map((job) => job.id)).toEqual([purgeId])
+
+    await queue.close()
+  })
+
+  test('zero and negative windows return empty without reading the queue file', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    await queue.enqueue({ n: 1 })
+    const readSpy = jest.spyOn(fs.promises, 'readFile')
+
+    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 0 })).resolves.toEqual([])
+    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: -5 })).resolves.toEqual([])
+    await expect(queue.getRecentJobs!({ limit: 0 })).resolves.toEqual([])
+
+    expect(readSpy).not.toHaveBeenCalled()
+    readSpy.mockRestore()
+    await queue.close()
+  })
+
+  test('refuses to scan a backlog above the bounded-work ceiling instead of reading it all', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    await queue.enqueue({ n: 1 })
+    const queueFile = path.join('.mercato', 'queue', 'test-queue', 'queue.json')
+    // Pad the file past the 8 MiB introspection ceiling without a valid-JSON scan being needed.
+    fs.writeFileSync(queueFile, JSON.stringify([{ id: 'big', payload: { pad: 'x'.repeat(9 * 1024 * 1024) }, createdAt: new Date().toISOString() }]))
+    const readSpy = jest.spyOn(fs.promises, 'readFile')
+
+    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+    await expect(queue.getRecentJobs!({ limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+
+    expect(readSpy).not.toHaveBeenCalled()
+    readSpy.mockRestore()
+    await queue.close()
+  })
+
+  test('does not take the worker file lock while introspecting', async () => {
+    const queue = createQueue<{ n: number }>('test-queue', 'local')
+    await queue.enqueue({ n: 1 })
+    const lockDir = path.join('.mercato', 'queue', 'test-queue', 'queue.lock')
+    fs.mkdirSync(lockDir) // simulate a worker holding the lock
+
+    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).resolves.toHaveLength(1)
+
+    fs.rmSync(lockDir, { recursive: true, force: true })
+    await queue.close()
   })
 })

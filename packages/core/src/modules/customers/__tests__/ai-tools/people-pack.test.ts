@@ -22,10 +22,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -34,6 +34,7 @@ jest.mock(
   },
 )
 
+import './scope-fixture'
 import peopleAiTools from '../../ai-tools/people-pack'
 import { knownFeatureIds, makeCtx } from './shared'
 
@@ -126,19 +127,24 @@ describe('customers.list_people', () => {
     )
   })
 
-  it('pre-resolves companyId via CustomerPersonProfile and passes ids filter', async () => {
+  it('limits company matching to allowed organizations when none is selected', async () => {
     findWithDecryptionMock.mockResolvedValueOnce([
-      { entity: { id: 'p1' } },
-      { entity: 'p2' },
-      { entity: null },
+      { entity: { id: 'p1' }, tenantId: 'tenant-1', organizationId: 'org-1' },
+      { entity: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { entity: null, tenantId: 'tenant-1', organizationId: 'org-1' },
+      { entity: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
     ])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
-    const ctx = makeCtx()
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
     await tool.handler(
       { companyId: '33333333-3333-3333-3333-333333333333' },
       ctx as any,
     )
-    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
+    expect(findWithDecryptionMock.mock.calls[0][2]).toEqual({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-1'] },
+      company: '33333333-3333-3333-3333-333333333333',
+    })
     const operation = runMock.mock.calls[0][0]
     expect(operation.query.ids).toBe('p1,p2')
   })
