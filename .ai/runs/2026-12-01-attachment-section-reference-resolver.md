@@ -51,9 +51,9 @@ Coverage audit #9648, feature row 32 ("Referenced records and rules verified to 
 
 ### Phase 1: Resolver
 
-- [ ] 1.1 Add the resolver with batched scoped lookups
-- [ ] 1.2 Register it in attachments DI
-- [ ] 1.3 Unit tests incl. two-organization isolation
+- [x] 1.1 Add the resolver with batched scoped lookups — c7c52f85d2
+- [x] 1.2 Register it in attachments DI — c7c52f85d2
+- [x] 1.3 Unit tests incl. two-organization isolation — c7c52f85d2
 
 ### Phase 2: Docs and spec
 
