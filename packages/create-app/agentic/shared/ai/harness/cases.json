@@ -520,7 +520,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 143360,
+    "maxTotalContextBytes": 142902,
     "relatedCases": [
       "OMH-008"
     ]
@@ -4557,7 +4557,7 @@
     ],
     "maxContextFiles": 5,
     "maxInitialContextBytes": 40960,
-    "maxTotalContextBytes": 136192,
+    "maxTotalContextBytes": 135457,
     "relatedCases": [
       "OMH-058"
     ],
@@ -5148,7 +5148,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 143360,
+    "maxTotalContextBytes": 142902,
     "relatedCases": [
       "OMH-065"
     ]
@@ -22131,7 +22131,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 74752,
-    "maxTotalContextBytes": 389120,
+    "maxTotalContextBytes": 388608,
     "relatedCases": [
       "OMH-030",
       "OMH-088",
