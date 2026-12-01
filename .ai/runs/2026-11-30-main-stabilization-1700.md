@@ -82,3 +82,5 @@ PR: #11320
 - Both child task slots remain consumed. Continue the existing final reviewer only after the remaining implementation and validation pass; no new child task is permitted.
 
 - Resumed local gate passed the first six configured commands again; the full unit suite is running after the 46 focused currency/numeric cases passed. The same final-review task `ea401ae2` has been continued through the cockpit existing-run API (HTTP 200), preserving the two-task limit. This progress push also synchronizes the reopened PR to the repaired branch head; the reopening event initially referenced the old pre-closure head.
+
+- The full local unit run reached 51/52 successful package tasks; standalone parity and ZIP inspection were the remaining failures. `c922599182` synchronizes the vendored audit script byte-for-byte with the canonical source, retaining failure thresholds and allowlist behavior. Provisioned Info-ZIP as a local test-only tool on PATH; no runtime dependency added. Setup/audit/ZIP focused tests passed: 56. Reviewer archive lacked Git history required by documentation builds; resumed validation must use a real detached Git worktree.
