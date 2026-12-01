@@ -31,10 +31,10 @@ On PR #9424 (run 46666097676) the `Boot crm` and `Boot wms` jobs of `.github/wor
 
 ### Phase 1: Retry wrapper
 
-- [ ] 1.1 Add playwright-install-with-retry.sh
-- [ ] 1.2 Cover the wrapper contract with tests
+- [x] 1.1 Add playwright-install-with-retry.sh — 9dc2026e83
+- [x] 1.2 Cover the wrapper contract with tests — d801c76d35
 
 ### Phase 2: Wire the workflows
 
-- [ ] 2.1 Route every Playwright browser install through the wrapper
-- [ ] 2.2 Guard the wiring with a workflow test
+- [x] 2.1 Route every Playwright browser install through the wrapper — 8df46008e8
+- [x] 2.2 Guard the wiring with a workflow test — d801c76d35
