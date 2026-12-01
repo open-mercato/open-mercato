@@ -92,6 +92,19 @@ describe('Date locale settings page permissions and errors', () => {
     ))
   })
 
+  it.each([
+    ['it-IT', '31 dicembre 2026'],
+    ['fr-FR', '31 décembre 2026'],
+  ])('previews a custom pattern in %s', async (locale, expected) => {
+    jest.mocked(readApiResultOrThrow).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, locale, dateFormat: 'd MMMM yyyy', timeZone: 'UTC' },
+    })
+    renderWithProviders(<DateLocaleSettingsPage />)
+    const preview = await screen.findByTestId('date-locale-preview')
+    expect(within(preview).getByText(expected)).toBeVisible()
+  })
+
   it('translates transport failures instead of showing browser error text', async () => {
     jest.mocked(readApiResultOrThrow).mockRejectedValue(new TypeError('Failed to fetch'))
     renderWithProviders(<DateLocaleSettingsPage />, {

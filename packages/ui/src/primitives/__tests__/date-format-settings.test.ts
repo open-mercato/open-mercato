@@ -20,6 +20,22 @@ const INSTANT = '2026-12-31T23:30:00.000Z'
 describe('settings-aware display helpers', () => {
   afterEach(() => setClientDateLocaleSettings(null))
 
+  it.each([
+    ['it-IT', '31 dicembre 2026'],
+    ['fr-FR', '31 décembre 2026'],
+    ['es-ES', '31 diciembre 2026'],
+    ['ru-RU', '31 декабря 2026'],
+  ])('localizes month names in custom patterns for %s', (locale, expected) => {
+    const effective = settings({ locale, dateFormat: 'd MMMM yyyy', dateTimeFormat: 'd MMMM yyyy HH:mm', timeZone: 'UTC' })
+    expect(formatDisplayDate('2026-12-31', 'en-US', effective)).toBe(expected)
+    expect(formatDisplayDateTime(INSTANT, 'en-US', effective)).toBe(`${expected} 23:30`)
+  })
+
+  it('preserves stand-alone month forms and quoted month tokens', () => {
+    const effective = settings({ locale: 'ru-RU', dateFormat: "LLLL 'MMMM'" })
+    expect(formatDisplayDate('2026-12-31', 'en-US', effective)).toBe('декабрь MMMM')
+  })
+
   it('renders an instant in the configured timezone', () => {
     expect(formatDisplayDate(INSTANT, 'en-US', settings({ timeZone: 'UTC' }))).toBe('Dec 31, 2026')
     expect(formatDisplayDate(INSTANT, 'en-US', settings({ timeZone: 'Europe/Warsaw' }))).toBe('Jan 1, 2027')
