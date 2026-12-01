@@ -387,12 +387,10 @@ describe('Queue - local strategy', () => {
       await queue.enqueue({ value: 2 })
 
       // The invariant, asserted portably: queue.json is never written in place.
-      // ensureDir publishes it with a hard link (or, where links are missing,
-      // an exclusive `wx` create), and every persist goes to a temp file that
-      // is then renamed over it.
-      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target, , options]) => {
-        if (typeof target !== 'string' || path.resolve(target) !== path.resolve(queuePath)) return false
-        return (options as { flag?: string } | undefined)?.flag !== 'wx'
+      // Its creation and every persist go to a temp file that is then renamed
+      // over it.
+      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target]) => {
+        return typeof target === 'string' && path.resolve(target) === path.resolve(queuePath)
       })
       expect(inPlaceWrites).toEqual([])
 
@@ -404,12 +402,13 @@ describe('Queue - local strategy', () => {
     }
   })
 
-  // Regression (#10630): ensureDir runs before the queue lock and used to
-  // create queue.json with an exclusive `writeFile`, which opens (and so
-  // publishes) an empty file before writing `[]` into it. Another instance
-  // already holding the lock read that empty file, failed to parse it and
-  // quarantined it, rejecting its own enqueue. The creating write is paused
-  // here between its open and its write to hold that window open.
+  // Regression (#10630): queue.json used to be created with an exclusive
+  // `writeFile` before the queue lock was taken, which opens (and so publishes)
+  // an empty file before writing `[]` into it. Another instance already holding
+  // the lock read that empty file, failed to parse it and quarantined it,
+  // rejecting its own enqueue. The creating write is held back here to keep
+  // that window open, with hard links unavailable so no filesystem feature
+  // hides it.
   test('an instance never reads the queue file while another one is still creating it', async () => {
     const queueDir = path.join('.mercato', 'queue', 'creation-race-queue')
     const queuePath = path.join(queueDir, 'queue.json')
@@ -423,6 +422,9 @@ describe('Queue - local strategy', () => {
     const creationResumed = new Promise<void>((resolve) => { resumeCreation = resolve })
     let creationIntercepted = false
 
+    const linkSpy = jest.spyOn(fs.promises, 'link').mockRejectedValue(
+      Object.assign(new Error('operation not permitted'), { code: 'EPERM' }),
+    )
     const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(async (target, data, options) => {
       const targetsQueueFile = typeof target === 'string' && path.basename(target).startsWith('queue.json')
       if (creationIntercepted || !targetsQueueFile || typeof data !== 'string') {
@@ -444,10 +446,14 @@ describe('Queue - local strategy', () => {
       const creatorEnqueue = creator.enqueue({ writer: 'creator' })
       await within(creationPaused, 5000)
 
-      await expect(within(reader.enqueue({ writer: 'reader' }), 5000)).resolves.toEqual(expect.any(String))
+      expect(fs.existsSync(queuePath)).toBe(false)
+      const readerEnqueue = reader.enqueue({ writer: 'reader' })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(fs.existsSync(queuePath)).toBe(false)
 
       resumeCreation()
       await within(creatorEnqueue, 5000)
+      await expect(within(readerEnqueue, 5000)).resolves.toEqual(expect.any(String))
 
       const stored = readJson(queuePath)
       expect(stored.map((job: QueuedJob<{ writer: string }>) => job.payload.writer).sort()).toEqual(['creator', 'reader'])
@@ -457,28 +463,9 @@ describe('Queue - local strategy', () => {
     } finally {
       resumeCreation()
       writeFileSpy.mockRestore()
+      linkSpy.mockRestore()
       await creator.close()
       await reader.close()
-    }
-  })
-
-  test('creates the queue files without hard links on filesystems that lack them', async () => {
-    const queueDir = path.join('.mercato', 'queue', 'no-link-queue')
-    const queue = createQueue<{ value: number }>('no-link-queue', 'local')
-    const linkSpy = jest.spyOn(fs.promises, 'link').mockRejectedValue(
-      Object.assign(new Error('operation not permitted'), { code: 'EPERM' }),
-    )
-
-    try {
-      await queue.enqueue({ value: 1 })
-
-      expect(linkSpy).toHaveBeenCalled()
-      expect(readJson(path.join(queueDir, 'queue.json'))).toHaveLength(1)
-      expect(readJson(path.join(queueDir, 'state.json'))).toEqual({})
-      expect(fs.readdirSync(queueDir).filter((fileName) => fileName.endsWith('.tmp'))).toEqual([])
-    } finally {
-      linkSpy.mockRestore()
-      await queue.close()
     }
   })
 
@@ -519,13 +506,9 @@ describe('Queue - local strategy', () => {
     const realWriteFile = fs.promises.writeFile
     const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
       async (target: any, content: any, options: any) => {
-        // Stall inside the critical section: a persist writes its temp file only
-        // while this queue holds the lock. The exclusive (`wx`) temp file that
-        // creates a missing queue file is written before the lock is taken.
-        const isPersistTempFile = typeof target === 'string'
-          && target.endsWith('.tmp')
-          && options?.flag !== 'wx'
-        if (isPersistTempFile) await stalled
+        // Stall inside the critical section: the temp file is only ever written
+        // while this queue holds the lock.
+        if (typeof target === 'string' && target.endsWith('.tmp')) await stalled
         return realWriteFile(target, content, options)
       },
     )

@@ -107,7 +107,6 @@ const LOCK_RETRY_MIN_MS = 2
 const LOCK_RETRY_MAX_MS = 20
 const RENAME_MAX_RETRIES = 5
 const RENAME_RETRY_BASE_MS = 10
-const HARD_LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
 
 const fsp = fs.promises
 
@@ -249,6 +248,7 @@ export function createLocalQueue<T = unknown>(
     await ensureDir()
     const release = await acquireDirectoryLock()
     try {
+      await initializeFilesLocked()
       return await fn()
     } finally {
       await release()
@@ -401,52 +401,29 @@ export function createLocalQueue<T = unknown>(
       const error = e as NodeJS.ErrnoException
       if (error.code !== 'EEXIST') throw error
     }
-
-    await createFileIfMissing(queueFile, '[]')
-    await createFileIfMissing(stateFile, '{}')
   }
 
   /**
-   * Creates `targetFile` with `content` unless it already exists, without ever exposing it
-   * half-written. `ensureDir` runs before the queue lock is taken, so a plain exclusive `writeFile`
-   * here leaves an empty `queue.json` on disk between its `open` and its `write`, and another
-   * instance already inside the lock reads that empty file, fails to parse it and quarantines it.
-   * Writing a temp file and hard-linking it into place publishes the complete document in one
-   * step, and `link` fails with `EEXIST` instead of replacing a file someone else created first.
+   * Creates `queue.json` and `state.json` when they are missing. It runs only while `queue.lock` is
+   * held, so no other instance can create or persist either file in between, and it publishes each
+   * one with the same temp-file-plus-rename as every persist. A reader therefore never meets a
+   * half-written file: `queue.json` is either absent, which reads as an empty queue, or complete.
+   * Creating the files before the lock, as an exclusive `writeFile` did, exposed an empty
+   * `queue.json` between its `open` and its `write` that a locked reader quarantined as corrupt.
    */
-  async function createFileIfMissing(targetFile: string, content: string): Promise<void> {
+  async function initializeFilesLocked(): Promise<void> {
+    if (!(await fileExists(queueFile))) await writeFileAtomic(queueFile, '[]')
+    if (!(await fileExists(stateFile))) await writeFileAtomic(stateFile, '{}')
+  }
+
+  async function fileExists(targetFile: string): Promise<boolean> {
     try {
       await fsp.access(targetFile)
-      return
+      return true
     } catch (e: unknown) {
       const error = e as NodeJS.ErrnoException
-      if (error.code !== 'ENOENT') throw error
-    }
-
-    const tempFile = `${targetFile}.${crypto.randomUUID()}.tmp`
-    try {
-      await fsp.writeFile(tempFile, content, { encoding: 'utf8', flag: 'wx' })
-      await fsp.link(tempFile, targetFile)
-    } catch (e: unknown) {
-      const error = e as NodeJS.ErrnoException
-      if (error.code === 'EEXIST') return
-      if (!error.code || !HARD_LINK_UNSUPPORTED_CODES.has(error.code)) throw error
-      await createFileExclusively(targetFile, content)
-    } finally {
-      await fsp.rm(tempFile, { force: true }).catch(() => {})
-    }
-  }
-
-  /**
-   * Fallback for filesystems without hard links. It still never replaces an existing file, but the
-   * new file is briefly empty, so it is used only where `link` is not available.
-   */
-  async function createFileExclusively(targetFile: string, content: string): Promise<void> {
-    try {
-      await fsp.writeFile(targetFile, content, { encoding: 'utf8', flag: 'wx' })
-    } catch (e: unknown) {
-      const error = e as NodeJS.ErrnoException
-      if (error.code !== 'EEXIST') throw error
+      if (error.code === 'ENOENT') return false
+      throw error
     }
   }
 
@@ -925,7 +902,9 @@ export function createLocalQueue<T = unknown>(
     const refresh = watcherRefreshChain.then(async () => {
       if (!activeHandler) return
       try {
-        await ensureDir()
+        // The files are created only under the queue lock, so take it once when a fresh queue has
+        // none yet: `fs.watch` needs `queue.json` to exist.
+        if (!(await fileExists(queueFile))) await withFileLock(async () => {})
         const stats = await fsp.stat(queueFile)
         const nextIdentity = { device: stats.dev, inode: stats.ino }
         if (
