@@ -68,3 +68,9 @@ PR: #11320
 
 - Maintainer `patzick` closed #11320 at 2026-11-30T17:46:36Z, before repair commits were pushed. Do not reopen or duplicate the human-closed PR. Preserve the branch, finish the mandatory independent review, and hand the evidence to the active stabilization owner. Remote PR checks remain on the pre-repair head and cannot validate the repaired branch through this closed PR.
 - Local ordered gate passed steps 1–6 after the type repair; `yarn test` failed existing currency command preparation expectations and `CrudForm.localeNumber.test.tsx`. Local `build:app` has not run. These are blockers, not waivers. The active #11302 run independently addressed related tests but still has failing exact-head CI.
+
+## Final review evidence and handoff
+
+- Independent task `ea401ae2` settled on 2026-12-01 without a final verdict. Its notes independently passed the first six configured commands, 29 focused entity/notification cases, 79 schedule-dialog/ActivityCard cases, 18 actual ActivityTimeline cases, strict console validation and template parity. It reproduced unit failures; app build was interrupted. The tentative row-time finding was retracted after tracing the actual ActivityTimeline consumer. This is incomplete review, not approval.
+- Parent re-read the reviewed diff and validated all five focused suites together: 126 tests passed. No source changes followed the reviewed head. No merge, reopening, new PR or automerge occurred.
+- Remaining steps 2.2 and 3.1 stay pending. PR body and run summary capture the closure and validation blockers; this run releases only its own claim. Review evidence is available as `stabilization-review-evidence.md` in the cockpit Assets view.
