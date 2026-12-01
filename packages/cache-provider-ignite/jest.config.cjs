@@ -1,6 +1,8 @@
 /** @type {import('jest').Config} */
 const base = require('../../jest.config.base.cjs')
 
+process.env.CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT = '1'
+
 module.exports = {
   ...base,
   testEnvironment: 'node',

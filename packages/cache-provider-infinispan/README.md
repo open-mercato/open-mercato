@@ -2,7 +2,7 @@
 
 Open Mercato cache provider (`open-mercato/infinispan`) that stores the shared application cache in a **dedicated remote cache on an Infinispan Server** over Hot Rod. It plugs into the v1 cache-provider host of `@open-mercato/cache`; modules keep using the `cache` DI service, tenant scoping and tag invalidation unchanged.
 
-Server-only. ESM with TypeScript types. Placement: `shared` (all app instances see the same entries and invalidations).
+Server-only. ESM with TypeScript types. Placement: `shared` when verified TLS is configured.
 
 ## Install
 
@@ -59,6 +59,8 @@ export const cacheProviders = [
 
 Select it with `CACHE_PROVIDER=open-mercato/infinispan` and a stable `CACHE_PROVIDER_NAMESPACE` per deployment (all instances of one deployment share it; use a new namespace for an incompatible layout change).
 
+Verified TLS is required by default. To use the plaintext test profile, set `CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT=1` in a development or test process. This profile reports `local` placement.
+
 ## Settings
 
 The schema is strict (unknown keys are rejected) and exported as `infinispanSettingsSchema`.
@@ -69,7 +71,7 @@ The schema is strict (unknown keys are rejected) and exported as `infinispanSett
 | `cacheName` | required | Dedicated cache (letters, digits, `.`, `_`, `-`). |
 | `auth.username`, `auth.password` | required | Never logged; `redact()` hides them. |
 | `auth.mechanism` | `SCRAM-SHA-256` | `SCRAM-SHA-256`, `SCRAM-SHA-384`, `SCRAM-SHA-512`, `DIGEST-MD5`. `PLAIN` is not accepted. |
-| `tls` | off | `{ enabled: true, caFiles: [absolute PEM paths], serverName? }`. Server certificates are verified against `caFiles`; `serverName` sets SNI and the name checked against the certificate. |
+| `tls` | required | `{ enabled: true, caFiles: [absolute PEM paths], serverName? }`. Server certificates are verified against `caFiles`; `serverName` sets SNI and the name checked against the certificate. |
 | `protocolVersion` | `4.1` | `4.1`, `4.0`, `3.1`. Protocol auto-negotiation is deliberately unavailable (it crashes the client). |
 | `topologyUpdates` | `true` | Set `false` when the addresses the servers advertise are not reachable from the app (Docker port mapping, NAT). Requests then go to the configured servers and the cluster forwards them. |
 | `connectTimeoutMs` | `5000` | Bound on connecting and authenticating. |
@@ -91,7 +93,7 @@ Only profiles with passing real-engine evidence are listed.
 | Profile | Status |
 |---|---|
 | Infinispan Server `15.2.6.Final`, distributed cache, 2 clustered nodes, SCRAM-SHA-256 over TLS, `topologyUpdates: false` | Supported (conformance, engine suite, failover of one node) |
-| Infinispan Server `15.2.6.Final`, single node, DIGEST-MD5 over plaintext Hot Rod | Supported (conformance, engine suite) |
+| Infinispan Server `15.2.6.Final`, single node, DIGEST-MD5 over plaintext Hot Rod | Development and test opt-in (conformance, engine suite) |
 | DIGEST-MD5 over TLS | Supported (engine suite check) |
 
 Not verified (do not advertise): `topologyUpdates: true` with client-side routing to advertised addresses (could not be exercised behind Docker port mapping); SCRAM-SHA-384/512 (accepted by the schema, same SASL code path, not run); clusters larger than two nodes; cross-site replication; Infinispan versions other than 15.2.6; protocol versions `4.0`/`3.1` beyond decoder unit tests; client certificate (mutual TLS) authentication (not offered by the schema).
@@ -174,7 +176,7 @@ Write latency is flat in tenant size. With layout `v1` the same scope tag sat in
 
 Command: `OM_QUALIFY_OUT=/tmp/qualify.json OM_QUALIFY_SHARDS=64 OM_QUALIFY_CARDINALITY=1000,5000,20000 yarn workspace @open-mercato/cache-provider-infinispan qualify` (manual run, 2026-11-24, layout `v2`).
 
-2-node TLS cluster above, `topologyUpdates: false`, `tagIndexShards: 64`, 2 clients with separate connections running concurrently, 600 ops each (60% get / 30% set of a ~1 KiB JSON value with 2 of 20 tags / 10% `deleteByTags`) over 300 keys in one tenant. Latency is wall-clock per service call including the tenant wrapper (two physical records per logical entry). Commands are Hot Rod commands per call.
+2-node TLS cluster above, `topologyUpdates: false`, `tagIndexShards: 64`, 2 clients with separate connections running concurrently, 600 ops each (60% get / 30% set of a ~1 KiB JSON value with 2 of 20 tags / 10% `deleteByTags`) over 300 keys in one tenant. Latency is wall-clock per service call including the tenant wrapper (this historical run used the two-record host layout). Commands are Hot Rod commands per call.
 
 | Operation | p50 | p95 | Hot Rod commands per call |
 |---|---|---|---|

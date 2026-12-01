@@ -16,15 +16,15 @@ export const MEMCACHED_SETTINGS_DEFAULTS = {
   enumerationBatchSize: 16,
 } as const
 
-const HOST_PATTERN = /^[A-Za-z0-9._:[\]-]+$/
+const loopbackHost = z.enum(['127.0.0.1', '::1'])
 
 /**
  * Settings accepted by the first supported profile: one self-hosted memcached
- * server over plain TCP. Unknown keys (including transport/auth options of
+ * server over loopback TCP. Unknown keys (including transport/auth options of
  * unqualified profiles) are rejected.
  */
 export const memcachedSettingsSchema = z.object({
-  host: z.string().trim().min(1).max(253).regex(HOST_PATTERN, 'Expected a hostname or IP address'),
+  host: z.string().trim().pipe(loopbackHost),
   port: z.number().int().min(1).max(65535).default(MEMCACHED_SETTINGS_DEFAULTS.port),
   bucketCount: z.number().int().min(1).max(4096).default(MEMCACHED_SETTINGS_DEFAULTS.bucketCount),
   maxItemBytes: z.number().int().min(4 * 1024).max(128 * 1024 * 1024).default(MEMCACHED_SETTINGS_DEFAULTS.maxItemBytes),

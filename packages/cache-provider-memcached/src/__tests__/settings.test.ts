@@ -20,15 +20,24 @@ const env = { CACHE_PROVIDER: MEMCACHED_PROVIDER_ID, CACHE_PROVIDER_NAMESPACE: '
 
 describe('memcached settings schema', () => {
   it('applies documented defaults for the single-server profile', () => {
-    const parsed = memcachedSettingsSchema.parse({ host: 'cache.internal' })
-    expect(parsed).toEqual({ host: 'cache.internal', ...MEMCACHED_SETTINGS_DEFAULTS })
+    const parsed = memcachedSettingsSchema.parse({ host: '127.0.0.1' })
+    expect(parsed).toEqual({ host: '127.0.0.1', ...MEMCACHED_SETTINGS_DEFAULTS })
   })
 
   it('rejects unknown keys, including transport and auth options of unqualified profiles', () => {
     for (const extra of [{ tls: true }, { password: 'secret' }, { username: 'u' }, { servers: ['a:1'] }]) {
-      const result = memcachedSettingsSchema.safeParse({ host: 'cache.internal', ...extra })
+      const result = memcachedSettingsSchema.safeParse({ host: '127.0.0.1', ...extra })
       expect(result.success).toBe(false)
     }
+  })
+
+  it.each(['localhost', 'cache.internal', '192.0.2.1', '0.0.0.0', '::ffff:127.0.0.1'])(
+    'rejects plaintext connections to %s',
+    (host) => expect(memcachedSettingsSchema.safeParse({ host }).success).toBe(false),
+  )
+
+  it('accepts literal IPv6 loopback', () => {
+    expect(memcachedSettingsSchema.safeParse({ host: '::1' }).success).toBe(true)
   })
 
   it('bounds item, bucket, retry, batching and timeout limits', () => {
@@ -44,21 +53,21 @@ describe('memcached settings schema', () => {
       { port: 70000 },
     ]
     for (const override of invalid) {
-      expect(memcachedSettingsSchema.safeParse({ host: 'h', ...override }).success).toBe(false)
+      expect(memcachedSettingsSchema.safeParse({ host: '127.0.0.1', ...override }).success).toBe(false)
     }
     expect(memcachedSettingsSchema.safeParse({ host: 'bad host' }).success).toBe(false)
   })
 
-  it('resolves through a registration with shared placement', async () => {
+  it('resolves through a registration with local placement', async () => {
     const resolved = await resolveCacheProvider([registration({ host: '127.0.0.1', port: 11212, bucketCount: 8 })], { env })
     expect(resolved).not.toBeNull()
     expect(resolved?.id).toBe(MEMCACHED_PROVIDER_ID)
-    expect(resolved?.placement).toBe('shared')
+    expect(resolved?.placement).toBe('local')
     expect(resolved?.config).toMatchObject({ host: '127.0.0.1', port: 11212, bucketCount: 8 })
   })
 
   it('reports invalid settings with field paths and without echoing values', async () => {
-    const promise = resolveCacheProvider([registration({ host: 'h', casRetries: -1, secretToken: 'do-not-leak' })], { env })
+    const promise = resolveCacheProvider([registration({ host: '127.0.0.1', casRetries: -1, secretToken: 'do-not-leak' })], { env })
     await expect(promise).rejects.toMatchObject({
       code: 'invalid_settings',
       fieldPaths: expect.arrayContaining(['casRetries']),
@@ -70,10 +79,10 @@ describe('memcached settings schema', () => {
   })
 
   it('redacts to non-sensitive operational settings only', () => {
-    const config = memcachedSettingsSchema.parse({ host: 'cache.internal', port: 11222 })
+    const config = memcachedSettingsSchema.parse({ host: '127.0.0.1', port: 11222 })
     const redacted = redactMemcachedSettings(config)
     expect(redacted).toEqual({
-      host: 'cache.internal',
+      host: '127.0.0.1',
       port: 11222,
       transport: 'tcp',
       bucketCount: MEMCACHED_SETTINGS_DEFAULTS.bucketCount,
@@ -89,6 +98,6 @@ describe('memcached settings schema', () => {
   it('declares the v1 provider contract', () => {
     expect(provider.apiVersion).toBe(1)
     expect(provider.id).toBe('open-mercato/memcached')
-    expect(provider.capability(memcachedSettingsSchema.parse({ host: 'h' }))).toEqual({ placement: 'shared' })
+    expect(provider.capability(memcachedSettingsSchema.parse({ host: '127.0.0.1' }))).toEqual({ placement: 'local' })
   })
 })

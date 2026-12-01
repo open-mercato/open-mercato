@@ -52,7 +52,7 @@ function createMemoryClient(): MemcachedClient & { items: Map<string, MemcachedI
 describe('memcached strategy (in-memory client, logic only)', () => {
   it('drops the previous copy before refusing an oversize value', async () => {
     const client = createMemoryClient()
-    const config = memcachedSettingsSchema.parse({ host: 'memory', bucketCount: 2, casBackoffMs: 0 })
+    const config = memcachedSettingsSchema.parse({ host: '127.0.0.1', bucketCount: 2, casBackoffMs: 0 })
     const context = createCacheProviderHostContext({ id: 'open-mercato/memcached', namespace: 'unit' })
     const strategy = createMemcachedStrategy(client, config, context, { itemSizeMax: 64 * 1024 })
     await strategy.set('k', 'small', { tags: ['t'] })

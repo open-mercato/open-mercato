@@ -66,7 +66,15 @@ async function bundleWorker() {
 }
 
 function startWorker(workerModule, env) {
-  const child = spawn(process.execPath, [workerModule], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, [workerModule], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT: '1',
+      ...env,
+    },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
   let buffer = ''
   const lines = []
   let notify = null

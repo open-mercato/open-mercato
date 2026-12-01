@@ -37,12 +37,13 @@ describe('memcached bucket layout', () => {
     }
   })
 
-  it('co-locates the wrapper value and metadata records of one logical key', () => {
+  it('keeps current host keys tenant-scoped and legacy pairs in one bucket', () => {
     const value = resolvePhysicalCacheValueKey('orders:42', 'tenant-a')
-    const meta = value.replace(':key:k:', ':key:meta:')
-    expect(value).not.toBe(meta)
-    expect(routingKey(value)).toBe(routingKey(meta))
-    expect(bucketItemKeyFor('ns', 64, value)).toBe(bucketItemKeyFor('ns', 64, meta))
+    const legacyValue = `tenant:tenant-a:key:k:${'a'.repeat(64)}`
+    const legacyMeta = legacyValue.replace(':key:k:', ':key:meta:')
+    expect(routingKey(value)).toBe(value)
+    expect(routingKey(legacyValue)).toBe(routingKey(legacyMeta))
+    expect(bucketItemKeyFor('ns', 64, legacyValue)).toBe(bucketItemKeyFor('ns', 64, legacyMeta))
     const otherTenant = resolvePhysicalCacheValueKey('orders:42', 'tenant-b')
     expect(routingKey(otherTenant)).not.toBe(routingKey(value))
     expect(routingKey('plain-key')).toBe('plain-key')

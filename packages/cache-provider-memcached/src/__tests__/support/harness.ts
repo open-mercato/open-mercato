@@ -32,7 +32,8 @@ export async function startMemcached(
     .withWaitStrategy(Wait.forListeningPorts())
     .withStartupTimeout(60_000)
     .start()
-  return { container, endpoint: { host: container.getHost(), port: container.getMappedPort(11211) } }
+  const host = container.getHost()
+  return { container, endpoint: { host: host === 'localhost' ? '127.0.0.1' : host, port: container.getMappedPort(11211) } }
 }
 
 export function freePort(): Promise<number> {

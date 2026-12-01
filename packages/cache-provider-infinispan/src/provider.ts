@@ -11,7 +11,7 @@ export function createInfinispanProvider(options: CreateInfinispanProviderOption
   return defineCacheProvider<InfinispanSettings>({
     id: PROVIDER_ID,
     settings: infinispanSettingsSchema,
-    capability: () => ({ placement: 'shared' }),
+    capability: (config) => ({ placement: config.tls ? 'shared' : 'local' }),
     async create(config, context) {
       const connector = options.connector ?? await loadHotRodConnector()
       const gateway = createHotRodGateway({ connector, config })

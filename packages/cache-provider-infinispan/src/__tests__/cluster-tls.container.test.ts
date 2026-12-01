@@ -1,3 +1,4 @@
+import { resolvePhysicalCacheValueKey } from '@open-mercato/cache/service'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -65,11 +66,11 @@ if (!skipUnlessContainers(SUITE)) {
           if (typeof step.key === 'string' && step.key.includes(namespace)) keys.push(step.key)
         }
         await iterator.close()
-        expect(keys.length).toBeGreaterThanOrEqual(4)
+        expect(keys).toHaveLength(2)
         for (const key of keys) expect(key.startsWith(namespacePrefix(namespace))).toBe(true)
-        const valueKey = keys.find((key) => key.startsWith(entryKey(namespace, 'tenant:')) && key.includes(':key:k:'))
-        expect(valueKey).toBeDefined()
-        const meta = await admin.getWithMetadata(valueKey!)
+        const valueKey = entryKey(namespace, resolvePhysicalCacheValueKey('ttl-key', 'layout-tenant'))
+        expect(keys).toContain(valueKey)
+        const meta = await admin.getWithMetadata(valueKey)
         expect(meta.lifespan).toBeGreaterThan(0)
         await inCacheTenant('layout-tenant', () => service.clear())
       } finally {

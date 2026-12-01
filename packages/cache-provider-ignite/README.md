@@ -5,7 +5,7 @@ host (`@open-mercato/cache/provider`) and is selected with `CACHE_PROVIDER=open-
 existing tenant wrapper, `cache` DI service, tag invalidation, readiness and cache administration paths
 stay unchanged.
 
-- Provider id: `open-mercato/ignite` · placement: `shared`
+- Provider id: `open-mercato/ignite` · placement: `shared` with verified TLS
 - Client: [`apache-ignite-client`](https://www.npmjs.com/package/apache-ignite-client) **1.0.0** (Ignite
   Node.js thin client, binary protocol 1.2.0). Verified on Node.js 22+ (qualified on Node 26.12).
 - Server-only ESM package with TypeScript declarations.
@@ -39,7 +39,7 @@ export const cacheProviders: CacheProviderRegistration[] = [
       password: process.env.IGNITE_PASSWORD,
       tls: process.env.IGNITE_TLS_CA_FILE
         ? { ca: readFileSync(process.env.IGNITE_TLS_CA_FILE, 'utf8') }
-        : undefined,
+        : {},
     }),
   },
 ]
@@ -51,7 +51,7 @@ CACHE_PROVIDER_NAMESPACE=prod-eu-1        # stable deployment namespace; selects
 IGNITE_ENDPOINTS=ignite-1:10800,ignite-2:10800
 ```
 
-`username` and `password` must be given together. Leave `tls` undefined for a plaintext connector.
+`username` and `password` must be given together. Verified TLS is required by default. To exercise the plaintext test profile, omit `tls` and set `CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT=1` in a development or test process. Plaintext and unverified TLS report `local` placement.
 
 ## Settings
 
@@ -61,7 +61,7 @@ The schema is strict: unknown keys are rejected, and errors report field paths o
 |---|---|---|
 | `endpoints` | `string[]` (1–32), required | Thin-client endpoints `host:port` (IPv6 as `[::1]:10800`). The client fails over across them. |
 | `username`, `password` | strings, optional, both or neither | Ignite built-in authentication. |
-| `tls` | object, optional | Presence enables TLS: `ca`, `cert`, `key` (PEM strings; `cert`/`key` together), `servername`, `rejectUnauthorized` (default `true`). Minimum TLS 1.2. |
+| `tls` | object, required by default | TLS supports `ca`, `cert`, `key` (PEM strings; `cert`/`key` together), `servername`, `rejectUnauthorized` (default `true`). Minimum TLS 1.2. |
 | `cacheNamePrefix` | default `om-cache-` | The Ignite cache name is `<prefix><namespace>`, and must match the server template (see below). |
 | `createCache` | default `true` | `getOrCreateCache` for the namespace cache. With `false`, the cache must already exist. |
 | `connectTimeoutMs` | default `5000` (100–120000) | Bound on connect and cache resolution. |
@@ -128,7 +128,7 @@ The persistent profile's data survives restarts until the template TTL or a name
   client has no remote scan filter, so all enumeration is a `ScanQuery` over the namespace's own cache
   only. Foreign caches and other namespaces are never read or mutated. There is no global clear and no
   cache destroy.
-- **Records:** every physical key (the host wrapper writes a value and a metadata record per logical
+- **Records:** every physical key (the host writes one record containing the value and enumeration metadata per logical
   entry) maps to one string record `{v, n, t, e, c, f, p}`. The fields are the layout version, a random
   nonce, tags, logical `expiresAt`, creation time, payload encoding (text or base64 for compressed
   codec output) and the payload.
@@ -141,7 +141,7 @@ The persistent profile's data survives restarts until the template TTL or a name
   expirable independently of the values (page eviction, the template TTL) and could lose membership.
   The scan stays complete by construction.
 - **Corrupt records** are misses, dropped on read and on cleanup.
-- **Transport warnings:** `create` logs one warning when `tls.rejectUnauthorized` is `false` or when a password is configured without `tls` (credentials over plaintext). Both are accepted for local development only.
+- **Transport warnings:** `create` logs one warning when `tls.rejectUnauthorized` is `false` or when a password is configured without `tls` (credentials over plaintext). Both require the explicit development or test opt-in.
 - **Connections:** connect and command deadlines. A deadline, lost connection or missing cache discards
   the session and rebuilds it on next use, so it recovers after a node restart and recreates the
   namespace cache. `healthcheck()` is a single `containsKey` (non-mutating). `close()` is idempotent.
@@ -150,7 +150,7 @@ The persistent profile's data survives restarts until the template TTL or a name
 
 | Profile | Status | Evidence |
 |---|---|---|
-| Ignite 2.17.0, single node, in-memory, no auth, plaintext thin client | **Supported** | Conformance 16/16, engine 9/9, limits 2/2, packed install 4/4 |
+| Ignite 2.17.0, single node, in-memory, no auth, plaintext thin client | **Development and test opt-in** | Conformance 16/16, engine 9/9, limits 2/2, packed install 4/4 |
 | Ignite 2.17.0, single node, native persistence, built-in authentication, TLS thin-client connector (server cert; no client cert) | **Supported** | Conformance 16/16 + 3 negative cases (19/19) |
 
 ### Not verified (not supported until qualified)
@@ -170,7 +170,7 @@ The persistent profile's data survives restarts until the template TTL or a name
   `scanTimeoutMs` knowingly.
 - A scan is weakly consistent. Entries written concurrently with an invalidation may be observed either
   before or after it. That is linearizable with the invalidation. Unmodified entries are always seen.
-- Capacity eviction drops whole records, value or metadata independently. A missing record is a miss.
+- Capacity eviction drops whole records. A missing record is a miss.
   An orphaned value record is still removed by tag invalidation and `clear`.
 - Old namespace caches are **not destroyed** when you change `CACHE_PROVIDER_NAMESPACE`. Drop
   `om-cache-<old namespace>` manually after a safe cutover. The template TTL drains its records anyway.

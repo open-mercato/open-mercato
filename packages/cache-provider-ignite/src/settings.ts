@@ -31,6 +31,11 @@ const tlsSchema = z.strictObject({
   path: ['cert'],
 })
 
+function allowsInsecureDevelopmentTransport(): boolean {
+  return process.env.CACHE_PROVIDER_ALLOW_INSECURE_DEVELOPMENT === '1'
+    && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+}
+
 export const igniteCacheProviderSettingsSchema = z.strictObject({
   endpoints: z.array(endpointSchema).min(1).max(32),
   username: z.string().min(1).max(256).optional(),
@@ -48,7 +53,14 @@ export const igniteCacheProviderSettingsSchema = z.strictObject({
 }).refine((settings) => (settings.username === undefined) === (settings.password === undefined), {
   message: 'username and password must be provided together',
   path: ['password'],
+}).refine((settings) => hasVerifiedIgniteTransport(settings) || allowsInsecureDevelopmentTransport(), {
+  message: 'TLS with certificate verification is required',
+  path: ['tls'],
 })
+
+export function hasVerifiedIgniteTransport(config: { tls?: z.output<typeof tlsSchema> }): boolean {
+  return config.tls?.rejectUnauthorized === true
+}
 
 export type IgniteCacheProviderSettingsInput = z.input<typeof igniteCacheProviderSettingsSchema>
 export type IgniteCacheProviderConfig = z.output<typeof igniteCacheProviderSettingsSchema>

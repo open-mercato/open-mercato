@@ -139,7 +139,7 @@ if (!skipUnlessContainers(SUITE)) {
       })
       expect(JSON.parse(output)).toEqual({
         id: 'open-mercato/infinispan',
-        placement: 'shared',
+        placement: 'local',
         first: { name: 'Widget' },
         keys: ['product:1', 'product:2'],
         removed: 1,

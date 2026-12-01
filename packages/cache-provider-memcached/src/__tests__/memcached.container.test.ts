@@ -250,7 +250,7 @@ describeWithMemcached('memcached item size limits (-I 128k)', () => {
     }
   })
 
-  it('evicts the oldest value+metadata pairs when a bucket reaches the item limit', async () => {
+  it('evicts the oldest entries when a bucket reaches the item limit', async () => {
     const namespace = randomNamespace('full')
     await withService(namespace, settingsFor(limitedEndpoint, { bucketCount: 1 }), async (service) => {
       const payload = 'z'.repeat(40 * 1024)

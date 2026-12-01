@@ -44,7 +44,7 @@ describeContainer(`Apache Ignite 2.x server limits (container: ${SERVER_MAX_TTL_
         await service.set('no-ttl', 'value', { tags: ['bounded'] })
         await service.set('logical', 'value', { ttl: 500 })
         expect(await service.get('no-ttl')).toBe('value')
-        expect(await rawSize(ignite.endpoint, igniteCacheName('om-cache-', namespace))).toBe(4)
+        expect(await rawSize(ignite.endpoint, igniteCacheName('om-cache-', namespace))).toBe(2)
         await sleep(800)
         expect(await service.get('logical')).toBeNull()
         expect(await service.get('logical', { returnExpired: true })).toBe('value')
