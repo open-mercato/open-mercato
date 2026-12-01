@@ -6,8 +6,13 @@ const mockScope = jest.fn()
 const mockGuard = jest.fn()
 const mockAfterSuccess = jest.fn()
 const mockExecute = jest.fn()
+const mockReportError = jest.fn()
 const mockFindOne = jest.fn()
 const em = { name: 'em' }
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: () => mockAuth(),
@@ -107,6 +112,36 @@ describe('POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post', ()
     expect((await POST(postRequest({ ...body, operationDate: '2034-02-30' }), params())).status).toBe(400)
     expect((await POST(postRequest({ ...body, operationDate: '15.01.2034' }), params())).status).toBe(400)
     expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('answers a translated 400 INVALID_JSON for a body that is not JSON, before the guards and the command', async () => {
+    const { POST } = await import('../[salesInvoiceId]/post/route')
+    const response = await POST(
+      new Request(`http://localhost/api/sales_invoices_gl_posting/postings/${INVOICE}/post`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"lineAccounts":',
+      }),
+      params(),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'The request body is not valid JSON.', code: 'INVALID_JSON' })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('reports an unexpected posting failure to telemetry under the posting code and answers a translated 500', async () => {
+    const failure = new Error('connection reset')
+    mockExecute.mockRejectedValueOnce(failure)
+    const { POST } = await import('../[salesInvoiceId]/post/route')
+    const response = await POST(postRequest(body), params())
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Internal server error' })
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'sales_invoices_gl_posting',
+      code: 'sales_invoices_gl_posting.posting_route_failed',
+      attributes: { route: 'sales_invoices_gl_posting.postings.POST', errorName: 'Error' },
+    })
   })
 
   it('answers 403 for an organization outside the filter and 401 without a tenant', async () => {
