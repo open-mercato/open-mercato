@@ -21692,9 +21692,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"engine.io@npm:6.6.11":
-  version: 6.6.11
-  resolution: "engine.io@npm:6.6.11"
+"engine.io@npm:6.6.12":
+  version: 6.6.12
+  resolution: "engine.io@npm:6.6.12"
   dependencies:
     "@types/cors": "npm:^2.8.12"
     "@types/node": "npm:>=10.0.0"
@@ -21705,7 +21705,7 @@ __metadata:
     debug: "npm:~4.4.1"
     engine.io-parser: "npm:~5.2.1"
     ws: "npm:~8.21.0"
-  checksum: 10/9a0c538de41b6e77da86723153e43d5843b8c82925be23278c3effd2c4bff601f9d1cab88e13a9fc9ca0d6a146055565e31397f4f73e4d5c1a79079b7aa23045
+  checksum: 10/b8516d0e0c9da3543d17a710f7ea7b71be55d4692deacc5354bf0287871caf4b2ac61745e14956c3628505f6bcbbe21f2c6a3a64202e765417030243ea40e653
   languageName: node
   linkType: hard
 
