@@ -369,6 +369,10 @@ async function bootstrap(
   return { metadata: selected.metadata, driver: runtime, routes }
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 function prepareRoutes(
   selection: Extract<QueueProviderSelection, { mode: 'npm' }>,
   factory: QueueDriverDefinition,
@@ -394,7 +398,7 @@ function prepareRoutes(
     }
     routes.set(queueName, Object.freeze({
       ...route,
-      capabilities: Object.freeze({ ...route.capabilities, statusMetrics: Object.freeze([...new Set(route.capabilities.statusMetrics)].sort()) }),
+      capabilities: Object.freeze({ ...route.capabilities, statusMetrics: Object.freeze([...new Set(route.capabilities.statusMetrics)].sort(compareCodeUnits)) }),
     }))
   }
   return routes
@@ -624,7 +628,7 @@ export async function describeQueueRouting(queueNames: readonly string[] = []): 
   const registered = await loadRegisteredStockQueueProvider(strategy)
   const stockDriver = registered?.driver ?? (await stockFallbacks[strategy]()).queueDriver
   const allNames = new Set([...builtInQueueNames, ...queueNames, ...runtime?.routes.keys() ?? []])
-  const routes = await Promise.all([...allNames].sort().map(async (queueName) => {
+  const routes = await Promise.all([...allNames].sort(compareCodeUnits).map(async (queueName) => {
     const route = runtime?.routes.get(queueName)
     if (runtime && route) {
       return {
