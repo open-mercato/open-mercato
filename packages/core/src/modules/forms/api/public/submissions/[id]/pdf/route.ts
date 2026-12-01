@@ -22,7 +22,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   PdfSnapshotService,
-  PdfSnapshotServiceError,
+  isPdfSnapshotServiceError,
 } from '../../../../../services/pdf-snapshot-service'
 import { resolveRuntimePrincipal } from '../../../../../lib/runtime-principal'
 import { SANDBOXED_DOWNLOAD_HEADERS } from '../../../../attachment-helpers'
@@ -69,7 +69,7 @@ export async function GET(
       },
     })
   } catch (error) {
-    if (error instanceof PdfSnapshotServiceError) {
+    if (isPdfSnapshotServiceError(error)) {
       const status = error.code === 'NOT_FOUND' ? 404 : 409
       return NextResponse.json({ error: error.code, message: error.message }, { status })
     }
