@@ -58,7 +58,7 @@ and `last-restore.json` hold the raw numbers.
 | `vps-6c16g` | S | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
 | `vps-6c16g` | M | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
 | `vps-6c16g` | L | not runnable (disk) | | | | | |
-| `vps-8c16g` | S | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
+| `vps-8c16g` | S | 118 s | 452 s | _tbd_ (455 s before the paging fix, with 20% of records missing) | 100 s | 107–108 s | _tbd_ |
 | `vps-8c16g` | M | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ | _tbd_ |
 | `vps-8c16g` | L | not runnable (disk) | | | | | |
 
