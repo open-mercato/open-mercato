@@ -7,6 +7,7 @@ import {
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
@@ -360,6 +361,21 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
       {},
       makeRuleTree({ field: 'cf_priority', operator: 'equals', value: '3' }),
     ],
+    [
+      'a custom field rule nested beside a base field rule',
+      {},
+      {
+        root: {
+          id: 'root',
+          type: 'group',
+          combinator: 'or',
+          children: [
+            { id: 'base', type: 'rule', field: 'status', operator: 'equals', value: 'active' },
+            { id: 'custom', type: 'rule', field: 'cf:priority', operator: 'equals', value: '3' },
+          ],
+        },
+      } as AdvancedFilterTree,
+    ],
   ])('keeps the text filter for %s', async (_case, listQuery, tree) => {
     const { ctx } = createScopedCtx({})
 
@@ -384,10 +400,18 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     await expect(resolve(ctx)).resolves.toBeNull()
   })
 
-  it('keeps the text filter when the token probe fails', async () => {
+  it('keeps the text filter and reports the error when the token probe fails', async () => {
+    const reportError = jest.fn()
+    const unregister = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
     const { ctx } = createScopedCtx({ probeError: new Error('probe failed') })
 
     await expect(resolve(ctx)).resolves.toBeNull()
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'customers',
+      code: 'customers.search_token_probe_failed',
+      attributes: { entityType: PERSON },
+    })
+    unregister()
   })
 
   it('accepts tokens held only by a descendant organization', async () => {
