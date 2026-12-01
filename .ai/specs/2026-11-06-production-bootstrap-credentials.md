@@ -39,3 +39,7 @@ Uses shared password-policy helpers, modifies no tenant data access, adds no dep
 ## Changelog
 - 2026-11-06: Production-only fix and regression tests prepared for #7809.
 - 2026-11-24: Ordering amended for #8932 / #8974 — ordinary init runs read-only database-existence and existing-users probes before credential validation, and validates before `CREATE DATABASE` or any write; `--reinstall` still validates before any database work.
+
+### Production example portal accounts
+
+Production example seeding leaves the portal sample users absent unless the operator supplies `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique strong secret. The development path retains its sample data. Existing production accounts using public sample credentials need a password reset or deactivation, and operators should revoke their outstanding portal sessions. The public sample credentials cannot open a new password-authenticated session after the upgrade. The production admin demo-account endpoint keeps its response shape and returns an empty list.

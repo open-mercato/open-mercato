@@ -6,6 +6,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-028: Mark all read failure feedback and retry', () => {
   for (const locale of ['en', 'pl'] as const) {
     test(`${locale} preserves unread notifications on network failure and permits retry`, async ({ page, keyboardFixture }) => {

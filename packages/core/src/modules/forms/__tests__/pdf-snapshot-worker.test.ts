@@ -93,6 +93,30 @@ describe('forms pdf-snapshot worker', () => {
     await expect(handle(makeJob(payload), ctx)).resolves.toBeUndefined()
   })
 
+  it('swallows branded PdfSnapshotServiceError from a separately loaded module copy', async () => {
+    const marker = Symbol.for('@open-mercato/forms/PdfSnapshotServiceError')
+    for (const [code, httpStatus] of [
+      ['NOT_FOUND', 404],
+      ['NOT_SUBMITTED', 409],
+    ] as const) {
+      const foreignError = Object.assign(new Error(`foreign ${code}`), {
+        [marker]: true,
+        name: 'PdfSnapshotServiceError',
+        code,
+        httpStatus,
+      })
+      expect(foreignError instanceof PdfSnapshotServiceError).toBe(false)
+      const ensureSnapshot = jest.fn(async () => {
+        throw foreignError
+      })
+      const ctx = makeCtx({
+        submission: { id: 'sub-1', status: 'submitted', organizationId: 'org-1', tenantId: 'tenant-1', pdfSnapshotAttachmentId: null },
+        ensureSnapshot,
+      })
+      await expect(handle(makeJob(payload), ctx)).resolves.toBeUndefined()
+    }
+  })
+
   it('re-throws unknown errors so the queue retries', async () => {
     const ensureSnapshot = jest.fn(async () => {
       throw new Error('transient db error')

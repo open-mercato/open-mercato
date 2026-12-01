@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const ENTITY_DEFINITION_RESOURCE_KIND = 'entities.entity'
 export const FIELD_DEFINITION_RESOURCE_KIND = 'entities.field_definition'
@@ -25,6 +22,7 @@ type EntitiesMutationGuardContext = {
 
 type EntitiesMutationGuardHandle = {
   blockedResponse: NextResponse | null
+  modifiedPayload?: Record<string, unknown>
   runAfterSuccess: () => Promise<void>
 }
 
@@ -41,40 +39,23 @@ export async function beginEntitiesMutationGuard(
     return { blockedResponse: null, runAfterSuccess: async () => undefined }
   }
 
-  const guardResult = await validateCrudMutationGuard(ctx.container, {
-    tenantId,
-    organizationId: ctx.auth.orgId ?? null,
-    userId,
-    resourceKind: ctx.resourceKind,
-    resourceId: ctx.resourceId,
-    operation: ctx.operation,
-    requestMethod: ctx.req.method,
-    requestHeaders: ctx.req.headers,
-    mutationPayload: ctx.mutationPayload ?? null,
+  const guard = await runRouteMutationGuards({
+    container: ctx.container,
+    req: ctx.req,
+    auth: { tenantId, organizationId: ctx.auth.orgId, userId, featurePrincipalId: ctx.auth.sub },
+    legacyOperation: ctx.operation,
+    input: {
+      resourceKind: ctx.resourceKind,
+      resourceId: ctx.resourceId,
+      operation: ctx.operation,
+      mutationPayload: ctx.mutationPayload,
+    },
   })
-
-  if (guardResult && !guardResult.ok) {
+  if (!guard.ok) {
     return {
-      blockedResponse: NextResponse.json(guardResult.body, { status: guardResult.status }),
+      blockedResponse: NextResponse.json(guard.errorBody, { status: guard.errorStatus }),
       runAfterSuccess: async () => undefined,
     }
   }
-
-  return {
-    blockedResponse: null,
-    runAfterSuccess: async () => {
-      if (!guardResult?.ok || !guardResult.shouldRunAfterSuccess) return
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId: ctx.auth.orgId ?? null,
-        userId,
-        resourceKind: ctx.resourceKind,
-        resourceId: ctx.resourceId,
-        operation: ctx.operation,
-        requestMethod: ctx.req.method,
-        requestHeaders: ctx.req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    },
-  }
+  return { blockedResponse: null, modifiedPayload: guard.modifiedPayload, runAfterSuccess: guard.runAfterSuccess }
 }
