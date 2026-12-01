@@ -1,5 +1,6 @@
 import path from 'node:path'
 import os from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import {
   PREBUILT_ARTIFACTS_ENV_VAR,
@@ -12,6 +13,7 @@ import {
   resolveEphemeralBuildDecision,
   resolvePrebuiltArtifactRequirements,
   resolvePrebuiltArtifactsMode,
+  resolvePrebuiltSourceRevision,
   writePrebuiltBuildEnvironmentRecord,
 } from '../integration'
 import type { PrebuiltArtifactRequirement } from '../integration'
@@ -38,6 +40,9 @@ describe('prebuilt integration artifacts', () => {
     path.join(tempDirectory, '.mercato/next'),
     path.join(tempDirectory, '.next'),
   ]
+
+  const builtSource = { commit: 'a'.repeat(40), changesHash: 'clean' }
+  const sameSource = () => builtSource
 
   const buildRequirements = (): PrebuiltArtifactRequirement[] => [
     {
@@ -120,34 +125,96 @@ describe('prebuilt integration artifacts', () => {
       ])
     })
 
-    it('treats an unset module flag as false and compares boolean tokens by meaning', () => {
+    it('treats an unset module flag as false and compares module flag boolean tokens by meaning', () => {
       const builtEnvironment = { OM_INTEGRATION_TEST: '1', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' }
       const runtimeEnvironment = {
         OM_ENABLE_ENTERPRISE_MODULES: 'false',
         OM_INTEGRATION_TEST: 'true',
-        NEXT_PUBLIC_UMES_DEVTOOLS: 'yes',
+        NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       }
       expect(findPrebuiltBuildEnvironmentMismatches(builtEnvironment, runtimeEnvironment)).toEqual([])
+    })
+
+    it('compares NEXT_PUBLIC_* values literally, because client code reads the exact inlined string', () => {
+      expect(findPrebuiltBuildEnvironmentMismatches(
+        { NEXT_PUBLIC_UMES_DEVTOOLS: '1' },
+        { NEXT_PUBLIC_UMES_DEVTOOLS: 'true' },
+      )).toEqual(['NEXT_PUBLIC_UMES_DEVTOOLS'])
+    })
+
+    it('does not compare the per-run NEXT_PUBLIC_APP_URL', () => {
+      expect(findPrebuiltBuildEnvironmentMismatches(
+        { NEXT_PUBLIC_APP_URL: '' },
+        { NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769' },
+      )).toEqual([])
     })
   })
 
   describe('pickBuildShapingEnvironment', () => {
-    it('keeps the build-shaping keys and NEXT_PUBLIC_* values, except the per-run app URL', () => {
+    it('keeps the build-shaping keys and every NEXT_PUBLIC_* value, including the app URL', () => {
       expect(pickBuildShapingEnvironment({
         OM_INTEGRATION_TEST: 'true',
         NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
         NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769',
         DATABASE_URL: 'postgres://x',
         JWT_SECRET: 'not-recorded',
-      })).toEqual({ NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_INTEGRATION_TEST: 'true' })
+      })).toEqual({
+        NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769',
+        NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
+        OM_INTEGRATION_TEST: 'true',
+      })
+    })
+  })
+
+  describe('resolvePrebuiltSourceRevision', () => {
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', args, { cwd: tempDirectory, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`[internal] git ${args.join(' ')} failed: ${result.stderr}`)
+      return result.stdout.trim()
+    }
+
+    it('returns null outside a git checkout', () => {
+      expect(resolvePrebuiltSourceRevision(tempDirectory)).toBeNull()
+    })
+
+    it('pins the commit and changes only when tracked sources change, not for untracked files', async () => {
+      git('init', '-q')
+      await writeArtifact('src/page.ts', 'export const version = 1\n')
+      git('add', '.')
+      git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'init')
+      const clean = resolvePrebuiltSourceRevision(tempDirectory)
+      expect(clean?.commit).toBe(git('rev-parse', 'HEAD'))
+
+      await writeArtifact('app-build.tar.gz', 'untracked')
+      expect(resolvePrebuiltSourceRevision(tempDirectory)).toEqual(clean)
+
+      await writeArtifact('src/page.ts', 'export const version = 2\n')
+      const edited = resolvePrebuiltSourceRevision(tempDirectory)
+      expect(edited?.commit).toBe(clean?.commit)
+      expect(edited?.changesHash).not.toBe(clean?.changesHash)
     })
   })
 
   describe('build environment record', () => {
     it('refuses to record when there is no build output', async () => {
       await expect(
-        writePrebuiltBuildEnvironmentRecord({ environment: {}, buildOutputDirectories: buildOutputDirectories() }),
+        writePrebuiltBuildEnvironmentRecord({
+          environment: {},
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
+        }),
       ).rejects.toThrow(/^\[internal\] No Next\.js build output \(BUILD_ID\)/)
+    })
+
+    it('refuses to record when the source revision cannot be determined', async () => {
+      await writeArtifact('.next/BUILD_ID')
+      await expect(
+        writePrebuiltBuildEnvironmentRecord({
+          environment: {},
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: () => null,
+        }),
+      ).rejects.toThrow(/^\[internal\] Cannot determine the source revision/)
     })
 
     it('writes the record next to the BUILD_ID it describes and reads it back', async () => {
@@ -155,12 +222,14 @@ describe('prebuilt integration artifacts', () => {
       const written = await writePrebuiltBuildEnvironmentRecord({
         environment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true', SECRET_TOKEN: 'x' },
         buildOutputDirectories: buildOutputDirectories(),
+        resolveSourceRevision: sameSource,
       })
       expect(written.recordPath).toBe(path.join(tempDirectory, '.next', PREBUILT_BUILD_ENV_RECORD_FILE))
       expect(await readFile(written.recordPath, 'utf8')).not.toContain('SECRET_TOKEN')
       await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).resolves.toEqual({
         recordPath: written.recordPath,
         environment: { NEXT_PUBLIC_UMES_DEVTOOLS: 'true', OM_INTEGRATION_TEST: 'true' },
+        source: builtSource,
       })
     })
 
@@ -171,14 +240,20 @@ describe('prebuilt integration artifacts', () => {
 
     it('rejects a malformed record instead of trusting it', async () => {
       await writeArtifact('.mercato/next/BUILD_ID')
-      await writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 1, environment: { OM_INTEGRATION_TEST: true } }))
+      await writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 2, environment: { OM_INTEGRATION_TEST: true }, source: builtSource }))
+      await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).rejects.toThrow(/^\[internal\] .*not a valid build environment record/)
+    })
+
+    it('rejects a record without a source revision, such as one written before revisions were recorded', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 1, environment: {} }))
       await expect(readPrebuiltBuildEnvironmentRecord(buildOutputDirectories())).rejects.toThrow(/^\[internal\] .*not a valid build environment record/)
     })
   })
 
   describe('assertPrebuiltArtifactsUsable', () => {
     const writeRecord = (environment: Record<string, string>) =>
-      writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 1, environment }))
+      writeArtifact(`.mercato/next/${PREBUILT_BUILD_ENV_RECORD_FILE}`, JSON.stringify({ version: 2, environment, source: builtSource }))
 
     it('fails loudly with an [internal] error when artifacts are missing', async () => {
       await expect(
@@ -186,6 +261,7 @@ describe('prebuilt integration artifacts', () => {
           runtimeEnvironment: {},
           requirements: buildRequirements(),
           buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
         }),
       ).rejects.toThrow(/^\[internal\] OM_INTEGRATION_PREBUILT_ARTIFACTS is set but prebuilt artifacts are missing: Next\.js build output/)
     })
@@ -198,6 +274,7 @@ describe('prebuilt integration artifacts', () => {
           runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
           requirements: buildRequirements(),
           buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
         }),
       ).rejects.toThrow(/^\[internal\] .*has no om-integration-build-env\.json.*yarn mercato test record-build-env/)
     })
@@ -211,8 +288,79 @@ describe('prebuilt integration artifacts', () => {
           runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' },
           requirements: buildRequirements(),
           buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
         }),
       ).rejects.toThrow(/^\[internal\] .*NEXT_PUBLIC_UMES_DEVTOOLS \(built "", runner "true"\)/)
+    })
+
+    it('fails loudly when the app was built from an older commit than the checkout', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: () => ({ ...builtSource, commit: 'b'.repeat(40) }),
+        }),
+      ).rejects.toThrow(/^\[internal\] .*built from different sources \(built from commit a{40}, checkout is at b{40}\)/)
+    })
+
+    it('fails loudly when uncommitted changes differ from the ones present at build time', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: () => ({ ...builtSource, changesHash: 'edited' }),
+        }),
+      ).rejects.toThrow(/^\[internal\] .*built from different sources \(uncommitted tracked changes differ/)
+    })
+
+    it('fails loudly when the current source revision cannot be determined', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: () => null,
+        }),
+      ).rejects.toThrow(/^\[internal\] .*current source revision cannot be determined/)
+    })
+
+    it('fails loudly when the app inlined a fixed NEXT_PUBLIC_APP_URL', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_APP_URL: 'https://other.example.com' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_APP_URL: 'http://127.0.0.1:43769' },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
+        }),
+      ).rejects.toThrow(/^\[internal\] .*inlined a fixed app URL: NEXT_PUBLIC_APP_URL \(built "https:\/\/other\.example\.com"\)/)
+    })
+
+    it('fails loudly when NEXT_PUBLIC_UMES_DEVTOOLS was built as 1 but the runner expects true', async () => {
+      await writeArtifact('.mercato/next/BUILD_ID')
+      await writeArtifact('core/dist/index.js')
+      await writeRecord({ OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: '1' })
+      await expect(
+        assertPrebuiltArtifactsUsable({
+          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true', NEXT_PUBLIC_UMES_DEVTOOLS: 'true' },
+          requirements: buildRequirements(),
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
+        }),
+      ).rejects.toThrow(/^\[internal\] .*NEXT_PUBLIC_UMES_DEVTOOLS \(built "1", runner "true"\)/)
     })
 
     it('passes when artifacts exist and the recorded environment matches the runner', async () => {
@@ -229,6 +377,7 @@ describe('prebuilt integration artifacts', () => {
           },
           requirements: buildRequirements(),
           buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: sameSource,
         }),
       ).resolves.toBeUndefined()
     })

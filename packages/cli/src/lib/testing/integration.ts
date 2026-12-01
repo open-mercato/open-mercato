@@ -1312,11 +1312,20 @@ export async function shouldRebuildBuildArtifacts(
 // In prebuilt mode the build ran outside this runner (CI `prepare`). `mercato test record-build-env`
 // stores the build-shaping values that build used next to its output, and the runner refuses to start
 // when its own values differ, so the app under test cannot silently differ from the one it would build.
+// The record also pins the source revision the build came from (commit plus uncommitted tracked changes),
+// so an older build is never run against newer test or app code.
 export const PREBUILT_BUILD_ENV_RECORD_FILE = 'om-integration-build-env.json'
-const PREBUILT_BUILD_ENV_RECORD_VERSION = 1
-// The runner points this at the per-run port, so no prebuilt bundle can match it. Every reader falls
-// back to the runtime APP_URL the runner also sets, so an unset build-time value is safe.
+const PREBUILT_BUILD_ENV_RECORD_VERSION = 2
+// The runner points this at the per-run port, so no prebuilt bundle can match it. Client code prefers an
+// inlined value over the browser origin, so the build must leave it unset; it is recorded and rejected
+// when set instead of being compared.
 const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
+const PREBUILT_SOURCE_DIFF_MAX_BUFFER_BYTES = 512 * 1024 * 1024
+
+export type PrebuiltSourceRevision = {
+  commit: string
+  changesHash: string
+}
 
 export type PrebuiltArtifactRequirement = {
   label: string
@@ -1326,6 +1335,7 @@ export type PrebuiltArtifactRequirement = {
 export type PrebuiltBuildEnvironmentRecord = {
   recordPath: string
   environment: Record<string, string>
+  source: PrebuiltSourceRevision
 }
 
 export function resolvePrebuiltArtifactsMode(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -1370,8 +1380,11 @@ export async function findMissingPrebuiltArtifacts(
 }
 
 function isBuildShapingEnvKey(key: string): boolean {
-  return (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key)
-    || (key.startsWith('NEXT_PUBLIC_') && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key))
+  return (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key) || key.startsWith('NEXT_PUBLIC_')
+}
+
+function isComparedBuildShapingEnvKey(key: string): boolean {
+  return isBuildShapingEnvKey(key) && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key)
 }
 
 export function pickBuildShapingEnvironment(environment: NodeJS.ProcessEnv): Record<string, string> {
@@ -1388,23 +1401,34 @@ export function findPrebuiltBuildEnvironmentMismatches(
   runtimeEnvironment: NodeJS.ProcessEnv,
 ): string[] {
   const publicKeys = [...Object.keys(builtEnvironment), ...Object.keys(runtimeEnvironment)]
-    .filter((key) => key.startsWith('NEXT_PUBLIC_') && isBuildShapingEnvKey(key))
+    .filter((key) => key.startsWith('NEXT_PUBLIC_') && isComparedBuildShapingEnvKey(key))
   const keys = Array.from(new Set<string>([...BUILD_SHAPING_ENV_KEYS, ...publicKeys]))
     .sort((left, right) => left.localeCompare(right))
-  return keys.filter((key) => {
-    const unsetValue = (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key) ? 'false' : ''
-    return (
-      normalizePrebuiltEnvValue(builtEnvironment[key], unsetValue)
-      !== normalizePrebuiltEnvValue(runtimeEnvironment[key], unsetValue)
-    )
-  })
+  return keys.filter((key) => (
+    normalizePrebuiltEnvValue(key, builtEnvironment[key])
+    !== normalizePrebuiltEnvValue(key, runtimeEnvironment[key])
+  ))
 }
 
-function normalizePrebuiltEnvValue(raw: string | undefined, unsetValue: string): string {
+function normalizePrebuiltEnvValue(key: string, raw: string | undefined): string {
+  const isModuleFlag = (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key)
   const trimmed = raw?.trim() ?? ''
-  if (!trimmed) return unsetValue
+  if (!isModuleFlag) return trimmed
+  if (!trimmed) return 'false'
   const parsed = parseBooleanToken(trimmed)
   return parsed === null ? trimmed : String(parsed)
+}
+
+export function resolvePrebuiltSourceRevision(cwd: string = projectRootDirectory): PrebuiltSourceRevision | null {
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' })
+  const commit = head.status === 0 ? head.stdout.trim() : ''
+  if (!commit) return null
+  const diff = spawnSync('git', ['diff', 'HEAD', '--binary', '--no-ext-diff', '--no-color'], {
+    cwd,
+    maxBuffer: PREBUILT_SOURCE_DIFF_MAX_BUFFER_BYTES,
+  })
+  if (diff.status !== 0 || !diff.stdout) return null
+  return { commit, changesHash: createHash('sha256').update(diff.stdout).digest('hex') }
 }
 
 async function findNextBuildOutputDirectory(directories: readonly string[]): Promise<string | null> {
@@ -1417,6 +1441,7 @@ async function findNextBuildOutputDirectory(directories: readonly string[]): Pro
 export async function writePrebuiltBuildEnvironmentRecord(options: {
   environment?: NodeJS.ProcessEnv
   buildOutputDirectories?: readonly string[]
+  resolveSourceRevision?: () => PrebuiltSourceRevision | null
 } = {}): Promise<PrebuiltBuildEnvironmentRecord> {
   const directories = options.buildOutputDirectories ?? NEXT_BUILD_OUTPUT_DIRECTORIES
   const directory = await findNextBuildOutputDirectory(directories)
@@ -1425,14 +1450,23 @@ export async function writePrebuiltBuildEnvironmentRecord(options: {
       `[internal] No Next.js build output (BUILD_ID) found in ${directories.join(' or ')}. Build the app first (yarn build:app), then record its environment.`,
     )
   }
+  const source = (options.resolveSourceRevision ?? (() => resolvePrebuiltSourceRevision()))()
+  if (!source) {
+    throw new Error(
+      '[internal] Cannot determine the source revision of the build (git rev-parse HEAD / git diff HEAD failed). Record the build environment from inside the git checkout the app was built from.',
+    )
+  }
   const environment = pickBuildShapingEnvironment(options.environment ?? process.env)
   const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
-  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment }
+  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment, source }
   await writeFile(recordPath, `${JSON.stringify(contents, null, 2)}\n`, 'utf8')
-  return { recordPath, environment }
+  return { recordPath, environment, source }
 }
 
-function parsePrebuiltBuildEnvironmentRecord(raw: string, recordPath: string): Record<string, string> {
+function parsePrebuiltBuildEnvironmentRecord(
+  raw: string,
+  recordPath: string,
+): Pick<PrebuiltBuildEnvironmentRecord, 'environment' | 'source'> {
   const invalid = new Error(`[internal] ${recordPath} is not a valid build environment record. Record it again after the app build.`)
   let parsed: unknown
   try {
@@ -1441,11 +1475,17 @@ function parsePrebuiltBuildEnvironmentRecord(raw: string, recordPath: string): R
     throw invalid
   }
   if (!parsed || typeof parsed !== 'object') throw invalid
-  const { version, environment } = parsed as { version?: unknown; environment?: unknown }
+  const { version, environment, source } = parsed as { version?: unknown; environment?: unknown; source?: unknown }
   if (version !== PREBUILT_BUILD_ENV_RECORD_VERSION || !environment || typeof environment !== 'object') throw invalid
   const entries = Object.entries(environment)
   if (entries.some(([, value]) => typeof value !== 'string')) throw invalid
-  return Object.fromEntries(entries) as Record<string, string>
+  if (!source || typeof source !== 'object') throw invalid
+  const { commit, changesHash } = source as { commit?: unknown; changesHash?: unknown }
+  if (typeof commit !== 'string' || !commit || typeof changesHash !== 'string' || !changesHash) throw invalid
+  return {
+    environment: Object.fromEntries(entries) as Record<string, string>,
+    source: { commit, changesHash },
+  }
 }
 
 export async function readPrebuiltBuildEnvironmentRecord(
@@ -1461,13 +1501,14 @@ export async function readPrebuiltBuildEnvironmentRecord(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-  return { recordPath, environment: parsePrebuiltBuildEnvironmentRecord(raw, recordPath) }
+  return { recordPath, ...parsePrebuiltBuildEnvironmentRecord(raw, recordPath) }
 }
 
 export async function assertPrebuiltArtifactsUsable(options: {
   runtimeEnvironment: NodeJS.ProcessEnv
   requirements?: PrebuiltArtifactRequirement[]
   buildOutputDirectories?: readonly string[]
+  resolveSourceRevision?: () => PrebuiltSourceRevision | null
 }): Promise<void> {
   const missing = await findMissingPrebuiltArtifacts(options.requirements ?? resolvePrebuiltArtifactRequirements())
   if (missing.length > 0) {
@@ -1480,6 +1521,28 @@ export async function assertPrebuiltArtifactsUsable(options: {
   if (!record) {
     throw new Error(
       `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app has no ${PREBUILT_BUILD_ENV_RECORD_FILE} next to its BUILD_ID. Run "yarn mercato test record-build-env" right after the app build, with the same environment, or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const currentSource = (options.resolveSourceRevision ?? (() => resolvePrebuiltSourceRevision()))()
+  if (!currentSource) {
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the current source revision cannot be determined (git rev-parse HEAD / git diff HEAD failed), so the prebuilt app cannot be matched to it. Run from the git checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  if (currentSource.commit !== record.source.commit || currentSource.changesHash !== record.source.changesHash) {
+    const reason = currentSource.commit !== record.source.commit
+      ? `built from commit ${record.source.commit}, checkout is at ${currentSource.commit}`
+      : 'uncommitted tracked changes differ from the ones present at build time'
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built from different sources (${reason}). Rebuild the artifacts from the current checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const bakedAppUrl = Array.from(PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS)
+    .filter((key) => (record.environment[key] ?? '').trim().length > 0)
+  if (bakedAppUrl.length > 0) {
+    const details = bakedAppUrl.map((key) => `${key} (built "${record.environment[key]}")`).join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app inlined a fixed app URL: ${details}. The runner serves the app on a per-run port, so rebuild with it unset or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
     )
   }
   const mismatches = findPrebuiltBuildEnvironmentMismatches(record.environment, options.runtimeEnvironment)
@@ -1549,9 +1612,9 @@ export async function runRecordPrebuiltBuildEnvironment(args: string[] = []): Pr
   if (args.length > 0) {
     throw new Error(`[internal] record-build-env takes no arguments (received: ${args.join(' ')}).`)
   }
-  const { recordPath, environment } = await writePrebuiltBuildEnvironmentRecord()
+  const { recordPath, environment, source } = await writePrebuiltBuildEnvironmentRecord()
   const keys = Object.keys(environment)
-  console.log(`[integration] Recorded the build environment in ${recordPath} (${keys.length > 0 ? keys.join(', ') : 'no build-shaping values set'}).`)
+  console.log(`[integration] Recorded the build environment in ${recordPath} (${keys.length > 0 ? keys.join(', ') : 'no build-shaping values set'}; source ${source.commit}).`)
 }
 
 async function getFreePort(): Promise<number> {
