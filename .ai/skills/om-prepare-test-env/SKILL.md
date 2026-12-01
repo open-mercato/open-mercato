@@ -102,7 +102,8 @@ through `yarn mercato test:integration [filter]`.
   skips the build pipeline entirely and fails loudly if the artifacts or their
   `yarn mercato test record-build-env` record are missing, if the recorded build-shaping env
   differs from the runner's, if the build inlined a `NEXT_PUBLIC_APP_URL`, or if the build came from
-  a different git commit or different uncommitted tracked changes than the current checkout.
+  a different git commit than the current checkout. It only warns about uncommitted changes in the
+  checkout, so do not use it locally after editing sources.
 
 ## Stale-port zombie check
 

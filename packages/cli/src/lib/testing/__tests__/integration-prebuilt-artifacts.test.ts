@@ -41,8 +41,9 @@ describe('prebuilt integration artifacts', () => {
     path.join(tempDirectory, '.next'),
   ]
 
-  const builtSource = { commit: 'a'.repeat(40), changesHash: 'clean' }
-  const sameSource = () => builtSource
+  const builtCommit = 'a'.repeat(40)
+  const builtSource = { commit: builtCommit }
+  const sameSource = () => ({ commit: builtCommit, changedFiles: [] })
 
   const buildRequirements = (): PrebuiltArtifactRequirement[] => [
     {
@@ -177,21 +178,19 @@ describe('prebuilt integration artifacts', () => {
       expect(resolvePrebuiltSourceRevision(tempDirectory)).toBeNull()
     })
 
-    it('pins the commit and changes only when tracked sources change, not for untracked files', async () => {
+    it('pins the commit and lists uncommitted tracked changes, ignoring untracked files', async () => {
       git('init', '-q')
       await writeArtifact('src/page.ts', 'export const version = 1\n')
       git('add', '.')
       git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'init')
-      const clean = resolvePrebuiltSourceRevision(tempDirectory)
-      expect(clean?.commit).toBe(git('rev-parse', 'HEAD'))
+      const commit = git('rev-parse', 'HEAD')
+      expect(resolvePrebuiltSourceRevision(tempDirectory)).toEqual({ commit, changedFiles: [] })
 
       await writeArtifact('app-build.tar.gz', 'untracked')
-      expect(resolvePrebuiltSourceRevision(tempDirectory)).toEqual(clean)
+      expect(resolvePrebuiltSourceRevision(tempDirectory)).toEqual({ commit, changedFiles: [] })
 
       await writeArtifact('src/page.ts', 'export const version = 2\n')
-      const edited = resolvePrebuiltSourceRevision(tempDirectory)
-      expect(edited?.commit).toBe(clean?.commit)
-      expect(edited?.changesHash).not.toBe(clean?.changesHash)
+      expect(resolvePrebuiltSourceRevision(tempDirectory)).toEqual({ commit, changedFiles: ['src/page.ts'] })
     })
   })
 
@@ -215,6 +214,17 @@ describe('prebuilt integration artifacts', () => {
           resolveSourceRevision: () => null,
         }),
       ).rejects.toThrow(/^\[internal\] Cannot determine the source revision/)
+    })
+
+    it('refuses to record a build made from uncommitted changes, since no commit describes it', async () => {
+      await writeArtifact('.next/BUILD_ID')
+      await expect(
+        writePrebuiltBuildEnvironmentRecord({
+          environment: {},
+          buildOutputDirectories: buildOutputDirectories(),
+          resolveSourceRevision: () => ({ commit: builtCommit, changedFiles: ['apps/mercato/src/page.tsx'] }),
+        }),
+      ).rejects.toThrow(/^\[internal\] Cannot record a build made from uncommitted changes \(apps\/mercato\/src\/page\.tsx\)/)
     })
 
     it('writes the record next to the BUILD_ID it describes and reads it back', async () => {
@@ -302,23 +312,29 @@ describe('prebuilt integration artifacts', () => {
           runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
           requirements: buildRequirements(),
           buildOutputDirectories: buildOutputDirectories(),
-          resolveSourceRevision: () => ({ ...builtSource, commit: 'b'.repeat(40) }),
+          resolveSourceRevision: () => ({ commit: 'b'.repeat(40), changedFiles: [] }),
         }),
-      ).rejects.toThrow(/^\[internal\] .*built from different sources \(built from commit a{40}, checkout is at b{40}\)/)
+      ).rejects.toThrow(/^\[internal\] .*built from commit a{40} and the checkout is at b{40}/)
     })
 
-    it('fails loudly when uncommitted changes differ from the ones present at build time', async () => {
+    it('only warns about uncommitted checkout changes, since an earlier test run may touch tracked files', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
       await writeArtifact('.mercato/next/BUILD_ID')
       await writeArtifact('core/dist/index.js')
       await writeRecord({ OM_INTEGRATION_TEST: 'true' })
-      await expect(
-        assertPrebuiltArtifactsUsable({
-          runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
-          requirements: buildRequirements(),
-          buildOutputDirectories: buildOutputDirectories(),
-          resolveSourceRevision: () => ({ ...builtSource, changesHash: 'edited' }),
-        }),
-      ).rejects.toThrow(/^\[internal\] .*built from different sources \(uncommitted tracked changes differ/)
+      try {
+        await expect(
+          assertPrebuiltArtifactsUsable({
+            runtimeEnvironment: { OM_INTEGRATION_TEST: 'true' },
+            requirements: buildRequirements(),
+            buildOutputDirectories: buildOutputDirectories(),
+            resolveSourceRevision: () => ({ commit: builtCommit, changedFiles: ['packages/core/src/edited.ts'] }),
+          }),
+        ).resolves.toBeUndefined()
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('uncommitted changes the prebuilt app does not include: packages/core/src/edited.ts'))
+      } finally {
+        warn.mockRestore()
+      }
     })
 
     it('fails loudly when the current source revision cannot be determined', async () => {

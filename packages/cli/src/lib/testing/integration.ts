@@ -1312,19 +1312,20 @@ export async function shouldRebuildBuildArtifacts(
 // In prebuilt mode the build ran outside this runner (CI `prepare`). `mercato test record-build-env`
 // stores the build-shaping values that build used next to its output, and the runner refuses to start
 // when its own values differ, so the app under test cannot silently differ from the one it would build.
-// The record also pins the source revision the build came from (commit plus uncommitted tracked changes),
-// so an older build is never run against newer test or app code.
+// The record also pins the git commit the build came from, so an older build is never run against newer
+// test or app code. Only a build from a clean tree can be pinned; uncommitted changes in the runner's
+// checkout only warn, because a test run itself may touch tracked files between runner invocations.
 export const PREBUILT_BUILD_ENV_RECORD_FILE = 'om-integration-build-env.json'
 const PREBUILT_BUILD_ENV_RECORD_VERSION = 2
 // The runner points this at the per-run port, so no prebuilt bundle can match it. Client code prefers an
 // inlined value over the browser origin, so the build must leave it unset; it is recorded and rejected
 // when set instead of being compared.
 const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
-const PREBUILT_SOURCE_DIFF_MAX_BUFFER_BYTES = 512 * 1024 * 1024
+const PREBUILT_CHANGED_FILES_PREVIEW_LIMIT = 10
 
 export type PrebuiltSourceRevision = {
   commit: string
-  changesHash: string
+  changedFiles: string[]
 }
 
 export type PrebuiltArtifactRequirement = {
@@ -1335,7 +1336,7 @@ export type PrebuiltArtifactRequirement = {
 export type PrebuiltBuildEnvironmentRecord = {
   recordPath: string
   environment: Record<string, string>
-  source: PrebuiltSourceRevision
+  source: { commit: string }
 }
 
 export function resolvePrebuiltArtifactsMode(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -1423,12 +1424,16 @@ export function resolvePrebuiltSourceRevision(cwd: string = projectRootDirectory
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' })
   const commit = head.status === 0 ? head.stdout.trim() : ''
   if (!commit) return null
-  const diff = spawnSync('git', ['diff', 'HEAD', '--binary', '--no-ext-diff', '--no-color'], {
-    cwd,
-    maxBuffer: PREBUILT_SOURCE_DIFF_MAX_BUFFER_BYTES,
-  })
-  if (diff.status !== 0 || !diff.stdout) return null
-  return { commit, changesHash: createHash('sha256').update(diff.stdout).digest('hex') }
+  const diff = spawnSync('git', ['diff', 'HEAD', '--name-only', '-z', '--no-ext-diff'], { cwd, encoding: 'utf8' })
+  if (diff.status !== 0) return null
+  const changedFiles = diff.stdout.split('\0').filter((file) => file.length > 0).sort((left, right) => left.localeCompare(right))
+  return { commit, changedFiles }
+}
+
+function describeChangedFiles(changedFiles: string[]): string {
+  const preview = changedFiles.slice(0, PREBUILT_CHANGED_FILES_PREVIEW_LIMIT).join(', ')
+  const remaining = changedFiles.length - PREBUILT_CHANGED_FILES_PREVIEW_LIMIT
+  return remaining > 0 ? `${preview} and ${remaining} more` : preview
 }
 
 async function findNextBuildOutputDirectory(directories: readonly string[]): Promise<string | null> {
@@ -1456,11 +1461,16 @@ export async function writePrebuiltBuildEnvironmentRecord(options: {
       '[internal] Cannot determine the source revision of the build (git rev-parse HEAD / git diff HEAD failed). Record the build environment from inside the git checkout the app was built from.',
     )
   }
+  if (source.changedFiles.length > 0) {
+    throw new Error(
+      `[internal] Cannot record a build made from uncommitted changes (${describeChangedFiles(source.changedFiles)}): the prebuilt app could not be matched to a commit. Commit or stash them, rebuild, then record.`,
+    )
+  }
   const environment = pickBuildShapingEnvironment(options.environment ?? process.env)
   const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
-  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment, source }
+  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment, source: { commit: source.commit } }
   await writeFile(recordPath, `${JSON.stringify(contents, null, 2)}\n`, 'utf8')
-  return { recordPath, environment, source }
+  return { recordPath, environment, source: { commit: source.commit } }
 }
 
 function parsePrebuiltBuildEnvironmentRecord(
@@ -1480,11 +1490,11 @@ function parsePrebuiltBuildEnvironmentRecord(
   const entries = Object.entries(environment)
   if (entries.some(([, value]) => typeof value !== 'string')) throw invalid
   if (!source || typeof source !== 'object') throw invalid
-  const { commit, changesHash } = source as { commit?: unknown; changesHash?: unknown }
-  if (typeof commit !== 'string' || !commit || typeof changesHash !== 'string' || !changesHash) throw invalid
+  const { commit } = source as { commit?: unknown }
+  if (typeof commit !== 'string' || !commit) throw invalid
   return {
     environment: Object.fromEntries(entries) as Record<string, string>,
-    source: { commit, changesHash },
+    source: { commit },
   }
 }
 
@@ -1529,12 +1539,14 @@ export async function assertPrebuiltArtifactsUsable(options: {
       `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the current source revision cannot be determined (git rev-parse HEAD / git diff HEAD failed), so the prebuilt app cannot be matched to it. Run from the git checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
     )
   }
-  if (currentSource.commit !== record.source.commit || currentSource.changesHash !== record.source.changesHash) {
-    const reason = currentSource.commit !== record.source.commit
-      ? `built from commit ${record.source.commit}, checkout is at ${currentSource.commit}`
-      : 'uncommitted tracked changes differ from the ones present at build time'
+  if (currentSource.commit !== record.source.commit) {
     throw new Error(
-      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built from different sources (${reason}). Rebuild the artifacts from the current checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built from commit ${record.source.commit} and the checkout is at ${currentSource.commit}. Rebuild the artifacts from the current checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  if (currentSource.changedFiles.length > 0) {
+    console.warn(
+      `[integration] ${PREBUILT_ARTIFACTS_ENV_VAR}: the checkout has uncommitted changes the prebuilt app does not include: ${describeChangedFiles(currentSource.changedFiles)}.`,
     )
   }
   const bakedAppUrl = Array.from(PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS)
