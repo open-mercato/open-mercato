@@ -51,7 +51,7 @@ const WORKER_ID = 'user-2'
 const TASK_ID = '11111111-2222-4333-8444-555555555555'
 const LOADED_AT = '2026-07-28T09:00:00.000Z'
 
-type MockEm = { findOne: jest.Mock; getConnection: () => { execute: jest.Mock } }
+type MockEm = { findOne: jest.Mock; getConnection: () => { execute: jest.Mock }; transactional: <Result>(callback: (em: MockEm) => Promise<Result>) => Promise<Result> }
 
 let mockEm: MockEm
 let stubs: TaskVisibilityRouteStubs
@@ -104,14 +104,14 @@ function setAuth(overrides: { sub?: string; roles?: string[] } = {}) {
   })
 }
 
-function runReassign(body: Record<string, unknown>, headers: Record<string, string> = {}) {
+function runReassign(body: Record<string, unknown>, headers: Record<string, string> = {}, id = TASK_ID) {
   return reassignTask(
-    new NextRequest(`http://localhost/api/workflows/tasks/${TASK_ID}/reassign`, {
+    new NextRequest(`http://localhost/api/workflows/tasks/${id}/reassign`, {
       method: 'POST',
       body: JSON.stringify(body),
       headers: { 'content-type': 'application/json', ...headers },
     }),
-    { params: { id: TASK_ID } },
+    { params: { id } },
   )
 }
 
@@ -126,6 +126,7 @@ beforeEach(() => {
   mockEm = {
     findOne: jest.fn(async (entity: unknown) => (entity === UserTask ? taskRow : null)),
     getConnection: () => ({ execute: jest.fn() }),
+    transactional: async (callback) => callback(mockEm),
   }
   taskHandler = {
     reassignUserTask: jest.fn(async () => makeTask({ assignedTo: WORKER_ID })),
@@ -138,6 +139,23 @@ beforeEach(() => {
     resolveOrganizationScopeForRequest,
   } = require('@open-mercato/core/modules/directory/utils/organizationScope')
   resolveOrganizationScopeForRequest.mockResolvedValue({ selectedId: ORG_ID })
+})
+
+test('reassign refuses a malformed task ID before the task lookup', async () => {
+  const payload = { assignedTo: ADMIN_ID }
+  const malformed = await bodyAndStatus(await runReassign(payload, {}, 'invalid-id'))
+  const wrappedId = `{${TASK_ID}}`
+
+  expect(mockEm.findOne).not.toHaveBeenCalled()
+  expect(malformed).toEqual({ status: 404, body: { error: 'Task not found' } })
+  expect(await bodyAndStatus(await runReassign(payload, {}, wrappedId))).toEqual(malformed)
+  expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+  expect(mockEm.findOne).toHaveBeenCalledWith(UserTask, {
+    id: wrappedId,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+  }, expect.any(Object))
+  expect(taskHandler.reassignUserTask).not.toHaveBeenCalled()
 })
 
 describe('route feature gate', () => {
