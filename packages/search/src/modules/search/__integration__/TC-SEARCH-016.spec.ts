@@ -10,6 +10,8 @@ import {
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type Scope = { tenantId: string; organizationId: string }
 
 type SearchSettingsResponse = {

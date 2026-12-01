@@ -21,11 +21,11 @@ const getStep = (name) => {
 const validate = getStep('Validate PR number (optional)')
 const label = getStep('Add QA label to PR')
 const comment = getStep('Comment on PR with QA marker')
-const rawPr = '${{ github.event.inputs.pr_number }}'
+const rawPr = '${{ inputs.pr_number }}'
 const normalizedPr = '${{ steps.validate_pr.outputs.pr_number }}'
 const slotOutput = '${{ steps.meta.outputs.slot }}'
 const imageOutput = '${{ steps.meta.outputs.image_full }}'
-const branchInput = '${{ github.event.inputs.branch }}'
+const branchInput = '${{ inputs.branch }}'
 
 test('QA dispatch passes inputs as data and keeps PR association optional', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
@@ -36,17 +36,23 @@ test('QA dispatch passes inputs as data and keeps PR association optional', () =
   assert.equal(validate.id, 'validate_pr')
   assert.equal(validate.shell, 'bash')
   assert.deepEqual(validate.env, { PR_NUMBER: rawPr })
-  assert.deepEqual(getStep('Compute image metadata').env, { SLOT: '${{ github.event.inputs.slot }}' })
-  assert.deepEqual(getStep('Resolve Dokploy applicationId').env, { SLOT: slotOutput })
-  assert.equal(getStep('Checkout selected branch').with.ref, branchInput)
-  assert.deepEqual(label.env, { PR_NUMBER: normalizedPr, SLOT: slotOutput })
-  assert.deepEqual(comment.env, { PR_NUMBER: normalizedPr, SLOT: slotOutput, IMAGE: imageOutput, BRANCH: branchInput })
+  assert.deepEqual(getStep('Compute image metadata').env, { SLOT: '${{ inputs.slot }}' })
+  assert.deepEqual(getStep('Resolve Dokploy applicationId').env, {
+    SLOT: slotOutput,
+    QA1_APP_ID: '${{ vars.DOKPLOY_APP_ID_QA1 }}',
+    QA2_APP_ID: '${{ vars.DOKPLOY_APP_ID_QA2 }}',
+    QA3_APP_ID: '${{ vars.DOKPLOY_APP_ID_QA3 }}',
+    QA4_APP_ID: '${{ vars.DOKPLOY_APP_ID_QA4 }}',
+  })
+  assert.equal(getStep('Checkout selected branch').with.ref, '${{ github.event.inputs.branch }}')
+  assert.deepEqual(label.env, { PR_NUMBER: normalizedPr, QA_SLOT: slotOutput })
+  assert.deepEqual(comment.env, { PR_NUMBER: normalizedPr, QA_SLOT: slotOutput, QA_IMAGE: imageOutput, QA_BRANCH: branchInput })
   for (const step of [label, comment]) {
     assert.match(step.with.script, /Number\(process\.env\.PR_NUMBER\)/)
     assert.doesNotMatch(step.with.script, /\$\{\{/)
   }
   for (const step of steps) {
-    assert.doesNotMatch(step.run ?? '', /\$\{\{\s*(?:github\.event\.inputs\.|steps\.(?:meta|validate_pr)\.outputs\.)/)
+    assert.doesNotMatch(step.run ?? '', /\$\{\{\s*(?:(?:github\.event\.)?inputs\.|vars\.|steps\.(?:meta|validate_pr)\.outputs\.)/)
   }
   for (const name of ['Login to GHCR', 'Build and push Docker image', 'Update image in Dokploy', 'Trigger Dokploy deploy']) {
     assert.ok(steps.indexOf(validate) < steps.indexOf(getStep(name)))
@@ -105,7 +111,7 @@ test('QA validates and normalizes positive safe-integer PR numbers', (t) => {
 
 test('QA labels and comments use literal values and the cleanup workflow reads the marker', async () => {
   const context = { repo: { owner: 'example', repo: 'mercato' }, payload: { pull_request: { number: 123 } } }
-  const env = { PR_NUMBER: '123', SLOT: 'qa2', IMAGE: 'ghcr.io/example/mercato:qa2-abcdef0', BRANCH: 'qa/quotes-"and-\x27$&' }
+  const env = { PR_NUMBER: '123', QA_SLOT: 'qa2', QA_IMAGE: 'ghcr.io/example/mercato:qa2-abcdef0', QA_BRANCH: 'qa/quotes-"and-\x27$&' }
   const labels = []
   const comments = []
   const issues = {
@@ -122,11 +128,11 @@ test('QA labels and comments use literal values and the cleanup workflow reads t
   assert.deepEqual({ ...comments[0] }, {
     ...expectedTarget,
     body: [
-      `<!-- dokploy-qa slot=qa2 image=${env.IMAGE} -->`,
+      `<!-- dokploy-qa slot=qa2 image=${env.QA_IMAGE} -->`,
       '🚀 Deployed to **qa2**',
       '',
-      `- Image: \`${env.IMAGE}\``,
-      `- Branch: \`${env.BRANCH}\``,
+      `- Image: \`${env.QA_IMAGE}\``,
+      `- Branch: \`${env.QA_BRANCH}\``,
     ].join('\n'),
   })
   assert.equal(comments.length, 1)
@@ -137,7 +143,7 @@ test('QA labels and comments use literal values and the cleanup workflow reads t
   assert.ok(cleanup)
   const outputs = new Map()
   const core = { info() {}, setOutput: (key, value) => outputs.set(key, value) }
-  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.SLOT)
+  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.QA_SLOT)
   await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, { context, github, core })
-  assert.deepEqual([...outputs], [['image', env.IMAGE]])
+  assert.deepEqual([...outputs], [['image', env.QA_IMAGE]])
 })
