@@ -43,14 +43,17 @@ import { buildFeatureNotificationFromType, buildNotificationFromType } from '../
 import { notificationTypes } from '../notifications'
 import { staffLeaveRequestCrudEvents } from '../lib/crud'
 import { plannerAvailabilityRuleCrudEvents } from '../../planner/lib/crud'
+import { isStaffOptionalPeerEnabled } from '../lib/optionalModules'
 
 const leaveRequestCrudIndexer: CrudIndexerConfig<StaffLeaveRequest> = {
   entityType: E.staff.staff_leave_request,
 }
 
-const availabilityRuleCrudIndexer: CrudIndexerConfig<PlannerAvailabilityRule> = {
-  entityType: E.planner.planner_availability_rule,
-  cacheAliases: ['planner.availability'],
+function availabilityRuleCrudIndexer(): CrudIndexerConfig<PlannerAvailabilityRule> {
+  return {
+    entityType: E.planner.planner_availability_rule,
+    cacheAliases: ['planner.availability'],
+  }
 }
 
 type LeaveRequestSnapshot = {
@@ -336,12 +339,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const member = await requireTeamMember(
-      em,
-      parsed.memberId,
-      scope,
-      'Team member not found',
-    )
+    const member = await requireTeamMember(em, parsed.memberId, scope)
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
 
@@ -501,7 +499,7 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     await ensurePendingStatus(request)
 
     if (parsed.memberId !== undefined) {
-      const member = await requireTeamMember(em, parsed.memberId, scope, 'Team member not found')
+      const member = await requireTeamMember(em, parsed.memberId, scope)
       ensureTenantScope(ctx, member.tenantId)
       ensureOrganizationScope(ctx, member.organizationId)
       request.member = member
@@ -701,6 +699,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     const memberId = typeof request.member === 'string' ? request.member : request.member.id
     const decidedByUserId = parsed.decidedByUserId ?? resolveAuthUserId(ctx)
     const now = new Date()
+    const plannerEnabled = isStaffOptionalPeerEnabled('planner')
     let createdRuleIds: string[] = []
 
     await em.transactional(async (trx) => {
@@ -711,17 +710,19 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
       request.updatedAt = now
       trx.persist(request)
 
-      createdRuleIds = await createUnavailabilityRules({
-        em: trx,
-        tenantId: request.tenantId,
-        organizationId: request.organizationId,
-        memberId,
-        timezone: request.timezone,
-        dates,
-        note: request.note ?? null,
-        reasonEntryId: request.unavailabilityReasonEntryId ?? null,
-        reasonValue: request.unavailabilityReasonValue ?? null,
-      })
+      if (plannerEnabled) {
+        createdRuleIds = await createUnavailabilityRules({
+          em: trx,
+          tenantId: request.tenantId,
+          organizationId: request.organizationId,
+          memberId,
+          timezone: request.timezone,
+          dates,
+          note: request.note ?? null,
+          reasonEntryId: request.unavailabilityReasonEntryId ?? null,
+          reasonValue: request.unavailabilityReasonValue ?? null,
+        })
+      }
       await trx.flush()
     })
 
@@ -751,7 +752,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
             tenantId: rule.tenantId,
           },
           events: plannerAvailabilityRuleCrudEvents,
-          indexer: availabilityRuleCrudIndexer,
+          indexer: availabilityRuleCrudIndexer(),
         })
       }
     }
@@ -831,7 +832,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<LeaveRequestUndoPayload>(logEntry)
     const before = payload?.before
-    const availabilityRuleIds = payload?.availabilityRuleIds ?? []
+    const availabilityRuleIds = isStaffOptionalPeerEnabled('planner') ? payload?.availabilityRuleIds ?? [] : []
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
@@ -886,7 +887,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
           tenantId: rule.tenantId,
         },
         events: plannerAvailabilityRuleCrudEvents,
-        indexer: availabilityRuleCrudIndexer,
+        indexer: availabilityRuleCrudIndexer(),
       })
     }
     await invalidateAvailabilityCache({
