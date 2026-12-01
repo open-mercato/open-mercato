@@ -25,6 +25,7 @@ const resolveFeatureOrganizationAccessMock = jest.fn()
 const executeMock = jest.fn()
 
 const isLocatedDealsSql = (sql: unknown) => String(sql).includes('INNER JOIN customer_addresses')
+const isLocatedContactsSql = (sql: unknown) => String(sql).includes('SELECT DISTINCT address.entity_id')
 const locatedSqlCalls = () => executeMock.mock.calls.filter(([sql]) => isLocatedDealsSql(sql)) as Array<[string, string[]]>
 
 const em = { fork: jest.fn(), getConnection: jest.fn(() => ({ execute: executeMock })) }
@@ -81,7 +82,11 @@ type ContactFilter = {
 }
 
 function mockLinksAndAddresses(personOrganizationId = scopedOrgId) {
-  executeMock.mockImplementation(async (sql: string) => (isLocatedDealsSql(sql) ? [{ deal_id: locatedDealId }] : []))
+  executeMock.mockImplementation(async (sql: string, values: string[]) => {
+    if (isLocatedDealsSql(sql)) return [{ deal_id: locatedDealId }]
+    if (!isLocatedContactsSql(sql)) return []
+    return [companyEntityId, personEntityId].filter((id) => values.includes(id)).map((id) => ({ entity_id: id }))
+  })
   const company = { id: companyEntityId, kind: 'company', organizationId: scopedOrgId, displayName: 'Volt Energia SA' }
   const person = { id: personEntityId, kind: 'person', organizationId: personOrganizationId, displayName: 'Anna Nowak' }
   const matches = (contact: typeof company, filter: ContactFilter) =>
@@ -531,9 +536,10 @@ describe('customers deals map route', () => {
     // The Companies filter resolves (via the association SQL) to a deal that is NOT the located,
     // name-matched deal — i.e. the filtered company has no link to the searched company's deal.
     const acmeDealId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
-    executeMock.mockImplementation(async (sql: string) =>
-      isLocatedDealsSql(sql) ? [{ deal_id: locatedDealId }] : [{ id: acmeDealId }],
-    )
+    executeMock.mockImplementation(async (sql: string) => {
+      if (isLocatedDealsSql(sql)) return [{ deal_id: locatedDealId }]
+      return isLocatedContactsSql(sql) ? [{ entity_id: companyEntityId }] : [{ id: acmeDealId }]
+    })
     // The company/person-NAME search matches the located company (whose located deal is locatedDealId).
     findMatchingMock.mockImplementation(async ({ sources }: { sources?: Array<{ entityType?: unknown }> }) => {
       const entityType = String(sources?.[0]?.entityType ?? '')
@@ -572,6 +578,19 @@ describe('customers deals map route', () => {
     )
     expect(lookupsBeforePageQuery).toEqual([])
     expect(locatedSqlCalls()).toHaveLength(1)
+  })
+
+  it('runs the customer permission lookup only over name matches that have a location', async () => {
+    mockLinksAndAddresses()
+    const unlocatedEntityId = '13131313-1313-4131-8131-131313131313'
+    findMatchingMock.mockImplementation(async ({ sources }) =>
+      sources[0].entityType === 'customers:customer_entity' ? [companyEntityId, unlocatedEntityId] : [],
+    )
+
+    await GET(new Request('http://localhost/api/customers/deals/map?search=Volt'))
+
+    const lookup = findWithDecryptionMock.mock.calls.find((call) => call[1] === CustomerEntity && call[3]?.fields?.length === 2)
+    expect(lookup?.[2]?.id).toEqual({ $in: [companyEntityId] })
   })
 
   it('unions permitted customer matches with plaintext deal search', async () => {
@@ -642,6 +661,9 @@ describe('customers deals map route', () => {
     const nameMatchCalls = locatedSqlCalls().slice(1)
     expect(nameMatchCalls).toHaveLength(searchedIds.length ? 1 : 0)
     for (const [sql, values] of nameMatchCalls) {
+      expect(sql).toContain(
+        searchedIds[0] === companyEntityId ? 'FROM customer_deal_companies AS link' : 'FROM customer_deal_people AS link',
+      )
       expect(sql).not.toContain(' UNION ')
       expect(values).toEqual([tenantId, scopedOrgId, organizationId, ...searchedIds])
     }

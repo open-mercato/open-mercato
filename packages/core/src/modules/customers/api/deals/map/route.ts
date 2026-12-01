@@ -27,6 +27,11 @@ import {
   type DealMapLink,
   type DealMapLocation,
 } from '../../../lib/dealsMapLocation'
+import {
+  fetchLocatedContactIds,
+  fetchLocatedDealIds,
+  type DealsMapContactKind,
+} from '../../../lib/dealsMapLocatedDeals'
 import { E } from '#generated/entities.ids.generated'
 
 export const metadata = {
@@ -110,9 +115,8 @@ export const openApi: OpenApiRouteDoc = {
 
 type DealMapAssociation = z.infer<typeof dealMapAssociationSchema>
 
-type ContactKind = 'company' | 'person'
 type ContactFilter = {
-  kind: ContactKind
+  kind: DealsMapContactKind
   tenantId: string
   deletedAt: null
   organizationId?: { $in: string[] }
@@ -152,7 +156,7 @@ async function resolveContactFilters(
   actorId: string,
   tenantId: string,
   organizationIds: string[] | null,
-): Promise<Record<ContactKind, ContactFilter | null>> {
+): Promise<Record<DealsMapContactKind, ContactFilter | null>> {
   const [companyAccess, personAccess] = await Promise.all([
     rbac.resolveFeatureOrganizationAccess(actorId, ['customers.companies.view'], { tenantId }),
     rbac.resolveFeatureOrganizationAccess(actorId, ['customers.people.view'], { tenantId }),
@@ -167,7 +171,7 @@ async function resolveContactFilters(
       { tenantId },
     )
   const filterFor = (
-    kind: ContactKind,
+    kind: DealsMapContactKind,
     access: typeof companyAccess,
   ): ContactFilter | null => {
     const visibleIds = access.unrestricted ? organizationIds : access.filterOrganizationIds(organizations)
@@ -198,44 +202,6 @@ function toIsoStringOrNull(value: unknown): string | null {
 function readArrayParam(searchParams: URLSearchParams, key: string): string[] | null {
   const values = readQueryParamList(searchParams, key)
   return values.length ? values : null
-}
-
-const locatedLinkSources: ReadonlyArray<{ kind: ContactKind; table: string; contactColumn: string }> = [
-  { kind: 'company', table: 'customer_deal_companies', contactColumn: 'company_entity_id' },
-  { kind: 'person', table: 'customer_deal_people', contactColumn: 'person_entity_id' },
-]
-
-function sqlPlaceholders(values: string[]): string {
-  return values.map(() => '?').join(', ')
-}
-
-async function fetchLocatedDealIds(
-  em: EntityManager,
-  tenantId: string,
-  organizationIds: string[] | null,
-  contactIds?: Record<ContactKind, string[]>,
-): Promise<string[]> {
-  const values: string[] = []
-  const statements = locatedLinkSources
-    .filter(({ kind }) => !contactIds || contactIds[kind].length > 0)
-    .map(({ kind, table, contactColumn }) => {
-      const conditions = ['address.latitude IS NOT NULL', 'address.longitude IS NOT NULL', 'address.tenant_id = ?']
-      values.push(tenantId)
-      if (organizationIds) {
-        conditions.push(`address.organization_id IN (${sqlPlaceholders(organizationIds)})`)
-        values.push(...organizationIds)
-      }
-      if (contactIds) {
-        conditions.push(`link.${contactColumn} IN (${sqlPlaceholders(contactIds[kind])})`)
-        values.push(...contactIds[kind])
-      }
-      return `SELECT link.deal_id FROM ${table} AS link
-        INNER JOIN customer_addresses AS address ON address.entity_id = link.${contactColumn}
-        WHERE ${conditions.join(' AND ')}`
-    })
-  if (!statements.length) return []
-  const rows = await em.getConnection().execute<Array<{ deal_id: string }>>(statements.join(' UNION '), values)
-  return rows.map((row) => row.deal_id)
 }
 
 // The deal-list filter builder may already restrict `id` (search, association, stuck, or advanced
@@ -324,7 +290,8 @@ export async function GET(req: Request) {
   //    so pagination + `total` operate on located deals without hydrating or decrypting any entity.
   // 2) The decrypted label and address fetch runs only for the deals
   //    that actually land on the requested page — never the whole located universe.
-  const locatedDealIds = await fetchLocatedDealIds(em, effectiveTenantId, orgScopeIds)
+  const locationScope = { tenantId: effectiveTenantId, organizationIds: orgScopeIds }
+  const locatedDealIds = await fetchLocatedDealIds(em, locationScope)
   if (locatedDealIds.length === 0) {
     return emptyMapResponse(query.page, query.pageSize)
   }
@@ -366,11 +333,12 @@ export async function GET(req: Request) {
         fields: ['display_name', 'primary_email', 'primary_phone', 'description'],
       }],
     })
-    const visibleMatches = nameMatchedEntityIds?.length
+    const locatedMatchIds = await fetchLocatedContactIds(em, locationScope, nameMatchedEntityIds ?? [])
+    const visibleMatches = locatedMatchIds.length
       ? await findWithDecryption<CustomerEntity>(
         em,
         CustomerEntity,
-        { id: { $in: nameMatchedEntityIds }, $or: visibleContactFilters },
+        { id: { $in: locatedMatchIds }, $or: visibleContactFilters },
         { fields: ['id', 'kind'] },
         decryptionScope,
       )
@@ -378,7 +346,7 @@ export async function GET(req: Request) {
     const companyMatchIds = visibleMatches.flatMap((contact) => (contact.kind === 'company' ? [contact.id] : []))
     const personMatchIds = visibleMatches.flatMap((contact) => (contact.kind === 'person' ? [contact.id] : []))
     if (companyMatchIds.length || personMatchIds.length) {
-      let nameMatchedDealIds = await fetchLocatedDealIds(em, effectiveTenantId, orgScopeIds, {
+      let nameMatchedDealIds = await fetchLocatedDealIds(em, locationScope, {
         company: companyMatchIds,
         person: personMatchIds,
       })

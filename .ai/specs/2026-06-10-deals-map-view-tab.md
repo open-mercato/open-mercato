@@ -95,7 +95,7 @@ No new entities, no migrations.
 ### Used as-is
 - `CustomerDeal` (`customer_deals`) — id, title, status, pipelineId, pipelineStageId, pipelineStage, valueAmount, valueCurrency, probability, expectedCloseAt, ownerUserId, updatedAt (+ org/tenant scope, soft-delete).
 - `CustomerDealCompanyLink` (`customer_deal_companies`), `CustomerDealPersonLink` (`customer_deal_people`) — junction tables to `CustomerEntity`.
-- `CustomerAddress` (`customer_addresses`) — `entity` FK, `isPrimary`, **`latitude: float | null`**, **`longitude: float | null`**, `city`, `region`, `country`, … (org/tenant scoped, **no soft-delete**). Encrypted fields per `customers/encryption.ts` (`city`, `region`, address lines, …) — reads MUST use `findWithDecryption`. `latitude`/`longitude` are not encrypted.
+- `CustomerAddress` (`customer_addresses`) — `entity` FK, `isPrimary`, **`latitude: float | null`**, **`longitude: float | null`**, `city`, `region`, `country`, … (org/tenant scoped, **no soft-delete**). Encrypted fields per `customers/encryption.ts` (`city`, `region`, address lines, …) — reads of those fields MUST use `findWithDecryption`. `latitude`/`longitude` are not encrypted, so the id-only located-deal SQL (`lib/dealsMapLocatedDeals.ts`), which selects only ids, does not decrypt.
 
 ### Location resolution rule (server)
 For each deal: candidate addresses = addresses of linked **company** entities, then linked **person** entities (only rows with both coordinates present, org/tenant scoped). Within each group order by `isPrimary desc, createdAt asc`; first hit wins. Result: `location: { latitude, longitude, city, region, country, source: 'company' | 'person', entityId, addressId } | null`.
@@ -258,7 +258,7 @@ Public OSM tiles rate-limit heavy use → env-configurable tile URL; documented.
 - **Scenario**: Address fetch bypasses `findWithDecryption`, leaking ciphertext into city labels (or failing).
 - **Severity**: High
 - **Affected area**: Map endpoint response quality; encryption contract.
-- **Mitigation**: Spec mandates `findWithDecryption` for links and addresses (same helper the deals list uses); route unit test asserts decrypted labels; code review checkpoint.
+- **Mitigation**: Spec mandates `findWithDecryption` for the page-level link, label and address reads (same helper the deals list uses); the id-only located-deal SQL selects no encrypted column; route unit test asserts decrypted labels; code review checkpoint.
 - **Residual risk**: None beyond normal review discipline.
 
 #### Coordinate junk via form (`'' → 0`)
@@ -301,7 +301,7 @@ Public OSM tiles rate-limit heavy use → env-configurable tile URL; documented.
 | root AGENTS.md | No hard-coded user-facing strings | Compliant | i18n keys ×4 locales |
 | root AGENTS.md | Optimistic locking on editable entities | Compliant (N/A new) | No new editable entity; address edits ride existing flow |
 | core AGENTS.md | Routes export `metadata` (+ `openApi`) | Compliant | Specified for the map route |
-| core AGENTS.md | Encryption: `findWithDecryption` for mapped entities | Compliant | Mandated for links + addresses |
+| core AGENTS.md | Encryption: `findWithDecryption` for mapped entities | Compliant | Mandated for page-level link, label and address reads; located-deal SQL selects ids only |
 | DS rules | Status colors via `*-status-*` tokens; no arbitrary values; no `dark:` overrides | Compliant | Tone-class maps mirror `Lane.tsx` |
 | specs AGENTS.md | Integration coverage for all affected API/UI paths in-spec | Compliant | TC-CRM-084/085 defined; ship in same change |
 | root AGENTS.md | Ask before adding production dependencies | Compliant | User approved Leaflet stack (2026-06-10) |
@@ -331,7 +331,8 @@ None.
 
 ### 2026-12-01 — located-deal resolution moves into the database (#11365)
 - The map route resolves located deal ids with one parameterized, id-only SQL statement (`customer_deal_companies` and `customer_deal_people` joined to `customer_addresses`, scoped by tenant and visible organizations). It no longer loads every geocoded address and deal link through the ORM, or decrypts them, on each page request.
-- Name search runs the customer view permission lookup over the name matches only, instead of over every located customer.
+- Name search runs the customer view permission lookup over the name matches that have a location, instead of over every located customer.
+- The id-only queries live in `customers/lib/dealsMapLocatedDeals.ts`.
 - Response shape, scoping, filters, search results and the page-bounded decrypted fetch are unchanged.
 - Remaining limitation: the located deal id list is still passed to the query engine, so that step grows with the number of located deals. Moving the predicate into the deal query is a possible follow-up.
 
