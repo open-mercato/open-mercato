@@ -70,6 +70,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { mergeDealsCommand } from './deal-merge'
 
 const logger = createLogger('customers')
 
@@ -1407,3 +1408,4 @@ registerCommand(createDealCommand)
 registerCommand(updateDealCommand)
 registerCommand(reopenDealCommand)
 registerCommand(deleteDealCommand)
+registerCommand(mergeDealsCommand)
