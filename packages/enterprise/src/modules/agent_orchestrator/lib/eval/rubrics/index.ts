@@ -48,12 +48,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Validates `defineAgent({ evalRubrics })` at registration. A malformed rubric
- * throws immediately rather than surfacing as a skipped judge result later.
+ * Validates `defineAgent({ evalRubrics })` and a file agent's
+ * `rubrics/<key>.json` at registration. A malformed rubric throws immediately
+ * rather than surfacing as a skipped judge result later.
  */
 export function parseAgentEvalRubrics(
   agentId: string,
-  input: Record<string, JudgeRubricInput> | undefined,
+  input: Record<string, JudgeRubricInput> | Record<string, unknown> | undefined,
 ): Record<string, JudgeRubric> | undefined {
   if (input === undefined) return undefined
   const parsed: Record<string, JudgeRubric> = {}

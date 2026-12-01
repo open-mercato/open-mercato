@@ -718,6 +718,8 @@ async function loadFileAgents(): Promise<void> {
       applyFileAgentGovernance(entry, descriptor.governance, {
         hasSkills: (descriptor.skillsContent?.length ?? 0) > 0,
       })
+      const evalRubrics = parseAgentEvalRubrics(descriptor.id, descriptor.evalRubrics)
+      if (evalRubrics) entry.evalRubrics = evalRubrics
       entry.runtime = nativeSupport ? nativeSupport.resolveFileAgentRuntime(entry) : 'opencode'
       let definition: AiAgentDefinition | null = null
       if (nativeSupport && entry.runtime === 'native') {
@@ -734,6 +736,7 @@ async function loadFileAgents(): Promise<void> {
       }
       if (entry.runtime === 'opencode' && !canRunOnOpenCode(entry, listOpenCodeUnsupportedGovernance)) continue
       registerFileAgent(entry)
+      registerAgentRubrics(entry.id, evalRubrics)
       if (definition) nativeDefinitions.push({ entry, definition })
       // Phase 3: register the agent's resolved skill content into the runtime
       // lookup so `load_skill` can return it without fs access. Optional + BC: a
@@ -776,6 +779,7 @@ async function registerNativeFileAgentDefinitions(
     if (registeredIds.has(entry.id)) continue
     if (!canRunOnOpenCode(entry, listOpenCodeUnsupportedGovernance)) {
       registry.delete(entry.id)
+      registerAgentRubrics(entry.id, undefined)
       const { registerAgentSkills } = await import('../runtime/fileAgentSkills')
       registerAgentSkills(entry.id, [])
       continue
