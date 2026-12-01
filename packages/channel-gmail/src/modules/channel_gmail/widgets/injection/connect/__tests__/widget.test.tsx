@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import ConnectGmailWidget from '../widget.client'
 
@@ -34,13 +34,25 @@ describe('Connect Gmail provider readiness', () => {
 
   it('disables an unconfigured provider and shows the setup link for integration managers', async () => {
     mockFeatures = ['integrations.view', 'integrations.manage']
-    mockApiCall.mockResolvedValue({ ok: true, result: { configured: false } })
+    const unconfigured = { ok: true, result: { configured: false } }
+    let resolveStatus!: () => void
+    const statusResponse = new Promise<typeof unconfigured>((resolve) => {
+      resolveStatus = () => resolve(unconfigured)
+    })
+    mockApiCall.mockReturnValue(statusResponse)
 
     renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
 
     const connect = screen.getByRole('button', { name: 'Connect Gmail' })
     expect(connect).toBeDisabled()
-    const setupLink = await screen.findByRole('link', { name: 'Open provider setup' })
+    expect(screen.getByRole('status')).toHaveTextContent('Checking provider setup…')
+
+    await act(async () => {
+      resolveStatus()
+      await statusResponse
+    })
+
+    const setupLink = screen.getByRole('link', { name: 'Open provider setup' })
     expect(setupLink).toHaveAttribute('href', '/backend/integrations/channel_gmail')
     expect(connect).toBeDisabled()
     fireEvent.click(connect)
