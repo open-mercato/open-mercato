@@ -46,7 +46,33 @@ describe('deleteCatalogProductsWithProgress', () => {
     jest.clearAllMocks()
   })
 
-  it('invalidates each deleted product cache after the bulk delete finishes', async () => {
+  it('invalidates prices from completed deletions when a later deletion fails', async () => {
+    const failure = new Error('[internal] Product deletion failed')
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { productId: 'prod-1' } })
+      .mockRejectedValueOnce(failure)
+    const { container, progressService } = buildContainer(execute)
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-partial',
+      ids: ['prod-1', 'prod-2'],
+      scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' },
+    })).rejects.toBe(failure)
+
+    expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(1)
+    expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.product',
+      { id: 'prod-1', organizationId: 'org-1', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the product and price caches after the bulk delete finishes', async () => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
     const { container, progressService } = buildContainer(execute)
 
@@ -90,7 +116,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       },
       'tenant-1',
       'bulk-delete:catalog.products',
-      ['catalog.products'],
+      ['catalog.products', 'catalog.price'],
     )
     expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
       2,
@@ -103,7 +129,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       },
       'tenant-1',
       'bulk-delete:catalog.products',
-      ['catalog.products'],
+      ['catalog.products', 'catalog.price'],
     )
     expect(progressService.completeJob).toHaveBeenCalledWith(
       'job-1',
@@ -164,8 +190,11 @@ describe('deleteCatalogProductsWithProgress', () => {
       'job-retry', { errorMessage: transientError.message, resultSummary: { affectedCount: 2 } }, progressScope,
     )
 
+    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids.slice(0, 2))
+
     execute.mockClear()
     progressService.updateProgress.mockClear()
+    mockInvalidateCrudCache.mockClear()
     const [, failedAttempt] = progressService.failJob.mock.calls[0]
     progressService.startJob.mockResolvedValueOnce({
       status: 'running',

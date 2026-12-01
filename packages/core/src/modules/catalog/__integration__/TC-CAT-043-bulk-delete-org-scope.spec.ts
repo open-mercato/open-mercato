@@ -14,6 +14,8 @@ import {
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
 
+export const integrationMeta = { dependsOnModules: ['progress'] }
+
 type CreateResponse = { id?: string };
 type ProductListResponse = { items?: Array<Record<string, unknown>> };
 type BulkDeleteResponse = { ok?: boolean; progressJobId?: string | null; message?: string };

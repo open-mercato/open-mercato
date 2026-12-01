@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DefaultDataEngine } from '../engine'
 import { isReadProjectionAlwaysConsistent } from '../consistency'
+import { isDatabaseRuntimeEnabled } from '../../db/runtime'
 import {
   CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY,
   type CrudEventsConfig,
@@ -10,6 +11,10 @@ import {
 
 jest.mock('../consistency', () => ({
   isReadProjectionAlwaysConsistent: jest.fn(() => false),
+}))
+jest.mock('../../db/runtime', () => ({
+  ...jest.requireActual('../../db/runtime'),
+  isDatabaseRuntimeEnabled: jest.fn(() => false),
 }))
 
 // The bulk-import deferral (`suppress`) must gate the two per-record side effects `emitOrmEntityEvent`
@@ -50,7 +55,35 @@ describe('DefaultDataEngine bulk-import suppression', () => {
   let warnSpy: jest.SpyInstance
   beforeAll(() => { warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined) })
   afterAll(() => { warnSpy.mockRestore() })
-  afterEach(() => { jest.mocked(isReadProjectionAlwaysConsistent).mockReturnValue(false) })
+  afterEach(() => {
+    jest.mocked(isReadProjectionAlwaysConsistent).mockReturnValue(false)
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)
+  })
+
+  it('awaits the post-write coverage refresh when database scope is active', async () => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(true)
+    const { engine, emitEvent } = buildEngine()
+    let finishRefresh!: () => void
+    const refresh = new Promise<void>((resolve) => { finishRefresh = resolve })
+    emitEvent.mockImplementation((name: string) =>
+      name === 'query_index.coverage.refresh' ? refresh : Promise.resolve())
+    const onComplete = jest.fn()
+    const write = engine.emitOrmEntityEvent({
+      action: 'created',
+      entity: {},
+      indexer: { entityType: 'test:scoped_coverage' },
+      identifiers: IDENTIFIERS,
+    }).then(onComplete)
+
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+      expect(emitEvent).toHaveBeenCalledWith('query_index.coverage.refresh', expect.objectContaining({ tenantId: IDENTIFIERS.tenantId }))
+      expect(onComplete).not.toHaveBeenCalled()
+    } finally {
+      finishRefresh()
+      await write
+    }
+  })
 
   it('emits both the domain event and the reindex when unsuppressed', async () => {
     const { engine, emitEvent, emittedNames } = buildEngine()

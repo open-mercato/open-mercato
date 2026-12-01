@@ -14,19 +14,18 @@
  * the spec's residual N+1 budget; deeper aggregation can earn a first-class
  * API later without touching the AI surface.
  */
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
   type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  CustomerDeal,
-  CustomerPipelineStage,
-} from '../data/entities'
+import { CustomerPipelineStage } from '../data/entities'
+import { loadDealForScope, resolveEm } from './_shared'
 import {
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
@@ -35,17 +34,8 @@ import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import {
   assertTenantScope,
   type CustomersAiToolDefinition,
-  type CustomersToolContext,
   type CustomersToolLoadBeforeSingleRecord,
 } from './types'
-
-function resolveEm(ctx: CustomersToolContext | AiToolExecutionContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CustomersToolContext | AiToolExecutionContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
 
 const listDealsInput = z
   .object({
@@ -108,7 +98,7 @@ const listDealsTool = defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse
   inputSchema: listDealsInput,
   requiredFeatures: ['customers.deals.view'],
   toOperation: (input, ctx) => {
-    assertTenantScope(ctx as unknown as CustomersToolContext)
+    assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const page = Math.floor(offset / limit) + 1
@@ -407,29 +397,8 @@ function titleStatus(value: string | null | undefined): string | undefined {
     .join(' ')
 }
 
-async function loadDealWithStage(
-  em: EntityManager,
-  ctx: CustomersToolContext,
-  tenantId: string,
-  dealId: string,
-): Promise<CustomerDeal | null> {
-  const where: Record<string, unknown> = { id: dealId, tenantId, deletedAt: null }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
-  const deal = await findOneWithDecryption<CustomerDeal>(
-    em,
-    CustomerDeal,
-    where as FilterQuery<CustomerDeal>,
-    undefined,
-    buildScope(ctx, tenantId),
-  )
-  if (!deal || deal.tenantId !== tenantId) return null
-  if (ctx.organizationId && deal.organizationId !== ctx.organizationId) return null
-  return deal
-}
-
 async function loadPipelineStage(
   em: EntityManager,
-  ctx: CustomersToolContext,
   tenantId: string,
   stageId: string,
   organizationId: string,
@@ -443,7 +412,7 @@ async function loadPipelineStage(
       organizationId,
     },
     undefined,
-    buildScope(ctx, tenantId),
+    { tenantId, organizationId },
   )
 }
 
@@ -457,18 +426,19 @@ const updateDealStageTool: CustomersAiToolDefinition = {
   tags: ['write', 'customers'],
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealWithStage(em, ctx, tenantId, input.dealId)
+    const deal = await loadDealForScope(em, scope, input.dealId)
     if (!deal) return null
     let afterStatus = deal.status ?? null
     let afterPipelineStageId = deal.pipelineStageId ?? null
     let afterPipelineStageLabel = deal.pipelineStage ?? null
     if (input.toPipelineStageId) {
-      const organizationId = deal.organizationId ?? ctx.organizationId ?? null
+      const organizationId = deal.organizationId
       const stage = organizationId
-        ? await loadPipelineStage(em, ctx, tenantId, input.toPipelineStageId, organizationId)
+        ? await loadPipelineStage(em, tenantId, input.toPipelineStageId, organizationId)
         : null
       afterPipelineStageId = input.toPipelineStageId
       afterPipelineStageLabel = stage?.label ?? input.toPipelineStageId
@@ -477,7 +447,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       // The update command derives a closure outcome from terminal status spellings and
       // relocates the deal to the pipeline's terminal stage (#5107) — preview that same
       // projection so the approval card states the full blast radius.
-      const organizationId = deal.organizationId ?? ctx.organizationId ?? null
+      const organizationId = deal.organizationId
       const outcome = dealClosureOutcomeFromStatus(input.toStage)
       if (outcome && organizationId) {
         const terminalStage = await loadClosurePipelineStageSnapshot(em, {
@@ -564,10 +534,11 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealWithStage(em, ctx, tenantId, input.dealId)
+    const deal = await loadDealForScope(em, scope, input.dealId)
     if (!deal) {
       throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
     }
@@ -588,7 +559,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       organizationId,
     }
     if (input.toPipelineStageId) {
-      const stage = await loadPipelineStage(em, ctx, tenantId, input.toPipelineStageId, organizationId)
+      const stage = await loadPipelineStage(em, tenantId, input.toPipelineStageId, organizationId)
       if (!stage) {
         throw new Error('Pipeline stage not found.')
       }
@@ -607,7 +578,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(response.error ?? `Failed to update deal "${deal.id}"`)
     }
 
-    const after = await loadDealWithStage(em, ctx, tenantId, deal.id)
+    const after = await loadDealForScope(em, scope, deal.id)
     return {
       recordId: deal.id,
       commandName: 'customers.deals.update',
