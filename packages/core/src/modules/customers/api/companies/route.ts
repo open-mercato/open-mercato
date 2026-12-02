@@ -41,12 +41,21 @@ import {
   withScopedCustomerDealLinkWhere,
 } from '../../lib/personCompanyLinkTable'
 import { normalizeCompanyProfilePayload } from './payload'
+import { listDirectChildCompanyIds } from '../../lib/companyHierarchy'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('customers')
 
 const rawBodySchema = z.object({}).passthrough()
+
+function readEntityIdInRestriction(filters: Record<string, unknown>): Set<string> | null {
+  const idFilter = filters.id
+  if (!idFilter || typeof idFilter !== 'object' || Array.isArray(idFilter)) return null
+  const values = (idFilter as { $in?: unknown }).$in
+  if (!Array.isArray(values)) return null
+  return new Set(values.filter((value): value is string => typeof value === 'string'))
+}
 
 const listSchema = z
   .object({
@@ -76,6 +85,7 @@ const listSchema = z
     excludeLinkedPersonId: z.string().uuid().optional(),
     excludeLinkedCompanyId: z.string().uuid().optional(),
     excludeLinkedDealId: z.string().uuid().optional(),
+    parentCompanyId: z.string().uuid().optional(),
   })
   .passthrough()
 
@@ -125,6 +135,7 @@ const crud = makeCrudRoute({
       'organization_id',
       'tenant_id',
       'kind',
+      'is_active',
       'created_at',
       'updated_at',
     ],
@@ -282,6 +293,17 @@ const crud = makeCrudRoute({
         } catch (err) {
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'companies.list', err })
         }
+      }
+      if (query.parentCompanyId) {
+        const childIds = ctx
+          ? await listDirectChildCompanyIds(
+              ctx.container.resolve('em') as EntityManager,
+              { tenantId: ctx.auth?.tenantId ?? null, organizationIds: ctx.organizationIds ?? null },
+              query.parentCompanyId,
+            )
+          : []
+        const currentIds = readEntityIdInRestriction(filters)
+        applyEntityIdRestriction(filters, currentIds ? childIds.filter((id) => currentIds.has(id)) : childIds)
       }
       applyEntityIdExclusion(filters, Array.from(excludedIds))
       const email = typeof query.email === 'string' ? query.email.trim().toLowerCase() : ''
@@ -508,6 +530,7 @@ const crud = makeCrudRoute({
           size_bucket: profile.sizeBucket ?? null,
           annual_revenue: profile.annualRevenue ?? null,
           tax_id: profile.taxId ?? null,
+          parent_company_id: profile.parentCompanyId ?? null,
         }
       })
     },
@@ -544,6 +567,8 @@ const companyListItemSchema = z.object({
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
   tax_id: z.string().nullable().optional(),
+  parent_company_id: z.string().uuid().nullable().optional(),
+  is_active: z.boolean().nullable().optional(),
 })
 
 const companyCreateResponseSchema = z.object({
