@@ -25,19 +25,14 @@ The final delta contains only integration fixtures and this plan. No production 
 
 ## Evidence
 
-- Original main run 46522778429 had nine failures: six short-password fixtures, two removed stage-popover selectors and one schedule-refetch race. Read-only diagnosis task 19f4fa29 confirmed every cause using CI artifacts. Equivalent repairs merged upstream through approved PR #11320 while diagnosis ran; this branch preserves them.
-- Later runs exposed checkout setup/initial-state mistakes, a staff Description locator mismatch, stale measured context ceilings and an ambiguous warranty order-create response. Updated main 8a7a0cf238 contains the checkout pending-provider, staff and context corrections; this branch retains those equivalents.
-- The unique fixture repairs are the timeline's supported `dealId` filter plus exact created-ID readback, and warranty creation with blind transport replay disabled plus exact customer/order-number recovery. Every 90-order paging assertion is preserved, and recovered IDs enter existing cleanup.
-- Reviewed source head: `4a66e2152d56ca7c33d5967c59c76fe1a922a8ad`.
-- Runner: local. All eight configured commands passed in order: `yarn build:packages`, `yarn generate`, `yarn build:packages`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn typecheck`, `yarn test` (55/55 package tasks), `yarn build:app`.
-- Full CI run [46691391019](https://github.com/open-mercato/open-mercato/actions/runs/46691391019) passed all 15 integration jobs and the remaining executed checks on the reviewed source head.
-- Independent task 6cb5a090 reviewed that exact source head and returned APPROVE with no blockers or majors. Its own ordered gate passed all eight commands; the parent inspected the report and unit/app-build logs. Two safe implementation nits remain as reviewed; the title nit was addressed.
-- Review evidence, validation results and label rationale are published on PR #11366. The PR returned to draft and `automerge` was removed when the final-head rerun exposed a further fixture race. The automated-verification exemption applies to this test/documentation-only delta; native GitHub review requirements remain enforced.
-- The plan-only checkpoint a4ac1f7cdf exposed a further race in run46704327130, shard6: the notes composer became disabled during a list refresh between fill and keyboard submission, so `press` completed without sending a POST. Use the observed submit button whose click waits for enabled state; retain inline-save hotkey, version-header and conflict assertions. The updated head must pass fresh full CI and the same independent reviewer before automerge is restored.
-
-- Full run46714145320 confirms the note-submit correction passes all three TC-CRM-020 scenarios. A different TC-CRM-10328 case exceeds the shared20s budget by chaining the editor round-trip and three views: trace assertions pass on V2 by14.2s, on deal by19.14s, then legacy navigation starts at19.23s. Split that chain into independently provisioned V2 editing, deal projection and legacy-person projection tests; preserve every rendering/entity/version assertion, the observed serialized Markdown fixture, legacy fallback stub, cleanup and shared timeout. Follow-up proof and exact reviewed head are maintained on the PR.
-
-- Run46724421846 passes the repaired customers shard but exposes a stale agent-integrity expectation in shard14. Approved upstream PR#11379 (merged19:04UTC) added the `confidence` custom rule to `support.policy_check`; its integration expectations still listed only three rules. Sync reviewed main9b7a879873 and assert the exact four rule IDs and four actions, including confidence/flag. No integrity policy or production behavior is reduced. Focused declaration/custom-checker unit suites pass14/14 after an immutable dependency install for updated main. Renewed full gate and full CI remain required.
+- Reviewed and tested source head: `93e1120827dd3585067d540b761a6f2721037544`, with main snapshot `9b7a879873` synced through `c5a3c506fe`.
+- The unique delta is five integration specs and this plan: supported deal-filter/exact-ID timeline readback; disabled blind POST replay with exact scoped recovery of ambiguously committed warranty fixtures; enabled-button note creation; independent preview scenarios within the shared deadline; exact four-rule/four-action expectations matching the upstream confidence checker. Existing assertions, fixture cleanup, tenant scope and shared timeouts remain enabled.
+- Original main failures and subsequent checkout/staff/context corrections received equivalent fixes upstream; this branch preserves the reviewed main changes. The confidence checker arrived in approved PR #11379 while stabilization ran; the integration expectation now matches its declared policy without reducing it.
+- Runner: local. All eight configured commands passed in order on the reviewed source: `yarn build:packages`, `yarn generate`, `yarn build:packages`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn typecheck`, `yarn test` (55/55 package tasks), `yarn build:app`. The declaration/custom-checker focused suites also passed 14/14 tests.
+- Full CI run [46735052631](https://github.com/open-mercato/open-mercato/actions/runs/46735052631) passed all 15 integration shards and every remaining executed check, including merge coverage. Other current-source PR checks are green; intentionally gated checks are skipped.
+- The same independent reviewer task `6cb5a090` returned renewed **APPROVE** at the exact source SHA above, with no blockers or majors. Its own eight configured commands passed in order. Parent verification checked the report, actual exit-code JSON, local logs, CI jobs and remote head. The carried transport/recovered-ID nits are non-blocking; the title nit was addressed.
+- This final checkpoint changes only the tracking plan. Its fresh CI and the same reviewer's documentation-only confirmation are verified on the PR before final readiness and the requested `automerge` label. The PR body and consolidated verification/outcome comments record the actual final state without another bookkeeping-only commit.
+- Native GitHub review requirements remain enforced; the independent agent verdict is published as evidence without claiming author self-approval. No merge into main is part of this run.
 
 ## Progress
 PR: #11366
@@ -51,9 +46,9 @@ PR: #11366
 
 ### Phase 2: Verification and review
 
-- [ ] 2.1 Run configured local validation in order and the full PR CI suite — previously passed 4a66e2152d; rerun after final-head fixture race
-- [ ] 2.2 Dispatch one final independent review and resolve actionable findings — independent task 6cb5a090 approved 4a66e2152d; same reviewer must inspect note-submit follow-up
+- [x] 2.1 Run configured local validation in order and the full PR CI suite — 93e1120827 (all eight local commands and full15-shard CI46735052631 passed)
+- [x] 2.2 Dispatch one final independent review and resolve actionable findings — 93e1120827 (same independent task6cb5a090 renewed APPROVE; no blockers or majors)
 
 ### Phase 3: Delivery
 
-- [ ] 3.1 Publish evidence, normalize labels, mark ready, and apply automerge — restore automerge after renewed green CI and review
+- [x] 3.1 Publish evidence, normalize labels, mark ready, and apply automerge — 93e1120827 (delivery evidence prepared; final checkpoint checks and readiness promotion are recorded on PR#11366)
