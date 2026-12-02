@@ -23,8 +23,6 @@ Stop the product-create variant price inputs from losing characters while typing
 - 1.1 Reproduce locally and identify the regressing commit.
 - 1.2 Fix the product so every keystroke builds on the latest variant state, with a unit test.
 
-- [x] Post-review fix: keep a cleared draft across a delayed non-empty commit — 24e236fb57
-
 ### Phase 2: Verification
 
 - 2.1 Run `TC-CAT-PRICES-002` against an ephemeral environment and the validation gate.
@@ -56,6 +54,7 @@ Stop the product-create variant price inputs from losing characters while typing
 - The full-shard rerun reproduced `12,50` becoming `2,50`. The failed trace recorded every native key, beforeinput, and input event. React restored the first typed character to the empty committed value before the input event reached the window bubble listener. The second event started from that empty value. Subsequent keys committed normally. [Failing probe](https://github.com/open-mercato/open-mercato/actions/runs/46867317866/job/143432147772)
 - The controlled price binding was introduced by `bbdfae10bb`. The narrower CI timing trigger remains unknown. The regression test reproduces the observed failure by withholding form commits during typing. It fails with the original controlled binding and passes when the input owns its draft.
 - The price field publishes each edit to CrudForm and keeps the browser draft while form state catches up. The form still validates and persists the raw edit through the existing flow, including decimal commas and clearing a price. Negative drafts are rejected immediately.
+- Local Node 24 validation passed package builds, generation, both translation checks, typecheck, all 55 Turbo test tasks, and the production app build. All six unchanged `TC-CAT-PRICES-002` cases passed locally. The first local test attempts hit a temporary socket path limit and timeouts in unrelated suites. The retries passed. [Browser evidence](https://github.com/open-mercato/open-mercato/pull/11445#issuecomment-7351886783)
 
 ## Progress
 
@@ -70,4 +69,4 @@ Stop the product-create variant price inputs from losing characters while typing
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate
+- [x] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate — 33b2c485b7
