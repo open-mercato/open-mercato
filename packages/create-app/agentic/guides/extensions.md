@@ -111,7 +111,6 @@ Menu hosts are framework-owned unless the named module facts prove otherwise. Us
 - Search/vector work includes `search.ts`, `vector.ts`, query enrichers, and query lifecycle subscribers; route to module/data work and inspect exact installed search contracts.
 - Embedded AI uses `<AiChat agent="module.agent_id">`; provider/currency/workflow registrations belong to their owning integration or workflow contracts.
 - Reactive notification handlers use `notifications.handlers.ts`/`useNotificationEffect`; message/inbox definitions remain stable typed surfaces.
-- Retention guidance for the Enterprise Database Usage dashboard: a module that rotates/expires its own rows MAY register one read-only provider in its `di.ts` under `databaseUsageRetentionProviderKey('<module_id>')` (`@open-mercato/shared/lib/db/retentionProvider`) via `asValue`. Descriptor text is i18n keys from your module's locale files; `moduleId`/`canonicalEntityId` must be your module's own (`<module_id>.<EntityExport>`), `operatorRoute` only an internal `/backend/...` path, and `resolvePolicy` cheap and side-effect free. Absent → `unsupported`, throw/mismatch → `unavailable`. Rotation stays in your module; never trigger it from the provider. Contract and example: `node_modules/@open-mercato/shared/src/lib/db/retentionProvider.ts` + upstream docs `enterprise/database-usage`.
 
 ## Feature Toggles
 
