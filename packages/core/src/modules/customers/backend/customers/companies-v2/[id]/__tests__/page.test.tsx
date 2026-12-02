@@ -218,6 +218,10 @@ jest.mock('../../../../../components/detail/DealsSection', () => ({
   DealsSection: () => <div>deals</div>,
 }))
 
+jest.mock('../../../../../components/detail/usePeopleAccess', () => ({
+  usePeopleAccess: () => ({ canViewPeople: true, isReady: true }),
+}))
+
 jest.mock('../../../../../components/detail/CompanyPeopleSection', () => ({
   CompanyPeopleSection: ({ onDataRefresh }: { onDataRefresh?: () => Promise<void> | void }) => {
     mockPeopleRefresh = onDataRefresh
