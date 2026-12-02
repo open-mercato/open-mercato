@@ -812,3 +812,7 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## Profile email change notice and passwordless policy (2026-12-02, #8678)
+
+STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new password) by an account without a local password returns 403 with an identity-provider/administrator message instead of 400 "Current password is incorrect". A committed email change also sends a best-effort notice to the previous address. Request/response shapes and URLs are unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
