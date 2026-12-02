@@ -440,7 +440,7 @@ Phase 2 uses `step --profile mini`.
 
 ### Phase 0 — Prerequisites and hardware confirmation (gate)
 
-The SUT was decided on 2026-11-26: **`vps-6c16g` (6 vCPU / 16 GB / 80 GB fixed disk)**, with **no generator VPS**. The load comes from the tester's laptop. The original recommendation (an 8 dedicated vCPU / 32 GB SUT plus a 4 vCPU generator in the same region) stays in `hardware.md` for reference.
+The SUT was decided on 2026-11-26: **`vps-6c16g` (6 vCPU / 16 GB / 80 GB fixed disk)**, with **no generator VPS**. *Update 2026-12-02: the machine actually provisioned is `vps-8c16g` (8 shared vCPU / 16 GB / 301 GB); tier M stays at 100k; round 1 generated load from a laptop on Wi-Fi through a VPN exit node, a recorded deviation.* The load comes from the tester's laptop. The original recommendation (an 8 dedicated vCPU / 32 GB SUT plus a 4 vCPU generator in the same region) stays in `hardware.md` for reference.
 
 1. Confirm the remaining facts about the SUT: whether the vCPUs are dedicated, the disk type and the OS. Fix the tester laptop and location for the round (`GENERATOR_LOCATION`).
 

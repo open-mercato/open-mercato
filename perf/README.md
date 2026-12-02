@@ -10,15 +10,15 @@ aborts (error rate > 20% for 2 min, or p95 > 30 s) stop a run.
 ## Quickstart for a new tester (or the agent guiding them)
 
 **Decided setup:**
-- The app runs on **one VPS** (`vps-6c16g`: 6 vCPU / 16 GB / 80 GB).
+- The app runs on **one VPS** (`vps-8c16g`: 8 shared vCPU / 16 GB / 301 GB).
 - The load is generated **from the tester's laptop** over the internet. There is no generator VPS.
 - Everything is driven from the laptop with `perf/bin/perf`. Commands reach the VPS over SSH, and the tester never works on the VPS by hand except for the one-time provisioning.
 
 **Collect these first.** An agent asks for them before running anything:
 1. VPS public IP, the SSH user, and confirmation that the tester's SSH key works (`ssh -o BatchMode=yes <user>@<ip> true`).
-2. Whether the vCPUs are dedicated, and the disk type. These go into `config/hardware.md`, row `vps-6c16g`.
+2. Whether the vCPUs are dedicated, and the disk type. These go into `config/hardware.md`, row `vps-8c16g`.
 3. The tester's public IP (`curl -s https://ifconfig.me`), for the VPS firewall rule.
-4. The laptop that will be used for **every** run of the round, and where it will be (wired, no VPN). This becomes `GENERATOR_LOCATION`.
+4. The laptop that will be used for **every** run of the round, and where it will be (wired and no VPN is recommended). This becomes `GENERATOR_LOCATION`.
 
 **Laptop prerequisites:**
 - Docker Desktop (or Docker Engine) with the compose plugin,
@@ -86,7 +86,7 @@ Caddy also exports server-side request durations (`caddy_http_request_duration_s
   |---|---|---|
   | S | ~45–50 GB | |
   | M (100k) | ~70 GB | |
-  | L | ~540 GB | **does not run on `vps-6c16g`** |
+  | L | ~540 GB | **does not run on `vps-8c16g`** (301 GB disk) |
 - Local laptop validation: Docker Desktop with ≥ 8 vCPU, ≥ 16 GB RAM and ≥ 40 GB free in its virtual disk.
 - VPS: SSH key access from the tester's laptop, reachable non-interactively (`ssh -o BatchMode=yes`).
 
@@ -136,7 +136,7 @@ The load comes from the tester's laptop over the internet, so plan for these fou
   - `run` measures that round-trip time before and after each run.
   - The report shows the **server-side p95 at the proxy** (Caddy, measured on the VPS), next to the k6 numbers. Compare rounds on the server-side p95.
   - The report flags the run when the network was noisy.
-- **One generator location per round.** Use the same laptop, from the same place, over the same wired connection, with no VPN and no sleep. Keep `GENERATOR_LOCATION` identical; `compare` refuses runs from different locations.
+- **One generator location per round.** Use the same laptop, from the same place, over the same connection (wired and no VPN is recommended; round 1 used Wi-Fi through a VPN exit node), with no sleep. Keep `GENERATOR_LOCATION` identical; `compare` refuses runs from different locations.
 - **The laptop is the generator's ceiling.** About 200 protocol VUs are fine. Keep browser VUs at 2–5.
   - If k6 reports `dropped_iterations`, or the laptop's CPU stays above 70%, that step is invalid.
   - Close heavy applications during a run.
@@ -144,7 +144,7 @@ The load comes from the tester's laptop over the internet, so plan for these fou
 
 Steps:
 
-1. **Confirm the hardware.** Fill the `vps-6c16g` row of `config/hardware.md`: whether the vCPUs are dedicated, the disk type, the OS.
+1. **Confirm the hardware.** Fill the `vps-8c16g` row of `config/hardware.md`: whether the vCPUs are dedicated, the disk type, the OS.
 2. **Set the firewall** in the provider's cloud firewall. Docker bypasses `ufw`, so `ufw` rules do not protect published ports.
    - Allow SSH from the tester's IP.
    - Allow `PERF_TLS_PORT` (8443) **from the tester's public IP only**.
@@ -153,18 +153,18 @@ Steps:
 4. **Create the target file on the laptop:** `cp perf/config/target.laptop-vps.example.env perf/config/target.local.env` and fill in the `<...>` values.
    On a Linux laptop, set `GENERATOR_NETWORK=host` and `PROM_RW_URL=http://127.0.0.1:19090/api/v1/write` instead.
 5. **Generate the secrets.** `perf/bin/perf init-secrets` on the laptop generates them and pushes `sut.local.env` to the VPS.
-   - Edit `perf/config/sut.local.env` on the laptop: copy the `vps-6c16g` column of `config/hardware.md`.
+   - Edit `perf/config/sut.local.env` on the laptop: copy the `vps-8c16g` column of `config/hardware.md`.
    - Set `PERF_TLS_BIND=0.0.0.0`, `PERF_TLS_HOST=<sut-public-ip>`, `APP_URL=https://<sut-public-ip>:8443` and `PERF_APP_ALLOWED_ORIGINS=https://<sut-public-ip>:8443`.
    - Run `init-secrets` again to push the edited file.
 6. **Open the tunnel** for the whole session, in a second terminal on the laptop. It carries k6 remote write and the report queries:
    `ssh -N -L 19090:127.0.0.1:9090 -L 13300:127.0.0.1:3300 perf@<sut-public-ip>`.
    - Grafana is then at http://127.0.0.1:13300.
    - Leave this tunnel open whenever you `run`, `report` or `compare`.
-7. **Check exposure.** `perf/bin/perf build`. **Then free the build cache on the VPS:** `ssh perf@<sut-public-ip> docker builder prune -af`. The cache takes 10–20 GB, and the M tier needs that space on the 80 GB disk. Then run `perf/bin/perf up --yes-this-is-a-perf-target`. Then, from a host other than the tester's laptop, run `nmap -Pn -p- <sut-public-ip>`: it must show only SSH. From the laptop, `curl -sk https://<sut-public-ip>:8443/api/healthz` must return 200.
+7. **Check exposure.** `perf/bin/perf build`. **Then free the build cache on the VPS:** `ssh perf@<sut-public-ip> docker builder prune -af`. The cache takes 10–20 GB, and the M tier needs that space on a small disk (the 301 GB disk of `vps-8c16g` has room, but the cache is never needed again). Then run `perf/bin/perf up --yes-this-is-a-perf-target`. Then, from a host other than the tester's laptop, run `nmap -Pn -p- <sut-public-ip>`: it must show only SSH. From the laptop, `curl -sk https://<sut-public-ip>:8443/api/healthz` must return 200.
 
 ## Phase 3 — datasets on the VPS (S first, then M)
 
-**Only one tier fits on the 80 GB `vps-6c16g` disk at a time.** Run the S phases first, then switch to M. **Tier L cannot run on `vps-6c16g`** (≈ 540 GB of disk; see `config/hardware.md`).
+**One tier is seeded at a time:** run the S phases first, then switch to M (round 1 kept the S backups on the 301 GB disk of `vps-8c16g`). **Tier L cannot run on `vps-8c16g`** (≈ 540 GB of disk; see `config/hardware.md`).
 
 1. **Tier S.** Run `tenant`, `users`, `seed --background --tier S`, `seed --tier S`, `snapshot --tier S`.
    - Record the seed, snapshot and restore durations in `config/hardware.md`.
