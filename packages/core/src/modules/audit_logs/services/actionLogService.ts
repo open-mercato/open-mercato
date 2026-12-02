@@ -1,6 +1,7 @@
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
+import { requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
@@ -799,6 +800,93 @@ export class ActionLogService {
     return entry
   }
 
+<<<<<<< HEAD
+=======
+  async findLatestResourceHistory(query: AuditHistoryQuery): Promise<AuditHistoryEntry | null> {
+    return this.readResourceHistory(query, {})
+  }
+
+  async findLatestActorHistory(query: AuditHistoryQuery, actorUserId: string): Promise<AuditHistoryEntry | null> {
+    if (!isSchemaUuid(actorUserId)) return null
+    return this.readResourceHistory(query, { actorUserId })
+  }
+
+  async findResourceHistoryById(
+    query: AuditHistoryResource & { organization: Extract<AuditHistoryOrganizationScope, { mode: 'exact' }> },
+    id: string,
+  ): Promise<AuditHistoryEntry | null> {
+    if (query.organization?.mode !== 'exact' || !isSchemaUuid(id)) return null
+    return this.readResourceHistory(query, { id })
+  }
+
+  private async readResourceHistory(
+    query: AuditHistoryQuery,
+    filters: { actorUserId?: string; id?: string },
+  ): Promise<AuditHistoryEntry | null> {
+    const { tenantId, resourceKind, resourceId, organization } = query
+    if (!tenantId || !resourceKind || !resourceId || !organization) return null
+
+    let lookup = this.em.getKysely<{ action_logs: AuditHistoryRow }>()
+      .selectFrom('action_logs')
+      .select(['id', 'tenant_id', 'organization_id', 'actor_user_id', 'created_at', 'changes_json', 'snapshot_before', 'snapshot_after'])
+      .where('tenant_id', '=', tenantId)
+      .where('resource_kind', '=', resourceKind)
+      .where('resource_id', '=', resourceId)
+      .where('deleted_at', 'is', null)
+
+    switch (organization.mode) {
+      case 'exact':
+        if (organization.organizationId === undefined) return null
+        lookup = organization.organizationId === null
+          ? lookup.where('organization_id', 'is', null)
+          : lookup.where('organization_id', '=', organization.organizationId)
+        break
+      case 'tenant-level-fallback':
+        if (organization.organizationIds === 'all-authorized') {
+          lookup = lookup.where('organization_id', 'is not', null)
+        } else {
+          if (!organization.organizationIds?.length) return null
+          lookup = lookup.where('organization_id', 'in', organization.organizationIds)
+        }
+        break
+      default:
+        return null
+    }
+
+    if (filters.actorUserId) lookup = lookup.where('actor_user_id', '=', filters.actorUserId)
+    lookup = filters.id ? lookup.where('id', '=', filters.id) : lookup.orderBy('created_at', 'desc')
+
+    const row = await lookup.limit(1).executeTakeFirst()
+    if (!row) return null
+
+    const entry = { id: row.id, actorUserId: row.actor_user_id, createdAt: row.created_at }
+    if (requiresAuditPayloadViewer(resourceKind)) {
+      return { ...entry, changesJson: null, snapshotBefore: null, snapshotAfter: null }
+    }
+    try {
+      const decrypted = await this.decryptEntryPayload({
+        tenantId: row.tenant_id,
+        organizationId: row.organization_id,
+        changesJson: row.changes_json,
+        snapshotBefore: row.snapshot_before,
+        snapshotAfter: row.snapshot_after,
+      }, { throwOnFailure: true })
+      return {
+        ...entry,
+        changesJson: readAuditHistoryRecord(decrypted.changesJson),
+        snapshotBefore: readAuditHistoryRecord(decrypted.snapshotBefore),
+        snapshotAfter: readAuditHistoryRecord(decrypted.snapshotAfter),
+      }
+    } catch {
+      getTelemetryRuntime()?.reportError(new Error('[internal] Audit history payload could not be decrypted'), {
+        module: 'audit_logs',
+        code: 'audit_logs.history_decryption_failed',
+      })
+      return { ...entry, changesJson: null, snapshotBefore: null, snapshotAfter: null }
+    }
+  }
+
+>>>>>>> 8deaed5878 (fix(messages): enforce visibility in audit history (#11511))
   async latestUndoableForResource(params: {
     actorUserId: string
     tenantId?: string | null
