@@ -49,4 +49,6 @@ export interface SsoFlowState {
   configId: string
   returnUrl: string
   expiresAt: number
+  domain?: string
+  tenantId?: string | null
 }

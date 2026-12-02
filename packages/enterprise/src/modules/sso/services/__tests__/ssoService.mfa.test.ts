@@ -52,6 +52,15 @@ function challengeAdmission(): SsoLoginMfaAdmissionPort & { admit: jest.Mock } {
   }
 }
 
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
+
 describe('SsoService local MFA admission (#7530)', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, JWT_SECRET: randomBytes(32).toString('hex') })

@@ -39,6 +39,26 @@ interface SsoConfigDetail {
   updatedAt: string
 }
 
+type DomainProofStatus = 'unverified' | 'pending' | 'expired' | 'verified'
+
+interface DomainVerificationRow {
+  domain: string
+  status: DomainProofStatus
+  recordName: string
+  recordValue: string | null
+  challengeVersion: string | null
+  challengeExpiresAt: string | null
+  verifiedAt: string | null
+  lastCheckedAt: string | null
+  lastCheckResult: string | null
+}
+
+interface DomainVerificationState {
+  ownershipEnforced: boolean
+  domains: string[]
+  verification: DomainVerificationRow[]
+}
+
 interface SsoIdentityRow {
   id: string
   userId: string
@@ -47,6 +67,33 @@ interface SsoIdentityRow {
   provisioningMethod: string
   lastLoginAt: string | null
   createdAt: string
+}
+
+function domainCheckMessage(result: string, t: (key: string, fallback?: string) => string): string {
+  if (result === 'mismatch') return t('sso.admin.domains.verification.result.mismatch', 'A TXT record exists but does not match the current value.')
+  if (result === 'unavailable') return t('sso.admin.domains.verification.result.unavailable', 'DNS could not be reached. Try again shortly.')
+  if (result === 'expired') return t('sso.admin.domains.verification.result.expired', 'This record expired. Create a new record.')
+  return t('sso.admin.domains.verification.result.notFound', 'The TXT record was not found yet.')
+}
+
+function DomainStatusBadge({ status, t }: { status: DomainProofStatus; t: (key: string, fallback?: string) => string }) {
+  const styles: Record<DomainProofStatus, string> = {
+    verified: 'bg-status-success-bg text-status-success-text',
+    pending: 'bg-status-warning-bg text-status-warning-text',
+    expired: 'bg-status-error-bg text-status-error-text',
+    unverified: 'bg-status-neutral-bg text-status-neutral-text',
+  }
+  const labels: Record<DomainProofStatus, string> = {
+    verified: t('sso.admin.domains.verification.status.verified', 'Verified'),
+    pending: t('sso.admin.domains.verification.status.pending', 'Verification pending'),
+    expired: t('sso.admin.domains.verification.status.expired', 'Verification expired'),
+    unverified: t('sso.admin.domains.verification.status.unverified', 'Not verified'),
+  }
+  return (
+    <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${styles[status]}`} data-testid="sso-domain-status">
+      {labels[status]}
+    </span>
+  )
 }
 
 function splitAssuranceValues(input: string): string[] {
@@ -103,6 +150,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   // Domains tab state
   const [domainInput, setDomainInput] = React.useState('')
   const [domainError, setDomainError] = React.useState('')
+  const [domainVerification, setDomainVerification] = React.useState<DomainVerificationState | null>(null)
+  const [domainBusy, setDomainBusy] = React.useState<string | null>(null)
 
   const fetchConfig = React.useCallback(async () => {
     setIsLoading(true)
@@ -129,6 +178,67 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }, [configId, t])
 
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
+
+  const fetchDomainVerification = React.useCallback(async () => {
+    const call = await apiCall<DomainVerificationState>(`/api/sso/config/${configId}/domains`)
+    if (call.ok && call.result && Array.isArray(call.result.verification)) setDomainVerification(call.result)
+  }, [configId])
+
+  React.useEffect(() => {
+    if (config) void fetchDomainVerification()
+  }, [config, fetchDomainVerification])
+
+  const handleIssueChallenge = async (domain: string) => {
+    setDomainBusy(domain)
+    try {
+      await runMutationWithContext(
+        () => apiCallOrThrow(
+          `/api/sso/config/${configId}/domains/challenge`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ domain }),
+          },
+          { errorMessage: t('sso.admin.domains.verification.challengeFailed', 'Failed to create the verification record') },
+        ),
+        { domain },
+      )
+      await fetchDomainVerification()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.domains.verification.challengeFailed', 'Failed to create the verification record'), { onRefresh: fetchDomainVerification })
+    } finally {
+      setDomainBusy(null)
+    }
+  }
+
+  const handleVerifyDomain = async (row: DomainVerificationRow) => {
+    setDomainBusy(row.domain)
+    try {
+      const call = await runMutationWithContext(
+        () => apiCallOrThrow<{ result: string }>(
+          `/api/sso/config/${configId}/domains/verify`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ domain: row.domain, challengeVersion: row.challengeVersion ?? undefined }),
+          },
+          { errorMessage: t('sso.admin.domains.verification.checkFailed', 'Failed to check the DNS record') },
+        ),
+        { domain: row.domain },
+      )
+      if (call.result?.result === 'verified') {
+        flash(t('sso.admin.domains.verification.verifiedFlash', 'Domain ownership verified'), 'success')
+      } else {
+        flash(t('sso.admin.domains.verification.stillPending', 'The verification record was not found yet. DNS changes can take time to propagate; try again later.'), 'info')
+      }
+      await fetchDomainVerification()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.domains.verification.checkFailed', 'Failed to check the DNS record'), { onRefresh: fetchDomainVerification })
+      await fetchDomainVerification()
+    } finally {
+      setDomainBusy(null)
+    }
+  }
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -282,6 +392,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       )
       setDomainInput('')
       setDomainError('')
+      await handleIssueChallenge(normalized)
       fetchConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
@@ -289,6 +400,13 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleRemoveDomain = async (domain: string) => {
+    const confirmed = await confirm({
+      title: t('sso.admin.domains.remove.title', 'Remove domain'),
+      text: t('sso.admin.domains.remove.confirm', 'Users with this email domain will no longer be routed to this identity provider, and its ownership proof is released. Re-adding the domain requires a new DNS verification.'),
+      confirmText: t('common.remove', 'Remove'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       await runMutationWithContext(
         () => apiCallOrThrow(
@@ -589,16 +707,77 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                 </Button>
               </div>
               {domainError && <p className="text-sm text-destructive mb-2">{domainError}</p>}
+              {domainVerification && !domainVerification.ownershipEnforced && (
+                <Alert status="warning" className="mb-4" data-testid="sso-domain-enforcement-off">
+                  {t('sso.admin.domains.verification.enforcementOff', 'Domain ownership enforcement is disabled on this deployment. Verify every domain now so routing keeps working when enforcement is restored.')}
+                </Alert>
+              )}
               {config.allowedDomains.length > 0 ? (
                 <div className="space-y-2">
-                  {config.allowedDomains.map((domain) => (
-                    <div key={domain} className="flex items-center justify-between p-3 border rounded-md">
-                      <code className="text-sm font-mono">{domain}</code>
-                      <Button type="button" variant="ghost" size="sm" onClick={() => handleRemoveDomain(domain)}>
-                        {t('common.remove', 'Remove')}
-                      </Button>
-                    </div>
-                  ))}
+                  {config.allowedDomains.map((domain) => {
+                    const row = domainVerification?.verification.find((entry) => entry.domain === domain.toLowerCase()) ?? null
+                    const status: DomainProofStatus = row?.status ?? 'unverified'
+                    const isBusy = domainBusy === domain.toLowerCase()
+                    return (
+                      <div key={domain} className="space-y-3 p-3 border rounded-md" data-testid={`sso-domain-row-${domain}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <code className="text-sm font-mono">{domain}</code>
+                            <DomainStatusBadge status={status} t={t} />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {status !== 'verified' && (
+                              <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={() => handleIssueChallenge(domain.toLowerCase())}>
+                                {row?.challengeVersion
+                                  ? t('sso.admin.domains.verification.rotate', 'New record')
+                                  : t('sso.admin.domains.verification.start', 'Verify domain')}
+                              </Button>
+                            )}
+                            {row && (status === 'pending') && (
+                              <Button type="button" size="sm" disabled={isBusy} onClick={() => handleVerifyDomain(row)}>
+                                {isBusy
+                                  ? t('sso.admin.domains.verification.checking', 'Checking...')
+                                  : t('sso.admin.domains.verification.check', 'Check DNS')}
+                              </Button>
+                            )}
+                            <Button type="button" variant="ghost" size="sm" onClick={() => handleRemoveDomain(domain)}>
+                              {t('common.remove', 'Remove')}
+                            </Button>
+                          </div>
+                        </div>
+                        {row && row.recordValue && status !== 'verified' && (
+                          <div className="space-y-1 rounded-md bg-muted p-3 text-xs">
+                            <p className="text-muted-foreground">
+                              {t('sso.admin.domains.verification.instructions', 'Publish this TXT record at your DNS provider, then select Check DNS.')}
+                            </p>
+                            <p>
+                              <span className="font-medium">{t('sso.admin.domains.verification.recordName', 'Name')}: </span>
+                              <code className="font-mono break-all">{row.recordName}</code>
+                            </p>
+                            <p>
+                              <span className="font-medium">{t('sso.admin.domains.verification.recordValue', 'Value')}: </span>
+                              <code className="font-mono break-all">{row.recordValue}</code>
+                            </p>
+                            {row.challengeExpiresAt && (
+                              <p className="text-muted-foreground">
+                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {new Date(row.challengeExpiresAt).toLocaleString()}
+                              </p>
+                            )}
+                            {row.lastCheckResult && row.lastCheckResult !== 'verified' && (
+                              <p className="text-status-warning-text" role="status">
+                                {domainCheckMessage(row.lastCheckResult, t)}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {row && status === 'verified' && row.verifiedAt && (
+                          <p className="text-xs text-muted-foreground">
+                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {new Date(row.verifiedAt).toLocaleString()}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground py-4 text-center">

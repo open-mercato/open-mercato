@@ -16,6 +16,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { issueStaffSessionToken, type StaffSessionIdentity } from '../../../lib/staffSessionToken'
 import { isIdpMfaAssuranceSatisfied } from '../lib/mfa-assurance'
+import { isDomainOwnershipEnforced } from '../lib/domain-ownership'
+import { findEligibleConfigForDomain } from '../lib/domain-proofs'
 
 const logger = createLogger('sso').child({ component: 'service' })
 const millisecondsPerDay = 24 * 60 * 60 * 1000
@@ -27,6 +29,11 @@ export type SsoLoginMfaAdmission =
 
 export type SsoLoginMfaAdmissionPort = {
   admit: (identity: StaffSessionIdentity, options?: { source?: string }) => Promise<SsoLoginMfaAdmission>
+}
+
+export type SsoLoginBinding = {
+  domain: string
+  tenantId: string | null
 }
 
 export type SsoCallbackOptions = {
@@ -66,22 +73,31 @@ export class SsoService {
     configId: string,
     returnUrl: string,
     redirectUri: string,
+    binding?: SsoLoginBinding | null,
   ): Promise<{ redirectUrl: string; stateCookie: string }> {
-    const config = await findOneWithDecryption(
-      this.em,
-      SsoConfig,
-      { id: configId, isActive: true, deletedAt: null },
-      {},
-      { tenantId: null },
-    )
-    if (!config) throw new Error('[internal] SSO configuration not found or inactive')
+    const enforced = isDomainOwnershipEnforced()
+    if (enforced && !binding) throw new Error('[internal] SSO initiation requires a verified discovery binding')
+    const config = enforced && binding
+      ? await findEligibleConfigForDomain(this.em, { domain: binding.domain, tenantId: binding.tenantId, configId })
+      : await findOneWithDecryption(
+        this.em,
+        SsoConfig,
+        { id: configId, isActive: true, deletedAt: null },
+        {},
+        { tenantId: null },
+      )
+    if (!config) throw new Error('[internal] SSO configuration not found, inactive or not eligible for this domain')
 
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider registered for protocol: ${config.protocol}`)
 
     const clientSecret = await this.decryptClientSecret(config)
 
-    const { state } = createFlowState({ configId, returnUrl })
+    const { state } = createFlowState({
+      configId,
+      returnUrl,
+      ...(enforced && binding ? { domain: binding.domain, tenantId: binding.tenantId } : {}),
+    })
 
     void emitSsoEvent('sso.login.initiated', {
       tenantId: config.tenantId,
@@ -123,14 +139,22 @@ export class SsoService {
       throw new Error('[internal] State mismatch — possible CSRF attack')
     }
 
-    const config = await findOneWithDecryption(
-      this.em,
-      SsoConfig,
-      { id: flowState.configId, isActive: true, deletedAt: null },
-      {},
-      { tenantId: null },
-    )
-    if (!config) throw new Error('[internal] SSO configuration no longer active')
+    const enforced = isDomainOwnershipEnforced()
+    if (enforced && !flowState.domain) throw new Error('[internal] SSO flow state is not bound to a verified domain')
+    const config = enforced && flowState.domain
+      ? await findEligibleConfigForDomain(this.em, {
+        domain: flowState.domain,
+        tenantId: flowState.tenantId ?? null,
+        configId: flowState.configId,
+      })
+      : await findOneWithDecryption(
+        this.em,
+        SsoConfig,
+        { id: flowState.configId, isActive: true, deletedAt: null },
+        {},
+        { tenantId: null },
+      )
+    if (!config) throw new Error('[internal] SSO configuration no longer active or no longer eligible for this domain')
 
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider for protocol: ${config.protocol}`)

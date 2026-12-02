@@ -19,6 +19,15 @@ import { GET as callbackGet, POST as callbackPost } from '../callback/oidc/route
 const configId = '33333333-3333-4333-8333-333333333333'
 const unsafeReturnUrls = ['/.//outside.example', '/..//outside.example', '/x/..//outside.example']
 
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
+
 describe('SSO redirect boundaries', () => {
   beforeEach(() => {
     jest.clearAllMocks()
