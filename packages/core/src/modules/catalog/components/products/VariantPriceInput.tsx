@@ -10,18 +10,15 @@ type VariantPriceInputProps = {
 
 export function VariantPriceInput({ amount, onAmountChange }: VariantPriceInputProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const committedAmountRef = React.useRef(amount);
   const draftAmountRef = React.useRef(amount);
+  const editedWhileFocusedRef = React.useRef(false);
 
   React.useLayoutEffect(() => {
-    const previousAmount = committedAmountRef.current;
-    committedAmountRef.current = amount;
     const input = inputRef.current;
     if (!input) return;
 
     const isFocused = input.ownerDocument.activeElement === input;
-    const hasPendingEdit = draftAmountRef.current !== previousAmount;
-    if (isFocused && hasPendingEdit && amount !== draftAmountRef.current) return;
+    if (isFocused && editedWhileFocusedRef.current) return;
 
     if (input.value !== amount) input.value = amount;
     draftAmountRef.current = amount;
@@ -41,8 +38,10 @@ export function VariantPriceInput({ amount, onAmountChange }: VariantPriceInputP
           return;
         }
         draftAmountRef.current = nextAmount;
+        editedWhileFocusedRef.current = true;
         onAmountChange(nextAmount);
       }}
+      onBlur={() => { editedWhileFocusedRef.current = false; }}
       placeholder="0.00"
     />
   );

@@ -40,4 +40,16 @@ describe("VariantPriceInput", () => {
     rerender(<VariantPriceInput amount="9.95" onAmountChange={onAmountChange} />);
     expect(input.value).toBe("9.95");
   });
+
+  it("keeps a cleared draft while an earlier non-empty edit commits", () => {
+    const onAmountChange = jest.fn();
+    const { rerender } = render(<VariantPriceInput amount="" onAmountChange={onAmountChange} />);
+    const input = screen.getByRole<HTMLInputElement>("textbox");
+    input.focus();
+
+    fireEvent.input(input, { target: { value: "1" } });
+    fireEvent.input(input, { target: { value: "" } });
+    rerender(<VariantPriceInput amount="1" onAmountChange={onAmountChange} />);
+    expect(input.value).toBe("");
+  });
 });
