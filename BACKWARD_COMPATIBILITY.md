@@ -813,3 +813,7 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## #7671 (2026-11-19)
+
+STABLE reaction mutations mask unreadable messages (404); a bridge retains the bypass. Named waiver pending. [Upgrade][up].

@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Message reactions respect message visibility (#7671)
+
+`POST` and `DELETE /api/communication_channels/messages/:messageId/reactions[/reactionId]` now return the existing masked 404 when the caller cannot read the message. This closes the unreadable-message existence/mutation bypass. Senders and active recipients remain allowed; other channel operators need `messages.view`, an explicitly public external-conversation message and live access to the channel thread. Personal mailbox ownership remains required. Accessible conflicts keep 409 with localized text; clients must use status codes rather than matching English diagnostic reasons.
+
+Operators should review custom react-only roles and grant `messages.view` only to users intended to read public channel threads. No startup/configuration, architecture or database migration is needed.
+
 ## Message audit history visibility
 
 Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.

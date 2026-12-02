@@ -4,13 +4,15 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../events'
-import { Message } from '../../messages/data/entities'
+import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { hasChannelThreadReadAccess } from '@open-mercato/core/modules/messages/lib/routeHelpers'
 import {
   CommunicationChannel,
   ChannelThreadMapping,
   MessageChannelLink,
   MessageReaction,
 } from '../data/entities'
+import { channelOrgScopeWhere } from '../lib/access-control'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import type { ReactionProcessorPayload } from '../lib/reaction-processor-types'
 import {
@@ -126,6 +128,31 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!message) {
       return { status: 'not_found', reason: 'message not found' }
     }
+    const isSender = message.senderUserId === input.reactedByUserId
+    const recipient = isSender ? null : await findOneWithDecryption(
+      em,
+      MessageRecipient,
+      { messageId: message.id, recipientUserId: input.reactedByUserId, deletedAt: null },
+      undefined,
+      dscope,
+    )
+    if (!isSender && !recipient) {
+      if (message.visibility !== 'public') {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+      const canReadViaChannelThread = await hasChannelThreadReadAccess(
+        ctx,
+        {
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          userId: input.reactedByUserId,
+        },
+        message,
+      )
+      if (!canReadViaChannelThread) {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+    }
     const channelLink = await findOneWithDecryption(
       em,
       MessageChannelLink,
@@ -165,7 +192,7 @@ const toggleOutboundReactionCommand: CommandHandler<
       {
         id: mapping.channelId,
         tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        ...channelOrgScopeWhere(input.scope.organizationId),
       },
       undefined,
       dscope,
