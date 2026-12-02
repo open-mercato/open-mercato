@@ -7,6 +7,7 @@ import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import EnforcementDeadlineEmail from '../emails/enforcement-deadline'
 import { EnforcementAudience, MfaEnforcementPolicy, PrincipalType, UserMfaMethod } from '../data/entities'
 import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notificationTypes } from '../notifications'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -24,6 +25,7 @@ export const metadata = {
 
 type EnforcementLifecyclePayload = {
   policyId: string
+  audience?: string | null
 }
 
 type ResolverContext = {
@@ -146,6 +148,8 @@ export async function notifyEnforcementPolicyChange(
   payload: EnforcementLifecyclePayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
+
   const typeDef = notificationTypes.find((type) => type.type === 'security.mfa.enforcement_deadline')
   if (!typeDef) return
 

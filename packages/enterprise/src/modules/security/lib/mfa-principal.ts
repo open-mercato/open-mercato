@@ -46,3 +46,13 @@ export function enrollmentLockKey(principal: MfaPrincipal): string {
   }
   return `security:mfa:enrollment:${principal.id}`
 }
+
+export type PrincipalEventPayload = {
+  principalType?: string | null
+  audience?: string | null
+}
+
+export function targetsPortalPrincipal(payload: PrincipalEventPayload | null | undefined): boolean {
+  if (!payload) return false
+  return payload.principalType === PrincipalType.CUSTOMER_USER || payload.audience === EnforcementAudience.PORTAL
+}

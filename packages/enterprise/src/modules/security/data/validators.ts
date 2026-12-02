@@ -12,6 +12,11 @@ export const mfaEmergencyBypassEventSchema = z.object({
   observedAt: z.string().datetime(),
 })
 
+export const customerUserDeletedEventSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid(),
+})
+
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: passwordSchema,
