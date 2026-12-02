@@ -149,7 +149,7 @@ test.describe('TC-WMS-LOWSTOCK-001: low-stock balance filter ignores staging and
       expect(listedVariantIds.has(healthyVariantId), 'usable stock 20 is above reorder point 5').toBe(false)
     } finally {
       for (const entry of stock.reverse()) {
-        await adjust(entry, -entry.quantity, 'TC-WMS-LOWSTOCK-001 cleanup').catch(() => undefined)
+        await adjust(entry, -entry.quantity, 'TC-WMS-LOWSTOCK-001 cleanup')
       }
       for (const profileId of profileIds) {
         await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
