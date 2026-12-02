@@ -62,7 +62,7 @@ const englishMessages = JSON.parse(
   readFileSync(path.join(integrationDirectory, '../i18n/en.json'), 'utf8'),
 ) as Record<string, string>
 
-const POLICY_CHECK_RULE_IDS = ['quotes', 'policy-ids', 'policies-read']
+const POLICY_CHECK_RULE_IDS = ['quotes', 'policy-ids', 'policies-read', 'confidence']
 const INTEGRITY_OUTCOMES = ['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review']
 
 type IntegritySummaryBody = {
@@ -177,7 +177,7 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     expect(policyAgent.status(), await policyAgent.text()).toBe(200)
     const policyBody = await readJsonSafe<AgentDetailBody>(policyAgent)
     expect((policyBody?.integrityRules ?? []).map((rule) => rule.id)).toEqual(POLICY_CHECK_RULE_IDS)
-    expect((policyBody?.integrityRules ?? []).map((rule) => rule.onViolation)).toEqual(['drop', 'drop', 'flag'])
+    expect((policyBody?.integrityRules ?? []).map((rule) => rule.onViolation)).toEqual(['drop', 'drop', 'flag', 'flag'])
     for (const rule of policyBody?.integrityRules ?? []) expect(rule.reviewRoute).toBeNull()
     expect(typeof policyBody?.integritySetVersion).toBe('string')
 
