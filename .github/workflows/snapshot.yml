@@ -210,7 +210,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-wait-for-metadata.sh" "$VERSION" "${PACKAGES[@]}"
 
       - name: Install Playwright
-        run: yarn playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
 
       - name: Run published standalone integration suite
         id: standalone
