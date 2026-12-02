@@ -41,3 +41,6 @@
 
 ## 2026-12-02T15:24:46Z — checkpoint 5 (Steps 3.1–4.3 (Phase 3 close + Phase 4 partial))
 - Phase 3 closed, Phase 4 3/4. Unit 860+1689 green, typechecks green. Ephemeral run: all TC-SEC-PORTAL green; the broader regression hit parallel admin-mutation 401s, and its serial rerun was stopped by the background limit — it re-runs at the final gate. The ephemeral app was stopped by the 2 h background limit.
+
+## 2026-12-02T16:45:32Z — checkpoint 6 (Steps 4.4..6.1)
+Checkpoint 6 green; Phases 4-6 closed.

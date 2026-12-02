@@ -41,12 +41,12 @@
 | 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | done | a5d1bc77d2 |
 | 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | done | ad1bf0dac7 |
 | 4 | 4.3 | Admin portal-user MFA section widget | dispatch | done | 3ddf7f8cbd |
-| 4 | 4.4 | Admin enforcement and reset integration tests (TC-SEC-PORTAL-008..011, 015, 017) | dispatch:capable | done | pending |
-| 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | done | pending |
-| 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | done | pending |
-| 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | done | pending |
+| 4 | 4.4 | Admin enforcement and reset integration tests (TC-SEC-PORTAL-008..011, 015, 017) | dispatch:capable | done | 62db9776f8 |
+| 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | done | e6393750f5 |
+| 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | done | 56e0a2a435 |
+| 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | done | 24e95b11dd |
 | 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | e8312d0217 |
-| 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | pending |
+| 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | 9eafbe98f4 |
 
 ## Goal
 

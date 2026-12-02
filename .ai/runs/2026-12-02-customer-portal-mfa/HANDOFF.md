@@ -1,16 +1,16 @@
 # Handoff — 2026-12-02-customer-portal-mfa
 
-**Last updated:** 2026-12-02T15:24:46Z
+**Last updated:** 2026-12-02T16:45:32Z
 **Branch:** feat/customer-portal-mfa
 **PR:** https://github.com/open-mercato/open-mercato/pull/11510 (draft, claimed: run 7d68b56a-79f9-43d4-83c7-a05d4d7acd48, lock refs/om-locks/pr-11510 @7361bf5e9e, claim comment 7342006178)
-**Current phase/step:** Step 4.4
-**Last commit:** 3ddf7f8cbd — feat(security): show and reset portal MFA on the customer user page
+**Current phase/step:** Step final
+**Last commit:** 9eafbe98f4
 
 ## What just happened
-- Checkpoint 5: Steps 3.1–4.3 (Phase 3 close + Phase 4 partial) verified (bd42afe2c4..3ddf7f8cbd).
+- Checkpoint 6: Steps 4.4..6.1 verified (62db9776f8..9eafbe98f4).
 
 ## Next concrete action
-- Step 4.4: admin enforcement + reset integration tests
+- Step final: Final gate, review, QA evidence, ready.
 
 ## Blockers / open questions
 - none
