@@ -68,7 +68,7 @@ Before an email domain can route staff users to an organization's SSO identity p
 2. **Publish DNS TXT Record**: Open Mercato generates a scoped challenge record:
    - **Record type**: `TXT`
    - **Host / Name**: `_open-mercato-sso.<domain>` (for example `_open-mercato-sso.company.com`)
-   - **Value**: `open-mercato-sso-verification=<token>` (expires after 72 hours; copy directly from the **Domains** tab or `POST /api/sso/config/:id/domains/challenge`)
+   - **Value**: `open-mercato-sso-verify=<token>` (expires after 72 hours; copy directly from the **Domains** tab or `POST /api/sso/config/:id/domains/challenge`)
 3. **Verify DNS**: Click **Check DNS** (`POST /api/sso/config/:id/domains/verify`). If DNS propagation is still in progress or the lookup times out, retry without losing the pending token, or click **Regenerate** to rotate the challenge value.
 4. **Activate & Route**: Once at least one domain is **Verified**, activate the SSO configuration. Only active configurations with a verified domain participate in Home Realm Discovery (`POST /api/sso/hrd`), bound initiation (`GET /api/sso/initiate?handoff=...`), and OIDC callback account linking.
 

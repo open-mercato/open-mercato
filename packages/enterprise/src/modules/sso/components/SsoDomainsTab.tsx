@@ -90,6 +90,7 @@ export function SsoDomainsTab({
   const [domainInput, setDomainInput] = React.useState('')
   const [domainError, setDomainError] = React.useState('')
   const [isAdding, setIsAdding] = React.useState(false)
+  const [localDomains, setLocalDomains] = React.useState<string[]>(allowedDomains)
   const [localProofs, setLocalProofs] = React.useState<SsoDomainProofPublic[]>(domainProofs)
   const [selectedDomain, setSelectedDomain] = React.useState<string | null>(null)
   const [checkingDomain, setCheckingDomain] = React.useState<string | null>(null)
@@ -99,6 +100,10 @@ export function SsoDomainsTab({
   const [releaseReason, setReleaseReason] = React.useState('')
   const [releaseError, setReleaseError] = React.useState('')
   const [isReleasing, setIsReleasing] = React.useState(false)
+
+  React.useEffect(() => {
+    setLocalDomains(allowedDomains)
+  }, [allowedDomains])
 
   React.useEffect(() => {
     setLocalProofs(domainProofs)
@@ -113,8 +118,8 @@ export function SsoDomainsTab({
   }, [localProofs])
 
   const normalizedDomains = React.useMemo(
-    () => allowedDomains.map((domain) => domain.trim().toLowerCase()).filter(Boolean),
-    [allowedDomains],
+    () => localDomains.map((domain) => domain.trim().toLowerCase()).filter(Boolean),
+    [localDomains],
   )
 
   const verifiedCount = React.useMemo(
@@ -270,6 +275,9 @@ export function SsoDomainsTab({
         ),
         { domain: normalized },
       )
+      if (addCall.result?.domains) {
+        setLocalDomains(addCall.result.domains)
+      }
       if (addCall.result?.domainProofs) {
         setLocalProofs(addCall.result.domainProofs)
       }
@@ -390,8 +398,8 @@ export function SsoDomainsTab({
     }
 
     try {
-      await runMutationWithContext(
-        () => apiCallOrThrow(
+      const removeCall = await runMutationWithContext(
+        () => apiCallOrThrow<{ domains?: string[]; domainProofs?: SsoDomainProofPublic[] }>(
           `/api/sso/config/${configId}/domains?domain=${encodeURIComponent(domain)}`,
           {
             method: 'DELETE',
@@ -401,6 +409,12 @@ export function SsoDomainsTab({
         ),
         { domain },
       )
+      if (removeCall.result?.domains) {
+        setLocalDomains(removeCall.result.domains)
+      }
+      if (removeCall.result?.domainProofs) {
+        setLocalProofs(removeCall.result.domainProofs)
+      }
       if (selectedDomain === domain) {
         setSelectedDomain(null)
         setPanelNotice(null)

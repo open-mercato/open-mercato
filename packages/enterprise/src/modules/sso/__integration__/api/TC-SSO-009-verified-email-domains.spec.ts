@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
+import {
+  createOrganizationFixture,
+  deleteOrganizationIfExists,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   activateConfigFixture,
@@ -30,7 +35,7 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
       })
       expect(addRes.status()).toBe(200)
       const addBody = (await addRes.json()) as {
-        allowedDomains: string[]
+        domains: string[]
         domainProofs: Array<{
           domain: string
           status: string
@@ -39,12 +44,24 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
           expiresAt?: string
         }>
       }
-      expect(addBody.allowedDomains).toContain(domain)
+      expect(addBody.domains).toContain(domain)
       const initialProof = addBody.domainProofs.find((p) => p.domain === domain)
       expect(initialProof).toBeTruthy()
-      expect(initialProof!.status).toBe('pending')
+      expect(initialProof!.status).toBe('unverified')
       expect(initialProof!.recordName).toBe(`_open-mercato-sso.${domain}`)
-      expect(initialProof!.recordValue).toMatch(/^open-mercato-sso-verification=/)
+
+      // Issue DNS TXT challenge for the domain
+      const challengeRes = await apiRequest(request, 'POST', `/api/sso/config/${configId}/domains/challenge`, {
+        token,
+        data: { domain },
+      })
+      expect(challengeRes.status()).toBe(200)
+      const challengeBody = (await challengeRes.json()) as {
+        proof: { status: string; recordName: string; recordValue?: string; expiresAt?: string }
+      }
+      expect(challengeBody.proof.status).toBe('pending')
+      expect(challengeBody.proof.recordName).toBe(`_open-mercato-sso.${domain}`)
+      expect(challengeBody.proof.recordValue).toMatch(/^open-mercato-sso-verify=/)
 
       // Activating before DNS verification is refused with no_verified_domains
       const blockedActivate = await apiRequest(request, 'POST', `/api/sso/config/${configId}/activate`, {
@@ -63,11 +80,11 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
       expect(checkRes.status()).toBe(200)
       const checkBody = (await checkRes.json()) as {
         verified: boolean
-        outcome: string
+        checkOutcome: string
         proof: { status: string }
       }
       expect(checkBody.verified).toBe(false)
-      expect(['not_found', 'mismatch', 'dns_error', 'timeout']).toContain(checkBody.outcome)
+      expect(['not_found', 'mismatch', 'dns_error', 'timeout']).toContain(checkBody.checkOutcome)
       expect(checkBody.proof.status).toBe('pending')
 
       // Rotating challenge issues a new record value
@@ -77,8 +94,8 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
       })
       expect(rotateRes.status()).toBe(200)
       const rotateBody = (await rotateRes.json()) as { proof: { recordValue?: string } }
-      expect(rotateBody.proof.recordValue).toMatch(/^open-mercato-sso-verification=/)
-      expect(rotateBody.proof.recordValue).not.toBe(initialProof!.recordValue)
+      expect(rotateBody.proof.recordValue).toMatch(/^open-mercato-sso-verify=/)
+      expect(rotateBody.proof.recordValue).not.toBe(challengeBody.proof.recordValue)
 
       // Unverified domain does not match HRD
       const unverifiedHrd = await request.post(`${BASE_URL}/api/sso/hrd`, {
@@ -148,16 +165,30 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
   })
 
   test('allows overlapping candidate domains across active configs, retains proofs across deactivation, and releases on removal', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
+    const token = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenScope(token)
+    expect(tenantId).toBeTruthy()
     const stamp = `${Date.now()}-${randomUUID().slice(0, 6)}`
     const domainA = `cfg-a-${stamp}.example.com`
     const domainB = `cfg-b-${stamp}.example.com`
     const sharedCandidate = `shared-${stamp}.example.com`
 
-    const fixtureA = await createSsoConfigFixture(request, token, { issuer: 'https://accounts.google.com' })
-    const fixtureB = await createSsoConfigFixture(request, token, { issuer: 'https://accounts.google.com' })
+    let orgBId: string | null = null
+    let fixtureA: Awaited<ReturnType<typeof createSsoConfigFixture>> | null = null
+    let fixtureB: Awaited<ReturnType<typeof createSsoConfigFixture>> | null = null
 
     try {
+      orgBId = await createOrganizationFixture(request, token, {
+        name: `SSO Overlap Org ${stamp}`,
+        tenantId,
+      })
+      fixtureA = await createSsoConfigFixture(request, token, { issuer: 'https://accounts.google.com' })
+      fixtureB = await createSsoConfigFixture(request, token, {
+        issuer: 'https://accounts.google.com',
+        organizationId: orgBId,
+        tenantId,
+      })
+
       await addVerifiedDomainFixture(request, token, fixtureA.configId, domainA)
       await activateConfigFixture(request, token, fixtureA.configId)
 
@@ -220,13 +251,16 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
       })
       expect((await hrdAfterRemove.json()) as { hasSso: boolean }).toMatchObject({ hasSso: false })
     } finally {
-      await fixtureA.cleanup()
-      await fixtureB.cleanup()
-      await withClient(async (client) => {
-        await client.query('delete from sso_domain_proofs where sso_config_id = any($1::uuid[])', [
-          [fixtureA.configId, fixtureB.configId],
-        ])
-      })
+      await fixtureA?.cleanup()
+      await fixtureB?.cleanup()
+      const ids = [fixtureA?.configId, fixtureB?.configId].filter((id): id is string => Boolean(id))
+      if (ids.length > 0) {
+        await withClient(async (client) => {
+          await client.query('delete from sso_domain_proofs where sso_config_id = any($1::uuid[])', [ids])
+          await client.query('delete from sso_configs where id = any($1::uuid[])', [ids])
+        })
+      }
+      await deleteOrganizationIfExists(request, token, orgBId)
     }
   })
 

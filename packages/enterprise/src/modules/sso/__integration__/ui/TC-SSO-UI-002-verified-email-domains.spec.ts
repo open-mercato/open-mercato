@@ -50,7 +50,7 @@ test.describe('TC-SSO-UI-002: Verified Email Domains UI & Login SSO Action', () 
 
       await expect(page.getByTestId('sso-domain-proof-panel')).toBeVisible({ timeout: 15_000 })
       await expect(page.getByTestId('sso-domain-proof-record-name')).toHaveText(`_open-mercato-sso.${domain}`)
-      await expect(page.getByTestId('sso-domain-proof-record-value')).toContainText('open-mercato-sso-verification=')
+      await expect(page.getByTestId('sso-domain-proof-record-value')).toContainText('open-mercato-sso-verify=')
 
       // Trigger DNS check against non-existent TXT record and observe retry feedback
       await page.getByTestId('sso-domain-verify-button').click()
