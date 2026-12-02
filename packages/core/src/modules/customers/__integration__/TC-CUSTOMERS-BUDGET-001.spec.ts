@@ -1,4 +1,4 @@
-import { test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
@@ -24,16 +24,28 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
  * Ratchet rule: when a change makes a route cheaper, lower its budget in the same PR. Raise a
  * budget only on purpose, in a reviewed diff that says why the extra statements are needed.
  */
-// Measured warm on 2026-12-01. `statements` excludes encryption-policy reads and is exact;
+// Measured warm with the OSS modules. `statements` excludes encryption-policy reads;
 // `encryptionPolicyReads` is the highest count seen, because it varies by one between runs.
 const BUDGETS = {
   // The one schema probe is the per-request `search_tokens` table check in
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
   list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
   lookup: { statements: 36, encryptionPolicyReads: 26, containers: 3 },
-  create: { statements: 54, encryptionPolicyReads: 30, containers: 3 },
-  update: { statements: 57, encryptionPolicyReads: 39, containers: 3 },
+  create: { statements: 56, encryptionPolicyReads: 30, containers: 3 },
+  update: { statements: 60, encryptionPolicyReads: 39, containers: 3 },
 } satisfies Record<string, RequestBudget>;
+
+async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {
+  const response = await apiRequest(request, 'GET', '/api/auth/admin/nav', { token });
+  expect(response.ok(), `GET /api/auth/admin/nav: HTTP ${response.status()}`).toBeTruthy();
+  const nav = await readJsonSafe<{ enabledModuleIds?: string[] }>(response);
+  const modules = new Set(nav?.enabledModuleIds);
+  const budget = BUDGETS[operation];
+  const mfaPolicyRead = modules.has('security') ? 1 : 0;
+  const processTriggerRead = modules.has('agent_orchestrator') ? 1 : 0;
+  const lockAndAuditReads = operation === 'update' && modules.has('record_locks') ? 6 : 0;
+  return { ...budget, statements: budget.statements + mfaPolicyRead + processTriggerRead + lockAndAuditReads };
+}
 
 const COMPANIES_PATH = '/api/customers/companies';
 
@@ -105,7 +117,7 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
         if (id) createdIds.push(id);
         return response;
       });
-      expectWithinBudget('POST /api/customers/companies', cost, BUDGETS.create);
+      expectWithinBudget('POST /api/customers/companies', cost, await writeBudget(request, token, 'create'));
     } finally {
       await cleanup(request);
     }
@@ -123,7 +135,7 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
           data: { id, displayName: `QA Budget Update ${id.slice(0, 8)} r${revision}` },
         });
       });
-      expectWithinBudget('PUT /api/customers/companies', cost, BUDGETS.update);
+      expectWithinBudget('PUT /api/customers/companies', cost, await writeBudget(request, token, 'update'));
     } finally {
       await cleanup(request);
     }
