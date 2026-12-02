@@ -54,4 +54,4 @@ Add a clickable, commentable `om-mockup-prototype` backend prototype under `.ai/
 ### Phase 3: Verification, review, and PR handoff
 
 - [x] 3.1 Verify tokens sync, click-through, keyboard navigation, dark/light themes, comments, and storage isolation in Playwright and capture PR screenshots — 349ac3505b
-- [ ] 3.2 Run docs/prototype validation checks and authoritative om-auto-review-pr pass
+- [x] 3.2 Run docs/prototype validation checks and authoritative om-auto-review-pr pass — 6c204529e4
