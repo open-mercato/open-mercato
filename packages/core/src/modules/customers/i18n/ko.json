@@ -825,6 +825,7 @@
   "customers.companies.hierarchy.errors.replay": "이 작업 이후 회사 계층 구조가 변경되어 되돌릴 수 없습니다.",
   "customers.companies.hierarchy.errors.selfLink": "회사는 자기 자신의 상위 회사가 될 수 없습니다.",
   "customers.companies.hierarchy.errors.tooDeep": "회사 계층 구조는 {{max}}단계를 넘을 수 없습니다.",
+  "customers.companies.hierarchy.errors.unavailable": "지금은 회사 계층 구조를 업데이트할 수 없습니다. 다시 시도하세요.",
   "customers.companies.hierarchy.inactive": "비활성",
   "customers.companies.hierarchy.loading": "계층 구조를 불러오는 중…",
   "customers.companies.hierarchy.parent.label": "상위 회사",

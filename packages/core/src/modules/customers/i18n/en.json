@@ -825,6 +825,7 @@
   "customers.companies.hierarchy.errors.replay": "The company hierarchy changed since this action, so it cannot be reverted.",
   "customers.companies.hierarchy.errors.selfLink": "A company cannot be its own parent.",
   "customers.companies.hierarchy.errors.tooDeep": "The company hierarchy cannot be deeper than {{max}} levels.",
+  "customers.companies.hierarchy.errors.unavailable": "The company hierarchy could not be updated right now. Try again.",
   "customers.companies.hierarchy.inactive": "Inactive",
   "customers.companies.hierarchy.loading": "Loading hierarchy…",
   "customers.companies.hierarchy.parent.label": "Parent company",

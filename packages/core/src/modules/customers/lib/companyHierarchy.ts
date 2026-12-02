@@ -3,6 +3,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerCompanyProfile, CustomerEntity } from '../data/entities'
 
 export const COMPANY_HIERARCHY_MAX_ANCESTORS = 32
@@ -83,7 +84,7 @@ export function companyHierarchyLockKey(scope: CompanyHierarchyScope): string {
 }
 
 export async function buildCompanyHierarchyConflictError(
-  key: 'cycle' | 'repairNeeded' | 'busy' | 'replay',
+  key: 'cycle' | 'repairNeeded' | 'busy' | 'unavailable' | 'replay',
 ): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
   const messages: Record<typeof key, string> = {
@@ -98,6 +99,10 @@ export async function buildCompanyHierarchyConflictError(
     busy: translate(
       'customers.companies.hierarchy.errors.busy',
       'Another change to the company hierarchy is in progress. Try again.',
+    ),
+    unavailable: translate(
+      'customers.companies.hierarchy.errors.unavailable',
+      'The company hierarchy could not be updated right now. Try again.',
     ),
     replay: translate(
       'customers.companies.hierarchy.errors.replay',
@@ -139,6 +144,12 @@ export async function withCompanyHierarchyLock<T>(
     return await withAdvisoryXactLock(em, companyHierarchyLockKey(scope), fn)
   } catch (error) {
     if (!(error instanceof AdvisoryLockUnavailableError)) throw error
+    if (error.reason !== 'deadline') {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'customers',
+        code: `customers.company_hierarchy_lock_${error.reason}`,
+      })
+    }
     if (error.reason === 'commit_unknown') {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(503, {
@@ -149,7 +160,7 @@ export async function withCompanyHierarchyLock<T>(
         code: COMPANY_HIERARCHY_COMMIT_UNKNOWN_CODE,
       })
     }
-    throw await buildCompanyHierarchyConflictError('busy')
+    throw await buildCompanyHierarchyConflictError(error.reason === 'transient_db' ? 'unavailable' : 'busy')
   }
 }
 

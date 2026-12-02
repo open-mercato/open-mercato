@@ -12,6 +12,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 const mockWithAdvisoryXactLock = jest.fn()
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/db/advisoryLock')
@@ -86,20 +91,36 @@ describe('withCompanyHierarchyLock', () => {
     expect(mockWithAdvisoryXactLock).toHaveBeenCalledWith(em, 'customers_company_hierarchy:tenant-1:org-1', expect.any(Function))
   })
 
-  it.each(['deadline', 'transient_db'] as const)('maps an unavailable lock (%s) to a 409 hierarchy conflict', async (reason) => {
-    mockWithAdvisoryXactLock.mockRejectedValue(new AdvisoryLockUnavailableError(reason, 'key'))
+  it('maps lock contention to a 409 busy conflict without reporting it', async () => {
+    mockReportError.mockClear()
+    mockWithAdvisoryXactLock.mockRejectedValue(new AdvisoryLockUnavailableError('deadline', 'key'))
     const { em } = makeEm()
     const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
     expect(error.status).toBe(409)
-    expect(error.body.code).toBe(COMPANY_HIERARCHY_CONFLICT_CODE)
+    expect(error.body).toMatchObject({ code: COMPANY_HIERARCHY_CONFLICT_CODE, error: expect.stringContaining('in progress') })
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 
-  it('maps an unknown commit outcome to 503', async () => {
-    mockWithAdvisoryXactLock.mockRejectedValue(new AdvisoryLockUnavailableError('commit_unknown', 'key'))
+  it('reports a transient database failure and maps it to a retryable 409', async () => {
+    mockReportError.mockClear()
+    const failure = new AdvisoryLockUnavailableError('transient_db', 'key')
+    mockWithAdvisoryXactLock.mockRejectedValue(failure)
+    const { em } = makeEm()
+    const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
+    expect(error.status).toBe(409)
+    expect(error.body).toMatchObject({ code: COMPANY_HIERARCHY_CONFLICT_CODE, error: expect.stringContaining('right now') })
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.company_hierarchy_lock_transient_db' })
+  })
+
+  it('reports an unknown commit outcome and maps it to 503', async () => {
+    mockReportError.mockClear()
+    const failure = new AdvisoryLockUnavailableError('commit_unknown', 'key')
+    mockWithAdvisoryXactLock.mockRejectedValue(failure)
     const { em } = makeEm()
     const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
     expect(error.status).toBe(503)
     expect(error.body.code).toBe(COMPANY_HIERARCHY_COMMIT_UNKNOWN_CODE)
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.company_hierarchy_lock_commit_unknown' })
   })
 
   it('rethrows errors raised by the callback unchanged', async () => {
