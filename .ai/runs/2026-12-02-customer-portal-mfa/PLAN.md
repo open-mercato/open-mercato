@@ -35,7 +35,7 @@
 | 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | done | pending |
 | 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | done | pending |
 | 3 | 3.4 | Register customerAuthSecondFactorGate in security DI | dispatch | done | pending |
-| 3 | 3.5 | Portal challenge integration tests (TC-SEC-PORTAL-002..007, 013, 014, 016) | dispatch:capable | todo | — |
+| 3 | 3.5 | Portal challenge integration tests (TC-SEC-PORTAL-002..007, 013, 014, 016) | dispatch:capable | done | pending |
 | 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | todo | — |
 | 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | todo | — |
 | 4 | 4.3 | Admin portal-user MFA section widget | dispatch | todo | — |
