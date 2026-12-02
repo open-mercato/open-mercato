@@ -627,7 +627,7 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
-      if (error instanceof CallApiRefusalError) break
+      if (error instanceof CallApiRefusalError || error instanceof InvokeAgentTriggerGrantError) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -1619,6 +1619,16 @@ function tryResolveAgentWorkflowBridge(
   }
 }
 
+class InvokeAgentTriggerGrantError extends Error {}
+
+export async function createInvokeAgentTriggerGrantError(): Promise<Error> {
+  const { t } = await resolveTranslations()
+  return new InvokeAgentTriggerGrantError(t(
+    'workflows.errors.invokeAgent.triggerGrantRequired',
+    'Grant this workflow the features the agent needs before running it from an event trigger.',
+  ))
+}
+
 export async function executeInvokeAgent(
   config: unknown,
   context: ActivityContext,
@@ -1631,7 +1641,10 @@ export async function executeInvokeAgent(
       .join('; ')
     throw new Error(`INVOKE_AGENT config invalid: ${issues}`)
   }
-  const { agentId, input, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
+    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    : input
 
   // The Review section is resolved HERE, against the context the step ran with,
   // for the same reason a USER_TASK's assignment is resolved at creation rather
@@ -1663,6 +1676,9 @@ export async function executeInvokeAgent(
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
+    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+      throw await createInvokeAgentTriggerGrantError()
+    }
     throw new Error(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
@@ -1679,7 +1695,7 @@ export async function executeInvokeAgent(
   if (context.branchInstanceId) {
     const outcome = await bridge.invokeAgentForWorkflow({
       agentId,
-      input,
+      input: agentInput,
       onResult,
       ctx: {
         tenantId: context.workflowInstance.tenantId,
@@ -1736,7 +1752,7 @@ export async function executeInvokeAgent(
     stepId,
     signalName: INVOKE_AGENT_SIGNAL_NAME,
     agentId,
-    input: (input ?? {}) as Record<string, any>,
+    input: agentInput,
     onResult,
     ...(outputMapping ? { outputMapping } : {}),
     ...(subject ? { subject } : {}),
@@ -2058,8 +2074,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for event-triggered instances with
- *      no human initiator. Soft-deleted definitions resolve to no principal.
+ *   2. The definition's `createdBy` (author) for instances with no initiator.
+ *      Event-trigger markers and soft-deleted definitions resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2083,6 +2099,7 @@ export async function resolveWorkflowPrincipalUserId(
   }
 
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return null
   if (initiatorUserId) return initiatorUserId
 
   if (definition?.deletedAt) return null

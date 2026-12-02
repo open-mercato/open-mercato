@@ -108,6 +108,49 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     })
   })
 
+  it('passes business context to the generated single-agent activity and preserves explicitly mapped inputs', async () => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = { ...makeContext(), workflowContext: { claimId: 'claim-1', __trigger: { private: true } } }
+
+    await executeInvokeAgent(
+      { agentId: 'a', inputFromWorkflowContext: true, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+    await executeInvokeAgent(
+      { agentId: 'a', input: { orderId: 'mapped' }, inputFromWorkflowContext: true, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+    await executeInvokeAgent(
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+
+    expect(enqueueMock.mock.calls.map(([job]) => (job as WorkflowActivityJobInvokeAgent).input)).toEqual([
+      { claimId: 'claim-1' },
+      { orderId: 'mapped' },
+      {},
+    ])
+  })
+
+  it('refuses to queue an event-triggered activity without a workflow definition grant', async () => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = makeContext()
+    context.workflowInstance.metadata = {
+      initiatedBy: 'trigger:deal-created',
+      labels: { trigger_id: 'deal-created' },
+    }
+
+    await expect(executeInvokeAgent(
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )).rejects.toThrow(/Grant this workflow the features the agent needs/)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('carries the step callSettings on the job and omits them when the step declares none', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
     await executeInvokeAgent(
@@ -178,6 +221,23 @@ describe('executeInvokeAgent (enqueue + park)', () => {
 })
 
 describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
+  it('fails a previously enqueued event-triggered job carrying a trigger marker instead of a grant principal', async () => {
+    const { em, container, invokeAgentForWorkflow } = makeDeps({
+      id: 'instance-1',
+      status: 'PAUSED',
+      currentStepId: stepId,
+      tenantId,
+      organizationId,
+    })
+    em.flush = jest.fn()
+    await handleInvokeAgentJob(em, container, { ...makeJob(), userId: 'trigger:deal-created' })
+
+    expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
+    expect(completeWorkflowMock).toHaveBeenCalledWith(
+      em, container, 'instance-1', 'FAILED', expect.anything(),
+    )
+  })
+
   function makeStepAttempt(status: StepInstanceStatus = 'ACTIVE') {
     return { id: 'step-instance-1', workflowInstanceId: 'instance-1', stepId, status }
   }

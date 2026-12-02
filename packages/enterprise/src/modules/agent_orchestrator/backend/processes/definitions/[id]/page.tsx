@@ -246,7 +246,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     try {
       await runMutation({
         operation: () =>
-          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/run`, {
+          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/executions`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(parsed ? { input: parsed } : {}),
