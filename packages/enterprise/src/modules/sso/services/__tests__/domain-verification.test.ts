@@ -26,6 +26,7 @@ function matches(row: Row, where: Row): boolean {
 }
 
 function createFakeEm(configs: SsoConfig[], proofs: SsoDomainProof[] = []) {
+  let transactionDepth = 0
   const tables = new Map<unknown, Row[]>([
     [SsoConfig, configs as unknown as Row[]],
     [SsoDomainProof, proofs as unknown as Row[]],
@@ -49,7 +50,15 @@ function createFakeEm(configs: SsoConfig[], proofs: SsoDomainProof[] = []) {
       for (const row of rows(SsoDomainProof)) row.updatedAt = new Date()
     }),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
-    transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(em)),
+    transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
+      transactionDepth += 1
+      try {
+        return await fn(em)
+      } finally {
+        transactionDepth -= 1
+      }
+    }),
+    isInTransaction: jest.fn(() => transactionDepth > 0),
   }
   return em
 }
@@ -84,7 +93,12 @@ function buildService(em: ReturnType<typeof createFakeEm>, resolver?: DnsTxtReso
     em as unknown as EntityManager,
     {} as never,
     { resolve: () => provider } as never,
-    { assertConfiguration: jest.fn().mockResolvedValue('tenant-1') } as never,
+    {
+      assertConfiguration: jest.fn(async (txEm: { isInTransaction: () => boolean }) => {
+        if (!txEm.isInTransaction()) throw Object.assign(new Error('[internal] authorization requires a transaction'), { status: 403 })
+        return 'tenant-1'
+      }),
+    } as never,
     resolver,
   )
 }

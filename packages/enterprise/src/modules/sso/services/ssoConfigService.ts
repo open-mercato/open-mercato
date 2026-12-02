@@ -488,10 +488,13 @@ export class SsoConfigService {
     expectedChallengeVersion?: string | null,
   ): Promise<{ result: DomainCheckResult; verification: SsoDomainVerificationView }> {
     const normalized = normalizeDomain(domain)
-    const config = await this.resolveConfig(scope, id)
-    await this.authorizeConfiguration(this.em, config, scope)
-    this.assertConfiguredDomain(config, normalized)
-    const proof = await findActiveProof(this.em, config.id, normalized)
+    const { config, proof } = await this.em.transactional(async (txEm) => {
+      const tx = txEm as EntityManager
+      const target = await this.resolveConfig(scope, id, tx)
+      await this.authorizeConfiguration(tx, target, scope)
+      this.assertConfiguredDomain(target, normalized)
+      return { config: target, proof: await findActiveProof(tx, target.id, normalized) }
+    })
     if (proof?.verifiedAt) return { result: 'verified', verification: this.toVerificationView(config, normalized, proof) }
     if (!proof?.challengeIssuedAt) {
       throw new SsoConfigError('Request a verification record before checking DNS', 400, { key: 'sso.errors.domainChallengeMissing' })
@@ -585,6 +588,7 @@ export class SsoConfigService {
         const tx = txEm as EntityManager
         await this.lockActiveDomainMutation(tx, id, [domain])
         const config = await this.resolveConfig(scope, id, tx, true)
+        await this.authorizeConfiguration(tx, config, scope)
         this.assertConfiguredDomain(config, domain)
         const proof = await tx.findOne(
           SsoDomainProof,
