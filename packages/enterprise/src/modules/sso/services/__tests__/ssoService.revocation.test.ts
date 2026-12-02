@@ -8,7 +8,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 jest.mock('../../lib/state-cookie', () => ({
-  decryptStateCookie: jest.fn(() => ({ state: 'flow-state', nonce: 'nonce', codeVerifier: 'verifier', configId: 'config-1', returnUrl: '/backend' })),
+  decryptStateCookie: jest.fn(() => ({
+    state: 'flow-state',
+    nonce: 'nonce',
+    codeVerifier: 'verifier',
+    configId: 'config-1',
+    returnUrl: '/backend',
+    verifiedDomain: 'example.com',
+    expectedTenantId: 'tenant-1',
+  })),
   encryptStateCookie: jest.fn(),
   createFlowState: jest.fn(),
 }))
@@ -21,11 +29,12 @@ describe('SsoService role revocation on denied login', () => {
   afterEach(() => jest.restoreAllMocks())
 
   it('drops cached RBAC for the user whose SSO roles were revoked before rethrowing the denial', async () => {
-    findOneWithDecryption.mockResolvedValue({ id: 'config-1', protocol: 'oidc', tenantId: 'tenant-1', organizationId: 'org-1', clientSecretEnc: null })
+    findOneWithDecryption.mockResolvedValue({ id: 'config-1', protocol: 'oidc', tenantId: 'tenant-1', organizationId: 'org-1', allowedDomains: ['example.com'], clientSecretEnc: null })
     const denial = new SsoRolesRevokedError('user-1', 'No roles could be resolved from IdP groups — login denied.')
     const accountLinkingService = { resolveUser: jest.fn().mockRejectedValue(denial) }
     const rbacService = { invalidateUserCache: jest.fn(async () => undefined) }
     const provider = { handleCallback: jest.fn(async () => ({ subject: 'sub-1', email: 'user@example.com', emailVerified: true, groups: [] })) }
+    const proofService = { isDomainVerifiedForConfig: jest.fn(async () => true) }
     const service = new SsoService(
       {} as never,
       { resolve: () => provider } as never,
@@ -33,6 +42,7 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       {} as never,
       rbacService as never,
+      proofService as never,
     )
 
     await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')).rejects.toBe(denial)
@@ -41,11 +51,12 @@ describe('SsoService role revocation on denied login', () => {
   })
 
   it('does not touch the RBAC cache for unrelated callback failures', async () => {
-    findOneWithDecryption.mockResolvedValue({ id: 'config-1', protocol: 'oidc', tenantId: 'tenant-1', organizationId: 'org-1', clientSecretEnc: null })
+    findOneWithDecryption.mockResolvedValue({ id: 'config-1', protocol: 'oidc', tenantId: 'tenant-1', organizationId: 'org-1', allowedDomains: ['example.com'], clientSecretEnc: null })
     const failure = new Error('IdP unavailable')
     const accountLinkingService = { resolveUser: jest.fn().mockRejectedValue(failure) }
     const rbacService = { invalidateUserCache: jest.fn(async () => undefined) }
     const provider = { handleCallback: jest.fn(async () => ({ subject: 'sub-1', email: 'user@example.com', emailVerified: true, groups: [] })) }
+    const proofService = { isDomainVerifiedForConfig: jest.fn(async () => true) }
     const service = new SsoService(
       {} as never,
       { resolve: () => provider } as never,
@@ -53,6 +64,7 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       {} as never,
       rbacService as never,
+      proofService as never,
     )
 
     await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')).rejects.toBe(failure)
@@ -71,6 +83,7 @@ describe('SsoService role revocation on denied login', () => {
     const originalVersion = new Date('2026-11-15T00:00:00.000Z')
     const config = {
       id: 'config-1', protocol: 'oidc', tenantId: null, organizationId: 'org-1',
+      allowedDomains: ['example.com'],
       clientSecretEnc: null, updatedAt: originalVersion,
     }
     findOneWithDecryption.mockResolvedValue(config)
@@ -87,6 +100,7 @@ describe('SsoService role revocation on denied login', () => {
         return { subject: 'subject-1', email: user.email, emailVerified: true }
       }),
     }
+    const proofService = { isDomainVerifiedForConfig: jest.fn(async () => true) }
     const service = new SsoService(
       {} as never,
       { resolve: () => provider } as never,
@@ -94,6 +108,7 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       authService as never,
       { invalidateUserCache: jest.fn() } as never,
+      proofService as never,
     )
 
     const login = await service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')

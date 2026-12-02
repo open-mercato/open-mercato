@@ -47,4 +47,7 @@ export interface SsoFlowState {
   configId: string
   returnUrl: string
   expiresAt: number
+  verifiedDomain?: string | null
+  expectedTenantId?: string | null
+  ownershipEnforced?: boolean
 }

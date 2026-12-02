@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { AccountLinkingService } from '../accountLinkingService'
 import { isEmailNotVerifiedError, resolveSsoCallbackErrorCode } from '../../lib/errors'
-import { ScimToken, SsoIdentity, SsoRoleGrant, SsoUserDeactivation, SsoConfig } from '../../data/entities'
+import { ScimToken, SsoDomainProof, SsoIdentity, SsoRoleGrant, SsoUserDeactivation, SsoConfig } from '../../data/entities'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import type { SsoIdentityPayload } from '../../lib/types'
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
@@ -24,10 +24,28 @@ const config = {
 } as SsoConfig
 
 function createService(manager: EntityManager): AccountLinkingService {
-  const em = manager as EntityManager & { transactional?: EntityManager['transactional'] }
+  const em = manager as EntityManager & {
+    transactional?: EntityManager['transactional']
+    findOne?: EntityManager['findOne']
+  }
   if (!em.transactional) {
     em.transactional = jest.fn(async (callback: (transaction: EntityManager) => Promise<unknown>) => callback(em)) as EntityManager['transactional']
   }
+  const originalFindOne = em.findOne
+  em.findOne = jest.fn(async (entity: unknown, where: unknown, options?: unknown) => {
+    if (entity === SsoDomainProof) {
+      return {
+        id: 'proof-1',
+        ssoConfigId: config.id,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        normalizedDomain: 'example.com',
+        verifiedAt: new Date('2026-11-15T00:00:00.000Z'),
+        releasedAt: null,
+      } as SsoDomainProof
+    }
+    return originalFindOne ? originalFindOne.call(em, entity as never, where as never, options as never) : null
+  }) as EntityManager['findOne']
   const authorization = {
     resolveTenant: jest.fn(async () => 'tenant-1'),
     assertConfiguration: jest.fn(async () => 'tenant-1'),
@@ -87,6 +105,17 @@ function buildRoleSyncEntityManager(
     }),
     findOne: jest.fn(async (entity: unknown) => {
       if (entity === ScimToken) return null
+      if (entity === SsoDomainProof) {
+        return {
+          id: 'proof-1',
+          ssoConfigId: config.id,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          normalizedDomain: 'example.com',
+          verifiedAt: new Date('2026-11-15T00:00:00.000Z'),
+          releasedAt: null,
+        } as SsoDomainProof
+      }
       if (entity === SsoRoleGrant) return persisted.find(isPersistedRoleGrant) ?? null
       return null
     }),

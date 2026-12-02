@@ -11,11 +11,23 @@ jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) 
 
 import { GET as initiate } from '../initiate/route'
 import { GET as callbackGet, POST as callbackPost } from '../callback/oidc/route'
+import { createInitiationBinding, encryptInitiationBinding } from '../../lib/hrd-binding'
 
 const configId = '33333333-3333-4333-8333-333333333333'
 const unsafeReturnUrls = ['/.//outside.example', '/..//outside.example', '/x/..//outside.example']
 
 describe('SSO redirect boundaries', () => {
+  const savedSecret = process.env.SSO_STATE_SECRET
+
+  beforeAll(() => {
+    process.env.SSO_STATE_SECRET = 'test-secret-0123456789abcdef0123456789abcdef'
+  })
+
+  afterAll(() => {
+    if (savedSecret === undefined) delete process.env.SSO_STATE_SECRET
+    else process.env.SSO_STATE_SECRET = savedSecret
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
     mockInitiateLogin.mockResolvedValue({ redirectUrl: 'https://idp.example/authorize', stateCookie: 'encrypted-state' })
@@ -26,19 +38,35 @@ describe('SSO redirect boundaries', () => {
   })
 
   it.each(unsafeReturnUrls)('sanitizes the return path before initiating login: %s', async (returnUrl) => {
-    const query = new URLSearchParams({ configId, returnUrl })
+    const handoff = encryptInitiationBinding(
+      createInitiationBinding({ configId, domain: 'northwind.example', tenantId: null }),
+    )
+    const query = new URLSearchParams({ handoff, returnUrl })
     const response = await initiate(new Request(`https://app.example/api/sso/initiate?${query}`))
 
-    expect(mockInitiateLogin).toHaveBeenCalledWith(configId, '/backend', 'https://app.example/api/sso/callback/oidc')
+    expect(mockInitiateLogin).toHaveBeenCalledWith(
+      configId,
+      '/backend',
+      'https://app.example/api/sso/callback/oidc',
+      { verifiedDomain: 'northwind.example', expectedTenantId: null, ownershipEnforced: true },
+    )
     expect(response.headers.get('location')).toBe('https://idp.example/authorize')
     expect(response.cookies.get('sso_state')?.value).toBe('encrypted-state')
   })
 
   it('preserves the safe return path during initiation', async () => {
     const returnUrl = '/backend//orders?next=//reference#details'
-    const query = new URLSearchParams({ configId, returnUrl })
+    const handoff = encryptInitiationBinding(
+      createInitiationBinding({ configId, domain: 'northwind.example', tenantId: null }),
+    )
+    const query = new URLSearchParams({ handoff, returnUrl })
     await initiate(new Request(`https://app.example/api/sso/initiate?${query}`))
-    expect(mockInitiateLogin).toHaveBeenCalledWith(configId, returnUrl, 'https://app.example/api/sso/callback/oidc')
+    expect(mockInitiateLogin).toHaveBeenCalledWith(
+      configId,
+      returnUrl,
+      'https://app.example/api/sso/callback/oidc',
+      { verifiedDomain: 'northwind.example', expectedTenantId: null, ownershipEnforced: true },
+    )
   })
 
   describe.each([['GET', callbackGet], ['POST', callbackPost]] as const)('%s callback', (method, callback) => {

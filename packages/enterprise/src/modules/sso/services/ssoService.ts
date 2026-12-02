@@ -4,10 +4,14 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { SsoConfig } from '../data/entities'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { SsoConfig, SsoDomainProof } from '../data/entities'
 import type { SsoProviderRegistry } from '../lib/registry'
 import type { AccountLinkingService } from './accountLinkingService'
 import type { SsoAuthService } from './ssoAuthService'
+import type { SsoDomainProofService } from './ssoDomainProofService'
+import { isDomainOwnershipVerificationDisabled } from '../lib/domain-ownership-policy'
+import { normalizeDomain } from '../lib/domains'
 import { encryptStateCookie, decryptStateCookie, createFlowState } from '../lib/state-cookie'
 import { emitSsoEvent } from '../events'
 import { isSsoRolesRevokedError } from '../lib/errors'
@@ -18,6 +22,12 @@ import { issueStaffSessionToken } from '../../../lib/staffSessionToken'
 const logger = createLogger('sso').child({ component: 'service' })
 const millisecondsPerDay = 24 * 60 * 60 * 1000
 
+export interface SsoInitiateOptions {
+  verifiedDomain?: string | null
+  expectedTenantId?: string | null
+  ownershipEnforced?: boolean
+}
+
 export class SsoService {
   constructor(
     private em: EntityManager,
@@ -26,27 +36,52 @@ export class SsoService {
     private tenantEncryptionService: TenantDataEncryptionService,
     private authService: AuthService & Pick<SsoAuthService, 'createSession'>,
     private rbacService: RbacService,
+    private ssoDomainProofService?: SsoDomainProofService,
   ) {}
 
-  async findConfigByEmail(email: string): Promise<SsoConfig | null> {
-    const domain = email.split('@')[1]?.toLowerCase()
+  async findConfigByEmail(
+    email: string,
+    options: { tenantId?: string | null; disableOwnershipVerification?: boolean } = {},
+  ): Promise<SsoConfig | null> {
+    const rawDomain = email.split('@')[1]
+    const domain = rawDomain ? normalizeDomain(rawDomain) : ''
     if (!domain) return null
+
+    const where: Record<string, unknown> = { isActive: true, deletedAt: null }
+    if (options.tenantId) {
+      where.tenantId = options.tenantId
+    }
 
     const configs = await findWithDecryption(
       this.em,
       SsoConfig,
-      { isActive: true, deletedAt: null },
+      where,
       {},
-      { tenantId: null },
+      { tenantId: options.tenantId ?? null },
     )
-    const matches = configs.filter((c) => c.allowedDomains.some((d) => d.toLowerCase() === domain))
-    return matches.length === 1 ? matches[0]! : null
+    const domainMatches = configs.filter((c) =>
+      c.allowedDomains.some((d) => normalizeDomain(d) === domain),
+    )
+
+    const compatibilityMode =
+      options.disableOwnershipVerification ?? isDomainOwnershipVerificationDisabled()
+    if (compatibilityMode) {
+      return domainMatches.length === 1 ? domainMatches[0]! : null
+    }
+
+    const eligible: SsoConfig[] = []
+    for (const candidate of domainMatches) {
+      const verified = await this.isDomainVerified(candidate, domain, options.tenantId ?? candidate.tenantId ?? null)
+      if (verified) eligible.push(candidate)
+    }
+    return eligible.length === 1 ? eligible[0]! : null
   }
 
   async initiateLogin(
     configId: string,
     returnUrl: string,
     redirectUri: string,
+    options: SsoInitiateOptions = {},
   ): Promise<{ redirectUrl: string; stateCookie: string }> {
     const config = await findOneWithDecryption(
       this.em,
@@ -57,12 +92,47 @@ export class SsoService {
     )
     if (!config) throw new Error('[internal] SSO configuration not found or inactive')
 
+    const expectedTenantId = options.expectedTenantId ?? null
+    if (expectedTenantId && config.tenantId && config.tenantId !== expectedTenantId) {
+      throw new Error('[internal] SSO configuration tenant scope mismatch')
+    }
+
+    const effectiveTenantId = config.tenantId ?? expectedTenantId
+    if (effectiveTenantId && !(await this.checkTenantActive(effectiveTenantId))) {
+      throw new Error('[internal] SSO tenant is not active')
+    }
+
+    const enforceOwnership =
+      options.ownershipEnforced ?? !isDomainOwnershipVerificationDisabled()
+    let boundDomain: string | null = null
+
+    if (enforceOwnership) {
+      const candidateDomain = options.verifiedDomain ? normalizeDomain(options.verifiedDomain) : ''
+      if (
+        !candidateDomain ||
+        !config.allowedDomains.some((entry) => normalizeDomain(entry) === candidateDomain)
+      ) {
+        throw new Error('[internal] SSO initiation requires an eligible verified email domain')
+      }
+      const verified = await this.isDomainVerified(config, candidateDomain, effectiveTenantId)
+      if (!verified) {
+        throw new Error('[internal] SSO domain ownership is not verified')
+      }
+      boundDomain = candidateDomain
+    }
+
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider registered for protocol: ${config.protocol}`)
 
     const clientSecret = await this.decryptClientSecret(config)
 
-    const { state } = createFlowState({ configId, returnUrl })
+    const { state } = createFlowState({
+      configId,
+      returnUrl,
+      verifiedDomain: boundDomain,
+      expectedTenantId: effectiveTenantId,
+      ownershipEnforced: enforceOwnership,
+    })
 
     void emitSsoEvent('sso.login.initiated', {
       tenantId: config.tenantId,
@@ -111,6 +181,31 @@ export class SsoService {
     )
     if (!config) throw new Error('[internal] SSO configuration no longer active')
 
+    const expectedTenantId = flowState.expectedTenantId ?? null
+    if (expectedTenantId && config.tenantId && config.tenantId !== expectedTenantId) {
+      throw new Error('[internal] SSO callback tenant scope mismatch')
+    }
+
+    const effectiveTenantId = config.tenantId ?? expectedTenantId
+    if (effectiveTenantId && !(await this.checkTenantActive(effectiveTenantId))) {
+      throw new Error('[internal] SSO tenant is no longer active')
+    }
+
+    const enforceOwnership = !isDomainOwnershipVerificationDisabled()
+    if (enforceOwnership) {
+      const boundDomain = flowState.verifiedDomain ? normalizeDomain(flowState.verifiedDomain) : ''
+      if (
+        !boundDomain ||
+        !config.allowedDomains?.some((entry) => normalizeDomain(entry) === boundDomain)
+      ) {
+        throw new Error('[internal] SSO callback missing bound verified domain')
+      }
+      const verified = await this.isDomainVerified(config, boundDomain, effectiveTenantId)
+      if (!verified) {
+        throw new Error('[internal] SSO domain ownership is no longer verified')
+      }
+    }
+
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider for protocol: ${config.protocol}`)
 
@@ -151,6 +246,40 @@ export class SsoService {
       tenantId,
       organizationId: config.organizationId,
     }
+  }
+
+  private async isDomainVerified(
+    config: SsoConfig,
+    normalizedDomain: string,
+    expectedTenantId: string | null,
+  ): Promise<boolean> {
+    if (this.ssoDomainProofService) {
+      return this.ssoDomainProofService.isDomainVerifiedForConfig(
+        config.id,
+        normalizedDomain,
+        this.em,
+        { tenantId: expectedTenantId, organizationId: config.organizationId },
+      )
+    }
+    if (typeof (this.em as { findOne?: unknown })?.findOne === 'function') {
+      const proof = await this.em.findOne(SsoDomainProof, {
+        ssoConfigId: config.id,
+        organizationId: config.organizationId,
+        normalizedDomain,
+        verifiedAt: { $ne: null },
+        releasedAt: null,
+        ...(expectedTenantId ? { tenantId: expectedTenantId } : {}),
+      })
+      return proof !== null
+    }
+    return false
+  }
+
+  private async checkTenantActive(tenantId: string): Promise<boolean> {
+    if (typeof (this.em as { findOne?: unknown })?.findOne !== 'function') {
+      return true
+    }
+    return isStaffTenantActive(this.em, tenantId)
   }
 
   private async issueLinkedAccountSession(account: User, config: SsoConfig, configUpdatedAt: number) {

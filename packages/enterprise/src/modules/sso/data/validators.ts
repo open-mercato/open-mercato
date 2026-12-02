@@ -36,10 +36,13 @@ export const ssoConfigUpdateSchema = z
 
 export const hrdRequestSchema = z.object({
   email: z.string().email(),
+  tenantId: z.string().trim().max(128).nullable().optional(),
 })
 
 export const ssoInitiateSchema = z.object({
-  configId: uuid(),
+  configId: uuid().optional(),
+  handoff: z.string().min(1).max(4096).optional(),
+  tenantId: uuid().optional(),
   returnUrl: z.string().max(2048).refine(
     (val) => val.startsWith('/') && !val.startsWith('//'),
     { message: 'returnUrl must be a relative path starting with / and must not start with //' },

@@ -3,8 +3,10 @@ import { LockMode } from '@mikro-orm/core'
 import { User, UserRole, Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
-import { SsoConfig, SsoIdentity, SsoRoleGrant, ScimToken } from '../data/entities'
+import { SsoConfig, SsoDomainProof, SsoIdentity, SsoRoleGrant, ScimToken } from '../data/entities'
 import { emitSsoEvent } from '../events'
+import { isDomainOwnershipVerificationDisabled } from '../lib/domain-ownership-policy'
+import { normalizeDomain } from '../lib/domains'
 import { EmailNotVerifiedError, SsoRolesRevokedError, isSsoRolesRevokedError } from '../lib/errors'
 import type { SsoIdentityPayload } from '../lib/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -58,6 +60,26 @@ export class AccountLinkingService {
       if (tenantId && tenantId !== resolvedTenantId) {
         throw new Error('[internal] SSO tenant scope does not match its organization')
       }
+
+      const emailDomain = idpPayload.email.split('@')[1]
+        ? normalizeDomain(idpPayload.email.split('@')[1]!)
+        : ''
+      if (!isDomainOwnershipVerificationDisabled()) {
+        const verifiedProof = emailDomain
+          ? await em.findOne(SsoDomainProof, {
+              ssoConfigId: currentConfig.id,
+              organizationId: currentConfig.organizationId,
+              tenantId: resolvedTenantId,
+              normalizedDomain: emailDomain,
+              verifiedAt: { $ne: null },
+              releasedAt: null,
+            })
+          : null
+        if (!verifiedProof || !currentConfig.allowedDomains.some((domain) => normalizeDomain(domain) === emailDomain)) {
+          throw new Error('[internal] Email domain ownership is not verified for this SSO configuration')
+        }
+      }
+
       const existing = await this.findExistingLink(em, currentConfig, idpPayload.subject, resolvedTenantId)
       if (existing) {
         return this.synchronizeExistingUser(em, existing, currentConfig, resolvedTenantId, idpPayload.groups)
@@ -67,8 +89,7 @@ export class AccountLinkingService {
         throw new EmailNotVerifiedError('[internal] IdP did not verify the email claim — cannot link or provision account')
       }
 
-      const emailDomain = idpPayload.email.split('@')[1]?.toLowerCase()
-      if (!emailDomain || !currentConfig.allowedDomains.some((domain) => domain.toLowerCase() === emailDomain)) {
+      if (!emailDomain || !currentConfig.allowedDomains.some((domain) => normalizeDomain(domain) === emailDomain)) {
         throw new Error('[internal] Email domain is not in the allowed domains for this SSO configuration')
       }
 

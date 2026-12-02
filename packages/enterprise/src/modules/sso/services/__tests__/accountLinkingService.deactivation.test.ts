@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SsoConfig, SsoIdentity, SsoUserDeactivation } from '../../data/entities'
+import { SsoConfig, SsoDomainProof, SsoIdentity, SsoUserDeactivation } from '../../data/entities'
 import { AccountLinkingService } from '../accountLinkingService'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import { SsoService } from '../ssoService'
@@ -12,7 +12,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) }))
 jest.mock('../../lib/state-cookie', () => ({
-  decryptStateCookie: jest.fn(() => ({ state: 'flow-state', configId: 'config-1' })),
+  decryptStateCookie: jest.fn(() => ({ state: 'flow-state', configId: 'config-1', verifiedDomain: 'example.com', expectedTenantId: 'tenant-1' })),
 }))
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signAudienceJwt: jest.fn(() => 'signed-token') }))
 
@@ -33,6 +33,18 @@ function createFixture(overrides: Partial<SsoUserDeactivation> = {}, linked = tr
   const em = {
     flush: jest.fn(async () => undefined),
     persist: jest.fn(), create: jest.fn(),
+    findOne: jest.fn(async (entity: unknown) => {
+      if (entity === SsoDomainProof) {
+        return {
+          id: 'proof-1', ssoConfigId: config.id, tenantId: 'tenant-1', organizationId: 'org-1',
+          normalizedDomain: 'example.com', verifiedAt: new Date('2026-11-15T00:00:00.000Z'), releasedAt: null,
+        } as SsoDomainProof
+      }
+      if (entity && typeof entity === 'function' && (entity as { name?: string }).name === 'Tenant') {
+        return { id: 'tenant-1', isActive: true, deletedAt: null }
+      }
+      return null
+    }),
     transactional: jest.fn(async (callback: (transaction: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager)),
     isInTransaction: () => true,
   }
@@ -45,6 +57,9 @@ function createFixture(overrides: Partial<SsoUserDeactivation> = {}, linked = tr
     if (entity === SsoConfig) return config
     if (entity === SsoIdentity) return linked ? identity : null
     if (entity === User) return user
+    if (entity && typeof entity === 'function' && (entity as { name?: string }).name === 'Tenant') {
+      return { id: 'tenant-1', isActive: true, deletedAt: null } as never
+    }
     if (entity === SsoUserDeactivation) {
       const filters = where as Record<string, unknown>
       return Object.entries(filters).every(([key, value]) => deactivation[key as keyof typeof deactivation] === value)

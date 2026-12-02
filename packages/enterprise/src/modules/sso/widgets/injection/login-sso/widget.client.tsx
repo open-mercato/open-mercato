@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import type { LoginFormWidgetContext } from '@open-mercato/core/modules/auth/frontend/login-injection'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
@@ -21,6 +22,13 @@ type HrdResponse = {
   hasSso: boolean
   configId?: string
   protocol?: string
+  initiationToken?: string
+}
+
+type SsoCandidate = {
+  configId: string
+  initiationToken: string | null
+  tenantId: string | null
 }
 
 export default function SsoLoginWidget({ context }: InjectionWidgetComponentProps<LoginFormWidgetContext>) {
@@ -29,9 +37,10 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
     (key: string, fallback: string) => translateWithFallback(t, key, fallback),
     [t],
   )
-  const [ssoActive, setSsoActive] = useState(false)
-  const lastCheckedEmail = useRef('')
+  const [ssoCandidate, setSsoCandidate] = useState<SsoCandidate | null>(null)
+  const requestSeqRef = useRef(0)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const abortControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const errorParam = context.searchParams.get('error')
@@ -51,92 +60,111 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
     }
   }, [context.searchParams, context.setError, translate])
 
-  const checkHrd = useCallback(async (email: string) => {
-    if (!email || !email.includes('@')) {
-      context.setAuthOverridePending?.(false)
-      context.setAuthOverride(null)
-      setSsoActive(false)
-      lastCheckedEmail.current = ''
-      return
-    }
-
-    if (email === lastCheckedEmail.current) {
-      context.setAuthOverridePending?.(false)
-      return
-    }
-    lastCheckedEmail.current = email
+  const checkHrd = useCallback(async (email: string, tenantId: string | null, seq: number) => {
+    abortControllerRef.current?.abort()
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
     try {
       const body: Record<string, string> = { email }
-      if (context.tenantId) {
-        body.tenantId = context.tenantId
+      if (tenantId) {
+        body.tenantId = tenantId
       }
 
       const res = await apiCall<HrdResponse>(
         '/api/sso/hrd',
-        { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } },
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+        },
       )
 
-      if (res.result?.hasSso && res.result.configId) {
-        const configId = res.result.configId
-        setSsoActive(true)
-        context.setAuthOverride({
-          providerId: 'sso',
-          providerLabel: translate('sso.login.continueWithSso', 'Continue with SSO'),
-          onSubmit: () => {
-            const returnUrl = context.searchParams.get('returnUrl') || '/backend'
-            window.location.href = `/api/sso/initiate?configId=${encodeURIComponent(configId)}&returnUrl=${encodeURIComponent(returnUrl)}`
-          },
-          hidePassword: true,
-          hideRememberMe: true,
-          hideForgotPassword: true,
+      if (seq !== requestSeqRef.current) return
+
+      if (res.ok && res.result?.hasSso && res.result.configId) {
+        setSsoCandidate({
+          configId: res.result.configId,
+          initiationToken: res.result.initiationToken ?? null,
+          tenantId,
         })
       } else {
-        setSsoActive(false)
-        context.setAuthOverride(null)
+        setSsoCandidate(null)
       }
     } catch {
-      setSsoActive(false)
-      context.setAuthOverride(null)
-    } finally {
-      context.setAuthOverridePending?.(false)
+      if (seq === requestSeqRef.current) {
+        setSsoCandidate(null)
+      }
     }
-  }, [context, translate])
+  }, [])
 
   useEffect(() => {
     if (debounceTimer.current) {
       clearTimeout(debounceTimer.current)
+      debounceTimer.current = null
     }
+    abortControllerRef.current?.abort()
 
-    if (!context.email) {
-      context.setAuthOverridePending?.(false)
-      setSsoActive(false)
-      context.setAuthOverride(null)
-      lastCheckedEmail.current = ''
+    const seq = ++requestSeqRef.current
+    // Immediately clear any prior SSO candidate when email or tenant changes so a stale action never persists.
+    setSsoCandidate(null)
+
+    const trimmedEmail = context.email.trim()
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
       return
     }
 
+    const currentTenantId = context.tenantId ?? null
     debounceTimer.current = setTimeout(() => {
-      context.setAuthOverridePending?.(true)
-      void checkHrd(context.email)
+      void checkHrd(trimmedEmail, currentTenantId, seq)
     }, HRD_DEBOUNCE_MS)
 
     return () => {
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current)
+        debounceTimer.current = null
       }
+      abortControllerRef.current?.abort()
     }
-  }, [context.email, checkHrd])
+  }, [context.email, context.tenantId, checkHrd])
 
-  useEffect(() => () => {
-    context.setAuthOverridePending?.(false)
-  }, [context])
+  const handleContinueWithSso = useCallback(() => {
+    if (!ssoCandidate) return
+    const returnUrl = context.searchParams.get('returnUrl') || context.searchParams.get('redirect') || '/backend'
+    const params = new URLSearchParams()
+    if (ssoCandidate.initiationToken) {
+      params.set('handoff', ssoCandidate.initiationToken)
+    } else {
+      params.set('configId', ssoCandidate.configId)
+    }
+    if (ssoCandidate.tenantId) {
+      params.set('tenantId', ssoCandidate.tenantId)
+    }
+    params.set('returnUrl', returnUrl)
+    window.location.href = `/api/sso/initiate?${params.toString()}`
+  }, [ssoCandidate, context.searchParams])
 
-  if (!ssoActive) return null
+  if (!ssoCandidate) return null
 
   return (
-    <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-center text-xs text-blue-800">
-      {translate('sso.login.ssoEnabled', 'SSO is enabled for this account')}
+    <div
+      data-testid="sso-login-option"
+      className="rounded-md border border-status-info-border bg-status-info-bg px-3 py-3 text-center space-y-2"
+    >
+      <p className="text-xs font-medium text-status-info-text">
+        {translate('sso.login.ssoEnabled', 'SSO is enabled for this account')}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-testid="sso-login-continue-button"
+        className="w-full"
+        onClick={handleContinueWithSso}
+      >
+        {translate('sso.login.continueWithSso', 'Continue with SSO')}
+      </Button>
     </div>
   )
 }

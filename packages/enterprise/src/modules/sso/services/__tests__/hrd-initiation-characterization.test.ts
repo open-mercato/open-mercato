@@ -5,6 +5,7 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import { SsoConfig } from '../../data/entities'
 import type { SsoProviderRegistry } from '../../lib/registry'
 import { HrdService } from '../hrdService'
+import type { SsoDomainProofService } from '../ssoDomainProofService'
 import { SsoService } from '../ssoService'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -18,21 +19,28 @@ jest.mock('../../events', () => ({
 
 const findOneWithDecryptionMock = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 
-describe('Phase 2.1 characterization: anonymous HRD and initiation baseline', () => {
+describe('Phase 2.1 characterization & cutover: HRD and initiation', () => {
   const savedSecret = process.env.SSO_STATE_SECRET
+  const savedCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+
   beforeAll(() => {
     process.env.SSO_STATE_SECRET = 'test-secret-0123456789abcdef0123456789abcdef'
   })
+
   afterAll(() => {
     if (savedSecret === undefined) delete process.env.SSO_STATE_SECRET
     else process.env.SSO_STATE_SECRET = savedSecret
+    if (savedCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+    else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = savedCompat
   })
 
   beforeEach(() => {
     jest.clearAllMocks()
+    delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
   })
 
-  it('returns active config on single matching domain and null on missing or ambiguous domains', async () => {
+  it('preserves pre-cutover HRD and unbound initiation when compatibility mode is explicitly true', async () => {
+    process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
     const configRow = {
       id: randomUUID(),
       tenant_id: randomUUID(),
@@ -64,14 +72,41 @@ describe('Phase 2.1 characterization: anonymous HRD and initiation baseline', ()
     }
 
     const hrd = new HrdService(em as unknown as EntityManager)
-    const found = await hrd.findActiveConfigByEmailDomain('alice@northwind.example')
-    expect(found?.id).toBe(configRow.id)
+    expect((await hrd.findActiveConfigByEmailDomain('alice@northwind.example'))?.id).toBe(configRow.id)
+    expect(await hrd.findActiveConfigByEmailDomain('alice@unknown.example')).toBeNull()
 
-    const missing = await hrd.findActiveConfigByEmailDomain('alice@unknown.example')
-    expect(missing).toBeNull()
+    const config = {
+      id: configRow.id,
+      tenantId: configRow.tenant_id,
+      organizationId: configRow.organization_id,
+      protocol: 'oidc',
+      issuer: 'https://idp.northwind.example',
+      clientId: 'client-1',
+      clientSecretEnc: null,
+      allowedDomains: ['northwind.example'],
+      isActive: true,
+    } as SsoConfig
+    findOneWithDecryptionMock.mockResolvedValue(config)
+    const provider = {
+      buildAuthUrl: jest.fn().mockResolvedValue('https://idp.northwind.example/authorize?state=abc'),
+    }
+    const ssoService = new SsoService(
+      {} as EntityManager,
+      { resolve: () => provider } as unknown as SsoProviderRegistry,
+      {} as never,
+      {} as TenantDataEncryptionService,
+      {} as never,
+      {} as never,
+    )
+    const initiated = await ssoService.initiateLogin(
+      config.id,
+      '/backend',
+      'http://localhost:3000/api/sso/callback/oidc',
+    )
+    expect(initiated.redirectUrl).toBe('https://idp.northwind.example/authorize?state=abc')
   })
 
-  it('initiates OIDC authorization redirect with an encrypted state cookie', async () => {
+  it('enforces verified ownership in HRD and bound initiation by default', async () => {
     const config = {
       id: randomUUID(),
       tenantId: randomUUID(),
@@ -84,9 +119,11 @@ describe('Phase 2.1 characterization: anonymous HRD and initiation baseline', ()
       isActive: true,
     } as SsoConfig
     findOneWithDecryptionMock.mockResolvedValue(config)
-
     const provider = {
       buildAuthUrl: jest.fn().mockResolvedValue('https://idp.northwind.example/authorize?state=abc'),
+    }
+    const proofService = {
+      isDomainVerifiedForConfig: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true),
     }
     const ssoService = new SsoService(
       {} as EntityManager,
@@ -95,14 +132,29 @@ describe('Phase 2.1 characterization: anonymous HRD and initiation baseline', ()
       {} as TenantDataEncryptionService,
       {} as never,
       {} as never,
+      proofService as unknown as SsoDomainProofService,
     )
 
-    const initiated = await ssoService.initiateLogin(
+    await expect(
+      ssoService.initiateLogin(config.id, '/backend', 'http://localhost:3000/api/sso/callback/oidc'),
+    ).rejects.toThrow('verified email domain')
+
+    await expect(
+      ssoService.initiateLogin(config.id, '/backend', 'http://localhost:3000/api/sso/callback/oidc', {
+        verifiedDomain: 'northwind.example',
+        expectedTenantId: config.tenantId,
+      }),
+    ).rejects.toThrow('not verified')
+
+    const verified = await ssoService.initiateLogin(
       config.id,
       '/backend',
       'http://localhost:3000/api/sso/callback/oidc',
+      {
+        verifiedDomain: 'northwind.example',
+        expectedTenantId: config.tenantId,
+      },
     )
-    expect(initiated.redirectUrl).toBe('https://idp.northwind.example/authorize?state=abc')
-    expect(initiated.stateCookie).toBeTruthy()
+    expect(verified.redirectUrl).toBe('https://idp.northwind.example/authorize?state=abc')
   })
 })
