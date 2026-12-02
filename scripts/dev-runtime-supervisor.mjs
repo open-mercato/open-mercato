@@ -234,6 +234,13 @@ export function createDevRuntimeSupervisor(options = {}) {
       return status
     },
 
+    // Recovery actions stream their command output here so the banner's logs
+    // view shows what `yarn db:migrate` or `yarn generate` printed.
+    appendDiagnosticLine(line, meta) {
+      if (!enabled) return null
+      return store.appendDiagnosticLine(line, meta)
+    },
+
     getDiagnosticLines(cursor) {
       return store.getDiagnosticLines(cursor)
     },
