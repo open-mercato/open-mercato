@@ -42,6 +42,12 @@ PR: #11280
 - [x] 3.1 Wire app configurations and prove all supported combinations — 7df83e6d3f
 - [x] 3.2 Pass the validation gate and review the PR — 7df83e6d3f
 
+### Phase 4: QA remediation, main merge, and CI stabilization
+
+- [x] 4.1 Merge latest `main` and resolve conflicts (`UPGRADE_NOTES.md`, `package.json`, `integration-discovery.ts`, `DealsTimelineBoard.tsx`) — 85669fccc1
+- [x] 4.2 Fix all `@Kapsik89` QA findings (#11524, #11525, #7901, #11526, #11527 / #6545) and CI failures (`preset-boot.yml`, `Dockerfile`) — 9d71b1cd75, a059481de7
+- [ ] 4.3 Verify fixes with full validation gate, code review, and `om-auto-qa-pr` browser QA
+
 ## Verification
 
 - The [packed preset workflow](https://github.com/open-mercato/open-mercato/actions/runs/46448140901) passed all six jobs, including inventory-only WMS, fulfillment with Customers disabled, and legacy activation.
