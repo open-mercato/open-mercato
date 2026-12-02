@@ -13,6 +13,8 @@ import {
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { exportActionLogs, listActionLogs } from './helpers/auditLogsApi'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 test('keeps message content private in audit history and exports', async ({ request }) => {
   const setupToken = await getAuthToken(request, 'superadmin')
   const { tenantId, organizationId } = getTokenScope(setupToken)

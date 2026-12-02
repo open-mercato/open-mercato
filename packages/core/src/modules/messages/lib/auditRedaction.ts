@@ -1,9 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import {
-  suppressActionLogPayload,
-  type ActionLogRedactionProvider,
-} from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import type { ActionLogRedactionProvider } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isRecord } from '@open-mercato/shared/lib/utils'
@@ -131,7 +128,7 @@ export function createMessageAuditRedactionProvider(
       }
     },
     redactEntry(entry, readable) {
-      return readable.has(entry) ? entry : suppressActionLogPayload(entry)
+      return readable.has(entry) ? entry : { ...entry, snapshotBefore: null, snapshotAfter: null, changesJson: null }
     },
   }
 }
