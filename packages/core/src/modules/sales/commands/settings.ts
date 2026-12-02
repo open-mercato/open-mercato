@@ -238,8 +238,14 @@ async function throwQuoteCustomerUndoConflict(): Promise<never> {
   })
 }
 
-function resolveRootEm(ctx: CommandRuntimeContext): EntityManager {
-  return (ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)).fork()
+async function runInQuoteCustomerSettingsTransaction<TResult>(
+  ctx: CommandRuntimeContext,
+  work: (tx: EntityManager) => Promise<TResult>,
+): Promise<TResult> {
+  const callerEm = ctx.transactionalEm
+  if (callerEm?.isInTransaction()) return work(callerEm)
+  const rootEm = callerEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  return rootEm.transactional(work)
 }
 
 async function lockQuoteCustomerSettingsRow(
@@ -285,8 +291,7 @@ async function executeQuoteCustomerSettingsSave(
   ensureTenantScope(ctx, input.tenantId)
   ensureOrganizationScope(ctx, input.organizationId)
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
-  const em = resolveRootEm(ctx)
-  const { result, undo } = await em.transactional(async (tx) => {
+  const { result, undo } = await runInQuoteCustomerSettingsTransaction(ctx, async (tx) => {
     await ensureQuoteCustomerSettingsRow(tx, scope)
     const row = await lockQuoteCustomerSettingsRow(tx, scope)
     if (!row) throw new Error('[internal] Quote customer settings row is missing after upsert')
@@ -371,8 +376,7 @@ const saveQuoteCustomerSettingsCommand: CommandHandler<QuoteCustomerSettingsSave
     if (!payload?.before || !payload?.after || !scope) return
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
-    const em = resolveRootEm(ctx)
-    const stale = await em.transactional(async (tx) => {
+    const stale = await runInQuoteCustomerSettingsTransaction(ctx, async (tx) => {
       const row = await lockQuoteCustomerSettingsRow(tx, scope)
       if (!row || row.id !== payload.settingsId) return true
       if (!quoteCustomerSettingsEqual(toQuoteCustomerSettingsValues(row), payload.after)) return true

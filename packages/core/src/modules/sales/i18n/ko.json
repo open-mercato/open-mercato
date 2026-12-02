@@ -1425,6 +1425,7 @@
   "sales.quotes.public.perReferenceUnit": "{{unit}} 1개당",
   "sales.quotes.public.preparedBy": "작성: {{organization}}",
   "sales.quotes.public.printAcceptHint": "이메일의 링크를 통해 온라인으로 수락하세요.",
+  "sales.quotes.public.printExpired": "이 견적은 {{date}}에 만료되었습니다.",
   "sales.quotes.public.qty": "수량: {{quantity}}",
   "sales.quotes.public.saveAsPdf": "PDF로 저장",
   "sales.quotes.public.subtotalGross": "소계(세금 포함)",

@@ -1425,6 +1425,7 @@
   "sales.quotes.public.perReferenceUnit": "por 1 {{unit}}",
   "sales.quotes.public.preparedBy": "Preparado por {{organization}}",
   "sales.quotes.public.printAcceptHint": "Acéptela en línea mediante el enlace de su correo electrónico.",
+  "sales.quotes.public.printExpired": "Esta cotización venció el {{date}}.",
   "sales.quotes.public.qty": "Cant.: {{quantity}}",
   "sales.quotes.public.saveAsPdf": "Guardar como PDF",
   "sales.quotes.public.subtotalGross": "Subtotal (bruto)",

@@ -143,9 +143,13 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
   }
 
   const validUntil = formatDate(data.quote.validUntil)
-  const printNote = validUntil
+  const acceptNote = validUntil
     ? t('sales.quotes.public.tracking.printValidUntil', 'Valid until {{date}}. Accept online via the link in your email.', { date: validUntil })
     : t('sales.quotes.public.printAcceptHint', 'Accept online via the link in your email.')
+  const expiredNote = validUntil
+    ? t('sales.quotes.public.printExpired', 'This quote expired on {{date}}.', { date: validUntil })
+    : t('sales.quotes.public.expired')
+  const printNote = data.isExpired ? expiredNote : acceptNote
   const showsNotice = Boolean(tracker.viewTracking && tracker.viewTracking.mode !== 'off') || tracker.linkInvalid
 
   return (

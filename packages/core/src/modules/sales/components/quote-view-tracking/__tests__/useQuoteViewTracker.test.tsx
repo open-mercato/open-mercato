@@ -216,6 +216,66 @@ describe('useQuoteViewTracker', () => {
     expect(bodyOf(pulses[0])).toMatchObject({ printed: true, secret: 'secret-1' })
   })
 
+  it('defers a print seen while a pulse is in flight to the next pulse instead of overlapping it', async () => {
+    let releasePulse: (response: MockResponse) => void = () => {}
+    let holdPulse = false
+    apiCallMock.mockImplementation(async (url: string, init: RequestInit) => {
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}
+      if (holdPulse && url.endsWith('/pulse')) {
+        holdPulse = false
+        return new Promise<MockResponse>((resolve) => {
+          releasePulse = resolve
+        })
+      }
+      return defaultResponder(url, body)
+    })
+    renderTracker(block())
+    await advance(3)
+    holdPulse = true
+    await advance(10)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeprint'))
+      await flush()
+    })
+    expect(callsTo('/pulse')).toHaveLength(1)
+    expect(bodyOf(callsTo('/pulse')[0])).not.toHaveProperty('printed')
+    await act(async () => {
+      releasePulse(reply(200, { accepted: true }))
+      await flush()
+    })
+    await advance(10)
+    const pulses = callsTo('/pulse')
+    expect(pulses).toHaveLength(2)
+    expect(bodyOf(pulses[1])).toMatchObject({ printed: true })
+  })
+
+  it('sends a keepalive final pulse with the time read so far when it unmounts with an open visit', async () => {
+    const { unmount } = renderTracker(block())
+    await advance(3)
+    await advance(4)
+    expect(callsTo('/pulse')).toHaveLength(0)
+    clock += 500
+    await act(async () => {
+      unmount()
+      await flush()
+    })
+    const pulses = callsTo('/pulse')
+    expect(pulses).toHaveLength(1)
+    expect((pulses[0][1] as RequestInit).keepalive).toBe(true)
+    expect(bodyOf(pulses[0])).toMatchObject({ secret: 'secret-1', activeSeconds: 7, tabSeconds: 7 })
+  })
+
+  it('sends no final pulse on unmount before the visit exists', async () => {
+    const { unmount } = renderTracker(block())
+    await advance(2)
+    await act(async () => {
+      unmount()
+      await flush()
+    })
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
   it('pulses every 10 s while active and every 60 s while idle', async () => {
     renderTracker(block())
     await advance(3)

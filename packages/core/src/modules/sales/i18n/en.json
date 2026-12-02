@@ -1425,6 +1425,7 @@
   "sales.quotes.public.perReferenceUnit": "per 1 {{unit}}",
   "sales.quotes.public.preparedBy": "Prepared by {{organization}}",
   "sales.quotes.public.printAcceptHint": "Accept online via the link in your email.",
+  "sales.quotes.public.printExpired": "This quote expired on {{date}}.",
   "sales.quotes.public.qty": "Qty: {{quantity}}",
   "sales.quotes.public.saveAsPdf": "Save as PDF",
   "sales.quotes.public.subtotalGross": "Subtotal (gross)",

@@ -25,6 +25,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   QUOTE_CUSTOMER_SETTINGS_COMMAND_ID,
   QUOTE_CUSTOMER_SETTINGS_RESOURCE_KIND,
@@ -81,6 +82,18 @@ function setup(options: { canManage: boolean; row: Row }) {
     organizationIds: [ORG_ID],
   }
   return { ctx, em, queries, userHasAllFeatures }
+}
+
+function callerEntityManager(inTransaction: boolean) {
+  const { em: kyselyEm, queries } = createCapturingKysely(() => [])
+  const em: Record<string, unknown> = {
+    getKysely: kyselyEm.getKysely,
+    flush: jest.fn(async () => undefined),
+    isInTransaction: jest.fn(() => inTransaction),
+  }
+  em.fork = jest.fn(() => em)
+  em.transactional = jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(em))
+  return { em, queries }
 }
 
 function handler(): CommandHandler<unknown, QuoteCustomerSettingsSaveResult> {
@@ -175,6 +188,43 @@ describe('sales.settings.quote_customer.save', () => {
     before: { trackingMode: 'off', retentionDays: 180, privacyPolicyUrl: null, portalLinksEnabled: false },
     after: { trackingMode: 'notice', retentionDays: 90, privacyPolicyUrl: null, portalLinksEnabled: false },
   }
+
+  test('without a caller transaction it forks the container em and opens its own transaction', async () => {
+    const { ctx, em, queries } = setup({ canManage: true, row: storedRow() })
+    await handler().execute({ ...scope, trackingMode: 'off', retentionDays: 180 }, ctx)
+    expect(em.fork).toHaveBeenCalledTimes(1)
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(queries[0].sql).toContain('on conflict (tenant_id, organization_id) do nothing')
+  })
+
+  test('reuses an active caller transaction unforked for the upsert and the row lock', async () => {
+    const { ctx, em: containerEm } = setup({ canManage: true, row: storedRow() })
+    const caller = callerEntityManager(true)
+    const callerCtx = { ...ctx, transactionalEm: caller.em } as unknown as CommandRuntimeContext
+    await handler().execute({ ...scope, trackingMode: 'off', retentionDays: 180 }, callerCtx)
+    expect(caller.em.fork).not.toHaveBeenCalled()
+    expect(caller.em.transactional).not.toHaveBeenCalled()
+    expect(containerEm.fork).not.toHaveBeenCalled()
+    expect(caller.queries[0].sql).toContain('on conflict (tenant_id, organization_id) do nothing')
+    expect(jest.mocked(findOneWithDecryption)).toHaveBeenLastCalledWith(
+      caller.em,
+      expect.anything(),
+      scope,
+      expect.objectContaining({ lockMode: expect.anything() }),
+      scope,
+    )
+    expect(caller.em.flush).toHaveBeenCalled()
+  })
+
+  test('opens a transaction on a caller em that is not in one yet, without forking it', async () => {
+    const { ctx, em: containerEm } = setup({ canManage: true, row: storedRow({ trackingMode: 'notice', retentionDays: 90 }) })
+    const caller = callerEntityManager(false)
+    const callerCtx = { ...ctx, transactionalEm: caller.em } as unknown as CommandRuntimeContext
+    await handler().undo!({ input: {}, ctx: callerCtx, logEntry: undoLogEntry(undoPayload) })
+    expect(caller.em.transactional).toHaveBeenCalledTimes(1)
+    expect(caller.em.fork).not.toHaveBeenCalled()
+    expect(containerEm.fork).not.toHaveBeenCalled()
+  })
 
   test('undo restores the previous values when the row still holds the logged result', async () => {
     const row = storedRow({ trackingMode: 'notice', retentionDays: 90 })

@@ -1425,6 +1425,7 @@
   "sales.quotes.public.perReferenceUnit": "za 1 {{unit}}",
   "sales.quotes.public.preparedBy": "Przygotowane przez {{organization}}",
   "sales.quotes.public.printAcceptHint": "Zaakceptuj online za pomocą linku z wiadomości e-mail.",
+  "sales.quotes.public.printExpired": "Ta oferta wygasła {{date}}.",
   "sales.quotes.public.qty": "Ilość: {{quantity}}",
   "sales.quotes.public.saveAsPdf": "Zapisz jako PDF",
   "sales.quotes.public.subtotalGross": "Suma częściowa (brutto)",

@@ -125,6 +125,10 @@ export function creditElapsed(runtime: TrackerRuntime, current: number): void {
   if (current - runtime.lastActivityAt <= QUOTE_VIEW_IDLE_AFTER_S * 1000) runtime.activeSeconds += deltaSeconds
 }
 
+export function creditVisibleElapsed(runtime: TrackerRuntime): void {
+  if (isTrackingLive(runtime) && isPageVisible()) creditElapsed(runtime, readClock())
+}
+
 export function advanceTick(runtime: TrackerRuntime, current: number): TrackerTickAction {
   if (!isTrackingLive(runtime) || !isPageVisible()) {
     runtime.lastTickAt = current
@@ -186,7 +190,7 @@ export function attachTrackerListeners(runtime: TrackerRuntime, handlers: Tracke
     handlers.onFinalPulse()
   }
   const handlePageHide = () => {
-    if (isTrackingLive(runtime) && isPageVisible()) creditElapsed(runtime, readClock())
+    creditVisibleElapsed(runtime)
     handlers.onFinalPulse()
   }
   const listenerFor = (eventName: ActivityEventName) => (eventName === 'scroll' ? handleScroll : handleActivity)

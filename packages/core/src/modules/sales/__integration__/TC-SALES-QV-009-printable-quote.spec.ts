@@ -79,6 +79,13 @@ async function extractPdfText(pdf: Buffer): Promise<string> {
   return parts.join(' ')
 }
 
+async function readDocumentBackground(page: Page): Promise<string> {
+  return page.evaluate((documentSelector) => {
+    const quoteDocument = document.querySelector(documentSelector)
+    return quoteDocument ? window.getComputedStyle(quoteDocument).backgroundColor : '<missing quote document>'
+  }, QUOTE_VIEW_UI.documentSelector)
+}
+
 async function visibleElementsOutsideDocument(page: Page): Promise<string[]> {
   return page.evaluate((documentSelector) => {
     const quoteDocument = document.querySelector(documentSelector)
@@ -183,14 +190,23 @@ test.describe('TC-SALES-QV-009: printable quote with the organization logo', () 
         expect(title, 'the title never carries the bearer token').not.toContain(tracked.publicToken)
         expect(title).toContain(organizationName)
 
-        await page.emulateMedia({ media: 'print' })
+        await page.emulateMedia({ media: 'print', colorScheme: 'light' })
         await expect(page.locator(QUOTE_VIEW_UI.documentSelector)).toBeVisible()
         await expect(page.getByRole('button', { name: QUOTE_VIEW_UI.saveAsPdfButton }), 'actions are not printed').toBeHidden()
         await expect(page.getByText(QUOTE_VIEW_UI.barText), 'the notice is not printed').toBeHidden()
         expect(await visibleElementsOutsideDocument(page), 'only the quote document is visible in print').toEqual([])
 
         const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true })
-        await page.emulateMedia({ media: 'screen' })
+        const lightPrintBackground = await readDocumentBackground(page)
+
+        await page.emulateMedia({ media: 'screen', colorScheme: 'dark' })
+        await expect(page.locator('html'), 'the app follows the dark system theme').toHaveClass(/(^|\s)dark(\s|$)/)
+        const darkScreenBackground = await readDocumentBackground(page)
+        expect(darkScreenBackground, 'the on-screen document uses the dark theme').not.toBe(lightPrintBackground)
+        await page.emulateMedia({ media: 'print', colorScheme: 'dark' })
+        await expect(page.locator('html')).toHaveClass(/(^|\s)dark(\s|$)/)
+        expect(await readDocumentBackground(page), 'a dark-mode print keeps the light document background').toBe(lightPrintBackground)
+        await page.emulateMedia({ media: 'screen', colorScheme: 'light' })
         const pageCount = (await PDFDocument.load(pdf)).getPageCount()
         expect(pageCount, 'a 60-line quote spans at least 3 pages').toBeGreaterThanOrEqual(3)
         const text = await extractPdfText(pdf)

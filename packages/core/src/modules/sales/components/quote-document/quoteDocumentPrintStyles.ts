@@ -1,3 +1,17 @@
+export const QUOTE_DOCUMENT_PRINT_LIGHT_TOKENS: Readonly<Record<string, string>> = {
+  '--background': 'oklch(1 0 0)',
+  '--foreground': 'oklch(0.145 0 0)',
+  '--card': 'oklch(1 0 0)',
+  '--card-foreground': 'oklch(0.145 0 0)',
+  '--muted': 'oklch(0.97 0 0)',
+  '--muted-foreground': 'oklch(0.545 0 0)',
+  '--border': 'oklch(0.922 0 0)',
+}
+
+const lightTokenDeclarations = Object.entries(QUOTE_DOCUMENT_PRINT_LIGHT_TOKENS)
+  .map(([token, value]) => `    ${token}: ${value};`)
+  .join('\n')
+
 export const QUOTE_DOCUMENT_PRINT_STYLES = `
 [data-quote-print-spacer] { height: 0; padding: 0; border: 0; }
 [data-quote-print-only] { display: none; }
@@ -18,8 +32,11 @@ export const QUOTE_DOCUMENT_PRINT_STYLES = `
     height: auto !important;
     min-height: 0 !important;
     overflow: visible !important;
+    background: transparent !important;
   }
   [data-quote-document] {
+    color-scheme: light;
+${lightTokenDeclarations}
     display: block !important;
     margin: 0 !important;
     padding: 0 14mm !important;

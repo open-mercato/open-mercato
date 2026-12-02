@@ -14,6 +14,7 @@ import {
   attachTrackerListeners,
   beginCounting,
   createRuntime,
+  creditVisibleElapsed,
   isTrackingLive,
   readClock,
   readCounters,
@@ -192,7 +193,7 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
     const runtime = runtimeRef.current
     if (!isTrackingLive(runtime)) return
     runtime.printedPending = true
-    if (runtime.visitId) void sendPulse(false)
+    if (runtime.visitId && !runtime.pulseInFlight) void sendPulse(false)
   }, [sendPulse])
 
   const mode = viewTracking?.mode ?? 'off'
@@ -214,7 +215,13 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
   React.useEffect(() => {
     if (!enabled || mode === 'off' || objected) return
     if (typeof window === 'undefined' || typeof document === 'undefined') return
-    return attachTrackerListeners(runtimeRef.current, { onTick: tick, onPrint: handlePrint, onFinalPulse: sendFinalPulse })
+    const runtime = runtimeRef.current
+    const detach = attachTrackerListeners(runtime, { onTick: tick, onPrint: handlePrint, onFinalPulse: sendFinalPulse })
+    return () => {
+      detach()
+      creditVisibleElapsed(runtime)
+      sendFinalPulse()
+    }
   }, [enabled, mode, objected, handlePrint, sendFinalPulse, tick])
 
   const allow = React.useCallback(() => {

@@ -58,3 +58,13 @@ describe('QuoteDocumentView CSP nonce', () => {
     expect(styleElement).not.toHaveAttribute('nonce')
   })
 })
+
+describe('QuoteDocumentView seller block', () => {
+  it('renders no seller name and no prepared-by line when the seller name is empty', () => {
+    const { container, queryByText } = render(
+      <QuoteDocumentView data={{ ...documentData, seller: { name: '', logoUrl: null, logoPreserveAspectRatio: false } }} />,
+    )
+    expect(queryByText(/Prepared by/)).toBeNull()
+    expect(container.querySelector('header p.text-lg')).toBeNull()
+  })
+})

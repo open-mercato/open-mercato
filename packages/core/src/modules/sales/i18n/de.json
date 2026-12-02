@@ -1425,6 +1425,7 @@
   "sales.quotes.public.perReferenceUnit": "pro 1 {{unit}}",
   "sales.quotes.public.preparedBy": "Erstellt von {{organization}}",
   "sales.quotes.public.printAcceptHint": "Online annehmen über den Link in Ihrer E-Mail.",
+  "sales.quotes.public.printExpired": "Dieses Angebot ist am {{date}} abgelaufen.",
   "sales.quotes.public.qty": "Menge: {{quantity}}",
   "sales.quotes.public.saveAsPdf": "Als PDF speichern",
   "sales.quotes.public.subtotalGross": "Zwischensumme (brutto)",

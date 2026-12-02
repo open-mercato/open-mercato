@@ -26,6 +26,8 @@ const paramsSchema = z.object({
   token: z.string().uuid(),
 });
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 export const metadata = {
   GET: { requireAuth: false },
 };
@@ -72,8 +74,8 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       ),
     ]);
 
-    const sellerName = organization?.name ?? "";
-    const [viewTracking, logoUrl] = await Promise.all([
+    const sellerName = organization?.name?.trim() ?? "";
+    const [loadedViewTracking, logoUrl] = await Promise.all([
       loadPublicViewTracking({
         em,
         request: req,
@@ -86,6 +88,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         ? resolveDocumentLogoUrl(em, quote.organizationId, { tenantId: quote.tenantId, organization })
         : Promise.resolve(null),
     ]);
+    const viewTracking = sellerName ? loadedViewTracking : { ...loadedViewTracking, mode: "off" as const };
 
     return NextResponse.json(
       {
@@ -97,11 +100,11 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
           logoPreserveAspectRatio: organization?.logoPreserveAspectRatio ?? false,
         },
       },
-      { headers: { "Cache-Control": "no-store" } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status });
+      return NextResponse.json(err.body, { status: err.status, headers: NO_STORE_HEADERS });
     }
     const { translate } = await resolveTranslations();
     logger.error('sales.quotes.public failed', { err });
@@ -109,7 +112,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       {
         error: translate("sales.quotes.public.failed", "Failed to load quote."),
       },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 }
