@@ -51,6 +51,8 @@ Prevent same-organization non-participants from reading, rendering, listing, mod
 
 ## Progress
 
+PR: #11545
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core attachment access resolver & durable protection
@@ -65,5 +67,5 @@ Prevent same-organization non-participants from reading, rendering, listing, mod
 
 ### Phase 3: Tests and compatibility documentation
 
-- [ ] 3.1 Add unit tests for messages attachment access, em forwarding, and link/forward helpers
-- [ ] 3.2 Add integration test and update security/compatibility documentation
+- [x] 3.1 Add unit tests for messages attachment access, em forwarding, and link/forward helpers — 0bbeee6159
+- [x] 3.2 Add integration test and update security/compatibility documentation — 79ac24d14c
