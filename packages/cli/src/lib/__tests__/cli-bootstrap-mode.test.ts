@@ -48,6 +48,8 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
     const binary = path.join(directory, 'bin.mjs')
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
+      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
+      './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
       '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': 'export const bootstrapFromAppRoot = async () => { console.log("registered runtime"); return { modules: [] } }',
@@ -83,7 +85,9 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
     })
     expect(on.stderr).toBe('')
     expect(on.status).toBe(0)
-    expect(on.stdout.trim().split('\n')).toEqual(['loaded env', 'registered runtime', 'dispatched'])
+    expect(on.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    ])
 
     const off = spawnSync(process.execPath, [binary, 'db', 'migrate'], {
       env: { ...process.env, TEST_APP_RLS: 'off' }, encoding: 'utf8', timeout: 5000,
