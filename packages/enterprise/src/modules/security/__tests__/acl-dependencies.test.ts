@@ -8,6 +8,7 @@ import {
 } from '@open-mercato/shared/security/aclDependencies'
 import { features as securityFeatures } from '../acl'
 import { setup } from '../setup'
+import { DEFAULT_CUSTOMER_ROLE_SLUGS } from '@open-mercato/core/modules/customer_accounts/setup'
 import { features as authFeatures } from '@open-mercato/core/modules/auth/acl'
 
 // The security dependency table (spec §6.33) references `auth.users.list` from
@@ -70,5 +71,28 @@ describe('security ACL dependency declarations', () => {
     // password/manage/MFA dependencies stay satisfied for the self-service page
     expect(hasFeature(employeeFeatures, 'security.profile.view')).toBe(true)
     expect(hasFeature(employeeFeatures, 'security.mfa.manage')).toBe(true)
+  })
+
+  test('declares the portal MFA backoffice features and grants them to admins', () => {
+    const ids = (securityFeatures as FeatureDescriptor[]).map((feature) => feature.id)
+    expect(ids).toEqual(expect.arrayContaining(['security.portal_mfa.manage', 'security.portal_mfa.reset']))
+
+    for (const role of ['superadmin', 'admin'] as const) {
+      const roleFeatures = (setup.defaultRoleFeatures?.[role] ?? []) as string[]
+      expect(hasFeature(roleFeatures, 'security.portal_mfa.manage')).toBe(true)
+      expect(hasFeature(roleFeatures, 'security.portal_mfa.reset')).toBe(true)
+    }
+
+    const employeeFeatures = (setup.defaultRoleFeatures?.employee ?? []) as string[]
+    expect(hasFeature(employeeFeatures, 'security.portal_mfa.manage')).toBe(false)
+    expect(hasFeature(employeeFeatures, 'security.portal_mfa.reset')).toBe(false)
+  })
+
+  test('grants the portal self-service MFA feature to every seeded customer role', () => {
+    const customerRoleFeatures = setup.defaultCustomerRoleFeatures ?? {}
+    expect(Object.keys(customerRoleFeatures).sort()).toEqual([...DEFAULT_CUSTOMER_ROLE_SLUGS].sort())
+    for (const slug of DEFAULT_CUSTOMER_ROLE_SLUGS) {
+      expect(customerRoleFeatures[slug]).toContain('portal.security.mfa.manage')
+    }
   })
 })

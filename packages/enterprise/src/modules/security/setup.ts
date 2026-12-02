@@ -6,6 +6,11 @@ export const setup: ModuleSetupConfig = {
     admin: ['security.*'],
     employee: ['security.profile.view', 'security.profile.password', 'security.profile.manage', 'security.mfa.manage'],
   },
+  defaultCustomerRoleFeatures: {
+    portal_admin: ['portal.security.mfa.manage'],
+    buyer: ['portal.security.mfa.manage'],
+    viewer: ['portal.security.mfa.manage'],
+  },
 }
 
 export default setup
