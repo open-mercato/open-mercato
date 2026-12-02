@@ -6,6 +6,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { SsoConfig, ScimToken } from '../data/entities'
 import type { SsoConfigAdminCreateInput, SsoConfigAdminUpdateInput, SsoConfigListQuery } from '../data/validators'
 import { emitSsoEvent } from '../events'
+import { isDomainOwnershipVerificationDisabled } from '../lib/domain-ownership-policy'
 import { validateDomain, normalizeDomain, uniqueDomains, checkDomainLimit, MAX_DOMAINS_PER_CONFIG, type DomainValidationResult } from '../lib/domains'
 import type { SsoProviderRegistry } from '../lib/registry'
 import { isBrandedSsoHttpError, type SsoErrorTranslation, type SsoErrorTranslationParams } from '../lib/errors'
@@ -271,8 +272,20 @@ export class SsoConfigService {
           throw new SsoConfigError('Cannot activate SSO configuration with no allowed domains', 400, { key: 'sso.admin.error.noDomainsForActivation' })
         }
 
-        await this.lockActiveDomains(tx, config.allowedDomains)
-        await this.assertActiveDomainAvailability(tx, config.allowedDomains, config.id)
+        if (isDomainOwnershipVerificationDisabled()) {
+          await this.lockActiveDomains(tx, config.allowedDomains)
+          await this.assertActiveDomainAvailability(tx, config.allowedDomains, config.id)
+        } else {
+          const hasVerified = await this.hasVerifiedDomainForConfig(tx, config)
+          if (!hasVerified) {
+            throw new SsoConfigError(
+              'Verify ownership of at least one email domain before activating SSO.',
+              400,
+              { key: 'sso.errors.noVerifiedDomainsForActivation' },
+              'no_verified_domains',
+            )
+          }
+        }
 
         const testResult = await this.testConnectionInternal(config)
         if (!testResult.ok) {
@@ -339,7 +352,7 @@ export class SsoConfigService {
         })
       }
 
-      if (config.isActive) {
+      if (config.isActive && isDomainOwnershipVerificationDisabled()) {
         await this.assertActiveDomainAvailability(tx, [...config.allowedDomains, normalized], config.id)
       }
 
@@ -465,6 +478,24 @@ export class SsoConfigService {
     }
 
     return provider.validateConfig(config)
+  }
+
+  private async hasVerifiedDomainForConfig(em: EntityManager, config: SsoConfig): Promise<boolean> {
+    if (this.ssoDomainProofService) {
+      return this.ssoDomainProofService.hasAnyVerifiedDomain(config, em)
+    }
+    const normalizedDomains = config.allowedDomains.map(normalizeDomain).filter(Boolean)
+    if (normalizedDomains.length === 0) return false
+    const { SsoDomainProof } = await import('../data/entities')
+    const count = await em.count(SsoDomainProof, {
+      ssoConfigId: config.id,
+      organizationId: config.organizationId,
+      normalizedDomain: { $in: normalizedDomains },
+      verifiedAt: { $ne: null },
+      releasedAt: null,
+      ...(config.tenantId ? { tenantId: config.tenantId } : {}),
+    })
+    return count > 0
   }
 
   private async lockActiveDomainMutation(em: EntityManager, configId: string, domains: string[] = []): Promise<void> {
