@@ -23,21 +23,23 @@ id as `externalMessageId`.
   includes it): MS365 stores both directions under the bare Message-ID. Gmail and IMAP store
   outbound and inbound ids in different forms, and Discord drops bot-authored messages, so they
   cannot hit this.
-- **Still shown twice:** the ingested copy is still a separate inbound hub message. Filter your
-  adapter's own messages out of its inbound feed, as the Discord adapter does.
+- **Still shown twice:** the ingested copy is still a separate inbound hub message, and the CRM
+  timeline can show the message twice: once from the copy's `message.received`, once from the
+  delivery's `message.sent`. Filter your adapter's own messages out of its inbound feed, as the
+  Discord adapter does.
 - **Reactions:** two links can now share one `ExternalMessage` row. An inbound reaction to it
   goes to the outbound (sent) message when both sit in the same organization. On a tenant-wide
   channel whose copy was stored under another organization, reactions resolve to the copy, and
   hub replies to the sent message go out unthreaded. The same happens to replies when the copy
   was ingested into a different conversation. A later `ingest_inbound` duplicate of the copy
   reports the inbound link (`messageId`, `channelLinkId`), matching `existingDirection`.
-- **Still failing as before:** any other error on the success write. When recording the
-  delivery on the stored row fails, the receipt is retried if that failure is transient. A
-  unique violation the delivery cannot attribute to this message is also reported to telemetry as
+- **Still failing as before:** any other error on the success write. A unique violation the
+  delivery cannot attribute to this message is also reported to telemetry as
   `communication_channels.outbound_success_persist_conflict`, with `reason` set to
-  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing`,
-  `stored_row_of_other_message` or `stored_copy_write_failed`, and then follows the #8589
-  receipt path. The stored row and the link are locked while the delivery is recorded, so when an
+  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing` or
+  `stored_row_of_other_message`, and then follows the #8589 receipt path. When recording the
+  delivery on the stored row fails, that error is reported with `reason`
+  `stored_copy_write_failed`, and the receipt is retried if the error is transient. The stored row and the link are locked while the delivery is recorded, so when an
   overlapping delivery of the same message already marked the link delivered, the late worker
   returns `already_delivered` and emits nothing. A provider copy that another outbound delivery
   already claimed is refused as `stored_row_of_other_message`.
