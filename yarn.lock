@@ -9987,7 +9987,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
+"@open-mercato/kms-driver-vault@workspace:*, @open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
   version: 0.0.0-use.local
   resolution: "@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault"
   dependencies:
@@ -10095,6 +10095,7 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
+    "@open-mercato/kms-driver-vault": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"
     "@types/jest": "npm:^30.0.0"
