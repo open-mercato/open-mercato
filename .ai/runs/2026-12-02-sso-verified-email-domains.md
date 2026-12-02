@@ -52,5 +52,7 @@ Require DNS TXT domain ownership verification before an email domain can route s
 
 ### Phase 3: Acceptance
 
-- [ ] 3.1 Run full validation gate, unit/integration suites, and live browser QA with PR screenshots
-- [ ] 3.2 Run code review loop and finalize PR summary, labels, and spec PR cross-link
+- [x] 3.1 Run full validation gate, unit/integration suites, and live browser QA with PR screenshots — e943ba3dc1, b479d72612, 96bbb8fa76, f2d3fd0d9e
+- [x] 3.2 Run code review loop and finalize PR summary, labels, and spec PR cross-link — PR #11538
+
+PR: #11538
