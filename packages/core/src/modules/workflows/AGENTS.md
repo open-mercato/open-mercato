@@ -1086,6 +1086,12 @@ The module injects an order-approval widget into the sales module:
 
 When adding new injected widgets, follow this pattern — keep the widget self-contained with a server component (`widget.ts`) and client component (`widget.client.tsx`).
 
+## Bounded Work Inbox Pagination (#8165)
+
+- `workInboxService.listWorkInbox` runs inside a read-only `REPEATABLE READ` snapshot via DI `workInboxReadSession` (`lib/work-inbox/read-session.ts`), counts each source inside a `SAVEPOINT`, selects at most `limit` keys from a PostgreSQL `UNION ALL` ordered by `(priority_rank, due_at NULLS LAST, created_at NULLS LAST, id COLLATE "C", module_id COLLATE "C", kind COLLATE "C")`, and hydrates only those ids via `findWithDecryption`.
+- Every `WorkInboxSourceProvider` MUST implement `bounded` (`prepare` returning a scoped `WorkInboxKeyRelation` + `hydrate` loading only selected ids). List-only providers are excluded and disclosed via `meta.degradedKinds` + `meta.sourceIssues` (`bounded-pagination-unsupported`); `list` is `@deprecated` and never invoked by the coordinator.
+- Entity-hidden diagnostics are page-scoped (`diagnostics.scope: 'page'`, `diagnostics.candidateCount`), and `pagination.hasMore` uses consumed candidates (`offset + candidateCount < total`). Spec: `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`.
+
 ## Key Directories
 
 | Directory | When to modify |

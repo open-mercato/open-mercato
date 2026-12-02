@@ -813,3 +813,7 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## #8165 (2026-12-02)
+
+STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped `diagnostics`; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported as `bounded-pagination-unsupported` without invoking prefix `list` (a bridge retains offset amplification); `list` is `@deprecated`. Named waiver pending. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).

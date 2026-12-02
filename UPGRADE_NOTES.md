@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Bounded Work Inbox pagination (#8165)
+
+`GET /api/workflows/work-inbox` and `POST /api/workflows/work-inbox/next` now select one globally ordered page of candidate keys inside PostgreSQL (`UNION ALL` in a read-only `REPEATABLE READ` snapshot with per-source savepoints) and hydrate only those selected ids, so deep offsets no longer materialize skipped rows from every source.
+
+- **Canonical ordering:** items sort ascending by priority (`extreme`, `high`, `medium`/unset/unknown, `low`), then due date (`NULLS LAST`), then creation timestamp (`NULLS LAST`, oldest first, millisecond precision), then `id`, `moduleId`, and `kind` in deterministic UTF-8 byte order (`COLLATE "C"`). Agent disposition rows now sort oldest-first alongside tasks, and undated ties no longer fall back to registry order.
+- **Totals, `hasMore`, and diagnostics:** `pagination.total` remains the exact candidate count across healthy sources (including entity-hidden tasks for diagnosable callers). `pagination.hasMore` now reflects consumed candidate keys (`offset + candidateCount < total`). Entity-hidden diagnostics are now explicitly scoped to the returned page (`diagnostics.scope: 'page'`, `diagnostics.candidateCount`) rather than the collected prefix; clients must not treat diagnostics as an exhaustive whole-queue inventory.
+- **Provider authors:** implement the optional `bounded` capability on `WorkInboxSourceProvider` (`prepare(query, context)` returning a scoped `WorkInboxKeyRelation` plus `hydrate(ids, context)` loading only those ids via `findWithDecryption`). Legacy list-only providers are no longer invoked by the Work Inbox coordinator (invoking prefix `list` would keep the resource-amplification flaw reachable); they are excluded and reported in `meta.degradedKinds` and `meta.sourceIssues` with `code: 'bounded-pagination-unsupported'`. `list` remains exported and `@deprecated`.
+- **Operators:** upgrade core and optional provider modules (including `@open-mercato/enterprise` `agent_orchestrator`) together. No database migration, environment variable, or startup change is required.
+
 ## Message audit history visibility
 
 Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
