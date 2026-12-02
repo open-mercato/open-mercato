@@ -22,3 +22,8 @@
 - Steps 3.1..3.4 verified (typecheck enterprise/core/storage-s3, targeted jest, generate, build, real kill -9 / resume on the throwaway database).
 - Decision: an abandoned run (status running, heartbeat older than 60 s) is resumable and is re-queued by the dispatch sweep; after the max attempts it fails with worker_lost.
 - Decision: the dispatch sweep also re-queues runs left queued for more than 10 minutes (lost queue jobs).
+
+## 2026-12-02T16:22:21Z — checkpoint 4
+- Steps 4.1..5.3 verified (typecheck, data_exit jest, core declaration tests, Playwright 002/004/005, HTTP verification of 001/003 flows, UI screenshots).
+- Decision: API URLs follow the module-id prefix (`/api/data_exit/*`), not the spec's `/api/data-exit`.
+- Decision: entities, sales and audit_logs keep the default table strategy; only derived/operational tables are excluded (query_index, attachments quota reservations).
