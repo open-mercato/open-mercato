@@ -4,7 +4,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { parseExportArgs } from './lib/cliArgs'
 import { resolveDataExitConfig } from './lib/config'
-import { estimatePlan } from './lib/estimator'
+import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
 import { executeDataExit } from './lib/runExecutor'
 import { DataExitPart, DataExitRun, DataExitRunItem } from './data/entities'
@@ -61,26 +61,17 @@ const estimateCommand: ModuleCli = {
     }
     await withContainer(async (container) => {
       const scope = { tenantId: args.tenantId, organizationId: args.organizationId }
-      const runtime = await loadDataExitPlan(container, { scope, moduleIds: args.moduleIds })
-      const decrypt = createRowDecryptor(container, runtime.em)
-      const result = await estimatePlan({
-        exec: runtime.exec,
-        plan: runtime.plan,
+      const result = await computeDataExitEstimate(container, {
         scope,
+        moduleIds: args.moduleIds,
         includeFiles: args.includeFiles,
         partSizeBytes: args.partSizeBytes,
-        strategyContext: () =>
-          createStrategyContextFactory({ container, em: runtime.em, exec: runtime.exec, plan: runtime.plan, scope, mode: 'encrypted', decrypt })(
-            null,
-            null,
-            new AbortController().signal,
-          ),
       })
       for (const entry of result.modules) {
         console.log(`${entry.moduleId.padEnd(24)} ${entry.strategyId.padEnd(48)} ${String(entry.records).padStart(10)}${entry.exact ? ' ' : '~'} ${String(entry.files).padStart(7)} ${formatBytes(entry.bytes).padStart(10)}`)
       }
       console.log(`Total: ${result.totals.records} records, ${result.totals.files} files, ${formatBytes(result.totals.bytes)}, ~${result.estimatedParts} part(s)`)
-      console.log(`Skipped tables: ${runtime.plan.skipped.length}`)
+      console.log(`Skipped tables: ${result.skippedTables}`)
     })
   },
 }

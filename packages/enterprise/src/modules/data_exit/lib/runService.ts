@@ -6,7 +6,9 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
-import type { DataExitRun } from '../data/entities'
+import { DataExitRun } from '../data/entities'
+import { estimatePlan } from './estimator'
+import { toEstimateSnapshot } from './estimateService'
 import { resolveDataExitConfig, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_RUN_QUEUE, DATA_EXIT_STORAGE_PARTITION } from './constants'
 import { createPartStorage, type PartStorage, type PartStorageDriver } from './partStorage'
@@ -126,6 +128,24 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
     markRetrying: (runId, errorCode) => markRetrying(em, runId, errorCode),
     finalize: (runId, input) => finalizeRun(em, runId, input),
     freeBytes: freeWorkspaceBytes,
+    async recordEstimate(run, runtime) {
+      const result = await estimatePlan({
+        exec: runtime.exec,
+        plan: runtime.plan,
+        scope: runScope(run),
+        includeFiles: run.includeFiles,
+        partSizeBytes: Number(run.partSizeBytes),
+        strategyContext: () => runtime.strategyContext(null as never, null, new AbortController().signal),
+      })
+      const snapshot = toEstimateSnapshot(result)
+      const fork = em.fork()
+      const stored = await fork.findOne(DataExitRun, { id: run.id })
+      if (stored) {
+        stored.estimate = snapshot
+        await fork.flush()
+      }
+      run.estimate = snapshot
+    },
   }
 }
 

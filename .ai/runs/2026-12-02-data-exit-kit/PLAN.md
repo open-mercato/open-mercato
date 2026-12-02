@@ -26,8 +26,8 @@
 | 3 | 3.1 | Optional streaming methods on StorageDriver (local + S3) | inline | done | b0b896d7de |
 | 3 | 3.2 | Queue worker with checkpoint-at-seal and resume | inline | done | 7fae765bb5 |
 | 3 | 3.3 | Progress job, heartbeat, cancellation, events and notifications | inline | done | ae5c599844 |
-| 3 | 3.4 | Scheduled dispatch-due and expire workers | inline | done | pending |
-| 4 | 4.1 | API routes: estimate, runs, detail, cancel, resume | inline | todo | — |
+| 3 | 3.4 | Scheduled dispatch-due and expire workers | inline | done | 6b38190bc4 |
+| 4 | 4.1 | API routes: estimate, runs, detail, cancel, resume | inline | done | pending |
 | 4 | 4.2 | Part download route with audit log | inline | todo | — |
 | 4 | 4.3 | Runs list page | inline | todo | — |
 | 4 | 4.4 | New data exit page with dry run | inline | todo | — |

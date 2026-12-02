@@ -16,7 +16,10 @@ import {
 } from './runExecutor'
 import type { ClaimResult } from './runStore'
 import { DataExitError } from './tableJsonExporter'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { SealedPart } from './zipPartWriter'
+
+const logger = createLogger('data_exit').child({ component: 'run-worker' })
 
 export type RunRuntime = Omit<ExecutorDeps, 'onSeal' | 'onProgress' | 'isCancelled' | 'now'> & {
   plan: DataExitPlan
@@ -45,6 +48,7 @@ export type RunWorkerPorts = {
     },
   ): Promise<DataExitRun>
   freeBytes(dir: string): Promise<number>
+  recordEstimate?(run: DataExitRun, runtime: RunRuntime): Promise<void>
 }
 
 export type RunWorkerHooks = {
@@ -116,6 +120,13 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
     const runtime = await ports.loadRuntime(run)
     await ports.ensureItems(run, runtime.plan)
     const resume = await ports.loadCheckpoint(run)
+    if (!run.estimate && ports.recordEstimate) {
+      try {
+        await ports.recordEstimate(run, runtime)
+      } catch (error) {
+        logger.warn('Data exit estimate failed; progress continues without a total', { err: error, runId: run.id })
+      }
+    }
     await hooks?.onStarted?.(run, resume !== null)
 
     let lastBeat = 0
