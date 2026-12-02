@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SortingState } from '@tanstack/react-table'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
@@ -70,6 +70,51 @@ describe('DataTable header aria-sort (#9550)', () => {
       )
       expect(headerCell('Name').getAttribute('aria-sort')).toBe('ascending')
       expect(headerCell('City')).not.toHaveAttribute('aria-sort')
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it.each([false, true])('cycles aria-sort through ascending, descending, and omitted on click (column chooser: %s)', (withColumnChooser) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+    function StatefulTable() {
+      const [sorting, setSorting] = React.useState<SortingState>([])
+      return (
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale="en" dict={{}}>
+            <DataTable<Row>
+              columns={columns}
+              data={data}
+              sortable
+              manualSorting
+              sorting={sorting}
+              onSortingChange={setSorting}
+              columnChooser={withColumnChooser ? { availableColumns: [] } : undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      )
+    }
+
+    render(<StatefulTable />)
+    try {
+      const nameButton = () => screen.getByRole('button', { name: 'Name' })
+      expect(headerCell('Name')).not.toHaveAttribute('aria-sort')
+      expect(headerCell('City')).not.toHaveAttribute('aria-sort')
+      expect(headerCell('Note')).not.toHaveAttribute('aria-sort')
+
+      fireEvent.click(nameButton())
+      expect(headerCell('Name')).toHaveAttribute('aria-sort', 'ascending')
+      expect(headerCell('City')).not.toHaveAttribute('aria-sort')
+
+      fireEvent.click(nameButton())
+      expect(headerCell('Name')).toHaveAttribute('aria-sort', 'descending')
+      expect(headerCell('City')).not.toHaveAttribute('aria-sort')
+
+      fireEvent.click(nameButton())
+      expect(headerCell('Name')).not.toHaveAttribute('aria-sort')
+      expect(headerCell('City')).not.toHaveAttribute('aria-sort')
+      expect(headerCell('Name').getAttribute('role') ?? 'columnheader').toBe('columnheader')
     } finally {
       queryClient.clear()
     }
