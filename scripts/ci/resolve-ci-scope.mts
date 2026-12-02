@@ -410,6 +410,10 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
       decisions[jobId] = { run: true, reason: `${input.level} suite` }
       continue
     }
+    if (input.affectedPackages === null) {
+      decisions[jobId] = { run: true, reason: 'affected packages unknown (turbo did not report them)' }
+      continue
+    }
     if (Array.isArray(input.workspaces)) {
       const changedByPackage = changedWorkspaceFiles(input.changedFiles, input.workspaces, config)
       const areaModules = input.areaModules ?? []
@@ -433,10 +437,6 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
         continue
       }
       decisions[jobId] = { run: false, reason: `out of scope · none of ${job.packages.join(', ')} changed`, packages: [] }
-      continue
-    }
-    if (input.affectedPackages === null) {
-      decisions[jobId] = { run: true, reason: 'affected packages unknown (turbo did not report them)' }
       continue
     }
     if (integrationOnlyWithoutAreas) {

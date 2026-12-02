@@ -938,13 +938,21 @@ for (const [name, input, expectedLevel, expectedRun] of [
   ['a scoped docs-only PR', { changedFiles: ['README.md'] }, 'scoped', 'false'],
   ['a ci.yml edit', { changedFiles: ['.github/workflows/ci.yml'] }, 'full', 'true'],
   ['a ci-full label', { changedFiles: ['README.md'], labels: ['ci-full'] }, 'full', 'true'],
-  ['a targeted area label', { changedFiles: ['README.md'], labels: ['ci-area:portal'] }, 'targeted', 'false'],
+  ['a targeted area label', { changedFiles: ['README.md'], labels: ['ci-area:portal'] }, 'targeted', 'true'],
+  ['an area label whose modules no job covers', { changedFiles: ['README.md'], labels: ['ci-area:ai'] }, 'targeted', 'false'],
 ] as const) {
-  test(`integration-scope hands its level to job-scope: ${name}`, () => {
+  test(`integration-scope hands its level and area modules to job-scope: ${name}`, () => {
     const scope = runCiScopeStep({ changedFiles: [...input.changedFiles], labels: [...(('labels' in input) ? input.labels : [])] })
     assert.equal(scope.status, 0, scope.stderr)
     assert.equal(scope.values.level, expectedLevel)
-    const step = runJobScopeStep({ level: scope.values.level, changedFiles: [...input.changedFiles], affectedPackages: [] })
+    const step = runJobScopeStep({
+      level: scope.values.level,
+      areaModules: (scope.values.area_modules ?? '').split(',').filter(Boolean),
+      changedFiles: [...input.changedFiles],
+      affectedPackages: [],
+      workspacePackages: { 'packages/core': '@open-mercato/core', 'packages/enterprise': '@open-mercato/enterprise' },
+      workspaceModules: { 'packages/core': ['customer_accounts', 'portal', 'sales'], 'packages/enterprise': ['agent_orchestrator'] },
+    })
     assert.equal(step.status, 0, step.stderr)
     assert.equal(step.values.run_core_timezone, expectedRun)
     assert.equal(step.values.run_documents_multi_instance, expectedRun)
@@ -1540,6 +1548,11 @@ test('resolveJobScope falls back to turbo affected packages when workspaces are 
   assert.equal(legacy['core-timezone'].run, true)
   const unknown = resolveJobScope({ level: 'scoped', changedFiles: ['README.md'], affectedPackages: null, workspaces: null }, config)
   assert.equal(unknown['documents-multi-instance'].run, true)
+  const unknownWithWorkspaces = resolveJobScope({ level: 'scoped', changedFiles: ['README.md'], affectedPackages: null, workspaces: scopedWorkspaces }, config)
+  for (const decision of Object.values(unknownWithWorkspaces)) {
+    assert.equal(decision.run, true, 'turbo unknown fails open even when workspaces are passed')
+    assert.equal(decision.packages, undefined, 'fail-open runs every suite')
+  }
 })
 
 test('parseCiScopeConfig validates packageScopedJobs modules', () => {
@@ -1549,7 +1562,7 @@ test('parseCiScopeConfig validates packageScopedJobs modules', () => {
   assert.throws(() => parseCiScopeConfig({ ...rawConfig, packageScopedJobs: { 'core-timezone': { ...job, modules: { '@open-mercato/core': [] } } } }), /must not be empty/)
 })
 
-test('documents-multi-instance core modules cover every module the core Postgres suite selects', () => {
+test('documents-multi-instance core modules cover every module the core Postgres suite selects or imports', () => {
   const coreScript = JSON.parse(fs.readFileSync(new URL('../../packages/core/package.json', import.meta.url), 'utf8')).scripts['test:pg-integration'] as string
   const patterns = [...coreScript.matchAll(/'([^']+)'/g)].map((match) => new RegExp(match[1]))
   assert.ok(patterns.length > 0)
@@ -1563,6 +1576,12 @@ test('documents-multi-instance core modules cover every module the core Postgres
       else if (patterns.some((pattern) => pattern.test(childRelative))) {
         const match = /^src\/modules\/([^/]+)\//.exec(childRelative)
         if (match) selectedModules.add(match[1])
+        const source = fs.readFileSync(path.join(dir, entry.name), 'utf8')
+        for (const specifier of source.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+          const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(childRelative), specifier[1]))
+          const imported = /^src\/modules\/([^/]+)\//.exec(resolved)
+          if (imported) selectedModules.add(imported[1])
+        }
       }
     }
   }
@@ -1595,6 +1614,38 @@ test('the job-scope step scopes by directly changed workspaces and emits the mat
   assert.equal(turboFailed.values.run_core_timezone, 'true', 'fails open when turbo fails')
 })
 
+test('the job-scope step reads workspace names from the base commit, not the PR checkout', () => {
+  const renamed = { 'packages/core': '@pr/renamed-core', 'packages/documents': '@open-mercato/documents' }
+  const step = runJobScopeStep({
+    changedFiles: ['packages/core/src/modules/sales/api/orders.ts'],
+    affectedPackages: ['@pr/renamed-core'],
+    workspacePackages: renamed,
+    baseWorkspacePackages: { 'packages/core': '@open-mercato/core', 'packages/documents': '@open-mercato/documents' },
+  })
+  assert.equal(step.status, 0, step.stderr)
+  assert.equal(step.values.run_core_timezone, 'true', 'git show HEAD^1:packages/core/package.json names it @open-mercato/core')
+  assert.equal(step.values.documents_multi_instance_packages, '@open-mercato/core')
+
+  const withoutBase = runJobScopeStep({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts'], affectedPackages: ['@pr/renamed-core'], workspacePackages: renamed })
+  assert.equal(withoutBase.values.run_core_timezone, 'false', 'without a base commit the checkout manifest is the fallback')
+})
+
+test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host those modules', () => {
+  const workspacePackages = { 'packages/core': '@open-mercato/core', 'packages/checkout': '@open-mercato/checkout', 'packages/documents': '@open-mercato/documents' }
+  const workspaceModules = { 'packages/core': ['sales', 'messages'], 'packages/checkout': ['checkout'] }
+  const commerce = runJobScopeStep({ areaModules: ['sales', 'checkout'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  assert.equal(commerce.status, 0, commerce.stderr)
+  assert.equal(commerce.values.core_timezone_packages, '@open-mercato/core')
+  assert.equal(commerce.values.documents_multi_instance_packages, '@open-mercato/core,@open-mercato/checkout')
+
+  const crm = runJobScopeStep({ areaModules: ['messages'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  assert.equal(crm.values.run_core_timezone, 'true')
+  assert.equal(crm.values.run_documents_multi_instance, 'false', 'messages is not in the core Postgres suite')
+
+  const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  assert.equal(unhosted.values.run_core_timezone, 'false')
+})
+
 test('documents-multi-instance gates each suite on its package and core-timezone runs closest core tests on scoped PRs', () => {
   const dmi = workflow.jobs['documents-multi-instance']
   assert.equal(dmi.env.SCOPE_PACKAGES, ',${{ needs.prepare.outputs.documents_multi_instance_packages }},')
@@ -1605,7 +1656,9 @@ test('documents-multi-instance gates each suite on its package and core-timezone
     'Run Discord auto-reply repeat-delivery suite against real Postgres': ['channel-discord'],
     'Run checkout migration suite against real Postgres': ['checkout'],
     'Run webhook delivery claim suite against real Postgres': ['webhooks'],
+    'Install Redis durability test client': ['webhooks', 'queue'],
     'Run webhook receipt and queue durability against real services': ['webhooks', 'queue'],
+    'Upload webhook durability results': ['webhooks', 'queue'],
     'Check OAuth grant import paths resolve against the built dist': ['core', 'shared'],
   }
   for (const [name, packages] of Object.entries(expected)) {
@@ -1615,7 +1668,18 @@ test('documents-multi-instance gates each suite on its package and core-timezone
     assert.match(String(step.if), /contains\(env\.SCOPE_PACKAGES, ',all,'\)/, `${name} runs on all`)
     for (const pkg of packages) assert.ok(String(step.if).includes(`',@open-mercato/${pkg},'`), `${name} runs for ${pkg}`)
   }
-  assert.equal(workflow.jobs.prepare.outputs.documents_multi_instance_packages, '${{ steps.job-scope.outputs.documents_multi_instance_packages }}')
+  const durability = dmi.steps.find((step: { name?: string }) => step.name === 'Run webhook receipt and queue durability against real services')
+  const upload = dmi.steps.find((step: { name?: string }) => step.name === 'Upload webhook durability results')
+  assert.equal(durability.id, 'webhook-durability')
+  assert.equal(upload.with?.['if-no-files-found'], 'error')
+  assert.match(String(upload.if), /env\.IN_SCOPE == 'true'/, 'out of scope the upload is skipped, so a missing results dir cannot fail it')
+  assert.match(String(upload.if), /steps\.webhook-durability\.outcome != 'skipped'/, 'the upload only runs after the durability suite ran')
+  assert.equal(
+    String(upload.if).replace(" && steps.webhook-durability.outcome != 'skipped'", ''),
+    String(durability.if),
+    'the upload is gated exactly like the suite that writes its files',
+  )
+    assert.equal(workflow.jobs.prepare.outputs.documents_multi_instance_packages, '${{ steps.job-scope.outputs.documents_multi_instance_packages }}')
   assert.equal(workflow.jobs.prepare.outputs.core_timezone_packages, '${{ steps.job-scope.outputs.core_timezone_packages }}')
 
   const tz = workflow.jobs['core-timezone']
