@@ -42,7 +42,7 @@
 | 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | done | ad1bf0dac7 |
 | 4 | 4.3 | Admin portal-user MFA section widget | dispatch | done | 3ddf7f8cbd |
 | 4 | 4.4 | Admin enforcement and reset integration tests (TC-SEC-PORTAL-008..011, 015, 017) | dispatch:capable | done | pending |
-| 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | todo | — |
+| 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | done | pending |
 | 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | todo | — |
 | 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | todo | — |
 

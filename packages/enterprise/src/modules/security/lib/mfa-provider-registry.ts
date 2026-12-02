@@ -22,8 +22,9 @@ export class MfaProviderRegistry {
     return this.listAll().filter((provider) => mfaProviderSupportsAudience(provider, audience))
   }
 
-  listAvailable(allowedMethods?: string[] | null): MfaProviderSetup[] {
-    if (!allowedMethods?.length) return this.listAll()
-    return this.listAll().filter((provider) => allowedMethods.includes(provider.type))
+  listAvailable(allowedMethods?: string[] | null, audience?: MfaProviderAudience): MfaProviderSetup[] {
+    const providers = audience ? this.listForAudience(audience) : this.listAll()
+    if (!allowedMethods?.length) return providers
+    return providers.filter((provider) => allowedMethods.includes(provider.type))
   }
 }

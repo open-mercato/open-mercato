@@ -13,6 +13,8 @@ import { EnforcementAudience, MfaChallengeStep, PrincipalType } from '../../../d
 import type { UserMfaMethod } from '../../../data/entities'
 import type { PortalMfaReauthInput } from '../../../data/validators'
 import type { MfaPrincipal } from '../../../lib/mfa-principal'
+import type { MfaProviderRuntimeContext } from '../../../lib/mfa-provider-interface'
+import { resolvePortalWebAuthnRelyingParty } from '../../../lib/security-config'
 import {
   createPortalMfaFailureLimiter,
   type PortalMfaFailureLimiter,
@@ -62,6 +64,22 @@ function resolveOptional<T>(container: RequestContainer, key: string): T | null 
   } catch {
     return null
   }
+}
+
+type PortalDomainMappingResolver = {
+  resolveByHostname(hostname: string): Promise<{ tenantId: string } | null>
+}
+
+export async function buildPortalMfaRuntimeContext(
+  context: { container: RequestContainer; tenantId: string },
+  req: Request,
+): Promise<MfaProviderRuntimeContext> {
+  const domainMappingService = resolveOptional<PortalDomainMappingResolver>(context.container, 'domainMappingService')
+  const isTenantPortalHost = domainMappingService
+    ? async (hostname: string) => (await domainMappingService.resolveByHostname(hostname))?.tenantId === context.tenantId
+    : null
+  const webauthn = await resolvePortalWebAuthnRelyingParty(req, isTenantPortalHost)
+  return { request: req, audience: 'portal', ...(webauthn ? { webauthn } : {}) }
 }
 
 export type PortalMfaBaseContext = {
@@ -193,7 +211,7 @@ async function verifyReauthFactor(
       challenge.challengeId,
       reauth.methodType,
       reauth.payload,
-      { request: req },
+      await buildPortalMfaRuntimeContext(context, req),
       { userId: context.auth.sub, principalType: PrincipalType.CUSTOMER_USER },
     )
   } catch (error) {

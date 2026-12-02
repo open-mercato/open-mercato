@@ -177,6 +177,69 @@ export function resolveSecurityModuleConfigForRequest(
   }
 }
 
+export type WebAuthnRelyingPartyOverride = {
+  rpId: string
+  expectedOrigins: string[]
+}
+
+export type PortalWebAuthnHostCheck = (hostname: string) => Promise<boolean>
+
+export function applyWebAuthnRelyingPartyOverride(
+  baseConfig: SecurityModuleConfig,
+  override: WebAuthnRelyingPartyOverride,
+): SecurityModuleConfig {
+  return {
+    ...baseConfig,
+    webauthn: {
+      ...baseConfig.webauthn,
+      rpId: override.rpId,
+      expectedOrigins: [...override.expectedOrigins],
+    },
+  }
+}
+
+export async function resolvePortalWebAuthnRelyingParty(
+  request: Request | undefined,
+  isTenantPortalHost: PortalWebAuthnHostCheck | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<WebAuthnRelyingPartyOverride | null> {
+  const url = readRequestUrl(request)
+  const hostname = url ? readText(url.hostname.toLowerCase()) : undefined
+  if (!url || !hostname) return null
+
+  const appHostnames = [readHostname(env.APP_URL), readHostname(env.NEXT_PUBLIC_APP_URL)]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.toLowerCase())
+  if (appHostnames.includes(hostname) || await isActiveTenantPortalHost(isTenantPortalHost, hostname)) {
+    return { rpId: hostname, expectedOrigins: [url.origin] }
+  }
+  return null
+}
+
+export async function resolvePortalSecurityModuleConfigForRequest(
+  baseConfig: SecurityModuleConfig,
+  request: Request | undefined,
+  isTenantPortalHost: PortalWebAuthnHostCheck | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<SecurityModuleConfig> {
+  const override = await resolvePortalWebAuthnRelyingParty(request, isTenantPortalHost, env)
+  return override
+    ? applyWebAuthnRelyingPartyOverride(baseConfig, override)
+    : resolveSecurityModuleConfigForRequest(baseConfig, request, env)
+}
+
+async function isActiveTenantPortalHost(
+  isTenantPortalHost: PortalWebAuthnHostCheck | null,
+  hostname: string,
+): Promise<boolean> {
+  if (!isTenantPortalHost) return false
+  try {
+    return await isTenantPortalHost(hostname)
+  } catch {
+    return false
+  }
+}
+
 export function emitMfaEmergencyBypassActiveWarning(context: string, extra?: Record<string, unknown>): void {
   securityBypassLogger.warn('MFA emergency bypass is active', {
     emergencyBypass: true,

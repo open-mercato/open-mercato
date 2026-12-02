@@ -5,7 +5,7 @@ import { portalMfaVerifyRequestSchema } from '../../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { securityApiError } from '../../../i18n'
 import { readJsonRecord } from '../../../mfa/_shared'
-import { PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE } from '../_shared'
+import { buildPortalMfaRuntimeContext, PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE } from '../_shared'
 import {
   PORTAL_MFA_INVALID_CODE_MESSAGE,
   completePortalMfaSignIn,
@@ -60,7 +60,7 @@ export async function POST(req: Request) {
       parsed.data.challengeId,
       parsed.data.methodType,
       parsed.data.payload,
-      { request: req },
+      await buildPortalMfaRuntimeContext(context, req),
       { userId: context.claims.sub, principalType: PrincipalType.CUSTOMER_USER },
     )
     if (!verified) {

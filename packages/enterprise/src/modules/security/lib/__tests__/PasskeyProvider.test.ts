@@ -98,6 +98,41 @@ describe('PasskeyProvider', () => {
     expect(confirmation.metadata.counter).toBe(0)
   })
 
+  test('uses the portal relying party override and suffixes the label with the host', async () => {
+    const provider = new PasskeyProvider(defaultSecurityModuleConfig, TEST_SETUP_TOKEN_SECRET)
+    const portalContext = {
+      audience: 'portal' as const,
+      webauthn: { rpId: 'shop.customer.com', expectedOrigins: ['https://shop.customer.com'] },
+    }
+    const setup = await provider.setup('customer-1', { label: 'Laptop' }, portalContext)
+    const confirmation = await provider.confirmSetup('customer-1', setup.setupId, { response: {} }, portalContext)
+
+    expect(generateRegistrationOptionsMock).toHaveBeenCalledWith(expect.objectContaining({ rpID: 'shop.customer.com' }))
+    expect(verifyRegistrationResponseMock).toHaveBeenCalledWith(expect.objectContaining({
+      expectedRPID: 'shop.customer.com',
+      expectedOrigin: ['https://shop.customer.com'],
+    }))
+    expect(confirmation.metadata.rpId).toBe('shop.customer.com')
+    expect(confirmation.metadata.label).toBe('Laptop (shop.customer.com)')
+
+    await provider.prepareChallenge('customer-1', {
+      id: 'method-1',
+      type: 'passkey',
+      userId: 'customer-1',
+      providerMetadata: confirmation.metadata,
+    }, portalContext)
+    expect(generateAuthenticationOptionsMock).toHaveBeenCalledWith(expect.objectContaining({ rpID: 'shop.customer.com' }))
+  })
+
+  test('keeps the backoffice label unchanged while recording the relying party', async () => {
+    const provider = new PasskeyProvider(defaultSecurityModuleConfig, TEST_SETUP_TOKEN_SECRET)
+    const setup = await provider.setup('user-1', { label: 'Laptop' })
+    const confirmation = await provider.confirmSetup('user-1', setup.setupId, { response: {} })
+
+    expect(confirmation.metadata.label).toBe('Laptop')
+    expect(confirmation.metadata.rpId).toBe('localhost')
+  })
+
   test('rejects a client-supplied public key even with the current setup challenge', async () => {
     const provider = new PasskeyProvider(defaultSecurityModuleConfig, TEST_SETUP_TOKEN_SECRET)
     const setup = await provider.setup('user-1', { label: 'Unverified key' })

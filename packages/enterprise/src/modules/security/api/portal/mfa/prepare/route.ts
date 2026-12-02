@@ -5,6 +5,7 @@ import { portalMfaPrepareRequestSchema } from '../../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { securityApiError } from '../../../i18n'
 import { readJsonRecord } from '../../../mfa/_shared'
+import { buildPortalMfaRuntimeContext } from '../_shared'
 import {
   loadPortalPendingChallenge,
   mapPortalChallengeError,
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
     const prepared = await context.mfaVerificationService.prepareChallenge(
       parsed.data.challengeId,
       parsed.data.methodType,
-      { request: req },
+      await buildPortalMfaRuntimeContext(context, req),
       { userId: context.claims.sub, principalType: PrincipalType.CUSTOMER_USER },
     )
     return NextResponse.json({ ok: true, ...(prepared.clientData ? { clientData: prepared.clientData } : {}) })

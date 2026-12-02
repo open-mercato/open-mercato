@@ -9,7 +9,9 @@ import { EnforcementAudience, EnforcementScope, MfaEnforcementPolicy, MfaRecover
 import { emitSecurityEvent } from '../events'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
 import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderUser } from '../lib/mfa-provider-interface'
+import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
 import {
+  audienceForPrincipal,
   enrollmentLockKey,
   isCustomerPrincipal,
   principalFilter,
@@ -79,6 +81,9 @@ export class MfaService {
     const provider = this.mfaProviderRegistry.get(providerType)
     if (!provider) {
       throw new MfaServiceError(`MFA provider '${providerType}' is not registered`, 400)
+    }
+    if (!mfaProviderSupportsAudience(provider, audienceForPrincipal(principal))) {
+      throw new MfaServiceError(`MFA provider '${providerType}' is not available for this account`, 400)
     }
 
     const user = await this.findPrincipalUser(principal)
@@ -243,7 +248,7 @@ export class MfaService {
     audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
   ): Promise<ProviderDisplay[]> {
     const activePolicy = await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
-    const providers = this.mfaProviderRegistry.listAvailable(activePolicy?.allowedMethods ?? null)
+    const providers = this.mfaProviderRegistry.listAvailable(activePolicy?.allowedMethods ?? null, audience)
     return providers.map((provider) => ({
       type: provider.type,
       label: provider.label,

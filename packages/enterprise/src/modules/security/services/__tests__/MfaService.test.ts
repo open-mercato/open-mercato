@@ -737,4 +737,35 @@ describe('MfaService', () => {
     expect(backoffice.map((provider) => provider.type)).toEqual(['totp', 'passkey'])
     expect(portal.map((provider) => provider.type)).toEqual(['passkey'])
   })
+
+  test('getAvailableProviders hides providers outside the requested audience', async () => {
+    const { service, registry } = createServiceContext()
+    registry.register({ ...createProvider({ type: 'otp_email' }), audiences: ['backoffice'] })
+
+    const backoffice = await service.getAvailableProviders('tenant-1')
+    const portal = await service.getAvailableProviders('tenant-1', undefined, EnforcementAudience.PORTAL)
+
+    expect(backoffice.map((provider) => provider.type)).toEqual(['totp', 'otp_email'])
+    expect(portal.map((provider) => provider.type)).toEqual(['totp'])
+  })
+
+  test('setupMethod rejects a provider outside the customer principal audience', async () => {
+    const resolver = {
+      resolve: jest.fn(async (customerUserId: string) => ({
+        id: customerUserId,
+        email: 'customer@example.com',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })),
+    }
+    const { service, registry, methods } = createServiceContext(defaultSecurityModuleConfig, resolver)
+    registry.register({ ...createProvider({ type: 'otp_email' }), audiences: ['backoffice'] })
+
+    await expect(service.setupMethod({ type: 'customer_user', id: 'customer-1' }, 'otp_email', {}))
+      .rejects.toMatchObject({ statusCode: 400 })
+    expect(methods).toHaveLength(0)
+
+    await service.setupMethod('user-1', 'otp_email', {})
+    expect(methods).toHaveLength(1)
+  })
 })

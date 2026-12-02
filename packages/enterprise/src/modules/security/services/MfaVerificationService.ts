@@ -12,7 +12,11 @@ import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
 import { emitSecurityEvent } from '../events'
 import type { MfaService } from './MfaService'
 import type { MfaEnforcementService } from './MfaEnforcementService'
-import type { MfaProviderRuntimeContext, MfaVerifyContext } from '../lib/mfa-provider-interface'
+import {
+  mfaProviderSupportsAudience,
+  type MfaProviderRuntimeContext,
+  type MfaVerifyContext,
+} from '../lib/mfa-provider-interface'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
@@ -105,7 +109,7 @@ export class MfaVerificationService {
     const availableMethods = methods
       .map((method) => {
         const provider = this.mfaProviderRegistry.get(method.type)
-        if (!provider) return null
+        if (!provider || !mfaProviderSupportsAudience(provider, audienceForPrincipal(principal))) return null
         return {
           type: provider.type,
           label: provider.label,
@@ -394,7 +398,7 @@ export class MfaVerificationService {
       audience: options.audience,
     })
     const allowedMethods = policy?.isEnforced ? policy.allowedMethods ?? null : null
-    const availableMethods = this.mfaProviderRegistry.listAvailable(allowedMethods).map((provider) => ({
+    const availableMethods = this.mfaProviderRegistry.listAvailable(allowedMethods, audienceForPrincipal(principal)).map((provider) => ({
       type: provider.type,
       label: provider.label,
       icon: provider.icon,

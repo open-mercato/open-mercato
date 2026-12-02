@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { MfaServiceError } from '../../../../services/MfaService'
 import { GET as getProviders, metadata as providersMetadata } from '../providers/route'
 import { GET as getMethods } from '../methods/route'
 import { GET as getStatus } from '../status/route'
@@ -407,6 +408,54 @@ describe('POST /portal/mfa/provider/[providername]', () => {
       setupId: 'setup-1',
       clientData: { secret: 'synthetic' },
     })
+  })
+
+  test('passes the portal audience and an active tenant domain as the passkey relying party', async () => {
+    const harness = createHarness()
+    const baseResolve = harness.container.resolve.getMockImplementation()
+    harness.container.resolve.mockImplementation((key: string) => key === 'domainMappingService'
+      ? {
+        resolveByHostname: async (hostname: string) => (hostname === 'portal.example.test' ? { tenantId: TENANT_ID } : null),
+      }
+      : baseResolve?.(key))
+
+    const response = await setupProvider(buildRequest('/provider/passkey', 'POST', { label: 'Laptop' }), providerParams('passkey'))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'passkey',
+      { label: 'Laptop' },
+      expect.objectContaining({
+        audience: 'portal',
+        webauthn: { rpId: 'portal.example.test', expectedOrigins: ['https://portal.example.test'] },
+      }),
+    )
+  })
+
+  test('does not treat another tenant domain mapping as the passkey relying party', async () => {
+    const harness = createHarness()
+    const baseResolve = harness.container.resolve.getMockImplementation()
+    harness.container.resolve.mockImplementation((key: string) => key === 'domainMappingService'
+      ? { resolveByHostname: async () => ({ tenantId: 'other-tenant' }) }
+      : baseResolve?.(key))
+
+    await setupProvider(buildRequest('/provider/passkey', 'POST', {}), providerParams('passkey'))
+
+    const runtimeContext = harness.mfaService.setupMethod.mock.calls[0]?.[3] as Record<string, unknown> | undefined
+    expect(runtimeContext).toMatchObject({ audience: 'portal' })
+    expect(runtimeContext?.webauthn).toBeUndefined()
+  })
+
+  test('rejects setup of a provider outside the portal audience', async () => {
+    const harness = createHarness()
+    harness.mfaService.setupMethod.mockRejectedValueOnce(
+      new MfaServiceError("MFA provider 'otp_email' is not available for this account", 400),
+    )
+
+    const response = await setupProvider(buildRequest('/provider/otp_email', 'POST', {}), providerParams('otp_email'))
+
+    expect(response.status).toBe(400)
   })
 
   test('requires re-authentication for a second method', async () => {

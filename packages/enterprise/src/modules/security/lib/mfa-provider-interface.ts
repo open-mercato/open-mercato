@@ -20,8 +20,15 @@ export type MfaVerifyContext = {
   challenge?: Record<string, unknown> | null
 }
 
+export type MfaProviderWebAuthnOverride = {
+  rpId: string
+  expectedOrigins: string[]
+}
+
 export type MfaProviderRuntimeContext = {
   request?: Request
+  audience?: MfaProviderAudience
+  webauthn?: MfaProviderWebAuthnOverride
 }
 
 export type MfaProviderUser = {
@@ -117,6 +124,7 @@ export function buildMfaProviderComponentHandles(providerType: string): Required
 export function createMfaProviderSetup(
   provider: MfaProviderInterface,
   components?: MfaProviderComponents,
+  audiences?: MfaProviderAudience[],
 ): MfaProviderSetup {
   return {
     type: provider.type,
@@ -131,6 +139,7 @@ export function createMfaProviderSetup(
     prepareChallenge: provider.prepareChallenge.bind(provider),
     verify: provider.verify.bind(provider),
     components,
+    ...(audiences?.length ? { audiences: [...audiences] } : {}),
   }
 }
 

@@ -4,6 +4,7 @@ import { TotpProvider } from '../providers/TotpProvider'
 import { PasskeyProvider } from '../providers/PasskeyProvider'
 import { OtpEmailProvider } from '../providers/OtpEmailProvider'
 import { defaultSecurityModuleConfig } from '../security-config'
+import { createDefaultMfaProviders } from '../../security.mfa-providers'
 
 const TEST_SETUP_TOKEN_SECRET = 'test-mfa-setup-secret'
 
@@ -43,5 +44,21 @@ describe('MfaProviderRegistry', () => {
 
     expect(registry.listForAudience('portal').map((provider) => provider.type)).toEqual(['totp'])
     expect(registry.listForAudience('backoffice').map((provider) => provider.type).sort()).toEqual(['otp_email', 'totp'])
+  })
+
+  test('built-in providers declare their audiences and portal listings exclude otp_email', () => {
+    const registry = new MfaProviderRegistry()
+    for (const provider of createDefaultMfaProviders(defaultSecurityModuleConfig, TEST_SETUP_TOKEN_SECRET)) {
+      registry.register(provider)
+    }
+
+    expect(registry.get('totp')?.audiences).toEqual(['backoffice', 'portal'])
+    expect(registry.get('passkey')?.audiences).toEqual(['backoffice', 'portal'])
+    expect(registry.get('otp_email')?.audiences).toEqual(['backoffice'])
+    expect(registry.listForAudience('portal').map((provider) => provider.type)).toEqual(['totp', 'passkey'])
+    expect(registry.listAvailable(null, 'portal').map((provider) => provider.type)).toEqual(['totp', 'passkey'])
+    expect(registry.listAvailable(['otp_email', 'passkey'], 'portal').map((provider) => provider.type)).toEqual(['passkey'])
+    expect(registry.listAvailable(null, 'backoffice').map((provider) => provider.type)).toEqual(['totp', 'passkey', 'otp_email'])
+    expect(registry.listAvailable(null).map((provider) => provider.type)).toEqual(['totp', 'passkey', 'otp_email'])
   })
 })

@@ -5,6 +5,7 @@ import { buildSecurityOpenApi, securityErrorSchema } from '../../../../openapi'
 import { securityApiError } from '../../../../i18n'
 import { mapMfaError, readJsonRecord, readString } from '../../../../mfa/_shared'
 import {
+  buildPortalMfaRuntimeContext,
   enforcePortalReauth,
   listPortalActiveMethods,
   revokeOtherPortalSessions,
@@ -76,7 +77,7 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
       if (challenge instanceof NextResponse) return challenge
     }
 
-    const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, { request: req })
+    const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, await buildPortalMfaRuntimeContext(context, req))
     return NextResponse.json({
       providerType,
       setupId: setup.setupId,
@@ -95,7 +96,7 @@ async function confirmForCustomer(
   payload: Record<string, unknown>,
 ): Promise<NextResponse> {
   const existingMethods = await listPortalActiveMethods(context)
-  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, { request: req })
+  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
   if (existingMethods.length > 0) {
     return NextResponse.json({ ok: true })
   }
@@ -116,7 +117,7 @@ async function confirmForPendingEnrollment(
   if (challenge instanceof NextResponse) return challenge
 
   const existingMethods = await listPortalActiveMethods(context)
-  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, { request: req })
+  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
   const firstMethod = existingMethods.length === 0
   const recoveryCodes = firstMethod ? await context.mfaService.generateRecoveryCodes(context.principal) : null
 
