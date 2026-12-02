@@ -1,4 +1,4 @@
-import { AgentRun } from '../data/entities'
+import { AgentGuardrailCheck, AgentRun } from '../data/entities'
 
 const create = jest.fn(async () => ({}))
 const createForFeature = jest.fn(async () => [])
@@ -22,7 +22,10 @@ const USER = '55555555-5555-4555-8555-555555555555'
 
 type Row = Record<string, unknown> | null
 
-function ctxWith(row: Row, options: { canViewTraces?: boolean; rbacThrows?: boolean; organizationId?: string } = {}) {
+function ctxWith(
+  row: Row,
+  options: { canViewTraces?: boolean; rbacThrows?: boolean; organizationId?: string; check?: Row; checkThrows?: boolean } = {},
+) {
   const userHasAllFeatures = jest.fn(async () => {
     if (options.rbacThrows) throw new Error('rbac down')
     return options.canViewTraces ?? true
@@ -32,6 +35,12 @@ function ctxWith(row: Row, options: { canViewTraces?: boolean; rbacThrows?: bool
       return em
     },
     async findOne(entity: unknown, where: Record<string, unknown>) {
+      if (entity === AgentGuardrailCheck) {
+        if (options.checkThrows) throw new Error('db down')
+        const check = options.check ?? null
+        if (!check) return null
+        return Object.entries(where).every(([key, value]) => (check as Record<string, unknown>)[key] === value) ? check : null
+      }
       if (entity !== AgentRun || !row) return null
       const matches = Object.entries(where).every(([key, value]) => (row as Record<string, unknown>)[key] === value)
       return matches ? row : null
@@ -222,6 +231,31 @@ describe('run review notification types', () => {
     expect(input.recipientUserId).toBe(USER)
     expect(input.linkHref).toBe('/backend/traces?agent=support.policy_research&facet=needs-review')
     expect(JSON.stringify(input)).not.toContain('tool_failed')
+  })
+
+  it('skips the failure notification when the run already asked for review', async () => {
+    const reviewCheck = (evidence: Record<string, unknown>) => ({
+      agentRunId: RUN,
+      tenantId: TENANT,
+      organizationId: ORG,
+      kind: 'abstain_or_review',
+      result: 'warn',
+      evidence: { outcome: 'needs_review', ...evidence },
+    })
+    const failure = { agentRunId: RUN, agentId: 'a', ruleId: 'r', failures: ['tool_failed'], tenantId: TENANT, organizationId: ORG }
+
+    await handleFailure(failure, ctxWith(researchRun(), { check: reviewCheck({ route: 'review' }) }).ctx)
+    expect(create).not.toHaveBeenCalled()
+    expect(createForFeature).not.toHaveBeenCalled()
+
+    await handleFailure(failure, ctxWith(researchRun(), { check: reviewCheck({ route: 'flag' }) }).ctx)
+    expect(createForFeature).toHaveBeenCalledTimes(1)
+
+    await handleFailure(failure, ctxWith(researchRun(), { check: { ...reviewCheck({ route: 'review' }), organizationId: OTHER_ORG } }).ctx)
+    expect(createForFeature).toHaveBeenCalledTimes(2)
+
+    await handleFailure(failure, ctxWith(researchRun(), { checkThrows: true }).ctx)
+    expect(createForFeature).toHaveBeenCalledTimes(3)
   })
 
   it('skips failure notifications for proposal runs', async () => {
