@@ -10,6 +10,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { z } from 'zod'
 import { runContactsImport } from '../../lib/contacts-import-runner'
 import { ContactsAccessError } from '../../lib/contacts-access'
+import { GraphApiError } from '../../lib/graph-request'
 import {
   COMPANY_ID,
   IMPORT_ID,
@@ -24,6 +25,7 @@ import {
   payload,
   type Harness,
 } from './contacts-import-fakes'
+import { contactsImportErrorFallback } from '../../lib/contacts-import-messages'
 
 const OTHER_TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const HOUR_MS = 60 * 60 * 1000
@@ -212,6 +214,36 @@ describe('runContactsImport', () => {
         code: 'channel_ms365.contacts_import_item_failed',
         attributes: { importId: IMPORT_ID, index: 4, itemCode: 'provider_unavailable' },
       })
+    })
+
+    it('skips a contact whose id Graph rejects as invalid and keeps importing the rest', async () => {
+      const harness = createHarness()
+      harness.store.addRow({ requestItems: [noneItem('c-bad'), noneItem('c-good')] })
+      harness.graph.add(graphContact('c-bad', { emails: ['bad@acme.example'] }))
+      harness.graph.add(graphContact('c-good', { emails: ['good@acme.example'] }))
+      harness.graph.failures.set('c-bad', new GraphApiError('Invalid id', 400, 'malformed', { code: 'ErrorInvalidIdMalformed' }))
+
+      await runContactsImport(payload(), harness.deps())
+
+      expect(results(harness)).toEqual([
+        { index: 0, contactId: 'c-bad', outcome: 'skipped_not_found' },
+        expect.objectContaining({ index: 1, contactId: 'c-good', outcome: 'created' }),
+      ])
+      expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'completed' }))
+    })
+
+    it('drops the contact id from a skipped entry when the person is deleted before the append', async () => {
+      const harness = createHarness()
+      const existing = harness.crm.addPerson({ email: 'known@acme.example' })
+      harness.store.addRow({ requestItems: [noneItem('c-existing')] })
+      harness.graph.add(graphContact('c-existing', { emails: ['known@acme.example'] }))
+      const matchService = { ...harness.crm.service(), filterLivePersonIds: async () => [] as string[] }
+
+      await runContactsImport(payload(), harness.deps({ matchService }))
+
+      expect(results(harness)).toEqual([
+        { index: 0, outcome: 'skipped_existing', personEntityId: existing.id },
+      ])
     })
 
     it('treats a done link whose person was deleted as absent and imports the contact again', async () => {
@@ -605,7 +637,7 @@ describe('runContactsImport', () => {
       expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'failed', errorCode: 'unknown', requestItems: null }))
       expect(harness.progress.mocks.failJob).toHaveBeenCalledWith(
         JOB_ID,
-        { errorMessage: 'unknown', resultSummary: { created: 0, skipped: 0, failed: 0 } },
+        { errorMessage: contactsImportErrorFallback('unknown'), resultSummary: { created: 0, skipped: 0, failed: 0 } },
         expect.anything(),
       )
       expect(reportErrorMock).toHaveBeenCalledWith(failure, {
@@ -671,7 +703,7 @@ describe('runContactsImport', () => {
 
       expect(result).toEqual({ status: 'failed', errorCode: code })
       expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'failed', errorCode: code, requestItems: null }))
-      expect(harness.progress.mocks.failJob).toHaveBeenCalledWith(JOB_ID, expect.objectContaining({ errorMessage: code }), expect.anything())
+      expect(harness.progress.mocks.failJob).toHaveBeenCalledWith(JOB_ID, expect.objectContaining({ errorMessage: contactsImportErrorFallback(code) }), expect.anything())
       expect(harness.graph.reads).toEqual([])
       expect(harness.bus.calls).toEqual([])
       expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), {
@@ -861,6 +893,22 @@ describe('runContactsImport', () => {
         { index: 0, contactId: 'c-1', outcome: 'skipped_existing', personEntityId: person.id },
       ])
       expect(harness.store.link('c-1')).toEqual(expect.objectContaining({ state: 'done', personEntityId: person.id }))
+    })
+
+    it('never reports recovered for a person this same attempt created from another contact', async () => {
+      const harness = createHarness()
+      seedPendingLink(harness, 'c-2')
+      harness.clock.advance(2 * HOUR_MS)
+      harness.store.addRow({ requestItems: [noneItem('c-1'), noneItem('c-2')] })
+      harness.graph.add(graphContact('c-1', { emails: ['jan@acme.example'] }))
+      harness.graph.add(graphContact('c-2', { emails: ['jan@acme.example'] }))
+
+      await runContactsImport(payload(), harness.deps())
+
+      const [first, second] = results(harness)
+      expect(first).toEqual(expect.objectContaining({ contactId: 'c-1', outcome: 'created' }))
+      expect(second).toEqual({ index: 1, contactId: 'c-2', outcome: 'skipped_existing', personEntityId: first.personEntityId })
+      expect(harness.store.row()).toEqual(expect.objectContaining({ createdCount: 1, skippedCount: 1 }))
     })
 
     it('reports possible_duplicate for a pending contact without an email match, and imports it once confirmed', async () => {

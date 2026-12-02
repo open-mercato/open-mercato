@@ -56,6 +56,7 @@ export type ContactsImportStatus = {
   channel: { id: string; email: string | null; status: string } | null
   contactsImportEnabled: boolean
   scopeGranted: boolean
+  gateCode?: GateCode | null
   crmAvailable: boolean
   canViewCrm: boolean
   canImport: boolean

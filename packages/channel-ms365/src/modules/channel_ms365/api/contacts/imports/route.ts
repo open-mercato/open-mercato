@@ -37,6 +37,7 @@ import {
   type ContactsRouteContext,
   type ContactsRouteHandlerContext,
 } from '../../../lib/contacts-route-support'
+import { contactsImportErrorFallback } from '../../../lib/contacts-import-messages'
 
 export const metadata = {
   POST: {
@@ -78,7 +79,7 @@ async function compensateFailedStart(
   try {
     await input.progressService.failJob(
       input.progressJobId,
-      { errorMessage: input.errorCode },
+      { errorMessage: ctx.translate(`channel_ms365.contactsImport.errors.${input.errorCode}`, contactsImportErrorFallback(input.errorCode)) },
       progressContextFor(ctx, ctx.userId),
     )
   } catch (error) {
@@ -177,7 +178,16 @@ export async function POST(req: Request, context?: ContactsRouteHandlerContext):
         progressCtx,
       )
       progressJobId = job.id
-      await setContactImportProgressJob(ctx.em, { ...scope, importId, progressJobId })
+      const attached = await setContactImportProgressJob(ctx.em, { ...scope, importId, progressJobId })
+      if (!attached) {
+        try {
+          await progressService.markCancelled(progressJobId, progressCtx)
+        } catch (cancelError) {
+          reportContactsRouteError(cancelError, 'channel_ms365.contacts_progress_close_failed', { importId })
+        }
+        await guard.runAfterSuccess(importId)
+        return jsonNoStore({ importId, progressJobId }, 202)
+      }
     } catch (error) {
       reportContactsRouteError(error, 'channel_ms365.contacts_progress_unavailable', { importId })
       await compensateFailedStart(ctx, { importId, errorCode: 'progress_unavailable', progressJobId, progressService })

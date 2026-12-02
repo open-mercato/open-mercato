@@ -92,6 +92,7 @@ describe('GET /api/channel_ms365/contacts/status', () => {
       channel: { id: CHANNEL_ID, email: 'alice@contoso.com', status: 'connected' },
       contactsImportEnabled: true,
       scopeGranted: true,
+      gateCode: null,
       crmAvailable: true,
       canViewCrm: true,
       canImport: true,
@@ -117,6 +118,7 @@ describe('GET /api/channel_ms365/contacts/status', () => {
       canImport: false,
       canCreateCompanies: false,
       canViewProgress: false,
+      gateCode: 'contacts_import_disabled',
     })
   })
 

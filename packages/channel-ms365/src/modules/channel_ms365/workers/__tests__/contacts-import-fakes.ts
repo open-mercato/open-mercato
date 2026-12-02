@@ -228,6 +228,14 @@ export class FakeStore {
         if (!row) return false
         return this.append(row, input.entry, input.counter)
       },
+      appendContactImportResultForPerson: async (em, input, isPersonLive) => {
+        track('append')
+        const row = this.held(input)
+        if (!row) return { held: false }
+        const entry = { ...input.entry }
+        if (!(await isPersonLive(em))) delete entry.contactId
+        return { held: true, appended: this.append(row, entry, input.counter) }
+      },
       findContactImportLink: async (_em, input) => {
         track('findLink')
         const link = this.link(input.graphContactId, input.userId)

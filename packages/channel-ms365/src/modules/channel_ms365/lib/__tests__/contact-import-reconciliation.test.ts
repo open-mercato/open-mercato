@@ -12,6 +12,7 @@ import {
   type ContactImportProgressPort,
 } from '../contact-import-reconciliation'
 import { createFakeEm, normalizeSql } from './fake-kysely-em'
+import { contactsImportErrorFallback } from '../contacts-import-messages'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
@@ -84,11 +85,11 @@ describe('reconcileContactImports', () => {
       ['b', 'queued'],
     ])
     for (const query of abandons) expect(normalizeSql(query.sql)).toContain('request_items = null')
-    expect(port.failJob).toHaveBeenCalledWith('job-a', { errorMessage: CONTACT_IMPORT_ABANDONED_CODE }, {
+    expect(port.failJob).toHaveBeenCalledWith('job-a', { errorMessage: contactsImportErrorFallback(CONTACT_IMPORT_ABANDONED_CODE) }, {
       ...SCOPE,
       userId: USER_A,
     })
-    expect(port.failJob).toHaveBeenCalledWith('job-b', { errorMessage: CONTACT_IMPORT_ABANDONED_CODE }, {
+    expect(port.failJob).toHaveBeenCalledWith('job-b', { errorMessage: contactsImportErrorFallback(CONTACT_IMPORT_ABANDONED_CODE) }, {
       ...SCOPE,
       userId: USER_B,
     })
@@ -206,7 +207,7 @@ describe('runContactImportRetention', () => {
       return 'other'
     })
     expect(kinds).toEqual(['list', 'abandon', 'purge-imports', 'purge-links'])
-    expect(port.failJob).toHaveBeenCalledWith('job-other', { errorMessage: CONTACT_IMPORT_ABANDONED_CODE }, {
+    expect(port.failJob).toHaveBeenCalledWith('job-other', { errorMessage: contactsImportErrorFallback(CONTACT_IMPORT_ABANDONED_CODE) }, {
       ...SCOPE,
       userId: USER_B,
     })

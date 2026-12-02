@@ -7,6 +7,7 @@ export type ContactsImportGate =
 export function resolveStatusGate(status: ContactsImportStatus): ContactsImportGate | null {
   if (!status.crmAvailable) return { kind: 'crm_unavailable' }
   if (!status.canViewCrm) return { kind: 'crm_permission' }
+  if (status.gateCode && status.gateCode !== 'channel_in_other_organization') return { kind: status.gateCode }
   if (!status.channel) return { kind: 'channel_not_connected' }
   if (!status.contactsImportEnabled) return { kind: 'contacts_import_disabled' }
   if (status.channel.status === 'requires_reauth') return { kind: 'reauth_required' }

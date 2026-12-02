@@ -61,6 +61,7 @@ export async function GET(req: Request, context?: ContactsRouteHandlerContext): 
       channel: access.channel ? { id: access.channel.id, email: access.channel.email, status: access.channel.status } : null,
       contactsImportEnabled: access.contactsImportEnabled,
       scopeGranted: access.scopeGranted,
+      gateCode: access.ok ? null : access.code,
       crmAvailable,
       canViewCrm,
       canImport,
@@ -79,6 +80,9 @@ const statusResponseSchema = z.object({
   channel: z.object({ id: z.string(), email: z.string().nullable(), status: z.string() }).nullable(),
   contactsImportEnabled: z.boolean(),
   scopeGranted: z.boolean(),
+  gateCode: z
+    .enum(['channel_not_connected', 'contacts_import_disabled', 'reauth_required', 'contacts_scope_missing'])
+    .nullable(),
   crmAvailable: z.boolean(),
   canViewCrm: z.boolean(),
   canImport: z.boolean(),

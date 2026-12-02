@@ -252,6 +252,7 @@ export async function setContactImportProgressJob(
       and tenant_id = ${input.tenantId}
       and organization_id = ${input.organizationId}
       and progress_job_id is null
+      and status = 'queued'
     returning id`
     .execute(em.getKysely())
   return rows.length > 0
@@ -418,6 +419,19 @@ export async function appendContactImportResult(
     returning id`
     .execute(em.getKysely())
   return rows.length > 0
+}
+
+export async function appendContactImportResultForPerson(
+  em: EntityManager,
+  input: ContactImportItemResultInput,
+  isPersonLive: (tx: EntityManager) => Promise<boolean>,
+): Promise<{ held: false } | { held: true; appended: boolean }> {
+  const result = await withLockedContactImportAttempt(em, input, async (tx) => {
+    const live = await isPersonLive(tx)
+    return appendContactImportResult(tx, { ...input, entry: live ? input.entry : withoutContactId(input.entry) })
+  })
+  if (!result.held) return { held: false }
+  return { held: true, appended: result.value }
 }
 
 export async function withLockedContactImportAttempt<T>(

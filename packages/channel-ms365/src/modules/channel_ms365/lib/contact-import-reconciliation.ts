@@ -13,6 +13,7 @@ import {
   type ContactImportReconcileCandidate,
   type ContactImportScope,
 } from './contact-import-store'
+import { translateContactsImportError } from './contacts-import-messages'
 
 export const CONTACT_IMPORT_ABANDONED_CODE = 'abandoned'
 export const CONTACT_IMPORT_IN_WORKER_PURGE_MAX_BATCHES = 2
@@ -76,7 +77,7 @@ async function closeProgressJob(
     if (input.status === 'cancelled') {
       await progressService.markCancelled(input.progressJobId, ctx)
     } else {
-      await progressService.failJob(input.progressJobId, { errorMessage: CONTACT_IMPORT_ABANDONED_CODE }, ctx)
+      await progressService.failJob(input.progressJobId, { errorMessage: await translateContactsImportError(CONTACT_IMPORT_ABANDONED_CODE) }, ctx)
     }
   } catch (error) {
     reportProgressFailure(error, 'channel_ms365.contacts_progress_close_failed', input.importId)

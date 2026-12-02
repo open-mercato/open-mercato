@@ -1,0 +1,31 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+
+const CONTACTS_IMPORT_ERROR_FALLBACKS: Record<string, string> = {
+  channel_not_connected: 'Your Microsoft 365 mailbox is not connected.',
+  channel_in_other_organization: 'Your mailbox is connected in another organization. Switch to it to import contacts.',
+  contacts_import_disabled: 'Contacts import is turned off for this organization.',
+  reauth_required: 'Reconnect your Microsoft 365 mailbox.',
+  contacts_scope_missing: 'Reconnect Microsoft 365 and grant access to your contacts.',
+  provider_unavailable: 'Microsoft 365 is not responding. Try again in a moment.',
+  permission_revoked: 'Your permissions changed before the import ran, so nothing was imported.',
+  channel_changed: 'Your Microsoft 365 mailbox changed after the import started, so it was stopped. Start it again.',
+  crm_unavailable: 'The CRM is not available.',
+  abandoned: 'The import stopped responding and was abandoned. Contacts imported before that are kept.',
+  enqueue_failed: 'The import could not be queued. Try again.',
+  progress_unavailable: 'The import could not be started because progress tracking is unavailable.',
+  unknown: 'Something went wrong. Try again.',
+}
+
+export function contactsImportErrorFallback(code: string): string {
+  return CONTACTS_IMPORT_ERROR_FALLBACKS[code] ?? CONTACTS_IMPORT_ERROR_FALLBACKS.unknown
+}
+
+export async function translateContactsImportError(code: string): Promise<string> {
+  const fallback = contactsImportErrorFallback(code)
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(`channel_ms365.contactsImport.errors.${code}`, fallback)
+  } catch {
+    return fallback
+  }
+}

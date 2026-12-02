@@ -8,6 +8,7 @@ import type { QueuedJob } from '@open-mercato/queue'
 import handle, { metadata } from '../contacts-import-retention'
 import { CONTACTS_IMPORT_RETENTION_QUEUE } from '../../lib/contacts-import-queue'
 import { createFakeEm, normalizeSql } from '../../lib/__tests__/fake-kysely-em'
+import { contactsImportErrorFallback } from '../../lib/contacts-import-messages'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
@@ -85,7 +86,7 @@ describe('contacts-import-retention worker', () => {
       expect(query.parameters).toContain(TENANT_ID)
       expect(query.parameters).toContain(ORGANIZATION_ID)
     }
-    expect(progressService.failJob).toHaveBeenCalledWith('job-stale', { errorMessage: 'abandoned' }, {
+    expect(progressService.failJob).toHaveBeenCalledWith('job-stale', { errorMessage: contactsImportErrorFallback('abandoned') }, {
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
       userId: OTHER_USER,

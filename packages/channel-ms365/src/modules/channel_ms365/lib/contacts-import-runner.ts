@@ -24,6 +24,7 @@ import { contactImportItemsSchema, type ContactImportItem } from '../data/valida
 import {
   acquireContactImportLease,
   appendContactImportResult,
+  appendContactImportResultForPerson,
   finalizeContactImportItem,
   findContactImport,
   findContactImportLink,
@@ -64,6 +65,8 @@ import {
   type ContactsImportJobPayload,
 } from './contacts-import-queue'
 import type { GraphContact, GraphContactsClient } from './graph-contacts-client'
+import { GraphApiError } from './graph-request'
+import { translateContactsImportError } from './contacts-import-messages'
 
 export const CONTACTS_IMPORT_KEEPALIVE_INTERVAL_MS = 15_000
 export const CONTACTS_IMPORT_COMMAND_REASON = 'channel_ms365.contacts_import'
@@ -115,6 +118,7 @@ export type ContactsImportStorePort = {
   isContactImportLeaseHeld: typeof isContactImportLeaseHeld
   finishContactImportAttempt: typeof finishContactImportAttempt
   appendContactImportResult: typeof appendContactImportResult
+  appendContactImportResultForPerson: typeof appendContactImportResultForPerson
   findContactImportLink: typeof findContactImportLink
   upsertPendingContactImportLink: typeof upsertPendingContactImportLink
   finalizeContactImportItem: typeof finalizeContactImportItem
@@ -206,6 +210,7 @@ export type ContactsImportRunnerDeps = {
   hasCommand?: (commandId: string) => boolean
   startKeepalive?: (tick: () => Promise<void>, intervalMs: number) => () => void
   createAttemptId?: () => string
+  translateError?: (code: string) => Promise<string>
 }
 
 const defaultStore: ContactsImportStorePort = {
@@ -216,6 +221,7 @@ const defaultStore: ContactsImportStorePort = {
   isContactImportLeaseHeld,
   finishContactImportAttempt,
   appendContactImportResult,
+  appendContactImportResultForPerson,
   findContactImportLink,
   upsertPendingContactImportLink,
   finalizeContactImportItem,
@@ -223,6 +229,10 @@ const defaultStore: ContactsImportStorePort = {
 }
 
 const commandResultSchema = z.object({ entityId: z.string().min(1) })
+
+function isUnreadableContactError(error: unknown): boolean {
+  return error instanceof GraphApiError && error.status >= 400 && error.status < 500
+}
 
 const logger = createLogger('channel_ms365').child({ component: 'contacts-import' })
 
@@ -360,6 +370,7 @@ class ContactsImportAttemptRun {
   private readonly em: EntityManager
   private readonly progress: ContactsImportProgressPort | null
   private lost = false
+  private readonly createdPersonIds = new Set<string>()
   private cancelRequested = false
   private keepaliveInFlight = false
   private jobId: string | null = null
@@ -625,7 +636,7 @@ class ContactsImportAttemptRun {
     if (link?.state === 'done' && link.personEntityId) {
       const live = await matchService.filterLivePersonIds([link.personEntityId], scope)
       if (live.includes(link.personEntityId)) {
-        await this.appendResult(
+        await this.appendPersonResult(
           {
             index,
             contactId: item.contactId,
@@ -634,6 +645,8 @@ class ContactsImportAttemptRun {
             ...(link.companyEntityId ? { companyEntityId: link.companyEntityId } : {}),
           },
           'skipped',
+          link.personEntityId,
+          matchService,
         )
         return
       }
@@ -658,9 +671,11 @@ class ContactsImportAttemptRun {
     if (!rematch) throw new Error('[internal] contact match returned no result')
     const existingPerson = rematch.existingPeople[0]
     if (existingPerson) {
-      await this.appendResult(
+      await this.appendPersonResult(
         { index, contactId: item.contactId, outcome: 'skipped_existing', personEntityId: existingPerson.entityId },
         'skipped',
+        existingPerson.entityId,
+        matchService,
       )
       return
     }
@@ -686,6 +701,7 @@ class ContactsImportAttemptRun {
       return await access.withClient((client) => client.getContact(context.item.contactId, { retry: 'worker' }))
     } catch (error) {
       const classified = classifyContactsGraphError(error)
+      if (!classified && isUnreadableContactError(error)) return null
       if (!classified) throw error
       if (classified.code !== 'provider_unavailable') throw new ContactsImportJobError(classified.code)
       logger.warn('Contacts import could not read a contact from Microsoft Graph', {
@@ -715,7 +731,8 @@ class ContactsImportAttemptRun {
     const scope = this.scope()
     const [description] = await matchService.describePeople([personEntityId], scope)
     const createdAt = description ? Date.parse(description.createdAt) : Number.NaN
-    const recovered = description?.source === MS365_CONTACTS_SOURCE
+    const recovered = !this.createdPersonIds.has(personEntityId)
+      && description?.source === MS365_CONTACTS_SOURCE
       && Number.isFinite(createdAt)
       && createdAt > new Date(pendingWrittenAt).getTime()
     await this.ensureLease()
@@ -806,6 +823,7 @@ class ContactsImportAttemptRun {
       }
       await this.ensureLease()
       personEntityId = await this.executeCreate(CONTACTS_IMPORT_PERSON_CREATE_COMMAND, person.input)
+      this.createdPersonIds.add(personEntityId)
       if (person.input.primaryEmail) session.rememberPerson(person.input.primaryEmail, personEntityId)
     } catch (error) {
       if (error instanceof ContactsImportLeaseLost) throw error
@@ -957,6 +975,25 @@ class ContactsImportAttemptRun {
     )
   }
 
+  private async appendPersonResult(
+    entry: Ms365ContactImportResultEntry,
+    counter: ContactImportResultCounter,
+    personEntityId: string,
+    matchService: ContactsImportMatchService,
+  ): Promise<void> {
+    const scope = this.scope()
+    const result = await this.store.appendContactImportResultForPerson(
+      this.em,
+      { ...this.attempt, entry, counter },
+      async (tx) => (await matchService.filterLivePersonIds([personEntityId], scope, { em: tx })).includes(personEntityId),
+    )
+    if (!result.held) {
+      this.lost = true
+      throw new ContactsImportLeaseLost()
+    }
+    if (result.appended) this.counts[counter] += 1
+  }
+
   private async appendResult(entry: Ms365ContactImportResultEntry, counter: ContactImportResultCounter): Promise<void> {
     const appended = await this.store.appendContactImportResult(this.em, { ...this.attempt, entry, counter })
     if (appended) {
@@ -989,8 +1026,9 @@ class ContactsImportAttemptRun {
     }
     if (!finished) return this.leaseLost()
     if (this.identity) {
+      const errorMessage = await (this.deps.translateError ?? translateContactsImportError)(errorCode)
       await this.progressCall('fail', (progress, jobId, ctx) =>
-        progress.failJob(jobId, { errorMessage: errorCode, resultSummary: { ...this.counts } }, ctx))
+        progress.failJob(jobId, { errorMessage, resultSummary: { ...this.counts } }, ctx))
     }
     return { status: 'failed', errorCode }
   }

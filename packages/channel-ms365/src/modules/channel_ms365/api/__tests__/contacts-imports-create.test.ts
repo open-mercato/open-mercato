@@ -79,6 +79,7 @@ jest.mock('../../lib/contacts-import-retention-schedule', () => ({
 
 import { POST, metadata } from '../contacts/imports/route'
 import { MAX_ITEMS_PER_IMPORT } from '../../data/validators'
+import { contactsImportErrorFallback } from '../../lib/contacts-import-messages'
 
 const IMPORTER_FEATURES = [
   'channel_ms365.contacts.import',
@@ -90,6 +91,7 @@ function createProgressService() {
   return {
     createJob: jest.fn(async () => ({ id: JOB_ID })),
     failJob: jest.fn(async () => ({})),
+    markCancelled: jest.fn(async () => ({})),
   }
 }
 
@@ -343,10 +345,21 @@ describe('POST /api/channel_ms365/contacts/imports', () => {
     expect(failQueuedContactImportMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ errorCode: 'enqueue_failed' }))
     expect(progressService!.failJob).toHaveBeenCalledWith(
       JOB_ID,
-      { errorMessage: 'enqueue_failed' },
+      { errorMessage: contactsImportErrorFallback('enqueue_failed') },
       { tenantId: TENANT, organizationId: ORG, userId: USER },
     )
     expect(ensureRetentionScheduleMock).not.toHaveBeenCalled()
+  })
+
+  it('closes the new progress job and skips the enqueue when the import was cancelled before the job was attached', async () => {
+    const { progressService } = setup()
+    setContactImportProgressJobMock.mockResolvedValue(false)
+    const response = await POST(request({ items: validItems }), routeContext())
+    expect(response.status).toBe(202)
+    expect(await readJson(response)).toMatchObject({ progressJobId: JOB_ID })
+    expect(progressService!.markCancelled).toHaveBeenCalledWith(JOB_ID, { tenantId: TENANT, organizationId: ORG, userId: USER })
+    expect(enqueueContactsImportJobMock).not.toHaveBeenCalled()
+    expect(failQueuedContactImportMock).not.toHaveBeenCalled()
   })
 
   it('answers 429 past the per-user import limit', async () => {
