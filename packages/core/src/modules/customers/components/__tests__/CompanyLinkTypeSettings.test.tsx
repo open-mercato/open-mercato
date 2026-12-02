@@ -2,10 +2,11 @@
 
 import * as React from 'react'
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: string, params?: Record<string, unknown>) =>
-    (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, name) => (params && name in params ? String(params[name]) : match)),
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (_key: string, fallback?: string, params?: Record<string, unknown>) =>
+    (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, name) => (params && name in params ? String(params[name]) : match))
+  return { useT: () => translate }
+})
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 0,
@@ -93,6 +94,16 @@ describe('CompanyLinkTypeSettings', () => {
     expect(partnerRow.textContent).toContain('Equal')
     expect(partnerRow.textContent).not.toContain(' / ')
     expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?pageSize=100')
+  })
+
+  it('shows a load error with a retry instead of the empty state', async () => {
+    mockReadApiResultOrThrow.mockRejectedValueOnce(new Error('Failed to load relationship types.'))
+    render(<CompanyLinkTypeSettings />)
+    expect(await screen.findByText('Failed to load relationship types.')).toBeTruthy()
+    expect(screen.queryByText('No relationship types yet.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('company-link-type-row-type-partner')).toBeTruthy()
+    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2)
   })
 
   it('shows the label inputs only for a parent_child type', async () => {

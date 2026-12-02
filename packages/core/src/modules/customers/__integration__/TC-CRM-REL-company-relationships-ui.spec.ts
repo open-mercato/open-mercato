@@ -104,8 +104,8 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
 
       await login(page, 'admin')
       const section = await openRelationships(page, holding)
-      await expect(section.getByTestId('company-links-hierarchy-summary')).toContainText('Corporate hierarchy')
       await expect(section.getByText('No relationships yet')).toBeVisible({ timeout: 20_000 })
+      await expect(section.getByTestId('company-links-hierarchy-summary'), 'no parent and no children hides the hierarchy group').toHaveCount(0)
 
       await page.getByRole('button', { name: 'Add relationship' }).first().click()
       const dialog = page.getByRole('dialog').filter({ hasText: 'Relate other companies to' })

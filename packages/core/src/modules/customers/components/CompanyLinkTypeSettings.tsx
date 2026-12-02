@@ -9,6 +9,7 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -42,6 +43,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [types, setTypes] = React.useState<CompanyLinkTypeOption[]>([])
   const [loading, setLoading] = React.useState(false)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [dialog, setDialog] = React.useState<DialogState | null>(null)
   const [form, setForm] = React.useState<FormState>(EMPTY_FORM)
   const [submitting, setSubmitting] = React.useState(false)
@@ -61,15 +63,18 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
 
   const loadTypes = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
+    const loadFailed = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
     try {
       const data = await readApiResultOrThrow<{ items?: unknown[] }>(`${ENDPOINT}?pageSize=100`, undefined, {
-        errorMessage: t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.'),
+        errorMessage: loadFailed,
         fallback: { items: [] },
       })
       const items = Array.isArray(data?.items) ? data.items : []
       setTypes(items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>)))
-    } catch {
+    } catch (error) {
       setTypes([])
+      setLoadError(error instanceof Error && error.message.trim() ? error.message : loadFailed)
     } finally {
       setLoading(false)
     }
@@ -213,6 +218,15 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           <Spinner className="h-4 w-4" />
           {t('customers.companyLinkTypes.loading', 'Loading relationship types…')}
         </div>
+      ) : loadError ? (
+        <ErrorMessage
+          label={loadError}
+          action={(
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadTypes()}>
+              {t('customers.companyLinks.retry', 'Retry')}
+            </Button>
+          )}
+        />
       ) : types.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('customers.companyLinkTypes.empty', 'No relationship types yet.')}</p>
       ) : (

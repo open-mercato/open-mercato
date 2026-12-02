@@ -44,6 +44,8 @@ export function CompanyLinksHierarchySummary({ companyId, refreshKey, onOpenHier
   const childCount = data?.total ?? 0
   const remaining = Math.max(0, childCount - (data?.children.length ?? 0))
 
+  if (!failed && (!data || (!parent && childCount === 0))) return null
+
   return (
     <section
       aria-labelledby="company-links-hierarchy-title"

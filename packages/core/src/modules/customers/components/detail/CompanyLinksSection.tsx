@@ -345,7 +345,7 @@ export function CompanyLinksSection({
         header: t('customers.companyLinks.columns.relationship', 'Relationship'),
         cell: (info) => {
           const row = info.row.original
-          return <Tag variant={row.role === 'peer' ? 'neutral' : 'info'}>{row.label}</Tag>
+          return <Tag variant="neutral">{row.label}</Tag>
         },
       },
       {
