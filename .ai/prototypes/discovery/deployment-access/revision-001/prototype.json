@@ -1,0 +1,58 @@
+{
+  "format": "discovery-prototype-v1",
+  "skill": "om-mockup-prototype",
+  "slug": "deployment-access",
+  "revision": 1,
+  "revisionPath": ".ai/prototypes/discovery/deployment-access/revision-001",
+  "previousRevision": null,
+  "brief": ".ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md",
+  "flow": "Protected staff access and separate customer sign-in",
+  "panelReport": null,
+  "verification": "passed",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "c31a611887dd4ffdf67b0e652e018d705b6ff4189c70e07e0623131502b12253"
+    },
+    {
+      "path": "evidence/cloudflare.png",
+      "sha256": "ba9988b53d89f140940468c3b2f05c46f5d58dcc9cf317d07164d7fad6ddb11b"
+    },
+    {
+      "path": "evidence/denied.png",
+      "sha256": "c2bc54d5f3a85ba0c0a38e40fe68c42be45b3510eea6731c37309602b13aa15f"
+    },
+    {
+      "path": "evidence/destination.png",
+      "sha256": "48441220c447d25b3159b3304669d7986774351f4450d157c47e9cde25a19f31"
+    },
+    {
+      "path": "evidence/mfa.png",
+      "sha256": "44462c64910a05916c66d6d3fe8db702a761aae04c2edf4fff5448df1dcc492d"
+    },
+    {
+      "path": "evidence/portal.png",
+      "sha256": "64702428fd120879356d8d36473f8f0016b1c6124b6d5bca80352ff55f6df9d0"
+    },
+    {
+      "path": "evidence/retry.png",
+      "sha256": "e6b5ba5ba645ae8e7bef78ee7125eef3a24d08016001f7c93d390e33f855ac9a"
+    },
+    {
+      "path": "evidence/signed-out.png",
+      "sha256": "d33de22ec804c505d5c07ab57956f4456d4d639ddd1544caa3f6d71541802380"
+    },
+    {
+      "path": "evidence/staff-login.png",
+      "sha256": "2a5a69d3ac398c3be19e7f7b7e584ea621fdda64c782e6d8a94e76aaebdb56a5"
+    },
+    {
+      "path": "evidence/vercel.png",
+      "sha256": "20d4ef676ac3974822875d2b24943907986a2f7a3f6239d343f43a43513f96ed"
+    },
+    {
+      "path": "index.html",
+      "sha256": "cf92a29d6361fd5a47f2f7c5e39dba014f4140056cfebf44b16021e5f5c677a8"
+    }
+  ]
+}

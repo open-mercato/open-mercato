@@ -35,6 +35,14 @@ Use one Enterprise adapter for Vercel project admission. Ship the staff project 
 
 No database changes. Deployment settings bind the expected project and environment, approved domains, configured surface and trusted gateway signer. Settings and deployment signing keys remain server-side in deployment configuration. Public URLs, request methods, sessions and tenant authorization retain their existing application contracts. Admission failures use the shared denial or unavailable response semantics, with Vercel potentially challenging a request before the gateway. Existing staff and portal login pages remain the application entry points after admission.
 
+## UI walkthrough
+
+[Clickable Vercel staff flow](../../prototypes/discovery/deployment-access/revision-001/index.html#vercel) shows the hosted project challenge followed by Open Mercato staff sign-in. [Mockup gallery and browser evidence](../../prototypes/discovery/deployment-access/revision-001/README.md).
+
+![Vercel project challenge wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/vercel.png)
+
+![Open Mercato staff sign-in wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/staff-login.png)
+
 ## Risks and impact
 
 | Risk | Severity | Mitigation and residual impact |

@@ -145,6 +145,12 @@ Reuse encrypted `SsoConfig` provider credentials, existing `SsoIdentity` links, 
 
 The Cloudflare-hosted challenge precedes the existing Open Mercato page or login. Automatic staff sign-in follows a normal browser redirect back to the original permitted page and reuses the existing localized SSO failure and MFA surfaces. After sign-out or a failed automatic attempt, the existing staff sign-in action lets users retry intentionally. Portal users continue to see the existing portal login when their destination requires it. Deployment configuration lives in operator-managed files and existing Enterprise SSO configuration. This design adds no new product screens.
 
+[Clickable access walkthrough](../../prototypes/discovery/deployment-access/revision-001/index.html). The mockups show the hosted challenge, Open Mercato MFA, staff retry and sign-out, and the existing customer login. [Mockup gallery and browser evidence](../../prototypes/discovery/deployment-access/revision-001/README.md).
+
+![Cloudflare staff access challenge wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/cloudflare.png)
+
+![Open Mercato MFA wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/mfa.png)
+
 ## 📝 Edge Cases & Failure Scenarios
 
 - A disabled Enterprise profile or an installation with no profile uses the existing deployment and app authentication. A missing issuer/audience, invalid route coverage, or ambiguous host in an enabled profile blocks activation. An upgrade with a new unclassified route blocks the affected rollout until its surface is declared.
