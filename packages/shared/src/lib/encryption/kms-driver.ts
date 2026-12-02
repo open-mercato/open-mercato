@@ -1,7 +1,7 @@
 import type { KmsService, TenantDek } from './kms'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
-import { parseBooleanWithDefault } from '../boolean'
+import { parseBooleanToken, parseBooleanWithDefault } from '../boolean'
 import { createLogger } from '../logger'
 
 /**
@@ -477,23 +477,39 @@ async function closeQuietly(driverId: string, instance: KmsDriverInstance): Prom
   }
 }
 
+function isEncryptionEnabledInEnv(env: KmsDriverEnv): boolean {
+  if (env === process.env) return isTenantDataEncryptionEnabled()
+  const raw = env.TENANT_DATA_ENCRYPTION
+  if (raw === undefined) return true
+  const trimmed = raw.trim()
+  if (!trimmed) return true
+  const parsed = parseBooleanToken(trimmed)
+  return parsed === null ? true : parsed
+}
+
+function isEncryptionDebugEnabledInEnv(env: KmsDriverEnv): boolean {
+  if (env === process.env) return isEncryptionDebugEnabled()
+  return parseBooleanToken(env.TENANT_DATA_ENCRYPTION_DEBUG ?? '') === true
+}
+
 async function loadManifestIfNeeded(current: KmsDriverState): Promise<void> {
-  const manifest = current.manifest
-  if (!manifest || manifest.loaded) return
-  manifest.pending ??= Promise.resolve()
-    .then(manifest.load)
-    .then((loaded) => {
-      if (current.manifest !== manifest) return
-      current.registrations = readKmsDriverManifest(loaded)
-      manifest.loaded = true
-    })
-    .catch((error: unknown) => {
-      if (current.manifest === manifest) manifest.pending = undefined
-      throw isKmsDriverError(error)
-        ? error
-        : new KmsDriverError('load_failed', '[internal] The KMS driver manifest could not be loaded. Check src/providers/kms.ts.', { cause: error })
-    })
-  await manifest.pending
+  while (current.manifest && !current.manifest.loaded) {
+    const manifest = current.manifest
+    manifest.pending ??= Promise.resolve()
+      .then(manifest.load)
+      .then((loaded) => {
+        if (current.manifest !== manifest) return
+        current.registrations = readKmsDriverManifest(loaded)
+        manifest.loaded = true
+      })
+      .catch((error: unknown) => {
+        if (current.manifest === manifest) manifest.pending = undefined
+        throw isKmsDriverError(error)
+          ? error
+          : new KmsDriverError('load_failed', '[internal] The KMS driver manifest could not be loaded. Check src/providers/kms.ts.', { cause: error })
+      })
+    await manifest.pending
+  }
 }
 
 function sanitizeIssues(issues: ReadonlyArray<SettingsParseIssue>): KmsDriverSettingsIssue[] {
@@ -570,7 +586,7 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
         signal,
         deadlineMs,
         logger: driverLogger,
-        debug: isEncryptionDebugEnabled(),
+        debug: isEncryptionDebugEnabledInEnv(env),
       })),
       (late) => { void closeQuietly(id, late) },
     )
@@ -619,7 +635,7 @@ export function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): Promise
     return Promise.reject(error)
   }
   if (!id) return Promise.resolve({ kind: 'legacy' })
-  if (!isTenantDataEncryptionEnabled()) {
+  if (!isEncryptionEnabledInEnv(env)) {
     return Promise.reject(new KmsDriverError(
       'encryption_disabled',
       `[internal] ${KMS_DRIVER_ENV} is set while TENANT_DATA_ENCRYPTION is disabled. Remove the selector or enable encryption.`,

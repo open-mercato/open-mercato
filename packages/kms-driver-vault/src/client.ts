@@ -74,7 +74,22 @@ const NOOP_LOGGER: VaultKmsLogger = { info: () => undefined, warn: () => undefin
 
 export function normalizeVaultSetting(value: string | undefined | null): string {
   if (!value) return ''
-  return value.trim().replace(/(?:^['"]|['"]$)/g, '')
+  let normalized = value.trim()
+  if (normalized.startsWith('"') || normalized.startsWith("'")) normalized = normalized.slice(1)
+  if (normalized.endsWith('"') || normalized.endsWith("'")) normalized = normalized.slice(0, -1)
+  return normalized
+}
+
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
+function trimLeadingSlashes(value: string): string {
+  let start = 0
+  while (start < value.length && value.charCodeAt(start) === 47) start += 1
+  return start === 0 ? value : value.slice(start)
 }
 
 export function resolvePositiveMs(value: number | undefined, fallback: number): number {
@@ -135,9 +150,9 @@ export class VaultKmsClient {
   private static loggedInit = false
 
   constructor(opts: VaultKmsClientOptions = {}) {
-    this.vaultAddr = normalizeVaultSetting(opts.vaultAddr)
+    this.vaultAddr = trimTrailingSlashes(normalizeVaultSetting(opts.vaultAddr))
     this.vaultToken = normalizeVaultSetting(opts.vaultToken)
-    this.mountPath = (opts.mountPath || DEFAULT_VAULT_MOUNT_PATH).replace(/\/+$/, '')
+    this.mountPath = trimTrailingSlashes(opts.mountPath || DEFAULT_VAULT_MOUNT_PATH)
     this.ttlMs = opts.ttlMs ?? DEFAULT_VAULT_DEK_TTL_MS
     this.requestTimeoutMs = resolvePositiveMs(opts.requestTimeoutMs, DEFAULT_VAULT_REQUEST_TIMEOUT_MS)
     this.recoveryCooldownMs = resolvePositiveMs(opts.recoveryCooldownMs, DEFAULT_VAULT_RECOVERY_COOLDOWN_MS)
@@ -277,7 +292,7 @@ export class VaultKmsClient {
 
   private buildKeyPath(tenantId: string): string {
     const suffix = `tenant_key_${tenantId}`
-    const normalizedMount = this.mountPath.replace(/^\/+/, '')
+    const normalizedMount = trimLeadingSlashes(this.mountPath)
     return `${normalizedMount}/${suffix}`
   }
 

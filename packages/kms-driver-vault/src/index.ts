@@ -4,6 +4,7 @@ import {
   DEFAULT_VAULT_REQUEST_TIMEOUT_MS,
   VaultKmsClient,
   normalizeVaultSetting,
+  trimTrailingSlashes,
   type VaultKmsLogger,
   type VaultTenantDek,
 } from './client'
@@ -38,6 +39,16 @@ function readDuration(input: Record<string, unknown>, key: string, fallback: num
   return Math.floor(parsed)
 }
 
+function isValidHttpUrl(value: string): boolean {
+  if (/\s/.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
 function readRequiredString(input: Record<string, unknown>, key: string, issues: SettingsIssue[]): string {
   const raw = input[key]
   if (raw !== undefined && typeof raw !== 'string') {
@@ -64,8 +75,9 @@ export const vaultKmsDriverSettingsSchema = {
     for (const key of Object.keys(record)) {
       if (!KNOWN_KEYS.has(key)) issues.push({ path: [key], code: 'unrecognized_key' })
     }
-    const vaultAddr = readRequiredString(record, 'vaultAddr', issues)
-    if (vaultAddr && !/^https?:\/\/[^\s/]+/i.test(vaultAddr)) issues.push({ path: ['vaultAddr'], code: 'invalid_url' })
+    const rawVaultAddr = readRequiredString(record, 'vaultAddr', issues)
+    if (rawVaultAddr && !isValidHttpUrl(rawVaultAddr)) issues.push({ path: ['vaultAddr'], code: 'invalid_url' })
+    const vaultAddr = rawVaultAddr ? trimTrailingSlashes(rawVaultAddr) : rawVaultAddr
     const vaultToken = readRequiredString(record, 'vaultToken', issues)
     const rawMount = record.mountPath
     if (rawMount !== undefined && typeof rawMount !== 'string') issues.push({ path: ['mountPath'], code: 'invalid_type' })

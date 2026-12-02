@@ -14,7 +14,7 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
@@ -359,6 +359,8 @@ async function prepareSelectedKmsDriver(): Promise<void> {
 }
 
 function getProcessKmsService(): KmsService {
+  const selected = getSelectedKmsDriverService()
+  if (selected) return selected
   const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
   if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
   return state[KMS_GLOBAL_KEY]

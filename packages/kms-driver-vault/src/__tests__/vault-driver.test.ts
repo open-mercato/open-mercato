@@ -69,6 +69,39 @@ describe('vaultKmsDriverSettingsSchema', () => {
     ]))
     expect(JSON.stringify(parsed.error)).not.toContain('secret-value')
   })
+
+  it('rejects vaultAddr values containing trailing whitespace/garbage or unsupported schemes and strips trailing slashes', () => {
+    expect(vaultKmsDriverSettingsSchema.safeParse({
+      vaultAddr: `${VAULT_ADDR} evil-space`,
+      vaultToken: VAULT_TOKEN,
+    })).toEqual({ success: false, error: { issues: [{ path: ['vaultAddr'], code: 'invalid_url' }] } })
+
+    expect(vaultKmsDriverSettingsSchema.safeParse({
+      vaultAddr: 'ftp://vault.test',
+      vaultToken: VAULT_TOKEN,
+    })).toEqual({ success: false, error: { issues: [{ path: ['vaultAddr'], code: 'invalid_url' }] } })
+
+    const parsed = vaultKmsDriverSettingsSchema.safeParse({
+      vaultAddr: `${VAULT_ADDR}///`,
+      vaultToken: VAULT_TOKEN,
+    })
+    expect(parsed).toMatchObject({ success: true, data: { vaultAddr: VAULT_ADDR } })
+  })
+})
+
+describe('slash normalization (linear-time, ReDoS-safe)', () => {
+  it('normalizes trailing/leading slashes on vaultAddr and mountPath in linear time', async () => {
+    const calls = installFetch(() => json(200, keyBody))
+    const longSlashes = '/'.repeat(50_000)
+    const client = new VaultKmsClient({
+      vaultAddr: `${VAULT_ADDR}${longSlashes}`,
+      vaultToken: VAULT_TOKEN,
+      mountPath: `${longSlashes}custom/data${longSlashes}`,
+      strict: true,
+    })
+    await expect(client.getTenantDek('tenant-1')).resolves.toMatchObject({ key: KEY })
+    expect(calls[0].url).toBe(`${VAULT_ADDR}/v1/custom/data/tenant_key_tenant-1`)
+  })
 })
 
 describe('strict client (explicit selection)', () => {

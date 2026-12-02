@@ -416,3 +416,31 @@ describe('probeKmsDriverReadiness', () => {
     await expectCode(probeKmsDriverReadiness(), 'not_initialized')
   })
 })
+
+describe('env isolation and manifest reload resilience', () => {
+  it('respects options.env.TENANT_DATA_ENCRYPTION independently from process.env', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a'))])
+    await expectCode(
+      prepareKmsDriver({ env: { OM_KMS_DRIVER: 'example/a', TENANT_DATA_ENCRYPTION: 'false' } }),
+      'encryption_disabled',
+    )
+  })
+
+  it('awaits a replaced manifest loader when setKmsDriverManifestLoader runs during an in-flight load', async () => {
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const reg = register('example/reloaded', fakeDriver('example/reloaded'))
+    setKmsDriverManifestLoader(async () => {
+      await firstGate
+      return { kmsDrivers: [] }
+    })
+    process.env.OM_KMS_DRIVER = 'example/reloaded'
+    const pending = prepareKmsDriver()
+    await Promise.resolve()
+    // Simulate a second dev route chunk re-registering the manifest loader mid-load
+    setKmsDriverManifestLoader(async () => ({ kmsDrivers: [reg] }))
+    releaseFirst()
+    await expect(pending).resolves.toEqual({ kind: 'driver', id: 'example/reloaded', edition: 'oss' })
+  })
+})
