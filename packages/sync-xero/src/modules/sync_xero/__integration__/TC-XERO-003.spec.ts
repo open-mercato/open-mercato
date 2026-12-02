@@ -9,6 +9,7 @@ import { createCompanyFixture } from '@open-mercato/core/helpers/integration/crm
 import {
   closeXeroSeamOrganization,
   deleteByIdOrThrow,
+  deleteRoleAclInDb,
   openXeroSeamOrganization,
   startXeroSeam,
   runCleanupSteps,
@@ -71,6 +72,7 @@ test.describe('TC-XERO-003: the Xero badge on the Company page', () => {
       ...companies.map((companyId) => () => deleteByIdOrThrow(request, organization?.token ?? null, '/api/customers/companies', companyId)),
       () => deleteByIdOrThrow(request, adminToken, '/api/auth/users', viewerId),
       () => deleteByIdOrThrow(request, adminToken, '/api/auth/roles', viewerRoleId),
+      () => deleteRoleAclInDb(viewerRoleId),
       () => closeXeroSeamOrganization(request, adminToken, organization),
     ])
   })

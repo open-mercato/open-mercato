@@ -115,7 +115,35 @@ async function closeFakes(fakes: XeroSeamFakes): Promise<void> {
   await Promise.allSettled([fakes.authorizationServer.close(), fakes.xeroApi.close()])
 }
 
+const SEAM_ACTION_QUEUE_KEY = '__openMercatoSyncXeroSeamActions'
+
+type SeamActionQueueGlobal = typeof globalThis & { [SEAM_ACTION_QUEUE_KEY]?: Map<string, Promise<unknown>> }
+
+/**
+ * Runs the seam's start and reset for one organization one at a time in this process, so two
+ * overlapping starts reuse one pair of fakes instead of leaking the first and saving a Client ID
+ * that no longer matches the registered authorization server.
+ */
+async function serializeSeamAction<T>(organizationId: string, action: () => Promise<T>): Promise<T> {
+  const slot = globalThis as SeamActionQueueGlobal
+  const queue = slot[SEAM_ACTION_QUEUE_KEY] ?? (slot[SEAM_ACTION_QUEUE_KEY] = new Map())
+  const previous = queue.get(organizationId) ?? Promise.resolve()
+  const current = previous.catch(() => undefined).then(action)
+  queue.set(organizationId, current)
+  try {
+    return await current
+  } finally {
+    if (queue.get(organizationId) === current) queue.delete(organizationId)
+  }
+}
+
 export async function startSeam(
+  context: SeamControlContext,
+): Promise<{ started: true; clientId: string; authorizationEndpoint: string }> {
+  return serializeSeamAction(context.scope.organizationId, () => startSeamNow(context))
+}
+
+async function startSeamNow(
   context: SeamControlContext,
 ): Promise<{ started: true; clientId: string; authorizationEndpoint: string }> {
   const { container, scope } = context
@@ -238,6 +266,10 @@ async function eraseSeamSchedulesAndCursors(container: AppContainer, scope: Xero
  * the Client Configuration. It works whether or not the fakes still run, then stops them.
  */
 export async function resetSeam(context: SeamControlContext): Promise<{ reset: true; mappings: number }> {
+  return serializeSeamAction(context.scope.organizationId, () => resetSeamNow(context))
+}
+
+async function resetSeamNow(context: SeamControlContext): Promise<{ reset: true; mappings: number }> {
   const { container, scope, userId } = context
   if (!(await belongsToSeam(container, scope))) throw new SeamConflictError('not_seam_organization')
   const fakes = seamRegistry().get(scope.organizationId)

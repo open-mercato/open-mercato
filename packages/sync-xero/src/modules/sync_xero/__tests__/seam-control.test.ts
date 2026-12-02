@@ -105,6 +105,14 @@ describe('startSeam', () => {
     await expect(startSeam(context())).resolves.toMatchObject({ started: true })
   })
 
+  it('starts one pair of fakes for two overlapping starts and saves its Client ID', async () => {
+    const [first, second] = await Promise.all([startSeam(context()), startSeam(context())])
+    expect(second.clientId).toBe(first.clientId)
+    expect(seamRegistry().get(scope.organizationId)?.authorizationServer.clientId).toBe(first.clientId)
+    expect(saveCredentials).toHaveBeenCalledTimes(1)
+    expect(credentials).toMatchObject({ clientId: first.clientId })
+  })
+
   it('reuses running fakes and clears their data', async () => {
     const first = await startSeam(context())
     const fakes = seamRegistry().get(scope.organizationId)
