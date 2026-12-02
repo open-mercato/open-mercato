@@ -127,7 +127,10 @@ export function createGoogleMemorystoreProvider(options: GoogleMemorystoreProvid
       const source: ManagedAccessTokenSource = options.credentialSource
         ? options.credentialSource(config)
         : async () => {
-          client ??= createApplicationDefaultClient()
+          client ??= createApplicationDefaultClient().catch((error: unknown) => {
+            client = null
+            throw error
+          })
           return createGoogleIamTokenSource(await client)()
         }
       return {

@@ -100,15 +100,70 @@ describe('Google IAM token source', () => {
   })
 })
 
-const sdk = { loads: 0 }
+const sdk = { loads: 0, getClientCalls: 0, tokens: 0, failGetClientOnce: false }
 jest.mock('google-auth-library', () => {
   sdk.loads += 1
-  return { GoogleAuth: class { async getClient() { return { credentials: { expiry_date: Date.now() + 3_600_000 }, async getAccessToken() { return { token: 'ya29.fake' } } } } } }
+  return {
+    GoogleAuth: class {
+      async getClient() {
+        sdk.getClientCalls += 1
+        if (sdk.failGetClientOnce) {
+          sdk.failGetClientOnce = false
+          throw new Error('metadata server temporarily unavailable')
+        }
+        return {
+          credentials: { expiry_date: Date.now() + 3_600_000 },
+          async getAccessToken() {
+            sdk.tokens += 1
+            return { token: 'ya29.fake' }
+          },
+        }
+      }
+    },
+  }
 })
 
 describe('cloud SDK loading order', () => {
+  const keys = ['OM_ENABLE_ENTERPRISE_MODULES', 'OM_ENABLE_ENTERPRISE_MODULES_CACHE_PROVIDERS']
+  afterEach(() => {
+    for (const key of keys) delete process.env[key]
+    sdk.failGetClientOnce = false
+  })
+
   it('never imports google-auth-library while the gate is closed', async () => {
     await expect(Promise.resolve().then(() => provider.create(settings.parse(base), createCacheProviderHostContext({ id: provider.id, namespace: 'sdk-order' })))).rejects.toMatchObject({ code: 'unavailable' })
     expect(sdk.loads).toBe(0)
+  })
+
+  it('retries Application Default Credentials client discovery after a transient failure and fetches a token once the gate is open', async () => {
+    for (const key of keys) process.env[key] = 'true'
+    sdk.failGetClientOnce = true
+    const beforeCalls = sdk.getClientCalls
+    const beforeTokens = sdk.tokens
+    const config = settings.parse({
+      ...base,
+      discoveryEndpoint: { host: '127.0.0.1', port: 1 },
+      tls: { ca: CA, servername: 'localhost' },
+      connectTimeoutMs: 200,
+      maxRetriesPerRequest: 0,
+    })
+    const context = createCacheProviderHostContext({ id: provider.id, namespace: 'sdk-retry' })
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let strategy: unknown = null
+    try {
+      await expect(provider.create(config, context)).rejects.toMatchObject({ code: 'unavailable' })
+      expect(sdk.loads).toBe(1)
+      expect(sdk.getClientCalls).toBe(beforeCalls + 1)
+      expect(sdk.tokens).toBe(beforeTokens)
+
+      strategy = await Promise.resolve(provider.create(config, context)).catch((error: unknown) => error)
+      expect(sdk.getClientCalls).toBe(beforeCalls + 2)
+      expect(sdk.tokens).toBe(beforeTokens + 1)
+    } finally {
+      warn.mockRestore()
+      if (strategy && typeof (strategy as { close?: unknown }).close === 'function') {
+        await (strategy as { close(): Promise<void> }).close()
+      }
+    }
   })
 })

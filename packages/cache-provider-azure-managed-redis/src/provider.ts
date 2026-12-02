@@ -146,7 +146,10 @@ export function createAzureManagedRedisProvider(options: AzureManagedRedisProvid
       const source: ManagedAccessTokenSource = options.credentialSource
         ? options.credentialSource(config)
         : async () => {
-          credential ??= createAzureCredential(config.auth)
+          credential ??= createAzureCredential(config.auth).catch((error: unknown) => {
+            credential = null
+            throw error
+          })
           return createEntraTokenSource(await credential, config.auth)()
         }
       return {

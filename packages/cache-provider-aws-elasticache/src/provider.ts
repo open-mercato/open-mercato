@@ -230,7 +230,10 @@ export function createAwsElastiCacheProvider(options: AwsElastiCacheProviderOpti
       const source: ManagedAccessTokenSource = options.credentialSource
         ? options.credentialSource(config)
         : async () => {
-          chain ??= defaultCredentialChain()
+          chain ??= defaultCredentialChain().catch((error: unknown) => {
+            chain = null
+            throw error
+          })
           const credentials = await chain
           return createElastiCacheIamTokenSource(config.auth, credentials)()
         }
