@@ -55,25 +55,27 @@ Ship the OSS KMS driver host and the extracted default Vault driver package (spe
 
 ## Progress
 
+PR: #11514
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Driver contract and resolver
 
-- [ ] 1.1 Add the kms-driver contract module with registration validation
-- [ ] 1.2 Add the process resolver and route createKmsService through it
+- [x] 1.1 Add the kms-driver contract module with registration validation — 096765dc77
+- [x] 1.2 Add the process resolver and route createKmsService through it — 096765dc77
 
 ### Phase 2: Generator and bootstrap wiring
 
-- [ ] 2.1 Add the kms-drivers CLI generator
-- [ ] 2.2 Prepare the driver in Node bootstrap paths and preflight
-- [ ] 2.3 Web manifest loader and healthz readiness
+- [x] 2.1 Add the kms-drivers CLI generator — eabf775199
+- [x] 2.2 Prepare the driver in Node bootstrap paths and preflight — 968bab58fe
+- [x] 2.3 Web manifest loader and healthz readiness — 124a1e8ff5
 
 ### Phase 3: Vault package
 
-- [ ] 3.1 Create the kms-driver-vault package
-- [ ] 3.2 Turn HashicorpVaultKmsService into a facade
-- [ ] 3.3 Ship the default Vault registration in both app layouts
+- [x] 3.1 Create the kms-driver-vault package — 69c3dd7221
+- [x] 3.2 Turn HashicorpVaultKmsService into a facade — 2e89fe430a
+- [x] 3.3 Ship the default Vault registration in both app layouts — ad55b59617
 
 ### Phase 4: Documentation
 
-- [ ] 4.1 Document installation, selection and verification
+- [x] 4.1 Document installation, selection and verification — 3964fab1c8
