@@ -55,9 +55,9 @@ Prevent same-organization non-participants from reading, rendering, listing, mod
 
 ### Phase 1: Core attachment access resolver & durable protection
 
-- [ ] 1.1 Forward optional transactional em through attachment access runner and service
-- [ ] 1.2 Register messages attachment access resolver and regenerate registry
-- [ ] 1.3 Add partition backfill migration for existing message attachments
+- [x] 1.1 Forward optional transactional em through attachment access runner and service — bca20a829e
+- [x] 1.2 Register messages attachment access resolver and regenerate registry — 7c8dfddf7d
+- [x] 1.3 Add partition backfill migration for existing message attachments — 7bfa04d968
 
 ### Phase 2: Message attachment linking & forwarding integrity
 
