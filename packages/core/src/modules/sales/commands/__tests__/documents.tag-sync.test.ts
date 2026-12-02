@@ -109,6 +109,7 @@ function makeEm(existingTagIds: string[], shape: AssignmentShape = 'entity') {
     persist: jest.fn(),
     remove: jest.fn(),
     nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
     count: jest.fn(async () => 0),
     clear: jest.fn(),
     transactional: async (work: (tx: unknown) => Promise<unknown>) => work(em),

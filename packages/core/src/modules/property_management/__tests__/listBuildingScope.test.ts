@@ -235,7 +235,9 @@ describe('sealed list scope keeps legitimate filtering working', () => {
     permitted.value = [BUILDING_A]
     const query = advancedFilter([{ field: 'name', op: 'contains', value: 'Desk' }])
     const merged = mergedListFilter(await captured[unitsIndex].buildFilters!({ ...query }, ctxOf()), query)
-    expect(merged.name).toEqual({ $ilike: '%Desk%' })
+    expect(unconditional(merged)).toEqual(
+      expect.arrayContaining([{ field: 'name', op: 'ilike', value: '%Desk%' }]),
+    )
     expectEveryRowScoped(merged, 'building_id', [BUILDING_A])
   })
 
