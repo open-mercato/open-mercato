@@ -17,6 +17,7 @@ import path from 'node:path'
  * span before the underlying call fails.
  */
 const pkgRoot = path.resolve(__dirname, '../..')
+const PROBE_TIMEOUT_MS = 120_000
 
 const CHILD_SCRIPT = `
 import assert from 'node:assert/strict'
@@ -60,6 +61,8 @@ try {
   await client.end()
   stage('query')
   await assert.rejects(client.query('SELECT $1::text', ['pii-sentinel-value']))
+  stage('inlined-query')
+  await assert.rejects(client.query('select "s0".* from "sessions" as "s0" where "s0"."id" = \\'pii-sentinel-value\\' limit 1'))
   stage('flush-spans')
   await processor.forceFlush()
   const spans = exporter.getFinishedSpans().map((span) => ({ name: span.name, attributes: span.attributes }))
@@ -91,7 +94,7 @@ function runChild(order: string): ProbeSpan[] {
         OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:1',
         OM_LOG_LEVEL: 'error',
       },
-      timeout: 30_000,
+      timeout: PROBE_TIMEOUT_MS,
     })
     const line = (result.stdout || '').split('\n').find((candidate) => candidate.startsWith('SPANS='))
     if (result.error || result.status !== 0 || result.signal || !line) {
@@ -109,10 +112,13 @@ describe('OTLP provider pg instrumentation', () => {
     (order) => {
       const spans = runChild(order)
       expect(spans.some((span) => span.name.startsWith('pg.query'))).toBe(true)
-      // enhancedDatabaseReporting must stay off in the provider's default wiring:
-      // the statement text may appear, bound values must not.
+      // enhancedDatabaseReporting must stay off in the provider's default wiring,
+      // and values inlined into the SQL text (as MikroORM sends every query) must
+      // be sanitized out: the statement shape may appear, the values must not.
       expect(JSON.stringify(spans)).not.toContain('pii-sentinel-value')
+      const statements = spans.flatMap((span) => [span.attributes['db.query.text'], span.attributes['db.statement']])
+      expect(statements).toContain('select "s0".* from "sessions" as "s0" where "s0"."id" = ? limit ?')
     },
-    35_000,
+    PROBE_TIMEOUT_MS + 10_000,
   )
 })

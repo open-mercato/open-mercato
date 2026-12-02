@@ -1,5 +1,6 @@
 "use client";
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -106,7 +107,7 @@ type VariantPriceRequest = {
   variantDraftId: string;
   priceKindId: string;
   currencyCode: string;
-  amount: number;
+  amount: string;
   displayMode: PriceKindSummary["displayMode"];
   taxRateId: string | null;
   taxRateValue: number | null;
@@ -238,7 +239,8 @@ export default function CreateCatalogProductPage() {
   );
   const router = useRouter();
   const searchParams = useSearchParams();
-  const fromInboxAction = searchParams.get("fromInboxAction");
+  const inboxEnabled = useModuleEnabled("inbox_ops")
+  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
 
   const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
     if (!fromInboxAction) return null;
@@ -643,7 +645,7 @@ export default function CreateCatalogProductPage() {
                 const value = variant.prices?.[priceKind.id]?.amount?.trim();
                 if (!value) continue;
                 const amountValidation = validateCatalogPriceAmountInput(
-                  Number(value),
+                  value.replace(",", "."),
                 );
                 if (!amountValidation.ok) {
                   throw createCrudFormError(
@@ -658,7 +660,7 @@ export default function CreateCatalogProductPage() {
                         ),
                   );
                 }
-                const numeric = amountValidation.numeric;
+                const exactAmount = amountValidation.exact;
                 const currencyCode =
                   typeof priceKind.currencyCode === "string" &&
                   priceKind.currencyCode.trim().length
@@ -677,7 +679,7 @@ export default function CreateCatalogProductPage() {
                   variantDraftId: variant.id,
                   priceKindId: priceKind.id,
                   currencyCode,
-                  amount: numeric,
+                  amount: exactAmount,
                   displayMode: priceKind.displayMode,
                   taxRateId: resolvedVariantTaxRateId ?? null,
                   taxRateValue: resolvedVariantTaxRate ?? null,
@@ -1345,7 +1347,7 @@ function ProductBuilder({
 
   return (
     <div className="space-y-6">
-      <nav className="flex gap-6 border-b pb-2 text-sm font-medium">
+      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium">
         {steps.map((step, index) => (
           <Button
             key={step}
@@ -1618,7 +1620,7 @@ function ProductBuilder({
               value={(Array.isArray(values.variants) ? values.variants : []).find((v) => v.isDefault)?.id ?? ''}
               onValueChange={(next) => markDefaultVariant(next)}
             >
-            <div className="w-full overflow-x-auto">
+            <div className="relative w-full overflow-x-auto">
               <table className="w-full min-w-[900px] table-fixed border-collapse text-sm">
                 <thead className="bg-muted/50">
                   <tr>
@@ -1797,7 +1799,8 @@ function ProductBuilder({
                               {kind.currencyCode ?? "—"}
                             </span>
                             <Input
-                              type="number"
+                              type="text"
+                              inputMode="decimal"
                               value={variant.prices?.[kind.id]?.amount ?? ""}
                               onChange={(event) =>
                                 setVariantPrice(
@@ -1807,8 +1810,6 @@ function ProductBuilder({
                                 )
                               }
                               placeholder="0.00"
-                              min={0}
-                              step="any"
                             />
                           </div>
                         </td>

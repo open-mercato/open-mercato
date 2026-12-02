@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import type { AgentRunSource } from '../../data/entities'
 
 /**
  * Direct-DB seed helpers for the TC-AGENT-PERF-* specs.
@@ -24,6 +25,8 @@ export type AgentRunSeed = {
   organizationId: string
   agentId: string
   status?: 'running' | 'ok' | 'error' | 'cancelled'
+  source?: AgentRunSource
+  latencyMs?: number
   createdAt: Date
   /** Forensic completion timestamp (TC-AGENT-HONESTY-001); null/absent = not stamped. */
   completedAt?: Date | null
@@ -80,7 +83,7 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
       chunk.forEach((row, index) => {
         const base = params.length
         tuples.push(
-          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8})`,
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`,
         )
         params.push(
           ids[start + index],
@@ -91,10 +94,12 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
           SEED_PAYLOAD,
           row.createdAt,
           row.completedAt ?? null,
+          row.source ?? 'runtime',
+          row.latencyMs ?? null,
         )
       })
       await client.query(
-        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at)
+        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms)
          values ${tuples.join(', ')}`,
         params,
       )
@@ -145,6 +150,24 @@ export async function insertAgentProposalFixtures(rows: AgentProposalSeed[]): Pr
 export async function deleteAgentRunsByIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return
   await withClient(async (client) => {
+    await client.query('delete from agent_runs where id = any($1::uuid[])', [ids])
+  })
+}
+
+/** Hard-deletes runs produced by a real agent run together with their trace and proposal rows. */
+export async function deleteAgentRunsWithTraceByIds(ids: string[]): Promise<void> {
+  if (ids.length === 0) return
+  await withClient(async (client) => {
+    for (const table of [
+      'agent_tool_calls',
+      'agent_spans',
+      'agent_eval_results',
+      'agent_guardrail_checks',
+      'agent_context_bundles',
+    ]) {
+      await client.query(`delete from ${table} where agent_run_id = any($1::uuid[])`, [ids])
+    }
+    await client.query('delete from agent_proposals where run_id = any($1::uuid[])', [ids])
     await client.query('delete from agent_runs where id = any($1::uuid[])', [ids])
   })
 }
