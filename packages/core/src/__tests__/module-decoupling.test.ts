@@ -125,6 +125,9 @@ import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/m
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
+import fs from 'node:fs'
+import path from 'node:path'
+import { getDataExitDeclarations } from '@open-mercato/shared/modules/data-exit'
 
 // Build module list that mirrors enabled modules without catalog/sales/api_keys
 function buildReducedModules(): Module[] {
@@ -542,6 +545,47 @@ describe('Module Decoupling', () => {
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
+    })
+  })
+
+  describe('8. modules boot without data_exit', () => {
+    it('registers modules carrying data-exit declarations without executing them', () => {
+      const estimate = jest.fn(async () => ({ records: 0, exact: true }))
+      const exportRows = jest.fn(async function* () {})
+      const declaringModules: Module[] = [
+        ...reducedModules,
+        {
+          id: 'sales',
+          dataExit: {
+            strategies: [{ id: 'sales.documents', entities: ['sales:sales_order'], estimate, export: exportRows }],
+          },
+        },
+      ]
+
+      registerModules(declaringModules)
+
+      expect(tryGetModules()?.some((mod) => mod.id === 'data_exit')).toBe(false)
+      expect(getDataExitDeclarations(declaringModules).map((entry) => entry.moduleId)).toEqual(['sales'])
+      expect(estimate).not.toHaveBeenCalled()
+      expect(exportRows).not.toHaveBeenCalled()
+    })
+
+    it('no OSS core source imports the enterprise data_exit module', () => {
+      const coreSrc = path.resolve(__dirname, '..')
+      const offenders: string[] = []
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === '__tests__') continue
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (/\.(ts|tsx)$/.test(entry.name)) {
+            const source = fs.readFileSync(full, 'utf8')
+            if (/@open-mercato\/enterprise\/modules\/data_exit|modules\/data_exit\//.test(source)) offenders.push(full)
+          }
+        }
+      }
+      walk(coreSrc)
+      expect(offenders).toEqual([])
     })
   })
 })
