@@ -18,8 +18,8 @@
 | 2 | 2.1 | Scaffold data_exit module, ACL, setup, enable flag + template sync | inline | done | 265e3c6a74 |
 | 2 | 2.2 | Entities, migration and record-access helper | inline | done | 6bc66a91ae |
 | 2 | 2.3 | Scope resolution with parent rules | inline | done | bff55ea02b |
-| 2 | 2.4 | Secrets denylist with guard test | inline | done | pending |
-| 2 | 2.5 | Default table-json exporter (encrypted and plain) | inline | todo | — |
+| 2 | 2.4 | Secrets denylist with guard test | inline | done | a6ad5d8d92 |
+| 2 | 2.5 | Default table-json exporter (encrypted and plain) | inline | done | pending |
 | 2 | 2.6 | Streaming ZIP part writer with cap and oversize parts | inline | todo | — |
 | 2 | 2.7 | Planner, estimator and manifest | inline | todo | — |
 | 2 | 2.8 | Run executor to a local directory and CLI estimate/export | inline | todo | — |
