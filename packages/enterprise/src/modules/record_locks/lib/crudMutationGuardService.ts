@@ -155,6 +155,7 @@ export function createRecordLockCrudMutationGuardService(
       const recordLockInput: Parameters<RecordLockService['validateMutation']>[0] = {
         tenantId: input.tenantId,
         organizationId: input.organizationId ?? null,
+        ...(input.organizationScope !== undefined ? { organizationScope: input.organizationScope } : {}),
         userId: input.userId,
         resourceKind: input.resourceKind,
         resourceId: input.resourceId,

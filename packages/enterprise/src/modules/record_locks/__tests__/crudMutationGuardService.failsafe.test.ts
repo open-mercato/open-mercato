@@ -31,9 +31,17 @@ function floor409(): OssCrudMutationGuardServiceLike {
   }
 }
 
+const organizationScope = {
+  tenantId: 'tenant-1',
+  selectedId: null,
+  allowedIds: ['org-1'],
+  filterIds: ['org-1'],
+}
+
 const baseInput = {
   tenantId: 'tenant-1',
   organizationId: 'org-1',
+  organizationScope,
   userId: 'user-2',
   resourceKind: 'catalog.product',
   resourceId: 'product-1',
@@ -136,6 +144,7 @@ describe('record-lock CRUD guard decorator — fail-safe (H1–H3)', () => {
     if (result.ok) throw new Error('expected enrichment 409')
     expect(result.status).toBe(409)
     expect(result.body.code).toBe('record_lock_conflict')
+    expect(recordLockService.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ organizationScope }))
   })
 })
 
@@ -181,11 +190,13 @@ describe('record-lock CRUD guard decorator — Keep my changes vs the floor', ()
     expect(result).toEqual({ ok: true, shouldRunAfterSuccess: true, metadata: null })
     expect(canKeepMineOverrideStaleVersion).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'user-2',
+      organizationScope,
       resourceKind: 'catalog.product',
       resourceId: 'product-1',
       headers: expect.objectContaining({ resolution: 'accept_mine', conflictId }),
     }), FLOOR_CURRENT_VERSION)
     expect(validateMutation).toHaveBeenCalledTimes(1)
+    expect(validateMutation).toHaveBeenCalledWith(expect.objectContaining({ organizationScope }))
   })
 
   test('an unverified keep-mine retry keeps the floor 409 and skips the enrichment', async () => {
