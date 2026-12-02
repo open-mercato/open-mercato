@@ -778,3 +778,34 @@ test('CLI --dry-run prints JSON plan and exits 0 when no runs are planned', () =
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('planRelatedUnitTests onlyWorkspace keeps that workspace and turns a root-infra full suite into its full run', () => {
+  const root = createFixtureRepo()
+  try {
+    const related = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/core/src/modules/configs/index.ts', 'packages/ui/src/Button.tsx'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.equal(related.fullSuite, false)
+    assert.deepEqual(related.jestRuns.map((run) => [run.workspaceDir, run.mode]), [['packages/core', 'related']])
+    assert.deepEqual(related.nonJestWorkspaces, [])
+
+    const untouched = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/ui/src/Button.tsx'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.deepEqual(untouched, { fullSuite: false, jestRuns: [], nonJestWorkspaces: [] })
+
+    const infra = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['jest.setup.ts'],
+      onlyWorkspace: 'packages/core/',
+    })
+    assert.equal(infra.fullSuite, false)
+    assert.deepEqual(infra.jestRuns.map((run) => [run.workspaceDir, run.mode]), [['packages/core', 'full']])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

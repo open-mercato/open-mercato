@@ -211,6 +211,7 @@ export function runJobScopeStep({
   baseCommitPresent = true,
   nmCacheHit = 'true',
   resolverSource,
+  workspacePackages = {},
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-step-'))
   try {
@@ -223,6 +224,10 @@ export function runJobScopeStep({
     const workspace = path.join(directory, 'workspace')
     fs.mkdirSync(path.join(workspace, 'node_modules/.bin'), { recursive: true })
     fs.writeFileSync(path.join(workspace, 'node_modules/.bin/turbo'), TURBO_STUB, { mode: 0o755 })
+    for (const [workspaceDir, name] of Object.entries(workspacePackages)) {
+      fs.mkdirSync(path.join(workspace, workspaceDir, 'src/modules'), { recursive: true })
+      fs.writeFileSync(path.join(workspace, workspaceDir, 'package.json'), JSON.stringify({ name }))
+    }
     const output = path.join(directory, 'output')
     const summary = path.join(directory, 'summary')
     const calls = path.join(directory, 'calls')

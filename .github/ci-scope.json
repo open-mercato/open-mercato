@@ -80,7 +80,8 @@
         "jest.dom.setup.ts",
         "scripts/jest-typescript-resolver.cjs",
         "scripts/jest-mikroorm-transformer.cjs",
-        "scripts/ci/yarn-retry-on-install-crash.sh"
+        "scripts/ci/yarn-retry-on-install-crash.sh",
+        "scripts/ci/run-related-unit-tests.mts"
       ]
     },
     "documents-multi-instance": {
@@ -93,6 +94,9 @@
         "@open-mercato/webhooks",
         "@open-mercato/queue"
       ],
+      "modules": {
+        "@open-mercato/core": ["auth", "availability", "catalog", "communication_channels", "configs", "customer_accounts", "customers", "devices", "ecommerce", "entities", "eudr", "integrations", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "wms", "workflows"]
+      },
       "paths": [
         "package.json",
         "turbo.json",
