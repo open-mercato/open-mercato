@@ -58,7 +58,7 @@
   "record_locks.settings.allow_force_unlock": "Erzwungenes Entsperren erlauben",
   "record_locks.settings.allow_incoming_override": "Überschreiben eingehender Änderungen erlauben",
   "record_locks.settings.allow_incoming_override_hint": "Benutzer benötigen weiterhin das Feature record_locks.override_incoming, um bei Konflikten ihre Version zu behalten.",
-  "record_locks.settings.allow_incoming_override_permissions_link": "Check permissions",
+  "record_locks.settings.allow_incoming_override_permissions_link": "Berechtigungen prüfen",
   "record_locks.settings.description": "Konfiguration von optimistic/pessimistic Sperrstrategien und Konfliktbehandlung.",
   "record_locks.settings.enabled": "Datensatzsperren aktivieren",
   "record_locks.settings.enabled_resources": "Aktivierte Ressourcen",

@@ -58,7 +58,7 @@
   "record_locks.settings.allow_force_unlock": "Permitir desbloqueo forzado",
   "record_locks.settings.allow_incoming_override": "Permitir sobrescribir cambios entrantes",
   "record_locks.settings.allow_incoming_override_hint": "Los usuarios aún necesitan el permiso record_locks.override_incoming para conservar su versión durante conflictos.",
-  "record_locks.settings.allow_incoming_override_permissions_link": "Check permissions",
+  "record_locks.settings.allow_incoming_override_permissions_link": "Comprobar permisos",
   "record_locks.settings.description": "Configura estrategias optimistic/pessimistic y resolución de conflictos.",
   "record_locks.settings.enabled": "Habilitar bloqueo de registros",
   "record_locks.settings.enabled_resources": "Recursos habilitados",
