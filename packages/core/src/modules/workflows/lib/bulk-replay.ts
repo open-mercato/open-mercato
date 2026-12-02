@@ -166,7 +166,10 @@ export async function runBulkReplay(params: {
         organizationId: scope.organizationId,
       })
 
-      if (!instance || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null, instance.metadata ?? null)) {
+      const awaitingAgentReview = action === 'retry' &&
+        instance?.status === 'PAUSED' &&
+        instance.metadata?.attention?.reason === 'DISPOSITION_SLA_BREACH'
+      if (!instance || awaitingAgentReview || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null, instance.metadata ?? null)) {
         skippedCount += 1
       } else if (action === 'retry') {
         await retryInstance(em, container, instance)

@@ -295,6 +295,7 @@ if (enterpriseModulesEnabled) {
     { id: 'tenant_boundaries', from: '@open-mercato/enterprise' },
     { id: 'record_locks', from: '@open-mercato/enterprise' },
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
+    { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
   )
 }
