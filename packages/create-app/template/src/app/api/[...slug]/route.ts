@@ -781,8 +781,16 @@ async function routeAdmittedRequest(
   }
 }
 
+function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
+  if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
+    response.headers.set('Cache-Control', 'private, no-store')
+  }
+  return response
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
-  return handleRequest('GET', req, params)
+  const response = await handleRequest('GET', req, params)
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
@@ -790,7 +798,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   if (req.nextUrl.pathname === `/api${crudFormSectionsResolvePath}`) {
     for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) response.headers.set(name, value)
   }
-  return response
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {

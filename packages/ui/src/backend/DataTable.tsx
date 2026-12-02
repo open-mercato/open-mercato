@@ -1286,15 +1286,13 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
       className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
     >
-      {/* Always-visible short grip marks the column edge as resizable; it grows
-          to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
           'w-0.5 rounded-full transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full bg-muted-foreground'
+            : 'h-3.5 bg-border group-hover/resize:h-full',
         )}
       />
     </div>
@@ -1812,18 +1810,20 @@ function DataTableImpl<T extends RowData>({
   const { widgets: columnWidgets, isLoading: injectedColumnsLoading, error: injectedColumnsError } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'columns') : '__disabled__:columns',
   )
+  const { widgets: rowActionWidgets, isLoading: injectedRowActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
+  )
+  const { widgets: bulkActionWidgets, isLoading: injectedBulkActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
+  )
   const [hasInitializedColumns, setHasInitializedColumns] = React.useState(false)
-  const columnsPending = Boolean(isLoading || (extensionTableId && injectedColumnsLoading))
+  const columnsPending = Boolean(isLoading || (extensionTableId && (
+    injectedColumnsLoading || injectedRowActionsLoading || injectedBulkActionsLoading
+  )))
   const isInitializingColumns = !hasInitializedColumns && columnsPending
   React.useEffect(() => {
     if (!columnsPending) setHasInitializedColumns(true)
   }, [columnsPending])
-  const { widgets: rowActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
-  )
-  const { widgets: bulkActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
-  )
   const { widgets: filterWidgets } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'filters') : '__disabled__:filters',
   )

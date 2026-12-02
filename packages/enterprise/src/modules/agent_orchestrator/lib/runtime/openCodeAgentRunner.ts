@@ -256,7 +256,7 @@ export class OpenCodeAgentRunner {
     const em = this.container.resolve<EntityManager>('em')
     const userRoleIds = await this.getUserRoleIds(em, ctx.userId, ctx.tenantId)
     const sessionToken = generateSessionToken()
-    await createSessionApiKey(em, {
+    const sessionKey = await createSessionApiKey(em, {
       sessionToken,
       userId: ctx.userId,
       userRoles: userRoleIds,
@@ -394,7 +394,16 @@ export class OpenCodeAgentRunner {
       }
 
       const integrity = entry.integrity?.length
-        ? await this.runIntegrityPipeline({ entry, ctx, commandCtx, runId, businessInput, capturedOutcome, capturedToolCalls })
+        ? await this.runIntegrityPipeline({
+            entry,
+            ctx,
+            commandCtx,
+            runId,
+            businessInput,
+            capturedOutcome,
+            capturedToolCalls,
+            sessionKeyId: sessionKey.keyId,
+          })
         : null
       integrityRawOutputKey = integrity?.rawOutputKey ?? null
       const outputGuardResults =
@@ -625,6 +634,7 @@ export class OpenCodeAgentRunner {
     businessInput: unknown
     capturedOutcome: unknown
     capturedToolCalls: readonly CapturedToolCall[]
+    sessionKeyId: string
   }): Promise<{
     finalOutput: unknown
     guardResults: GuardResults
@@ -649,7 +659,11 @@ export class OpenCodeAgentRunner {
         allowedTools,
         attemptedTools: [],
         guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-        scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+        scope: {
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          principal: { userId: ctx.userId || null, apiKeyId: args.sessionKeyId },
+        },
         container: this.container,
         shadow: !isAgentIntegrityEnforced(),
       })
