@@ -45,8 +45,26 @@ function normalizeModuleId(moduleId: string): string {
   return moduleId.trim().toLowerCase()
 }
 
+function normalizeSpecPath(specPath: string): string {
+  return specPath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+}
+
 export function parseIntegrationModuleList(value: string | undefined): Set<string> {
   return new Set((value ?? '').split(',').map(normalizeModuleId).filter(Boolean))
+}
+
+export function parseIntegrationSpecList(value: string | undefined): Set<string> {
+  return new Set((value ?? '').split(',').map(normalizeSpecPath).filter(Boolean))
+}
+
+export function filterIntegrationSpecsForPaths<T extends Pick<IntegrationSpecDiscoveryItem, 'path'>>(
+  specs: T[],
+  specPaths: Set<string>,
+): T[] {
+  if (specPaths.size === 0) return specs
+  const normalizedSpecPaths = new Set(Array.from(specPaths, normalizeSpecPath).filter(Boolean))
+  if (normalizedSpecPaths.size === 0) return specs
+  return specs.filter((spec) => normalizedSpecPaths.has(normalizeSpecPath(spec.path)))
 }
 
 export function filterIntegrationSpecsForModules<T extends Pick<IntegrationSpecDiscoveryItem, 'moduleName' | 'requiredModules'>>(
