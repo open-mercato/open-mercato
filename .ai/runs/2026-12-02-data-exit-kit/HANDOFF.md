@@ -1,24 +1,25 @@
 # Handoff — 2026-12-02-data-exit-kit
 
-**Last updated:** 2026-12-02T10:51:42Z
+**Last updated:** 2026-12-02T11:07:05Z
 **Branch:** feat/data-exit-kit
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/11515 (draft)
+**Current phase/step:** Phase 2 Step 2.6
+**Last commit:** 46d59a5355 — feat(data_exit): add default table-json exporter
 
 ## What just happened
-- Run folder created from spec `.ai/specs/enterprise/2026-11-25-data-exit-kit.md` (spec PR #10669, issue #10671).
+- Phase 1 (OSS contract, generator, decoupling test) and Steps 2.1–2.5 landed; checkpoint 1 green.
 
 ## Next concrete action
-- Start Step 1.1 (shared data-exit declaration contract).
+- Step 2.6: streaming ZIP64 part writer (no new dependency — node:zlib deflateRaw + crc32).
 
 ## Blockers / open questions
-- Q2, Q3, Q4 are ⚠ NEEDS HUMAN CONFIRMATION in the spec; implemented with recommended defaults and the PR stays draft.
+- Spec Q2/Q3/Q4 ⚠ NEEDS HUMAN CONFIRMATION (defaults implemented; PR stays draft).
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: pending first UI checkpoint
-- Database/migration state: clean
+- Dev runtime runnable: yes (apps/mercato/.env local, gitignored; Postgres container om-data-exit-pg on 127.0.0.1:55432)
+- Browser / UI checks: none yet (no UI in window)
+- Database/migration state: data_exit migration generated, not applied
+- git hooks need TMPDIR=/tmp (tsx IPC socket path too long under the cezar tmp dir)
 
 ## Worktree
 - Path: .ai/cezar/worktrees/01686e9b-73de-49ae-ae56-d90088cdc168 (cezar task worktree)

@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Decision: engine routed to om-auto-create-pr-loop (24 Steps > threshold 20).
 - Decision: Q2/Q3/Q4 implemented with recommended defaults; PR kept draft under the assumptions guard.
+
+## 2026-12-02T11:07:05Z — checkpoint 1
+- Steps 1.1..2.5 verified (typecheck shared/cli/enterprise, targeted jest, build, generate, i18n, template sync).
+- Decision: no ZIP dependency available; writing an internal streaming ZIP64 writer on node:zlib to avoid an Ask-First production dependency.
+- Decision: added explicit parent rules (messages/forms child tables) and a global-table registry so every snapshot table resolves to a tenant rule.
