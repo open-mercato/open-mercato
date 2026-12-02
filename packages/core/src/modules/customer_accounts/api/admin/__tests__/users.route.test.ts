@@ -403,7 +403,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, roleBeta.id],
     }
@@ -445,7 +445,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const crossOrgRoleId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, crossOrgRoleId],
     }
@@ -474,7 +474,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const foreignCompanyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: foreignCompanyId,
     }
@@ -504,6 +504,30 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     expect(mockCreateUser).not.toHaveBeenCalled()
   })
 
+<<<<<<< HEAD
+=======
+  it('rejects a CRM company link without querying CRM when customers is disabled', async () => {
+    mockFindMetadata.mockReturnValue(undefined)
+    const req = buildRequest('http://localhost/api/customer_accounts/admin/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        password: 'Secret12345!',
+        displayName: 'New User',
+        customerEntityId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      }),
+    })
+
+    const res = await POST(req)
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ ok: false, error: 'Company not found' })
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
+>>>>>>> 282bc002de (fix(auth): enforce password policy on credential creation (#8582))
   it('persists a customerEntityId that is an owned company in the caller scope', async () => {
     mockEmFind.mockResolvedValue([])
     const ownedCompanyId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -511,7 +535,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: ownedCompanyId,
     }
@@ -530,3 +554,187 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     expect(companyUpdate).toBeDefined()
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('admin /api/customer_accounts/admin/users — POST target organization (#5576)', () => {
+  const targetOrgId = '66666666-6666-4666-8666-666666666666'
+  const createdUserId = '77777777-7777-4777-8777-777777777777'
+
+  function postRequest(body: Record<string, unknown>) {
+    return buildRequest('http://localhost/api/customer_accounts/admin/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        password: 'Secret12345!',
+        displayName: 'New User',
+        ...body,
+      }),
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockFindByEmail.mockResolvedValue(null)
+    mockCreateUser.mockResolvedValue({ id: createdUserId, email: 'new@example.com', displayName: 'New User' })
+    mockEmCreate.mockImplementation((_entity: unknown, data: unknown) => data)
+    mockEmFind.mockResolvedValue([])
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: targetOrgId,
+      filterIds: [targetOrgId],
+      allowedIds: null,
+      tenantId,
+    })
+  })
+
+  it('creates the user in the requested organization and scopes roles to it', async () => {
+    mockEmFind.mockImplementation(async (entity: unknown, where: any) => {
+      if (entity === CustomerRole && where?.organizationId === targetOrgId) return [{ id: roleAlpha.id, name: 'Alpha' }]
+      return []
+    })
+
+    const res = await POST(postRequest({ organizationId: targetOrgId, roleIds: [roleAlpha.id] }))
+
+    expect(res.status).toBe(201)
+    expect(mockResolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedId: targetOrgId, tenantId }),
+    )
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(
+      adminId,
+      ['customer_accounts.manage'],
+      { tenantId, organizationId: targetOrgId },
+    )
+    const roleFinds = mockEmFind.mock.calls.filter((call) => call[0] === CustomerRole)
+    expect(roleFinds[0][1]).toMatchObject({ tenantId, organizationId: targetOrgId })
+    expect(mockCreateUser).toHaveBeenCalledWith(
+      'new@example.com',
+      'Secret12345!',
+      'New User',
+      { tenantId, organizationId: targetOrgId },
+    )
+  })
+
+  it('rejects an organization the scope resolver refuses to grant', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: orgId,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const res = await POST(postRequest({ organizationId: targetOrgId }))
+    const body = await res.json()
+
+    expect(res.status).toBe(400)
+    expect(body).toEqual({ ok: false, error: 'Organization not found' })
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('rejects an organization resolved under a different tenant', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: targetOrgId,
+      filterIds: [targetOrgId],
+      allowedIds: null,
+      tenantId: '88888888-8888-4888-8888-888888888888',
+    })
+
+    const res = await POST(postRequest({ organizationId: targetOrgId }))
+
+    expect(res.status).toBe(400)
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when the caller lacks customer_accounts.manage in the requested organization', async () => {
+    mockRbac.userHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: any) => (
+      scope.organizationId !== targetOrgId
+    ))
+
+    const res = await POST(postRequest({ organizationId: targetOrgId }))
+
+    expect(res.status).toBe(403)
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('lets a non-superadmin target another organization the scope resolver grants', async () => {
+    mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
+
+    const res = await POST(postRequest({ organizationId: targetOrgId }))
+
+    expect(res.status).toBe(201)
+    expect(mockResolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedId: targetOrgId, tenantId }),
+    )
+    expect(mockCreateUser).toHaveBeenCalledWith(
+      'new@example.com',
+      'Secret12345!',
+      'New User',
+      { tenantId, organizationId: targetOrgId },
+    )
+  })
+
+  it('accepts the active organization when a non-superadmin sends it explicitly', async () => {
+    mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
+
+    const res = await POST(postRequest({ organizationId: orgId }))
+
+    expect(res.status).toBe(201)
+    expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
+    expect(mockCreateUser).toHaveBeenCalledWith(
+      'new@example.com',
+      'Secret12345!',
+      'New User',
+      { tenantId, organizationId: orgId },
+    )
+  })
+
+  it('rejects a malformed organizationId before resolving scope', async () => {
+    const res = await POST(postRequest({ organizationId: 'not-a-uuid' }))
+
+    expect(res.status).toBe(400)
+    expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('keeps the caller organization when no organizationId is sent', async () => {
+    const res = await POST(postRequest({}))
+
+    expect(res.status).toBe(201)
+    expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
+    expect(mockCreateUser).toHaveBeenCalledWith(
+      'new@example.com',
+      'Secret12345!',
+      'New User',
+      { tenantId, organizationId: orgId },
+    )
+  })
+
+  it('falls back to the actor organization under an all-organizations selection instead of creating an org-less user', async () => {
+    mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId: null, actorOrgId: orgId, actorTenantId: tenantId, isSuperAdmin: true })
+
+    const res = await POST(postRequest({}))
+
+    expect(res.status).toBe(201)
+    expect(mockCreateUser).toHaveBeenCalledWith(
+      'new@example.com',
+      'Secret12345!',
+      'New User',
+      { tenantId, organizationId: orgId },
+    )
+  })
+
+  it('answers organization_scope_required when no organization can be resolved', async () => {
+    mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId: null, isSuperAdmin: true })
+
+    const res = await POST(postRequest({}))
+    const body = await res.json()
+
+    expect(res.status).toBe(400)
+    expect(body.code).toBe('organization_scope_required')
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+})
+>>>>>>> 282bc002de (fix(auth): enforce password policy on credential creation (#8582))

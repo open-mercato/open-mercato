@@ -124,6 +124,7 @@ describe('POST /api/customer_accounts/signup', () => {
       displayName: 'Existing User',
     })
 
+<<<<<<< HEAD
     const res = await POST(makeRequest({
       email: 'existing@example.com',
       password: 'Secret123!',
@@ -140,6 +141,28 @@ describe('POST /api/customer_accounts/signup', () => {
     expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
   })
+=======
+      const res = await POST(makeRequest({
+        email: 'existing@example.com',
+        password: 'Secret12345!',
+        displayName: 'Probe User',
+        tenantId,
+        organizationId,
+      }))
+      const body = await res.json()
+
+      expect(res.status).toBe(202)
+      expect(body).toEqual({ ok: true })
+      expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockCreateEmailVerification).not.toHaveBeenCalled()
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
+      expect(mockEqualizeTiming).toHaveBeenCalledWith('Secret12345!')
+      expect(mockPasswordHash).not.toHaveBeenCalled()
+    },
+  )
+>>>>>>> 282bc002de (fix(auth): enforce password policy on credential creation (#8582))
 
   test('returns 202 for a new email and creates the account flow', async () => {
     mockFindOneRole.mockResolvedValueOnce({
@@ -172,5 +195,33 @@ describe('POST /api/customer_accounts/signup', () => {
       organizationId,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+<<<<<<< HEAD
+=======
+    expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
+    expect(mockPasswordHash).not.toHaveBeenCalled()
+  })
+
+  test('releases the email from an expired same-organization pending registration', async () => {
+    mockFindByEmail.mockResolvedValueOnce({
+      id: existingUserId,
+      organizationId,
+      isActive: true,
+      emailVerifiedAt: null,
+      lastLoginAt: null,
+      createdAt: new Date(0),
+    })
+    mockNativeUpdate.mockResolvedValueOnce(1)
+
+    const res = await POST(makeRequest({
+      email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId,
+    }))
+    expect(res.status).toBe(202)
+    expect(mockNativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: existingUserId, tenantId, organizationId, emailVerifiedAt: null, lastLoginAt: null }),
+      expect.objectContaining({ isActive: false, passwordHash: null, deletedAt: expect.any(Date) }),
+    )
+    expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+>>>>>>> 282bc002de (fix(auth): enforce password policy on credential creation (#8582))
   })
 })
