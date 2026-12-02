@@ -284,6 +284,12 @@ rollout and describe the page-scoped meaning in release notes. Any required copy
 or display addition must be separately authorized into scope with i18n, DataTable,
 Notice and existing API helpers; no silent UI expansion in this backend change.
 
+An interactive, commentable backend prototype illustrating the affected Work Inbox
+states (`Q1`–`Q4`, `A1`–`A10`, degraded/empty/role/error states) lives at
+[`.ai/prototypes/work-inbox-bounded-pagination/index.html`](../prototypes/work-inbox-bounded-pagination/index.html)
+(story map: [`.ai/prototypes/work-inbox-bounded-pagination/REQUIREMENTS.md`](../prototypes/work-inbox-bounded-pagination/REQUIREMENTS.md)).
+It is a review aid only and does not authorize new UI controls or waive Phase 0 gates.
+
 ## 📝 Delta
 
 ### Capability: work-inbox
@@ -474,3 +480,6 @@ regressions and SQL spike evidence are future gates, not inferred passes.
 
 - 2026-11-22: Drafted the virtual-key pagination proposal for #8165 after confirming
   the prefix defect at c98419720f; documented approval blockers and test obligations.
+- 2026-12-02: Added interactive `om-mockup-prototype` review mockups under
+  `.ai/prototypes/work-inbox-bounded-pagination/` covering Q1–Q4 and A1–A10 UI states
+  without lifting Phase 0 approval gates.
