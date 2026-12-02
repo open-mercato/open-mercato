@@ -164,6 +164,29 @@ describe('customers.companies.create — parent company', () => {
     expect(log.payload.undo.after.profile).not.toHaveProperty('parentCompanyId')
   })
 
+  it('records the parent restored by a create redo in the redo log', async () => {
+    const company = makeCompany()
+    const after = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const em = makeEm(null, null)
+    const command = handler('customers.companies.create')
+    const result = await command.redo!({
+      input: undefined,
+      logEntry: { resourceId: COMPANY_ID, commandPayload: { undo: { after } } },
+      ctx: makeCtx(em),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(mockAssertCompanyParentAssignable).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID, PARENT_ID)
+
+    const capturedLater = { ...after, profile: { id: 'profile-1', parentCompanyId: OTHER_PARENT_ID } }
+    const log = await command.buildLog!({
+      input: undefined,
+      result,
+      snapshots: { after: capturedLater },
+      ctx: makeCtx(em),
+    } as never) as { payload: { undo: { after: { profile: Record<string, unknown> } } } }
+    expect(log.payload.undo.after.profile.parentCompanyId).toBe(PARENT_ID)
+  })
+
   it('writes nothing when the parent is rejected', async () => {
     mockAssertCompanyParentAssignable.mockRejectedValue(new CrudHttpError(404, { error: 'Parent company not found.' }))
     const em = makeEm(null, null)
@@ -339,6 +362,21 @@ describe('customers.companies.delete — child companies', () => {
     expect(mockWithCompanyHierarchyLock).toHaveBeenCalledWith(em, SCOPE, expect.any(Function))
     expect(mockCountCompanyChildReferences).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID)
     expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('flushes the company removal before the hierarchy lock callback returns', async () => {
+    mockCountCompanyChildReferences.mockResolvedValue(0)
+    const em = makeEm(makeCompany(), makeProfile(null))
+    let flushedAfterRemove = false
+    mockWithCompanyHierarchyLock.mockImplementationOnce(async (lockEm, _scope, fn) => {
+      const value = await fn(lockEm)
+      const removeOrder = Math.max(0, ...(em.remove as jest.Mock).mock.invocationCallOrder)
+      const flushOrder = Math.max(0, ...(em.flush as jest.Mock).mock.invocationCallOrder)
+      flushedAfterRemove = removeOrder > 0 && flushOrder > removeOrder
+      return value
+    })
+    await handler('customers.companies.delete').execute({ query: { id: COMPANY_ID } }, makeCtx(em))
+    expect(flushedAfterRemove).toBe(true)
   })
 
   it('refuses to undo a create while the company has gained children', async () => {

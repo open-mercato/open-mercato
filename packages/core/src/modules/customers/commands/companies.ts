@@ -315,6 +315,7 @@ type CompanyUndoPayload = {
 type LockedCompanySnapshots = {
   before?: CompanySnapshot | null
   after?: CompanySnapshot | null
+  restoredParentId?: string | null
 }
 
 /**
@@ -330,6 +331,10 @@ function readLockedCompanySnapshots(result: unknown): LockedCompanySnapshots | u
 
 function snapshotCarriesParent(profile: CompanySnapshot['profile'] | undefined): boolean {
   return profile?.parentCompanyId !== undefined
+}
+
+function withParent(snapshot: CompanySnapshot, parentCompanyId: string | null): CompanySnapshot {
+  return { ...snapshot, profile: { ...snapshot.profile, parentCompanyId } }
 }
 
 function withoutParent(snapshot: CompanySnapshot): CompanySnapshot {
@@ -726,9 +731,14 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const lockedAfter = readLockedCompanySnapshots(result)?.after
+    const locked = readLockedCompanySnapshots(result)
     const unlockedAfter = snapshots.after as CompanySnapshot | undefined
-    const snapshot = lockedAfter ?? (unlockedAfter ? withoutParent(unlockedAfter) : undefined)
+    const restoredParentId = locked?.restoredParentId
+    const snapshot = locked?.after ?? (
+      unlockedAfter
+        ? restoredParentId !== undefined ? withParent(unlockedAfter, restoredParentId) : withoutParent(unlockedAfter)
+        : undefined
+    )
     return {
       actionLabel: translate('customers.audit.companies.create', 'Create company'),
       resourceKind: 'customers.company',
@@ -930,7 +940,9 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     })
     await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(restoredEntity)])
 
-    return { entityId: restoredEntity.id, companyId: restoredProfile.id }
+    const result = { entityId: restoredEntity.id, companyId: restoredProfile.id }
+    if (restoresParent) lockedCompanySnapshots.set(result, { restoredParentId })
+    return result
   },
 }
 
@@ -1409,6 +1421,7 @@ const deleteCompanyCommand: CommandHandler<
           { tenantId: record.tenantId, organizationId: record.organizationId },
         )
         if (txEntity) em.remove(txEntity)
+        await em.flush()
         return { record, profile, labelAssignments, dependencies, snapshot }
       })
 
