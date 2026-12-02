@@ -47,6 +47,8 @@ Stop the product-create variant price inputs from losing characters while typing
 - Step 1.1 stays open. Capture native `keydown`, `beforeinput`, and `input` events and the committed input value on the hosted shard when the existing assertion fails. Use that evidence to identify which layer lost the character before changing the product.
 - Hosted catalog-scoped CI passed 354 cases across two shards. The probe ran eighth on shard 2 and recorded all nine expected input events and matching committed values. Earlier failures occurred roughly 200 cases into a full shard, so repeat the probe in the full matrix. [Catalog-scoped probe](https://github.com/open-mercato/open-mercato/actions/runs/46864237932/job/143404982899)
 
+- Full-matrix CI passed all 319 tests on the catalog shard. The decimal-comma scenario ran 200th, matching the earlier failing runs. All nine expected events reached the focused inputs and the committed React values matched the DOM after each event. No failing event was captured. The temporary probe was removed. Step 1.1 remains open pending new evidence from a failing run. [Full-matrix probe](https://github.com/open-mercato/open-mercato/actions/runs/46867317866/job/143416922403)
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
