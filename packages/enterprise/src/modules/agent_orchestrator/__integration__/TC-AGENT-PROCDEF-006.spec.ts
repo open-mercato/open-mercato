@@ -22,6 +22,7 @@ test('TC-AGENT-PROCDEF-006: Run now accepts input and shows the execution in his
   await acknowledgeGlobalNotices(page)
   await page.goto(`/backend/processes/definitions/${id}`)
   await expect(page.getByRole('heading', { name })).toBeVisible()
+  await expect(page.getByText(en['agent_orchestrator.processDefinitions.runs.empty'], { exact: true })).toBeVisible()
   await page.getByRole('button', { name: en['agent_orchestrator.processDefinitions.detail.runNow'] }).click()
 
   const dialog = page.getByRole('dialog', { name: en['agent_orchestrator.processDefinitions.run.title'] })
@@ -47,4 +48,7 @@ test('TC-AGENT-PROCDEF-006: Run now accepts input and shows the execution in his
   expect(await executions.json()).toMatchObject({
     items: expect.arrayContaining([expect.objectContaining({ id: executionId })]),
   })
+  await expect(page.getByRole('row').filter({
+    hasText: en['agent_orchestrator.processDefinitions.runs.triggeredBy.manual'],
+  })).toBeVisible()
 })

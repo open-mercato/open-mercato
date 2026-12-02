@@ -320,6 +320,8 @@ previously accepted request remains replayable with its existing key.
 
 #11418 uses the existing process executions endpoint for Run now. Browser coverage
 submits the dialog against a new manual-trigger fixture and reads the accepted run back.
+Per-definition history bypasses the CRUD list cache because process commands and
+workflow projection updates write outside the CRUD factory.
 
 #11419 marks generated single-agent transitions as automatic and opts their agent step
 into using business fields from the workflow context when there is no explicit input
