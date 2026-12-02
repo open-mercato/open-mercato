@@ -46,9 +46,11 @@ PR: #11280
 
 - [x] 4.1 Merge latest `main` and resolve conflicts (`UPGRADE_NOTES.md`, `package.json`, `integration-discovery.ts`, `DealsTimelineBoard.tsx`) — 85669fccc1
 - [x] 4.2 Fix all `@Kapsik89` QA findings (#11524, #11525, #7901, #11526, #11527 / #6545) and CI failures (`preset-boot.yml`, `Dockerfile`) — 9d71b1cd75, a059481de7
-- [ ] 4.3 Verify fixes with full validation gate, code review, and `om-auto-qa-pr` browser QA
+- [x] 4.3 Verify fixes with full validation gate, code review, and `om-auto-qa-pr` browser QA — a23c25b074
 
 ## Verification
+
+- Phase 4 QA remediation & CI stabilization (`85669fccc1`, `9d71b1cd75`, `a059481de7`, `a23c25b074`): local validation (`yarn build:packages`, `yarn generate`, `yarn typecheck`, `yarn build:app`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn template:sync`, `yarn check:module-coupling`, `yarn logger:check-console`, DS lint on changed `.tsx`, `playwright-install-retry.test.mjs`, `dockerfile-runtime-copy.test.mjs`, and targeted Core/UI/CLI Jest suites) passed; independent code-review findings were resolved in `a23c25b074`; live Chromium `om-auto-qa-pr` browser QA against an ephemeral production build verified F-02 (#11525), F-03 (#7901), F-04 (#11526), and F-05 (#11527 / #6545) on desktop + mobile with 0 console errors and 0 5xx responses (F-01 #11524 is covered by unit tests and `TC-SALES-9207-customers-optional.spec.ts` for the packed Customers-free Fulfillment preset).
 
 - The [packed preset workflow](https://github.com/open-mercato/open-mercato/actions/runs/46448140901) passed all six jobs, including inventory-only WMS, fulfillment with Customers disabled, and legacy activation.
 - Local validation used Node 24.22.3. Package builds, generation, translation checks, typecheck, and the production app build passed. The repository unit run passed 51 of 52 tasks, including 33,921 Core tests. The final starter rerun passed 1,318 tests with six skipped after regenerating the source links and updating the preset assertion.
