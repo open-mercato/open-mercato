@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../services/ssoConfigService'
+import { SsoDomainProofService } from '../../../services/ssoDomainProofService'
+import { isDomainOwnershipVerificationDisabled } from '../../../lib/domain-ownership-policy'
 import { ssoConfigAdminUpdateSchema } from '../../../data/validators'
 import { resolveSsoAdminContext } from '../../admin-context'
 import { handleSsoAdminApiError, ssoErrorResponse } from '../../error-handler'
-import { ScimToken } from '../../../data/entities'
+import { ScimToken, SsoConfig } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -31,8 +33,16 @@ export async function GET(req: Request, ctx: RouteContext) {
 
     const em = container.resolve<EntityManager>('em')
     const activeScimCount = await em.count(ScimToken, { ssoConfigId: id, isActive: true })
+    const proofService = container.resolve<SsoDomainProofService>('ssoDomainProofService')
+    const domainProofs = await proofService.listProofsForConfig(config as unknown as SsoConfig, em)
 
-    return NextResponse.json({ ...config, hasActiveScimTokens: activeScimCount > 0 })
+    return NextResponse.json({
+      ...config,
+      hasActiveScimTokens: activeScimCount > 0,
+      domainProofs,
+      domainOwnershipVerificationDisabled: isDomainOwnershipVerificationDisabled(),
+      isSuperAdmin: scope.isSuperAdmin,
+    })
   } catch (err) {
     return handleSsoAdminApiError(err, 'SSO Config API')
   }

@@ -90,6 +90,19 @@ export const ssoDomainAddSchema = z.object({
   domain: domainString(),
 })
 
+export const ssoDomainChallengeSchema = z.object({
+  domain: domainString(),
+})
+
+export const ssoDomainVerifySchema = z.object({
+  domain: domainString(),
+})
+
+export const ssoDomainReleaseSchema = z.object({
+  domain: domainString(),
+  reason: z.string().trim().min(3).max(500),
+})
+
 export const ssoActivateSchema = z.object({
   active: z.boolean(),
 })
@@ -138,3 +151,6 @@ export type OidcCallbackInput = z.infer<typeof oidcCallbackSchema>
 export type ScimUserPayloadInput = z.infer<typeof scimUserPayloadSchema>
 export type CreateScimTokenInput = z.infer<typeof createScimTokenSchema>
 export type ScimTokenListInput = z.infer<typeof scimTokenListSchema>
+export type SsoDomainChallengeInput = z.infer<typeof ssoDomainChallengeSchema>
+export type SsoDomainVerifyInput = z.infer<typeof ssoDomainVerifySchema>
+export type SsoDomainReleaseInput = z.infer<typeof ssoDomainReleaseSchema>

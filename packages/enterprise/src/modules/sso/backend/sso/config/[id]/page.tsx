@@ -14,6 +14,8 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { surfaceSsoAdminError } from '../../../../components/surfaceSsoAdminError'
+import { SsoDomainsTab } from '../../../../components/SsoDomainsTab'
+import type { SsoDomainProofPublic } from '../../../../lib/domain-proof'
 
 type Tab = 'general' | 'domains' | 'roles' | 'scim' | 'activity'
 
@@ -27,6 +29,9 @@ interface SsoConfigDetail {
   clientId: string | null
   hasClientSecret: boolean
   allowedDomains: string[]
+  domainProofs?: SsoDomainProofPublic[]
+  domainOwnershipVerificationDisabled?: boolean
+  isSuperAdmin?: boolean
   jitEnabled: boolean
   autoLinkByEmail: boolean
   isActive: boolean
@@ -87,10 +92,6 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [autoLinkByEmail, setAutoLinkByEmail] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<string | null>(null)
-
-  // Domains tab state
-  const [domainInput, setDomainInput] = React.useState('')
-  const [domainError, setDomainError] = React.useState('')
 
   const fetchConfig = React.useCallback(async () => {
     setIsLoading(true)
@@ -173,11 +174,21 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       fetchConfig()
     } catch (err) {
       const message = err instanceof Error ? err.message : ''
+      const errCode = err && typeof err === 'object' ? (err as { code?: unknown; body?: { code?: unknown } }).code ?? (err as { body?: { code?: unknown } }).body?.code : undefined
       const isNoDomains = message.toLowerCase().includes('no allowed domains')
+      const isNoVerifiedDomains = errCode === 'no_verified_domains' || message.toLowerCase().includes('verify ownership of at least one')
       if (isNoDomains) {
         const noDomainsMessage = t('sso.admin.error.noDomainsForActivation', 'Add at least one allowed email domain before activating')
         flash(noDomainsMessage, 'error')
         setActivationError(noDomainsMessage)
+        setActiveTab('domains')
+      } else if (isNoVerifiedDomains) {
+        const noVerifiedMessage = t(
+          'sso.errors.noVerifiedDomainsForActivation',
+          'Verify ownership of at least one email domain before activating SSO.',
+        )
+        flash(noVerifiedMessage, 'error')
+        setActivationError(noVerifiedMessage)
         setActiveTab('domains')
       } else {
         setActivationError(surfaceSsoAdminError(err, t, t('sso.admin.error.activationFailed', 'Failed to update activation status'), { onRefresh: fetchConfig }))
@@ -233,53 +244,6 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     }
     flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
     router.push('/backend/sso')
-  }
-
-  const handleAddDomain = async () => {
-    const normalized = domainInput.trim().toLowerCase()
-    if (!normalized) return
-
-    const domainRegex = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/
-    if (!domainRegex.test(normalized) || !normalized.includes('.')) {
-      setDomainError(t('sso.admin.wizard.domain.invalid', 'Invalid domain format'))
-      return
-    }
-
-    try {
-      await runMutationWithContext(
-        () => apiCallOrThrow(
-          `/api/sso/config/${configId}/domains`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ domain: normalized }),
-          },
-          { errorMessage: t('sso.admin.error.domainAddFailed', 'Failed to add domain') },
-        ),
-        { domain: normalized },
-      )
-      setDomainInput('')
-      setDomainError('')
-      fetchConfig()
-    } catch (err) {
-      surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
-    }
-  }
-
-  const handleRemoveDomain = async (domain: string) => {
-    try {
-      await runMutationWithContext(
-        () => apiCallOrThrow(
-          `/api/sso/config/${configId}/domains?domain=${encodeURIComponent(domain)}`,
-          { method: 'DELETE' },
-          { errorMessage: t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain') },
-        ),
-        { domain },
-      )
-      fetchConfig()
-    } catch (err) {
-      surfaceSsoAdminError(err, t, t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain'), { onRefresh: fetchConfig })
-    }
   }
 
   if (isLoading) return <Page><PageBody><LoadingMessage label={t('common.loading', 'Loading...')} /></PageBody></Page>
@@ -384,6 +348,26 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
               {activationError}
             </Alert>
           )}
+
+          {config.isActive &&
+            !config.domainOwnershipVerificationDisabled &&
+            Array.isArray(config.domainProofs) &&
+            !config.domainProofs.some((proof) => proof.status === 'verified') &&
+            activeTab !== 'domains' && (
+              <Alert status="warning" data-testid="sso-header-unverified-readiness-alert">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {t(
+                      'sso.admin.domains.activeUnverifiedWarning',
+                      'This SSO configuration is active but has no verified domains. Staff sign-in discovery will not route to this provider until at least one domain is verified.',
+                    )}
+                  </span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setActiveTab('domains')}>
+                    {t('sso.admin.domains.reviewDomains', 'Review domains')}
+                  </Button>
+                </div>
+              </Alert>
+            )}
 
           {/* Tabs */}
           <div className="flex gap-1 border-b">
@@ -515,42 +499,17 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
 
           {activeTab === 'domains' && (
             <div className="rounded-lg border bg-card p-4">
-              <h2 className="mb-4 text-sm font-semibold uppercase text-muted-foreground">
-                {t('sso.admin.section.allowedDomains', 'Allowed Domains')}
-              </h2>
-              <p className="text-sm text-muted-foreground mb-4">
-                {t('sso.admin.wizard.domains.description', 'Users with email addresses matching these domains will be redirected to your SSO provider.')}
-              </p>
-              <div className="flex items-center gap-2 mb-4">
-                <input
-                  type="text"
-                  className="flex-1 rounded-md border px-3 py-2 text-sm"
-                  placeholder={t('sso.admin.wizard.domains.placeholder', 'example.com')}
-                  value={domainInput}
-                  onChange={(e) => { setDomainInput(e.target.value); setDomainError('') }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddDomain() } }}
-                />
-                <Button type="button" variant="outline" onClick={handleAddDomain}>
-                  {t('common.add', 'Add')}
-                </Button>
-              </div>
-              {domainError && <p className="text-sm text-destructive mb-2">{domainError}</p>}
-              {config.allowedDomains.length > 0 ? (
-                <div className="space-y-2">
-                  {config.allowedDomains.map((domain) => (
-                    <div key={domain} className="flex items-center justify-between p-3 border rounded-md">
-                      <code className="text-sm font-mono">{domain}</code>
-                      <Button type="button" variant="ghost" size="sm" onClick={() => handleRemoveDomain(domain)}>
-                        {t('common.remove', 'Remove')}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground py-4 text-center">
-                  {t('sso.admin.domains.empty', 'No domains configured. Add at least one domain before activating SSO.')}
-                </p>
-              )}
+              <SsoDomainsTab
+                configId={configId}
+                configUpdatedAt={config.updatedAt}
+                allowedDomains={config.allowedDomains}
+                domainProofs={config.domainProofs ?? []}
+                isActive={config.isActive}
+                isSuperAdmin={config.isSuperAdmin === true}
+                domainOwnershipVerificationDisabled={config.domainOwnershipVerificationDisabled === true}
+                onRefresh={fetchConfig}
+                runMutationWithContext={runMutationWithContext}
+              />
             </div>
           )}
 
