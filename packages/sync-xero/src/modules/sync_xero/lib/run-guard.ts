@@ -1,7 +1,7 @@
 import { OAuthGrantError } from '@open-mercato/core/modules/integrations/lib/oauth/descriptor'
 import type { IntegrationOAuthGrantService } from '@open-mercato/core/modules/integrations/lib/oauth/grant-service'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
-import { XERO_INTEGRATION_ID } from './constants'
+import { XERO_FIELD_DEFINITIONS_LOCK_NAMESPACE, XERO_INTEGRATION_ID } from './constants'
 import { XeroTestFakesUnavailableError } from './endpoints'
 import { XeroApiError } from './errors'
 import type { XeroScope } from './owner'
@@ -35,6 +35,7 @@ export type XeroRunFailureCode =
   | 'xero.scope_insufficient'
   | 'xero.organisation_not_authorised'
   | 'xero.claim_lock_unavailable'
+  | 'xero.field_definitions_lock_unavailable'
   | 'xero.test_fakes_unavailable'
 
 /** Fixed English sentences: a quiet end's log message or the run's failure message after its code. Never personal data. */
@@ -53,6 +54,7 @@ export const XERO_RUN_MESSAGES: Record<XeroQuietEndCode | XeroRunFailureCode, st
   'xero.scope_insufficient': 'The Xero connection lacks a required permission; reconnect on the Xero tab and allow it.',
   'xero.organisation_not_authorised': 'The Xero Organisation is no longer part of the connection; reconnect and select it.',
   'xero.claim_lock_unavailable': 'The Company claim lock could not be obtained or confirmed; the next run resumes from the last saved position.',
+  'xero.field_definitions_lock_unavailable': 'The lock on the Xero Company fields could not be obtained; the next run creates them again.',
   'xero.test_fakes_unavailable': 'The Xero test fakes of this organization are not running.',
 }
 
@@ -80,7 +82,10 @@ export type XeroRunOutcome = { kind: 'quiet'; code: XeroQuietEndCode } | { kind:
 export function classifyXeroRunError(error: unknown, origin: XeroRunOrigin): XeroRunOutcome | null {
   if (error instanceof XeroRunFailure) return { kind: 'fail', failure: error }
   if (error instanceof XeroTestFakesUnavailableError) return { kind: 'fail', failure: new XeroRunFailure('xero.test_fakes_unavailable', { cause: error }) }
-  if (error instanceof AdvisoryLockUnavailableError) return { kind: 'fail', failure: new XeroRunFailure('xero.claim_lock_unavailable', { cause: error }) }
+  if (error instanceof AdvisoryLockUnavailableError) {
+    const code = error.key.startsWith(`${XERO_FIELD_DEFINITIONS_LOCK_NAMESPACE}:`) ? 'xero.field_definitions_lock_unavailable' : 'xero.claim_lock_unavailable'
+    return { kind: 'fail', failure: new XeroRunFailure(code, { cause: error }) }
+  }
   if (error instanceof OAuthGrantError) {
     switch (error.code) {
       case 'not_connected':

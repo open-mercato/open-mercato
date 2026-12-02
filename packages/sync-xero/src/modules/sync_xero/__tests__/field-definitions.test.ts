@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import {
   ensureXeroFieldDefinitions,
   ensureXeroFieldDefinitionsAfterSave,
@@ -8,6 +9,7 @@ import {
   XERO_COMPANY_FIELDS_ENTITY_ID,
   xeroFieldDefinitionsLockKey,
 } from '../lib/field-definitions'
+import { classifyXeroRunError } from '../lib/run-guard'
 import { createFakeContainer } from './support/fakeContainer'
 import { memoryAdvisoryLock } from './support/memoryAdvisoryLock'
 
@@ -135,6 +137,33 @@ describe('ensureXeroFieldDefinitions', () => {
     expect(store.rows).toHaveLength(2)
     expect(memoryAdvisoryLock.keys).toEqual(Array(2).fill(`sync_xero_field_definitions:${scope.tenantId}:${scope.organizationId}`))
     expect(xeroFieldDefinitionsLockKey(scope)).toBe(memoryAdvisoryLock.keys[0])
+  })
+
+  it('keeps the result and still drops the form cache when the commit outcome is unknown', async () => {
+    const store = createDefinitionStore()
+    const { cache, deleteByTags } = createCache()
+    memoryAdvisoryLock.failNext('commit_unknown')
+
+    await expect(ensureXeroFieldDefinitions({ em: store.em, cache, scope })).resolves.toEqual({ created: 2, updated: 0, unchanged: 0 })
+
+    expect(deleteByTags).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(AdvisoryLockUnavailableError), {
+      module: 'sync_xero',
+      code: 'sync_xero.field_definitions_lock_commit_unknown',
+    })
+  })
+
+  it('fails a run with its own code when the lock is unavailable, not the Company claim lock\'s', async () => {
+    const store = createDefinitionStore()
+    memoryAdvisoryLock.failNext('deadline')
+
+    const error = await ensureXeroFieldDefinitions({ em: store.em, cache: undefined, scope }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(AdvisoryLockUnavailableError)
+    expect(store.rows).toHaveLength(0)
+    const outcome = classifyXeroRunError(error, 'scheduled')
+    expect(outcome).toMatchObject({ kind: 'fail', failure: { code: 'xero.field_definitions_lock_unavailable' } })
+    expect(outcome?.kind === 'fail' ? outcome.failure.message : '').toMatch(/^xero\.field_definitions_lock_unavailable: /)
   })
 
   it('works without a cache service', async () => {

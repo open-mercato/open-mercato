@@ -9,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
-import { belongsToSeam, resetSeam, SeamConflictError, startSeam } from '../lib/testing/seam-control'
+import { authorizeSeam, belongsToSeam, injectSeam, resetSeam, SeamConflictError, seamCounters, seedSeam, startSeam } from '../lib/testing/seam-control'
 import { seamRegistry } from '../lib/testing/seam'
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
@@ -23,6 +23,7 @@ const deleteSchedule = jest.fn()
 const getByKey = jest.fn()
 const resetResumePosition = jest.fn()
 const deleteExternalIdMappings = jest.fn()
+const storeExternalIdMapping = jest.fn()
 const disconnectSpy = jest.fn()
 
 function context() {
@@ -42,7 +43,10 @@ function context() {
       },
     },
     em: { count: async () => mappingCount, nativeDelete: (...args: unknown[]) => nativeDelete(...args) },
-    externalIdMappingService: { deleteExternalIdMappings: (...args: unknown[]) => deleteExternalIdMappings(...args) },
+    externalIdMappingService: {
+      deleteExternalIdMappings: (...args: unknown[]) => deleteExternalIdMappings(...args),
+      storeExternalIdMapping: (...args: unknown[]) => storeExternalIdMapping(...args),
+    },
     dataSyncScheduleService: { getByKey: (...args: unknown[]) => getByKey(...args), deleteSchedule: (...args: unknown[]) => deleteSchedule(...args) },
     dataSyncRunService: { resetResumePosition: (...args: unknown[]) => resetResumePosition(...args) },
   })
@@ -99,6 +103,11 @@ describe('startSeam', () => {
     expect(saveCredentials).not.toHaveBeenCalled()
   })
 
+  it('generates a 32-character base64url Client Secret, the shape TC-XERO-005 searches responses for', async () => {
+    await startSeam(context())
+    expect((credentials as Record<string, unknown>).clientSecret).toMatch(/^[A-Za-z0-9_-]{32}$/)
+  })
+
   it('accepts a seam organization whose fakes are gone, even with a grant', async () => {
     credentials = { clientId: 'om_test_seam_0011223344556677', clientSecret: 'x' }
     grants.connect()
@@ -141,6 +150,42 @@ describe('startSeam', () => {
     expect(seamRegistry().has(scope.organizationId)).toBe(false)
     expect(saveCredentials).not.toHaveBeenCalled()
     expect(credentials).toEqual({ clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' })
+  })
+})
+
+describe('seed, inject, authorize and counters', () => {
+  it('answer not_started while the organization has no running fakes', async () => {
+    await expect(seamCounters(context())).rejects.toEqual(new SeamConflictError('not_started'))
+  })
+
+  it('refuse running fakes whose Client ID was replaced by a real one, stop them and write no mapping', async () => {
+    await startSeam(context())
+    credentials = { clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' }
+
+    await expect(
+      seedSeam(context(), { action: 'seed', mappings: [{ localId: 'company-1', externalId: 'x' }] }),
+    ).rejects.toEqual(new SeamConflictError('not_seam_organization'))
+
+    expect(storeExternalIdMapping).not.toHaveBeenCalled()
+    expect(seamRegistry().has(scope.organizationId)).toBe(false)
+    await expect(injectSeam(context(), { action: 'inject', target: 'xero', status: 500 })).rejects.toEqual(new SeamConflictError('not_started'))
+  })
+
+  it.each([
+    ['inject', () => injectSeam(context(), { action: 'inject', target: 'xero', status: 500 })],
+    ['authorize', () => authorizeSeam(context(), { action: 'authorize', redirectUri: 'http://localhost/cb', codeChallenge: 'c'.repeat(43) })],
+    ['counters', () => seamCounters(context())],
+  ])('%s refuses running fakes the seam no longer owns', async (_label, act) => {
+    await startSeam(context())
+    credentials = { clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' }
+    await expect(act()).rejects.toEqual(new SeamConflictError('not_seam_organization'))
+    expect(seamRegistry().has(scope.organizationId)).toBe(false)
+  })
+
+  it('serve fakes the seam owns, also after a Disconnect emptied the Client ID', async () => {
+    await startSeam(context())
+    credentials = { clientId: '', clientSecret: '' }
+    await expect(seamCounters(context())).resolves.toMatchObject({ xeroApiRequests: 0 })
   })
 })
 

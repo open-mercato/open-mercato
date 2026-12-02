@@ -104,11 +104,6 @@ async function holdsXeroState(container: AppContainer, scope: XeroScope): Promis
   return (await readClientId(container, scope)) !== null
 }
 
-function requireFakes(scope: XeroScope): XeroSeamFakes {
-  const fakes = seamRegistry().get(scope.organizationId)
-  if (!fakes) throw new SeamConflictError('not_started')
-  return fakes
-}
 
 async function closeFakes(fakes: XeroSeamFakes): Promise<void> {
   await Promise.allSettled([fakes.authorizationServer.close(), fakes.xeroApi.close()])
@@ -121,14 +116,29 @@ async function stopStaleFakes(scope: XeroScope): Promise<void> {
   await closeFakes(fakes)
 }
 
+/**
+ * The organization's running fakes, for seed, inject, authorize and counters. Fakes the seam no longer
+ * owns (a real Client ID was saved over them) are stopped and refused, so these actions never write
+ * into an organization with real Xero state.
+ */
+async function requireFakes(container: AppContainer, scope: XeroScope): Promise<XeroSeamFakes> {
+  const fakes = seamRegistry().get(scope.organizationId)
+  if (!fakes) throw new SeamConflictError('not_started')
+  if (!(await belongsToSeam(container, scope))) {
+    await stopStaleFakes(scope)
+    throw new SeamConflictError('not_seam_organization')
+  }
+  return fakes
+}
+
 const SEAM_ACTION_QUEUE_KEY = '__openMercatoSyncXeroSeamActions'
 
 type SeamActionQueueGlobal = typeof globalThis & { [SEAM_ACTION_QUEUE_KEY]?: Map<string, Promise<unknown>> }
 
 /**
- * Runs the seam's start and reset for one organization one at a time in this process, so two
- * overlapping starts reuse one pair of fakes instead of leaking the first and saving a Client ID
- * that no longer matches the registered authorization server.
+ * Runs the seam's actions for one organization one at a time in this process, so two overlapping
+ * starts reuse one pair of fakes instead of leaking the first and saving a Client ID that no longer
+ * matches the registered authorization server, and no action judges ownership halfway through a start.
  */
 async function serializeSeamAction<T>(organizationId: string, action: () => Promise<T>): Promise<T> {
   const slot = globalThis as SeamActionQueueGlobal
@@ -192,7 +202,14 @@ export async function seedSeam(
   context: SeamControlContext,
   input: Extract<SeamAction, { action: 'seed' }>,
 ): Promise<{ seeded: true; mappings: number }> {
-  const fakes = requireFakes(context.scope)
+  return serializeSeamAction(context.scope.organizationId, () => seedSeamNow(context, input))
+}
+
+async function seedSeamNow(
+  context: SeamControlContext,
+  input: Extract<SeamAction, { action: 'seed' }>,
+): Promise<{ seeded: true; mappings: number }> {
+  const fakes = await requireFakes(context.container, context.scope)
   fakes.xeroApi.seed({ organisations: input.organisations, contacts: input.contacts })
   const mappingService = context.container.resolve<ExternalIdMappingService>('externalIdMappingService')
   for (const mapping of input.mappings ?? []) {
@@ -201,8 +218,14 @@ export async function seedSeam(
   return { seeded: true, mappings: input.mappings?.length ?? 0 }
 }
 
-export function injectSeam(context: SeamControlContext, input: Extract<SeamAction, { action: 'inject' }>): { injected: true } {
-  const fakes = requireFakes(context.scope)
+export async function injectSeam(context: SeamControlContext, input: Extract<SeamAction, { action: 'inject' }>): Promise<{ injected: true }> {
+  return serializeSeamAction(context.scope.organizationId, async () => {
+    injectInto(await requireFakes(context.container, context.scope), input)
+    return { injected: true as const }
+  })
+}
+
+function injectInto(fakes: XeroSeamFakes, input: Extract<SeamAction, { action: 'inject' }>): void {
   if (input.target === 'xero') {
     fakes.xeroApi.inject({
       status: input.status,
@@ -220,23 +243,26 @@ export function injectSeam(context: SeamControlContext, input: Extract<SeamActio
       times: input.times,
     })
   }
-  return { injected: true }
 }
 
-export function authorizeSeam(context: SeamControlContext, input: Extract<SeamAction, { action: 'authorize' }>): { code: string } {
-  const fakes = requireFakes(context.scope)
-  return {
-    code: fakes.authorizationServer.issueAuthorizationCode({
-      redirectUri: input.redirectUri,
-      scope: input.scope ?? [...XERO_SCOPES],
-      codeChallenge: input.codeChallenge,
-    }),
-  }
+export async function authorizeSeam(context: SeamControlContext, input: Extract<SeamAction, { action: 'authorize' }>): Promise<{ code: string }> {
+  return serializeSeamAction(context.scope.organizationId, async () => {
+    const fakes = await requireFakes(context.container, context.scope)
+    return {
+      code: fakes.authorizationServer.issueAuthorizationCode({
+        redirectUri: input.redirectUri,
+        scope: input.scope ?? [...XERO_SCOPES],
+        codeChallenge: input.codeChallenge,
+      }),
+    }
+  })
 }
 
-export function seamCounters(context: SeamControlContext) {
-  const fakes = requireFakes(context.scope)
-  return { authorizationServer: fakes.authorizationServer.counters(), xeroApiRequests: fakes.xeroApi.requests().length }
+export async function seamCounters(context: SeamControlContext) {
+  return serializeSeamAction(context.scope.organizationId, async () => {
+    const fakes = await requireFakes(context.container, context.scope)
+    return { authorizationServer: fakes.authorizationServer.counters(), xeroApiRequests: fakes.xeroApi.requests().length }
+  })
 }
 
 async function eraseSeamMappings(container: AppContainer, scope: XeroScope): Promise<number> {

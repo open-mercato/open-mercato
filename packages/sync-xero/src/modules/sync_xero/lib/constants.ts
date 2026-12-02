@@ -1,4 +1,7 @@
 export const XERO_INTEGRATION_ID = 'sync_xero'
+
+/** Namespace of the per-organization advisory lock around the Company field-definition ensure. */
+export const XERO_FIELD_DEFINITIONS_LOCK_NAMESPACE = 'sync_xero_field_definitions'
 export const XERO_PROVIDER_KEY = 'xero'
 export const XERO_CONTACTS_ENTITY_TYPE = 'xero.contacts'
 export const XERO_SUPPORTED_ENTITY_TYPES = [XERO_CONTACTS_ENTITY_TYPE] as const

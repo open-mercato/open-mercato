@@ -60,9 +60,9 @@ export async function POST(req: Request, ctx?: XeroHandlerContext): Promise<Resp
     let result: Record<string, unknown>
     if (action.action === 'start') result = await control.startSeam(context)
     else if (action.action === 'seed') result = await control.seedSeam(context, action)
-    else if (action.action === 'inject') result = control.injectSeam(context, action)
-    else if (action.action === 'authorize') result = control.authorizeSeam(context, action)
-    else if (action.action === 'counters') result = control.seamCounters(context)
+    else if (action.action === 'inject') result = await control.injectSeam(context, action)
+    else if (action.action === 'authorize') result = await control.authorizeSeam(context, action)
+    else if (action.action === 'counters') result = await control.seamCounters(context)
     else result = await control.resetSeam(context)
     await guard.runAfterSuccess()
     return NextResponse.json(result)

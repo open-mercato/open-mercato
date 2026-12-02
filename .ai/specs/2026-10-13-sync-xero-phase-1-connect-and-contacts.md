@@ -535,7 +535,7 @@ App Spec § 4.5 "Test seam", made concrete.
 - Actions, validated as a zod discriminated union on `action`:
   - `start`: both fakes, plus a generated Client Configuration with the mark. It answers `{ started, clientId, authorizationEndpoint }`, never the secret. On fakes that are already running it clears their data and keeps the client. An organization *belongs to the seam* when its saved Client ID carries the mark, or when no Client ID is saved and the organization is in the in-process Map. A saved real Client ID wins over running fakes: an admin who replaced the seam's Client ID with a real app's no longer gets the fakes, the "test mode" badge or a reset, and `start` and `reset` stop those stale fakes. `start` answers 409 `real_xero_state` for an organization that does not belong to the seam yet holds `sync_xero` state: a grant, a mapping, a cursor or a non-blank Client ID. A blank Client ID counts as not configured.
   - `seed`: fake Xero data, plus `customers.company` mappings in an organization `start` prepared.
-  - `inject`, `authorize` (calls `issueAuthorizationCode`), `counters`. These and `seed` answer 409 `not_started` while the organization has no running fakes.
+  - `inject`, `authorize` (calls `issueAuthorizationCode`), `counters`. These and `seed` answer 409 `not_started` while the organization has no running fakes, and 409 `not_seam_organization` (after stopping the fakes) when it no longer belongs to the seam. Every action of one organization runs one at a time in the process, so none judges ownership halfway through a `start`.
   - `reset`: refused with 409 `not_seam_organization` for an organization that does not belong to the seam. It erases only the seam's rows, through public service calls except where noted, and works whether or not the fakes are still running:
     - the grant: `disconnect(descriptor, owner, { force: true, expectedRevisedAt: null })` with a reset descriptor that has no `revocationEndpoint`. The core revokes whenever it captured a readable grant, so a descriptor without one gives the outcome `unsupported`. It never sends the seam's secrets to an endpoint. When the fakes are gone, the reset descriptor uses the fake authorization server's last endpoints or loopback placeholders;
     - the schedules: `dataSyncScheduleService.deleteSchedule`;
@@ -572,7 +572,7 @@ App Spec § 4.5 "Test seam", made concrete.
 
 No new table, column or migration, so there is no data-model graph. `sync_xero` owns these records on existing entities.
 
-**Custom fields** on `customers:customer_company_profile`, ensured per organization by `ensureXeroFieldDefinitions`: `ensureCustomFieldDefinitions` from the `entities` module, then `invalidateDefinitionsCache` for that entity whenever a definition was created or updated, as `sync_akeneo` does, so the Companies form and API know the fields right after the first Organisation save:
+**Custom fields** on `customers:customer_company_profile`, ensured per organization by `ensureXeroFieldDefinitions`: `ensureCustomFieldDefinitions` from the `entities` module, then `invalidateDefinitionsCache` for that entity whenever a definition was created or updated, as `sync_akeneo` does, so the Companies form and API know the fields right after the first Organisation save. `custom_field_defs` has no unique key, so the read-then-insert runs under the per-organization advisory lock `sync_xero_field_definitions:<tenant>:<organization>` (20 s wait): a run and an Organisation save ensuring at the same time never insert a field twice. A commit of unknown outcome after the ensure finished keeps its result and still drops the cache (reported as `sync_xero.field_definitions_lock_commit_unknown`). Any other lock failure fails a run with `xero.field_definitions_lock_unavailable`, and the Organisation-save paths report it without undoing the save:
 
 | Key | Kind | Options | Written by |
 |---|---|---|---|
@@ -609,7 +609,7 @@ const xeroProviderDataSchema = z.object({
 | `xero.run_stopped_not_connected`, `xero.run_stopped_invalidated` | warn | quiet ends |
 | `xero.account_pending` | warn | scheduled quiet end |
 | `xero.daily_limit_reached` | warn | quiet end on Xero's daily limit |
-| `xero.organisation_changed`, `xero.organisation_not_authorised`, `xero.client_misconfigured`, `xero.scope_insufficient`, `xero.unauthorized`, `xero.forbidden`, `xero.request_rejected`, `xero.account_pending` (manual run), `xero.claim_lock_unavailable`, `xero.test_fakes_unavailable`, `xero.transient`, `xero.platform_unavailable` | — | run failures: the code that opens the run's failure message, in the engine's `data_sync.run_failed` row |
+| `xero.organisation_changed`, `xero.organisation_not_authorised`, `xero.client_misconfigured`, `xero.scope_insufficient`, `xero.unauthorized`, `xero.forbidden`, `xero.request_rejected`, `xero.account_pending` (manual run), `xero.claim_lock_unavailable`, `xero.field_definitions_lock_unavailable`, `xero.test_fakes_unavailable`, `xero.transient`, `xero.platform_unavailable` | — | run failures: the code that opens the run's failure message, in the engine's `data_sync.run_failed` row |
 | `xero.company_matched_by_tax_number` | info | a first-sync fallback match |
 | `xero.contact_invalid` | — | failed item (`data.errorCode`, logged by the engine) |
 | `xero.company_deleted_in_om`, `xero.contact_merged` | warn | refused items |

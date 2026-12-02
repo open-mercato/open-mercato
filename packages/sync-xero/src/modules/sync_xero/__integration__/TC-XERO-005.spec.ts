@@ -9,7 +9,8 @@ import {
 } from './helpers/xeroSeamOrganization'
 
 const CREDENTIALS_PATH = '/api/integrations/sync_xero/credentials'
-const SEAM_SECRET_SHAPE = /^[A-Za-z0-9_-]{32}$/
+/** The seam's Client Secret is 24 random bytes in base64url (32 characters); seam-control.test.ts pins that shape. */
+const SEAM_SECRET_SHAPE = /[A-Za-z0-9_-]{32,}/
 
 function collectKeysAndStrings(value: unknown, found: { keys: string[]; strings: string[] } = { keys: [], strings: [] }) {
   if (typeof value === 'string') found.strings.push(value)

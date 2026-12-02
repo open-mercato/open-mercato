@@ -27,7 +27,7 @@ export function seamRegistry(): Map<string, XeroSeamFakes> {
 }
 
 export function isSeamClientId(clientId: unknown): boolean {
-  return typeof clientId === 'string' && clientId.startsWith(XERO_SEAM_CLIENT_ID_PREFIX)
+  return typeof clientId === 'string' && clientId.trim().startsWith(XERO_SEAM_CLIENT_ID_PREFIX)
 }
 
 export function seamEndpoints(fakes: XeroSeamFakes): XeroEndpoints {
@@ -47,7 +47,7 @@ export function seamEndpoints(fakes: XeroSeamFakes): XeroEndpoints {
  * the fakes this process runs.
  */
 export function seamOwnsOrganization(scope: XeroScope, clientId: unknown): boolean {
-  if (typeof clientId === 'string' && clientId.trim().length > 0) return isSeamClientId(clientId.trim())
+  if (typeof clientId === 'string' && clientId.trim().length > 0) return isSeamClientId(clientId)
   return seamRegistry().has(scope.organizationId)
 }
 
