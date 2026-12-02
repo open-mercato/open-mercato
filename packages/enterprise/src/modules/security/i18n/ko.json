@@ -311,6 +311,7 @@
   "security.audit.mfa.method.remove": "MFA 방법 제거",
   "security.audit.mfa.reset": "사용자 MFA 재설정",
   "security.audit.password.change": "비밀번호 변경",
+  "security.audit.portalMfa.reset": "고객 사용자 MFA 재설정",
   "security.audit.recovery.regenerate": "복구 코드 재생성",
   "security.audit.sudo.create": "sudo 구성 생성",
   "security.audit.sudo.delete": "sudo 구성 삭제",

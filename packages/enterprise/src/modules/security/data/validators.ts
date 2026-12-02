@@ -77,6 +77,14 @@ export const portalMfaRecoveryRequestSchema = z.object({
   code: z.string().trim().min(1).max(64),
 })
 
+export const PORTAL_MFA_ADMIN_RESET_REASON_MAX_LENGTH = 500
+
+export const portalMfaAdminResetSchema = z.object({
+  reason: z.string().trim().min(1).max(PORTAL_MFA_ADMIN_RESET_REASON_MAX_LENGTH),
+})
+
+export type PortalMfaAdminResetInput = z.infer<typeof portalMfaAdminResetSchema>
+
 export type PortalMfaReauthInput = z.infer<typeof portalMfaReauthSchema>
 
 export const ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE = 'The audience of an existing enforcement policy cannot be changed'

@@ -311,6 +311,7 @@
   "security.audit.mfa.method.remove": "Remove MFA method",
   "security.audit.mfa.reset": "MFA des Benutzers zurücksetzen",
   "security.audit.password.change": "Passwort ändern",
+  "security.audit.portalMfa.reset": "MFA des Kundenbenutzers zurücksetzen",
   "security.audit.recovery.regenerate": "Regenerate recovery codes",
   "security.audit.sudo.create": "Create sudo configuration",
   "security.audit.sudo.delete": "Delete sudo configuration",

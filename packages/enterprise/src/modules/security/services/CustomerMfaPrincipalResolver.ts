@@ -64,6 +64,11 @@ export class CustomerMfaPrincipalResolver implements CustomerMfaPrincipalResolve
     return user
   }
 
+  async findTenantUser(customerUserId: string, tenantId: string): Promise<CustomerUser | null> {
+    if (!customerUserId || !tenantId || !this.getUserService()) return null
+    return this.findUser(customerUserId, tenantId)
+  }
+
   async listActiveCustomerUserIds(scope: CustomerMfaComplianceScope): Promise<string[]> {
     if (!this.getUserService()) return []
     const where: { deletedAt: null; isActive: true; tenantId?: string; organizationId?: string } = {
