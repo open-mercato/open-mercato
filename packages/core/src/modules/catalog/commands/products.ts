@@ -783,6 +783,9 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
 }
 
 type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
+type OfferReplay = OfferReplaySnapshots & {
+  rewrite?: { original: OfferInput[]; effective: OfferInput[] };
+};
 const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
 
 function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
@@ -920,14 +923,7 @@ function resolveOfferReplay(
   logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
   offers: OfferInput[] | undefined,
-): OfferReplaySnapshots | null {
-  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
-  if (sourceInput) {
-    const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
-    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
-      throw new Error("[internal] offer input was modified during product update redo");
-    }
-  }
+): OfferReplay | null {
   if (offers === undefined) return null;
 
   const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
@@ -943,17 +939,20 @@ function resolveOfferReplay(
   }
   ensureSameScope(before, product.organizationId, product.tenantId);
   ensureSameScope(after, product.organizationId, product.tenantId);
-  return { before: before.offers, after: after.offers };
+  const replay: OfferReplay = { before: before.offers, after: after.offers };
+  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
+  if (sourceInput) {
+    const original = productUpdateSchema.shape.offers.safeParse(sourceInput.offers).data;
+    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(original))) {
+      replay.rewrite = { original: original ?? [], effective: offers };
+    }
+  }
+  return replay;
 }
 
-async function syncOffers(
-  em: EntityManager,
-  product: CatalogProduct,
-  inputs: OfferInput[] | undefined,
-): Promise<void> {
-  if (!inputs) return;
-  const normalized = inputs.map((input) => ({
-    ...input,
+function normalizeOfferInput(product: CatalogProduct, input: OfferInput): Omit<OfferSnapshot, "id"> {
+  return {
+    channelId: input.channelId,
     title: input.title?.trim().length ? input.title.trim() : product.title,
     description:
       input.description != null && input.description.trim().length
@@ -971,7 +970,40 @@ async function syncOffers(
         : null,
     metadata: input.metadata ? cloneJson(input.metadata) : null,
     isActive: input.isActive !== false,
-  }));
+  };
+}
+
+function resolveRewrittenOfferSnapshots(product: CatalogProduct, replay: OfferReplay): OfferSnapshot[] {
+  if (!replay.rewrite) return replay.after;
+
+  const originalInputs = new Map(replay.rewrite.original.map((offer) => [offer.channelId, offer]));
+  const effectiveInputs = new Map(replay.rewrite.effective.map((offer) => [offer.channelId, offer]));
+  const beforeById = new Map(replay.before.map((offer) => [offer.id, offer]));
+  const afterIds = new Set(replay.after.map((offer) => offer.id));
+  const afterChannels = new Set(replay.after.map((offer) => offer.channelId));
+  const removed = replay.before.filter((offer) => !afterIds.has(offer.id) && !afterChannels.has(offer.channelId));
+
+  return [...replay.after, ...removed].flatMap((offer) => {
+    const before = beforeById.get(offer.id);
+    const keptByOriginal = afterIds.has(offer.id);
+    if (keptByOriginal && before && offerSnapshotsEqual(offer, before)) return [offer];
+
+    const effective = effectiveInputs.get(offer.channelId);
+    if (!effective) return [];
+    if (isDeepStrictEqual(effective, originalInputs.get(offer.channelId))) {
+      return keptByOriginal ? [offer] : [];
+    }
+    return [{ id: offer.id, ...normalizeOfferInput(product, effective) }];
+  });
+}
+
+async function syncOffers(
+  em: EntityManager,
+  product: CatalogProduct,
+  inputs: OfferInput[] | undefined,
+): Promise<void> {
+  if (!inputs) return;
+  const normalized = inputs.map((input) => ({ id: input.id, ...normalizeOfferInput(product, input) }));
   const existing = await em.find(CatalogOffer, { product });
   const claimed = new Set<string>();
   const channelMap = new Map<string, CatalogOffer>();
@@ -2255,7 +2287,7 @@ const updateProductCommand = {
             return restoreOffersFromSnapshot(
               em,
               record,
-              offerReplay.after,
+              resolveRewrittenOfferSnapshots(record, offerReplay),
               offerReplay.before,
               (snapshots) => {
                 replayedOffers = snapshots;

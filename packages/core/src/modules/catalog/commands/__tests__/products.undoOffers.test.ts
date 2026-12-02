@@ -461,21 +461,28 @@ describe('catalog.products.update redo — offers', () => {
     expect(undoHarness.removed).toHaveLength(0)
   })
 
-  it('rejects a replay-time rewrite of offers before writing the saved delta', async () => {
-    const harness = createHarness([editedBefore, deletedByUpdate])
+  it('replays rewritten offer values from the logged input without replacing independent offers', async () => {
+    const independent = offer('independent', '88888888-8888-4888-8888-888888888888')
+    const harness = createHarness([editedBefore, deletedByUpdate, independent], [], [deletedByUpdate])
     const rewrittenOffers = input.offers.map((entry) => ({ ...entry, isActive: false }))
-    await expect(redoUpdate(harness, {
+
+    await redoUpdate(harness, {
       commandPayload: { __redoInput: input },
       snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
       snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
-    }, { ...input, offers: rewrittenOffers })).rejects.toThrow('offer input was modified during product update redo')
-    expect(harness.em.flush).not.toHaveBeenCalled()
+    }, { ...input, offers: rewrittenOffers })
+
+    expect(harness.byId('edited')).toMatchObject({ title: editedAfter.title, isActive: false })
+    expect(harness.created).toEqual([{ ...addedByUpdate, isActive: false }])
+    expect(harness.byId('deleted')).toEqual(deletedByUpdate)
+    expect(harness.byId('independent')).toEqual(independent)
+    expect(harness.removed).toHaveLength(0)
   })
 
   it.each([
-    { action: 'rewrites an offer in place', removeOffers: false },
-    { action: 'removes the offer list', removeOffers: true },
-  ])('rejects a command interceptor that $action', async ({ removeOffers }) => {
+    { action: 'rewrites an affected offer in place', removeOffers: false },
+    { action: 'omits the offer list', removeOffers: true },
+  ])('honors a command interceptor that $action', async ({ removeOffers }) => {
     const { CommandBus } = jest.requireActual<typeof import('@open-mercato/shared/lib/commands/command-bus')>(
       '@open-mercato/shared/lib/commands/command-bus',
     )
@@ -486,8 +493,13 @@ describe('catalog.products.update redo — offers', () => {
       '@open-mercato/shared/lib/commands/command-interceptor-store',
     )
     const handler = loadUpdateCommand()
-    const harness = createHarness([editedBefore, deletedByUpdate])
-    const replayInput: ProductUpdateInput = structuredClone(input)
+    const unchanged = offer('unchanged', '77777777-7777-4777-8777-777777777777')
+    const later = offer('later', '88888888-8888-4888-8888-888888888888')
+    const harness = createHarness([editedBefore, deletedByUpdate, unchanged, later])
+    const replayInput: ProductUpdateInput = structuredClone({
+      ...input,
+      offers: [...input.offers, { channelId: unchanged.channelId, title: unchanged.title }],
+    })
     commandRegistry.register(handler as unknown as CommandHandler)
     registerCommandInterceptors([{
       moduleId: 'catalog',
@@ -497,24 +509,47 @@ describe('catalog.products.update redo — offers', () => {
         beforeExecute: async (currentInput) => {
           if (removeOffers) return { ok: true, modifiedInput: { offers: undefined } }
           const offers = (currentInput as typeof replayInput).offers
-          if (!offers?.length) throw new Error('Expected an offer to rewrite')
-          offers[0].isActive = false
-          return { ok: true, modifiedInput: { offers } }
+          const editedOffer = offers?.find((entry) => entry.channelId === editedChannelId)
+          if (!offers || !editedOffer) throw new Error('Expected an offer to rewrite')
+          editedOffer.isActive = false
+          return {
+            ok: true,
+            modifiedInput: {
+              offers: [
+                ...offers.map((entry) => entry.channelId === unchanged.channelId
+                  ? { ...entry, title: 'Outside the original delta' }
+                  : entry),
+                { channelId: later.channelId, title: 'Must not overwrite the later offer' },
+              ],
+            },
+          }
         },
       }],
     }])
 
     try {
-      await expect(new CommandBus().execute(handler.id, {
+      const execution = await new CommandBus().execute(handler.id, {
         input: replayInput,
         ctx: harness.ctx as unknown as CommandRuntimeContext,
         redoLogEntry: {
           commandPayload: { __redoInput: replayInput },
-          snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
-          snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),
+          snapshotBefore: productSnapshot([editedBefore, deletedByUpdate, unchanged]),
+          snapshotAfter: productSnapshot([editedAfter, addedByUpdate, unchanged]),
         },
-      })).rejects.toThrow('offer input was modified during product update redo')
-      expect(harness.em.flush).not.toHaveBeenCalled()
+      })
+      expect(execution.result).toEqual({ productId, updatedAt: expect.any(String) })
+      expect(await harness.em.findOne()).toMatchObject({ title: input.title })
+      expect(harness.byId('unchanged')).toEqual(unchanged)
+      expect(harness.byId('later')).toEqual(later)
+      if (removeOffers) {
+        expect(harness.byId('edited')).toEqual(editedBefore)
+        expect(harness.created).toHaveLength(0)
+        expect(harness.removed).toHaveLength(0)
+      } else {
+        expect(harness.byId('edited')).toMatchObject({ title: editedAfter.title, isActive: false })
+        expect(harness.created).toEqual([addedByUpdate])
+        expect(harness.removed.map((entry) => entry.id)).toEqual([deletedByUpdate.id])
+      }
     } finally {
       registerCommandInterceptors([])
       commandRegistry.unregister(handler.id)
