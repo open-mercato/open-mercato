@@ -26,7 +26,7 @@
 | 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | done | 4c98cccd18 |
 | 1 | 1.4 | Subscriber principal guards and customer-user deletion cleanup | dispatch | done | 6d4d98ea71 |
 | 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | done | pending |
-| 2 | 2.2 | Add the portal MFA pending token library | dispatch | todo | — |
+| 2 | 2.2 | Add the portal MFA pending token library | dispatch | done | pending |
 | 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | todo | — |
 | 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | todo | — |
 | 2 | 2.5 | Integration test TC-SEC-PORTAL-001 (portal enrolment) | dispatch | todo | — |
