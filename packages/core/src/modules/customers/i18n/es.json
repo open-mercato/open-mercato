@@ -3154,6 +3154,7 @@
   "customers.search.link.viewCustomer": "Ver cliente",
   "customers.settings.freeMailDomains.invalidDomain": "Introduce un nombre de dominio válido, por ejemplo example.com",
   "customers.settings.freeMailDomains.notADefault": "Solo se pueden excluir dominios de la lista predeterminada",
+  "customers.settings.freeMailDomains.tooMany": "Se permiten como máximo 500 dominios",
   "customers.tags.manage.addCategory": "Nueva categoría",
   "customers.tags.manage.addCategoryPlaceholder": "Nombre de la categoría...",
   "customers.tags.manage.addCategoryRequired": "Primero introduce un nombre de categoría.",

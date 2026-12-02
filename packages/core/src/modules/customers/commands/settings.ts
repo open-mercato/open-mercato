@@ -253,7 +253,7 @@ const saveFreeMailDomainsCommand: CommandHandler<CustomerFreeMailDomainsUpsertIn
       request: ctx.request ?? null,
     })
 
-    const expectedUpdatedAt = isCommandOptimisticLockEnabled(FREE_MAIL_DOMAINS_RESOURCE_KIND)
+    const expectedUpdatedAt = stored !== null && isCommandOptimisticLockEnabled(FREE_MAIL_DOMAINS_RESOURCE_KIND)
       ? readOptimisticLockExpected(ctx.request ?? null)
       : null
 

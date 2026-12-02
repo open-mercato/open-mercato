@@ -3154,6 +3154,7 @@
   "customers.search.link.viewCustomer": "Kunde anzeigen",
   "customers.settings.freeMailDomains.invalidDomain": "Geben Sie einen gültigen Domainnamen ein, zum Beispiel example.com",
   "customers.settings.freeMailDomains.notADefault": "Nur Domains aus der Standardliste können ausgeschlossen werden",
+  "customers.settings.freeMailDomains.tooMany": "Es sind höchstens 500 Domains erlaubt",
   "customers.tags.manage.addCategory": "Neue Kategorie",
   "customers.tags.manage.addCategoryPlaceholder": "Kategoriename...",
   "customers.tags.manage.addCategoryRequired": "Geben Sie zuerst einen Kategorienamen ein.",

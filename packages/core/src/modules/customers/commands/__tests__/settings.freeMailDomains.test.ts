@@ -102,6 +102,14 @@ describe('customers.settings.save_free_mail_domains', () => {
     }))
   })
 
+  it('ignores a token while no override is stored, so the write stays unconditional', async () => {
+    await handler().execute(input({ additional: ['example-mail.test'], excluded: [] }), makeCtx(STALE_VERSION))
+
+    expect(writeFreeMailDomainOverridesMock).toHaveBeenCalledWith(em, expect.objectContaining({
+      expectedUpdatedAt: null,
+    }))
+  })
+
   it('passes a matching token to the compare-and-set write', async () => {
     storeState.overrides = { additional: [], excluded: [], updatedAt: STORED_VERSION }
 

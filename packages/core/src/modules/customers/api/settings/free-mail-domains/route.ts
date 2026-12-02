@@ -17,6 +17,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   customerFreeMailDomainsRequestSchema,
   customerFreeMailDomainsUpsertSchema,
@@ -108,7 +109,7 @@ async function resolveRouteContext(
     organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request: req,
   }
-  return { container, ctx, auth, tenantId: auth.tenantId, organizationId }
+  return { container, ctx, auth, tenantId: scope?.tenantId ?? auth.tenantId, organizationId }
 }
 
 export async function GET(req: Request, context?: HandlerContext) {
@@ -127,9 +128,10 @@ export async function GET(req: Request, context?: HandlerContext) {
     }
     const { translate } = await resolveTranslations()
     logger.error('customers.settings.free-mail-domains.get failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.free_mail_domains_get_failed' })
     return NextResponse.json(
       { error: translate('customers.errors.lookup_failed', 'Failed to load settings') },
-      { status: 400 },
+      { status: 500 },
     )
   }
 }
@@ -147,7 +149,12 @@ export async function PUT(req: Request, context?: HandlerContext) {
         {
           error: translate('customers.errors.validationFailed', 'Validation failed'),
           fieldErrors: Object.fromEntries(
-            parsedBody.error.issues.map((issue) => [issue.path.map(String).join('.') || 'body', issue.message]),
+            parsedBody.error.issues.map((issue) => [
+              issue.path.map(String).join('.') || 'body',
+              issue.code === 'too_big'
+                ? translate('customers.settings.freeMailDomains.tooMany', 'Up to 500 domains are allowed')
+                : translate('customers.settings.freeMailDomains.invalidDomain', 'Enter a valid domain name, for example example.com'),
+            ]),
           ),
         },
         { status: 400 },
@@ -201,9 +208,10 @@ export async function PUT(req: Request, context?: HandlerContext) {
     }
     const { translate } = await resolveTranslations()
     logger.error('customers.settings.free-mail-domains.put failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.free_mail_domains_save_failed' })
     return NextResponse.json(
       { error: translate('customers.errors.save_failed', 'Failed to save settings') },
-      { status: 400 },
+      { status: 500 },
     )
   }
 }

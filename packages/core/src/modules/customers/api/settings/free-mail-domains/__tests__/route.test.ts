@@ -155,6 +155,18 @@ describe('customers free-mail domains settings route', () => {
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
+  it('translates an oversized list into a field error', async () => {
+    const response = await PUT(
+      putRequest({ additional: Array.from({ length: 501 }, (_, index) => `d${index}.example.test`), excluded: [] }),
+      { auth },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.fieldErrors).toEqual({ additional: 'Up to 500 domains are allowed' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
   it('passes command conflicts and field errors through unchanged', async () => {
     const conflict = {
       error: 'Record was modified by someone else',
