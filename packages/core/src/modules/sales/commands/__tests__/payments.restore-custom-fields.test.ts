@@ -1,6 +1,8 @@
 /** @jest-environment node */
 
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
+import type { PaymentSnapshot } from '../payments'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -101,7 +103,7 @@ describe('restorePaymentSnapshot custom fields (issue #6449)', () => {
     const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
     ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([{ id: STALE_ALLOCATION_ID }])
 
-    await restorePaymentSnapshot(em as any, {
+    const snapshot: PaymentSnapshot = {
       id: PAYMENT_ID,
       orderId: ORDER_ID,
       organizationId: ORG_ID,
@@ -112,6 +114,11 @@ describe('restorePaymentSnapshot custom fields (issue #6449)', () => {
       status: null,
       amount: 10,
       currencyCode: 'USD',
+      capturedAmount: 0,
+      refundedAmount: 0,
+      receivedAt: null,
+      capturedAt: null,
+      metadata: null,
       allocations: [
         {
           id: ALLOCATION_ID,
@@ -123,7 +130,8 @@ describe('restorePaymentSnapshot custom fields (issue #6449)', () => {
           customFields: { priority: 'high' },
         },
       ],
-    } as any)
+    }
+    await restorePaymentSnapshot(em as unknown as EntityManager, snapshot)
 
     expect(em.nativeDelete).toHaveBeenCalledWith(
       expect.anything(),

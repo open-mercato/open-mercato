@@ -2,7 +2,9 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
+import type { ShipmentSnapshot } from '../shipments'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -201,17 +203,30 @@ describe('restoreShipmentSnapshot custom fields (issue #6449)', () => {
       .mockImplementationOnce(() => Promise.resolve([{ id: STALE_ITEM_ID }])) // existing shipment items
       .mockImplementationOnce(() => Promise.resolve([{ id: TEST_LINE_ID }])) // order lines for restored items
 
-    await restoreShipmentSnapshot(tx as any, {
+    const snapshot: ShipmentSnapshot = {
       id: TEST_SHIPMENT_ID,
       orderId: TEST_ORDER_ID,
       organizationId: TEST_ORG_ID,
       tenantId: TEST_TENANT_ID,
+      shipmentNumber: null,
+      shippingMethodId: null,
+      statusEntryId: null,
+      status: null,
+      carrierName: null,
+      trackingNumbers: null,
+      shippedAt: null,
+      deliveredAt: null,
       weightValue: null,
+      weightUnit: null,
       declaredValueNet: null,
       declaredValueGross: null,
-      items: [{ id: RESTORED_ITEM_ID, orderLineId: TEST_LINE_ID, quantity: 1, metadata: null }],
+      currencyCode: null,
+      notesText: null,
+      metadata: null,
+      items: [{ id: RESTORED_ITEM_ID, orderLineId: TEST_LINE_ID, orderLineName: null, orderLineNumber: null, quantity: 1, metadata: null }],
       itemCustomFields: { [RESTORED_ITEM_ID]: { priority: 'high' } },
-    } as any)
+    }
+    await restoreShipmentSnapshot(tx as unknown as EntityManager, snapshot)
 
     expect(tx.nativeDelete).toHaveBeenCalledWith(
       expect.anything(),
