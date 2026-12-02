@@ -831,7 +831,7 @@ The following endpoints MUST execute through command handlers (not direct servic
 | Endpoint | Required command id (proposed) | Undo policy |
 |---|---|---|
 | `PUT /api/security/profile/password` | `security.password.change` | Non-undoable (credential mutation) |
-| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Undoable (restore soft-deleted method) where possible |
+| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Non-undoable; re-enroll the factor to replace it |
 | `POST /api/security/mfa/recovery-codes/regenerate` | `security.mfa.recovery_codes.regenerate` | Non-undoable (old codes invalidated) |
 | `POST /api/security/enforcement` | `security.enforcement.create` | Undoable (delete created policy) |
 | `PUT /api/security/enforcement/:id` | `security.enforcement.update` | Undoable (revert previous policy snapshot) |
@@ -1909,6 +1909,79 @@ Integration tests for this module must be implemented under the existing QA harn
 
 ## Migration & Backward Compatibility
 
+<<<<<<< HEAD
+=======
+### MFA removal audit hardening (#9144)
+
+MFA removal no longer records `secret` or `providerMetadata` in audit snapshots,
+and `security.mfa.method.remove` cannot be undone. New logs omit replay input.
+The stable command ID, DELETE route, removal authorization, and success response
+remain unchanged. Audit consumers must tolerate absent credential/undo data;
+users replace a removed factor by enrolling a new one.
+
+The data-only `Migration20261115120000_mfa_removal_audit_redaction` removes
+credential keys from existing before/after snapshots and recorded changes, drops
+nested undo and redo input payloads, and clears undo tokens for this command
+across tenants, including deleted rows and undo traces. It preserves unrelated
+commands and non-sensitive audit identifiers, tolerates absent audit tables,
+and is idempotent. Its down migration cannot recover erased credentials.
+No entity schema or schema snapshot changes.
+
+Default audit encryption also encrypts `command_id`. Encrypted command IDs are
+therefore selected through the dedicated, unencrypted `security.mfa_method`
+resource kind and the server's AES-GCM v1 envelope format. MFA removal is the
+only first-party command emitting this resource kind. Encrypted JSONB snapshots,
+payloads and changes are cleared completely because SQL cannot redact their
+contents without tenant keys; resource identifiers and unrelated encrypted
+history remain intact. Mixed plaintext/encrypted column states are covered too.
+
+This repair assumes the default map leaves the dedicated resource kind plaintext
+and no custom command reuses it. Custom maps encrypting both selectors are not
+covered; a custom encrypted command sharing that resource kind is also scrubbed.
+Operators must inspect such customizations and adapt the cleanup using tenant
+keys before treating it as complete. The ciphertext envelope check is structural,
+not authenticated command identification.
+
+Operators must stop old application/worker writers, deploy the fix everywhere,
+and apply the migration through their normal upgrade process before resuming
+audit access. Copies in backups, exports and replicas need separate retention
+handling; previously exposed factors must be treated as compromised and replaced.
+Purging logs does not revoke an already restored active factor.
+
+This narrows STABLE audit response/command replay behavior. A bridge would keep
+credential disclosure and factor resurrection available, so the emergency
+security exception is required for steps 1–3 of the deprecation protocol.
+Named human maintainer approval acknowledging that waiver is pending; automated
+review cannot provide it. Client/operator migration is recorded in
+[UPGRADE_NOTES.md](../../../../UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
+Regression coverage: command-bus execution persists a sanitized audit record,
+legacy undo tokens fail before any claim or mutation for both owner and another
+tenant actor, and disposable PostgreSQL tests exercise historical cleanup,
+tenant/deleted-row/undo-trace coverage, unrelated rows, malformed/null JSON,
+idempotency, irreversible rollback and absent audit tables.
+Encrypted-command and JSONB fixtures use real AES-GCM payloads and verify that
+unrelated encrypted history and unrelated plaintext commands remain unchanged.
+
+TOTP setup error maintenance (#10013, #10014) keeps the provider confirmation route,
+payloads and `{ error: string }` response shape. Expected setup failures use the existing
+localized error messages: invalid codes and expired setups return 400; missing setups
+return 404. Clients should display these errors and allow retry or setup restart instead
+of treating them as unexpected server failures. Unknown failures retain the generic 500.
+No operator migration, schema, verifier, authentication or rate-limit changes are needed.
+Polish setup/login labels and the built-in TOTP page title use existing translation keys.
+Registration and last-used relative times on MFA method lists follow the UI locale via the
+existing `useDateFnsLocale` helper; no tenant date/time settings are involved.
+
+The emergency-bypass notification change (#5523) corrects shared enabled-module ownership
+for nested ACL wildcards such as `security.mfa.*`. Existing stored role and per-user grants
+can therefore authorize matching features previously discarded by the initialized registry
+across all enabled modules. Before upgrading, operators must audit these grants and replace
+unintended wildcards with approved exact feature IDs. Disabled modules, removed features,
+and tenant/organization restrictions still take precedence; exact, module-level, and global
+grants keep their semantics. See [the operator upgrade instructions](../../../../UPGRADE_NOTES.md#nested-acl-wildcards-now-grant-their-matching-enabled-module-features-5523).
+
+>>>>>>> d31eb40b29 (fix(security): redact MFA removal audit history and disable undo (#9578))
 - `POST /api/security/mfa/recovery-codes/regenerate` remains the stable, supported path for creating recovery codes and is now the only generation path.
 - MFA provider confirmation routes keep the existing response shape compatibility bridge (`recoveryCodes?: string[]` remains tolerated by local types/OpenAPI), but the platform no longer populates that field during setup. Consumers must call the regeneration endpoint after enrollment when they need a fresh recovery-code set.
 - Sudo challenge request and response contracts remain unchanged. `targetIdentifier`, `tenantId`, and `organizationId` supplied at verification are compatibility assertions and must exactly match the values captured at initiation.
@@ -1949,7 +2022,7 @@ security/
 │
 ├── commands/
 │   ├── changePassword.ts                       # security.password.change (non-undoable)
-│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (undoable where possible)
+│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (non-undoable)
 │   ├── regenerateRecoveryCodes.ts              # security.mfa.recovery_codes.regenerate (non-undoable)
 │   ├── createEnforcementPolicy.ts              # security.enforcement.create (undoable)
 │   ├── updateEnforcementPolicy.ts              # security.enforcement.update (undoable)
@@ -2166,4 +2239,25 @@ The existing `TC-SEC-005` cascade/UI integration fixture also owns a separate or
 
 `TC-SEC-016` retains each main cookie principal's global or module wildcard ACL. A separate user in the same fixture organization, with explicit sales/dashboard and key-creation grants, issues the API key with its own organization-scoped sales/dashboard role. Ordinary users cannot delegate global wildcard access, and their runtime `*` grant confers no delegable features. The test verifies the issuer's login organization and, after the deadline, denies that issuer's cookie while admitting its key, proving the documented noninteractive exemption for a noncompliant key owner. Checked cleanup attempts removal of both users, all three roles, the key and the other fixture records.
 
+<<<<<<< HEAD
 For v0.9, the API dispatcher and app template own their request containers through response completion, error, or cancellation. Authorization and the request interceptor share a lazy container. Disposal waits for pending acquisition and timed-out admission work to settle. A timed-out admission response can finish while that cleanup is pending. The v0.9 container factory and registration behavior are retained.
+=======
+### 2026-11-15 — Remove MFA credential audit copies and undo (#9144)
+
+Removed credential fields and replay support from MFA removal auditing; added
+irreversible historical redaction and regression coverage through the command bus
+and PostgreSQL. Security compatibility waiver awaits named human approval.
+
+### 2026-11-18 — Make recovery-code use and enrollment confirmation atomic (#9673)
+
+Recovery verification claims the matched code with a user- and tenant-scoped conditional update that succeeds only while the code is unused. Concurrent losers return the existing invalid-code result and emit no usage event. Enrollment confirmation serializes by user with a PostgreSQL transaction advisory lock, refreshes pending and invariant reads under the lock, and commits activation before emitting the existing enrollment event. Single-instance provider limits, duplicate-label checks and same-setup rejection retain their existing errors; multi-instance providers still accept distinct labels. Unit and real PostgreSQL lock-barrier regressions cover concurrent recovery use, different and identical setups, duplicate and distinct labels, stale identity-map state, and event emission after commit. No schema, configuration, startup, dependency or public-contract change is required.
+
+### 2026-11-19 — TOTP setup errors and Polish MFA labels (#10013, #10014)
+
+Expected TOTP setup failures use the existing localized HTTP error path without changing
+verification or cleanup. Mocked unit tests cover invalid-code retry, missing/expired setup,
+unknown-error redaction, Polish labels and page title, and custom-provider label fallback.
+The errors are raised with the shared `badRequest`/`notFound` helpers, and PUT route→service→provider
+tests assert failed confirmations neither activate, flush nor emit enrollment. MFA method-list
+relative times are passed the active date-fns locale; `ui.table.registeredAt` is translated in de/es.
+>>>>>>> d31eb40b29 (fix(security): redact MFA removal audit history and disable undo (#9578))
