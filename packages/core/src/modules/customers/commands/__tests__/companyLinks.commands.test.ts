@@ -593,6 +593,17 @@ describe('customers.company_links.delete', () => {
     expect(error).toMatchObject({ status: 404, body: { code: 'company_link_not_found' } })
   })
 
+  it('answers company-not-found when a company delete purged the row before the undo', async () => {
+    const store = makeStore()
+    const link = addLink(store, addType(store, 'equal'), COMPANY_A, COMPANY_B)
+    const ctx = makeCtx(store)
+    const { logEntry } = await runWithLog(deleteLink, { id: link.id }, ctx)
+    store.links.delete(link.id as string)
+    store.companies.delete(COMPANY_B)
+    const error = await captureError(deleteLink.undo!({ logEntry, ctx } as never))
+    expect(error).toMatchObject({ status: 404, body: { code: 'company_link_company_not_found' } })
+  })
+
   it('answers 404 for an unknown relationship', async () => {
     const error = await captureError(deleteLink.execute({ id: randomUUID() }, makeCtx(makeStore())))
     expect(error).toMatchObject({ status: 404, body: { code: 'company_link_not_found' } })

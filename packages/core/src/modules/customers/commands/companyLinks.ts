@@ -496,7 +496,11 @@ const deleteCompanyLinkCommand: CommandHandler<CompanyLinkDeleteInput, CompanyLi
     await runLinkWrite(em, 'customers.company_links.delete.undo', async () => {
       const types = await lockCompanyLinkTypes(em, scope, [before.linkTypeId])
       const row = await lockLinkRow(em, scope, before.id)
-      if (!row) throw await companyLinkError('company_link_not_found')
+      if (!row) {
+        const companies = await lockCompanyRows(em, scope, [before.sourceCompanyEntityId, before.targetCompanyEntityId])
+        const companyGone = !companies.has(before.sourceCompanyEntityId) || !companies.has(before.targetCompanyEntityId)
+        throw await companyLinkError(companyGone ? 'company_link_company_not_found' : 'company_link_not_found')
+      }
       if (!row.deletedAt) return
       await assertUnchangedSince(row, payload?.after)
       const type = await requireActiveType(types, before.linkTypeId)
