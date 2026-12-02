@@ -15,6 +15,7 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { LinkEntityDialog, type LinkEntityConfirmInput } from '../linking/LinkEntityDialog'
@@ -54,6 +55,20 @@ export type CompanyLinksSectionProps = {
 }
 
 const runDirect: GuardedMutationRunner = (operation) => operation()
+
+function sameLinkTypes(left: CompanyLinkTypeOption[], right: CompanyLinkTypeOption[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((type, index) => {
+    const other = right[index]
+    return (
+      type.id === other.id &&
+      type.name === other.name &&
+      type.dependencyType === other.dependencyType &&
+      type.parentLabel === other.parentLabel &&
+      type.childLabel === other.childLabel
+    )
+  })
+}
 
 export function CompanyLinksSection({
   companyId,
@@ -107,10 +122,11 @@ export function CompanyLinksSection({
       .then((data) => {
         if (cancelled) return
         const items = Array.isArray(data?.items) ? data.items : []
-        setTypes(items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>)))
+        const next = items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>))
+        setTypes((current) => (sameLinkTypes(current, next) ? current : next))
       })
       .catch(() => {
-        if (!cancelled) setTypes([])
+        if (!cancelled) setTypes((current) => (current.length ? [] : current))
       })
     return () => {
       cancelled = true
@@ -150,7 +166,15 @@ export function CompanyLinksSection({
     }
   }, [companyId, debouncedSearch, linkTypeFilter, loadErrorLabel, page, reloadToken])
 
-  useAppEvent('customers.company_link.*', reload, [reload])
+  const reloadOnCompanyLinkEvent = React.useCallback(
+    (event: AppEventPayload) => {
+      const payload = event.payload as { sourceCompanyEntityId?: unknown; targetCompanyEntityId?: unknown } | null | undefined
+      if (payload?.sourceCompanyEntityId === companyId || payload?.targetCompanyEntityId === companyId) reload()
+    },
+    [companyId, reload],
+  )
+
+  useAppEvent('customers.company_link.*', reloadOnCompanyLinkEvent, [reloadOnCompanyLinkEvent])
 
   React.useEffect(() => {
     if (!onActionChange) return
@@ -206,7 +230,7 @@ export function CompanyLinksSection({
   )
 
   const handleAddConfirm = React.useCallback(
-    async ({ addedIds, linkSettings }: LinkEntityConfirmInput<CompanyLinkSettingsValue>) => {
+    async ({ addedIds, linkSettings, optionsById }: LinkEntityConfirmInput<CompanyLinkSettingsValue>) => {
       const type = types.find((entry) => entry.id === linkSettings?.linkTypeId) ?? null
       if (!type) {
         flash(t('customers.companyLinks.errors.typeRequired', 'Choose a relationship type.'), 'error')
@@ -219,9 +243,10 @@ export function CompanyLinksSection({
       }
       const failure = t('customers.companyLinks.errors.createFailed', 'Failed to add the relationship.')
       let created = 0
-      try {
-        for (const relatedId of addedIds) {
-          const body = { linkTypeId: type.id, ...buildCompanyLinkEndpoints(companyId, relatedId, type, relatedRole) }
+      let lastError: unknown = null
+      for (const relatedId of addedIds) {
+        const body = { linkTypeId: type.id, ...buildCompanyLinkEndpoints(companyId, relatedId, type, relatedRole) }
+        try {
           await runGuardedMutation(async () => {
             const res = await apiCall(LINKS_ENDPOINT, {
               method: 'POST',
@@ -231,17 +256,25 @@ export function CompanyLinksSection({
             if (!res.ok) await raiseCrudError(res.response, failure)
           }, { action: 'create', ...body })
           created += 1
+        } catch (err) {
+          lastError = err
+          const reason = err instanceof Error && err.message.trim() ? err.message : failure
+          const name = optionsById?.[relatedId]?.label ?? relatedId
+          flash(t('customers.companyLinks.errors.createFailedFor', '{{name}}: {{reason}}', { name, reason }), 'error')
         }
-      } catch (err) {
-        reportError(err, failure)
-        if (created > 0) reload()
-        if (created === 0) throw err
-        return
       }
-      flash(t('customers.companyLinks.flash.created', 'Relationship added'), 'success')
-      reload()
+      if (created > 0) {
+        flash(
+          created === 1
+            ? t('customers.companyLinks.flash.created', 'Relationship added')
+            : t('customers.companyLinks.flash.createdCount', '{{count}} relationships added', { count: created }),
+          'success',
+        )
+        reload()
+      }
+      if (created === 0 && lastError) throw lastError
     },
-    [companyId, reload, reportError, runGuardedMutation, t, types],
+    [companyId, reload, runGuardedMutation, t, types],
   )
 
   const handleEditSubmit = React.useCallback(

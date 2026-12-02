@@ -2,10 +2,11 @@
 
 import * as React from 'react'
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: string, params?: Record<string, unknown>) =>
-    (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, name) => (params && name in params ? String(params[name]) : match)),
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (_key: string, fallback?: string, params?: Record<string, unknown>) =>
+    (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, name) => (params && name in params ? String(params[name]) : match))
+  return { useT: () => translate }
+})
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -41,8 +42,11 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: (...args: unknown[]) => mockConfirm(...args), ConfirmDialogElement: null }),
 }))
 
+const mockAppEventHandlers: Array<(event: { id: string; payload: Record<string, unknown> }) => void> = []
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
-  useAppEvent: () => undefined,
+  useAppEvent: (_pattern: string, handler: (event: { id: string; payload: Record<string, unknown> }) => void) => {
+    mockAppEventHandlers.push(handler)
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
@@ -95,8 +99,22 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
   ),
 }))
 
+type CapturedLinkDialogProps = {
+  adapter: unknown
+  onConfirm: (input: {
+    addedIds: string[]
+    removedIds: string[]
+    nextSelectedIds: string[]
+    optionsById: Record<string, { id: string; label: string }>
+    linkSettings?: { linkTypeId: string | null; relatedRole: 'parent' | 'child' }
+  }) => Promise<void>
+}
+const mockLinkDialogProps: CapturedLinkDialogProps[] = []
 jest.mock('../../linking/LinkEntityDialog', () => ({
-  LinkEntityDialog: () => null,
+  LinkEntityDialog: (props: CapturedLinkDialogProps) => {
+    mockLinkDialogProps.push(props)
+    return null
+  },
 }))
 
 jest.mock('../../linking/adapters/companyAdapter', () => ({
@@ -150,8 +168,32 @@ function renderSection(props: Partial<React.ComponentProps<typeof CompanyLinksSe
   )
 }
 
+function latestLinkDialogProps(): CapturedLinkDialogProps {
+  const props = mockLinkDialogProps[mockLinkDialogProps.length - 1]
+  if (!props) throw new Error('LinkEntityDialog was not rendered')
+  return props
+}
+
+function emitAppEvent(payload: Record<string, unknown>) {
+  const handler = mockAppEventHandlers[mockAppEventHandlers.length - 1]
+  if (!handler) throw new Error('no app event handler registered')
+  handler({ id: 'customers.company_link.created', payload })
+}
+
+function linksRequestCount(): number {
+  return mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).includes('/links?')).length
+}
+
+const PARTNER_TYPE = { ...FRANCHISE_TYPE, id: 'type-partner', name: 'Partner', dependencyType: 'equal', parentLabel: null, childLabel: null }
+const OPTIONS_BY_ID = {
+  'company-a': { id: 'company-a', label: 'Alpha Co' },
+  'company-b': { id: 'company-b', label: 'Beta Co' },
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
+  mockAppEventHandlers.length = 0
+  mockLinkDialogProps.length = 0
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
   mockApiCall.mockResolvedValue({ ok: true, response: new Response('{}') })
   mockConfirm.mockResolvedValue(true)
@@ -233,6 +275,108 @@ describe('CompanyLinksSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(mockConfirm).toHaveBeenCalled())
     expect(mockApiCall).not.toHaveBeenCalled()
+  })
+})
+
+describe('CompanyLinksSection add flow', () => {
+  it('posts every selected company and reports successes and failures separately', async () => {
+    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+    mockApiCall
+      .mockResolvedValueOnce({ ok: false, response: new Response('{}', { status: 409 }) })
+      .mockResolvedValueOnce({ ok: true, response: new Response('{}') })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    const requestsBefore = linksRequestCount()
+    await latestLinkDialogProps().onConfirm({
+      addedIds: ['company-a', 'company-b'],
+      removedIds: [],
+      nextSelectedIds: ['company-a', 'company-b'],
+      optionsById: OPTIONS_BY_ID,
+      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(mockFlash).toHaveBeenCalledWith('Alpha Co: request failed', 'error')
+    expect(mockFlash).toHaveBeenCalledWith('Relationship added', 'success')
+    await waitFor(() => expect(linksRequestCount()).toBeGreaterThan(requestsBefore))
+  })
+
+  it('reports the success count when several companies are added', async () => {
+    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await latestLinkDialogProps().onConfirm({
+      addedIds: ['company-a', 'company-b'],
+      removedIds: [],
+      nextSelectedIds: ['company-a', 'company-b'],
+      optionsById: OPTIONS_BY_ID,
+      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
+    })
+    expect(mockFlash).toHaveBeenCalledWith('2 relationships added', 'success')
+  })
+
+  it('keeps the dialog open by rejecting when every company fails', async () => {
+    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await expect(
+      latestLinkDialogProps().onConfirm({
+        addedIds: ['company-a', 'company-b'],
+        removedIds: [],
+        nextSelectedIds: ['company-a', 'company-b'],
+        optionsById: OPTIONS_BY_ID,
+        linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
+      }),
+    ).rejects.toThrow('request failed')
+    expect(mockFlash).toHaveBeenCalledWith('Alpha Co: request failed', 'error')
+    expect(mockFlash).toHaveBeenCalledWith('Beta Co: request failed', 'error')
+    expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+  })
+
+  it('rejects more than one parent before sending any request', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await expect(
+      latestLinkDialogProps().onConfirm({
+        addedIds: ['company-a', 'company-b'],
+        removedIds: [],
+        nextSelectedIds: ['company-a', 'company-b'],
+        optionsById: OPTIONS_BY_ID,
+        linkSettings: { linkTypeId: 'type-franchise', relatedRole: 'parent' },
+      }),
+    ).rejects.toThrow()
+    expect(mockApiCall).not.toHaveBeenCalled()
+    expect(mockFlash).toHaveBeenCalledWith('A company can have only one parent of this type. Select one company.', 'error')
+  })
+})
+
+describe('CompanyLinksSection live updates', () => {
+  it('reloads only for relationship events that involve the viewed company', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    const requestsBefore = linksRequestCount()
+    emitAppEvent({ sourceCompanyEntityId: 'company-x', targetCompanyEntityId: 'company-y' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(linksRequestCount()).toBe(requestsBefore)
+    emitAppEvent({ sourceCompanyEntityId: 'company-x', targetCompanyEntityId: COMPANY_ID })
+    await waitFor(() => expect(linksRequestCount()).toBe(requestsBefore + 1))
+  })
+
+  it('keeps the add dialog adapter stable when a reload returns the same types', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await waitFor(() => expect(latestLinkDialogProps().adapter).toEqual(expect.objectContaining({ initialLinkSettings: expect.objectContaining({ linkTypeId: 'type-franchise' }) })))
+    const adapterBefore = latestLinkDialogProps().adapter
+    const typeRequestsBefore = mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).startsWith('/api/customers/company-link-types')).length
+    emitAppEvent({ sourceCompanyEntityId: COMPANY_ID, targetCompanyEntityId: 'company-y' })
+    await waitFor(() =>
+      expect(mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).startsWith('/api/customers/company-link-types')).length).toBeGreaterThan(typeRequestsBefore),
+    )
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Related Retail' })).toBeTruthy())
+    expect(latestLinkDialogProps().adapter).toBe(adapterBefore)
   })
 })
 
