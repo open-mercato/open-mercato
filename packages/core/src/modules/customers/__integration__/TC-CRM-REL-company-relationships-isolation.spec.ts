@@ -109,6 +109,35 @@ test('TC-CRM-REL-005: relationships, oriented reads and types stay inside the or
     const homeView = await asActor(request, actorToken, 'GET', `${COMPANIES_PATH}/${homeCompany}/links`)
     expect(homeView.status()).toBe(200)
     expect(await readJsonSafe<{ total?: number }>(homeView)).toMatchObject({ total: 1 })
+
+    const foreignThird = await postAsRoot(other, COMPANIES_PATH, { displayName: `${marker} Foreign Third` })
+    const foreignPair = { linkTypeId: foreignType, sourceCompanyId: foreignRight, targetCompanyId: foreignThird }
+    const outOfScopeCreate = await asActor(request, actorToken, 'POST', LINKS_PATH, { ...foreignPair, organizationId: other })
+    expect(outOfScopeCreate.status(), 'naming an invisible organization in the body is refused').toBe(403)
+
+    const wideEmail = `${marker}-wide@example.com`
+    const wideUserId = await createUserFixture(request, rootToken, { email: wideEmail, password, organizationId: home, roles: [] })
+    userIds.push(wideUserId)
+    await setUserAclInDb({
+      userId: wideUserId,
+      tenantId,
+      features: ['customers.companies.*'],
+      organizations: [home, other],
+    })
+    const wideToken = await getAuthToken(request, wideEmail, password)
+    const homeScoped = await asActor(request, wideToken, 'POST', LINKS_PATH, foreignPair)
+    expect(homeScoped.status(), 'without an organization the write is scoped to the home organization').toBe(404)
+    const companyScoped = await asActor(request, wideToken, 'POST', LINKS_PATH, { ...foreignPair, organizationId: other })
+    expect(companyScoped.status(), 'the tab sends the viewed company organization, so a visible sibling organization works').toBe(201)
+    const otherView = await apiRequest(request, 'GET', `${COMPANIES_PATH}/${foreignThird}/links`, {
+      token: rootToken,
+      headers: { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${other}` },
+    })
+    expect(otherView.status()).toBe(200)
+    expect(await readJsonSafe<{ total?: number; items?: Array<{ relatedCompany?: { id?: string } }> }>(otherView)).toMatchObject({
+      total: 1,
+      items: [{ relatedCompany: { id: foreignRight } }],
+    })
   } finally {
     await withClient(async (client) => {
       const entities = await client.query<{ id: string }>('select id from customer_entities where tenant_id = $1', [tenantId])

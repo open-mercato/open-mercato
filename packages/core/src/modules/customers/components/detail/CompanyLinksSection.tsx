@@ -11,7 +11,7 @@ import { ErrorMessage, LoadingMessage, TabEmptyState, type SectionAction } from 
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { createCrudFormError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -46,6 +46,7 @@ type LinksPayload = { items?: unknown[]; total?: number; page?: number; pageSize
 export type CompanyLinksSectionProps = {
   companyId: string
   companyName: string
+  companyOrganizationId?: string | null
   canManage: boolean
   hierarchyRefreshKey?: string | number | null
   onOpenHierarchy: () => void
@@ -73,6 +74,7 @@ function sameLinkTypes(left: CompanyLinkTypeOption[], right: CompanyLinkTypeOpti
 export function CompanyLinksSection({
   companyId,
   companyName,
+  companyOrganizationId = null,
   canManage,
   hierarchyRefreshKey,
   onOpenHierarchy,
@@ -122,7 +124,9 @@ export function CompanyLinksSection({
       .then((data) => {
         if (cancelled) return
         const items = Array.isArray(data?.items) ? data.items : []
-        const next = items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>))
+        const next = items
+          .map((item) => normalizeCompanyLinkType(item as Record<string, unknown>))
+          .filter((type) => !companyOrganizationId || !type.organizationId || type.organizationId === companyOrganizationId)
         setTypes((current) => (sameLinkTypes(current, next) ? current : next))
       })
       .catch(() => {
@@ -131,7 +135,7 @@ export function CompanyLinksSection({
     return () => {
       cancelled = true
     }
-  }, [reloadToken, t])
+  }, [companyOrganizationId, reloadToken, t])
 
   React.useEffect(() => {
     let cancelled = false
@@ -233,19 +237,25 @@ export function CompanyLinksSection({
     async ({ addedIds, linkSettings, optionsById }: LinkEntityConfirmInput<CompanyLinkSettingsValue>) => {
       const type = types.find((entry) => entry.id === linkSettings?.linkTypeId) ?? null
       if (!type) {
-        flash(t('customers.companyLinks.errors.typeRequired', 'Choose a relationship type.'), 'error')
-        throw new Error('[internal] relationship type missing')
+        const message = t('customers.companyLinks.errors.typeRequired', 'Choose a relationship type.')
+        flash(message, 'error')
+        throw createCrudFormError(message)
       }
       const relatedRole = linkSettings?.relatedRole ?? 'parent'
       if (type.dependencyType === 'parent_child' && relatedRole === 'parent' && addedIds.length > 1) {
-        flash(t('customers.companyLinks.errors.singleParent', 'A company can have only one parent of this type. Select one company.'), 'error')
-        throw new Error('[internal] more than one parent selected')
+        const message = t('customers.companyLinks.errors.singleParent', 'A company can have only one parent of this type. Select one company.')
+        flash(message, 'error')
+        throw createCrudFormError(message)
       }
       const failure = t('customers.companyLinks.errors.createFailed', 'Failed to add the relationship.')
       let created = 0
       let lastError: unknown = null
       for (const relatedId of addedIds) {
-        const body = { linkTypeId: type.id, ...buildCompanyLinkEndpoints(companyId, relatedId, type, relatedRole) }
+        const body = {
+          ...(companyOrganizationId ? { organizationId: companyOrganizationId } : {}),
+          linkTypeId: type.id,
+          ...buildCompanyLinkEndpoints(companyId, relatedId, type, relatedRole),
+        }
         try {
           await runGuardedMutation(async () => {
             const res = await apiCall(LINKS_ENDPOINT, {
@@ -274,7 +284,7 @@ export function CompanyLinksSection({
       }
       if (created === 0 && lastError) throw lastError
     },
-    [companyId, reload, runGuardedMutation, t, types],
+    [companyId, companyOrganizationId, reload, runGuardedMutation, t, types],
   )
 
   const handleEditSubmit = React.useCallback(

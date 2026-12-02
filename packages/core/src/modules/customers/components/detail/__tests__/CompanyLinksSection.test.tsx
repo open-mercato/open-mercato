@@ -31,6 +31,7 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   raiseCrudError: jest.fn(async () => {
     throw new Error('request failed')
   }),
+  createCrudFormError: (message: string) => new Error(message),
 }))
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
@@ -298,6 +299,38 @@ describe('CompanyLinksSection add flow', () => {
     expect(mockFlash).toHaveBeenCalledWith('Alpha Co: request failed', 'error')
     expect(mockFlash).toHaveBeenCalledWith('Relationship added', 'success')
     await waitFor(() => expect(linksRequestCount()).toBeGreaterThan(requestsBefore))
+  })
+
+  it('creates the relationship in the viewed company organization and offers only its types', async () => {
+    const ownPartner = { ...PARTNER_TYPE, organizationId: 'org-company' }
+    const foreignPartner = { ...PARTNER_TYPE, id: 'type-partner-foreign', organizationId: 'org-other' }
+    mockApi({ types: [foreignPartner, ownPartner], links: [CHILD_ROW] })
+    renderSection({ companyOrganizationId: 'org-company' })
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await waitFor(() =>
+      expect(latestLinkDialogProps().adapter).toEqual(expect.objectContaining({ initialLinkSettings: expect.objectContaining({ linkTypeId: 'type-partner' }) })),
+    )
+    await latestLinkDialogProps().onConfirm({
+      addedIds: ['company-a'],
+      removedIds: [],
+      nextSelectedIds: ['company-a'],
+      optionsById: OPTIONS_BY_ID,
+      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
+    })
+    expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ organizationId: 'org-company', linkTypeId: 'type-partner', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-a' }),
+    }))
+    await expect(
+      latestLinkDialogProps().onConfirm({
+        addedIds: ['company-b'],
+        removedIds: [],
+        nextSelectedIds: ['company-b'],
+        optionsById: OPTIONS_BY_ID,
+        linkSettings: { linkTypeId: 'type-partner-foreign', relatedRole: 'parent' },
+      }),
+    ).rejects.toThrow()
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
   })
 
   it('reports the success count when several companies are added', async () => {

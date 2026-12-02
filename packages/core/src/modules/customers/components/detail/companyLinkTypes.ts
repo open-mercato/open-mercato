@@ -8,6 +8,7 @@ export type CompanyLinkTypeOption = {
   childLabel: string | null
   updatedAt: string | null
   usageCount: number
+  organizationId?: string | null
 }
 
 export type CompanyLinkRole = 'parent' | 'child' | 'peer'
@@ -49,6 +50,7 @@ export function normalizeCompanyLinkType(raw: Record<string, unknown>): CompanyL
     childLabel: readString(raw, 'childLabel', 'child_label'),
     updatedAt: readString(raw, 'updatedAt', 'updated_at'),
     usageCount: typeof usage === 'number' && Number.isFinite(usage) ? usage : 0,
+    organizationId: readString(raw, 'organizationId', 'organization_id'),
   }
 }
 
