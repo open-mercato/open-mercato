@@ -177,7 +177,7 @@ export function resolveCompanyLinkOrientation(
 }
 
 function uniqueSorted(ids: string[]): string[] {
-  return Array.from(new Set(ids.map((id) => id.toLowerCase()))).sort()
+  return Array.from(new Set(ids.map((id) => id.toLowerCase()))).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
 }
 
 /**
