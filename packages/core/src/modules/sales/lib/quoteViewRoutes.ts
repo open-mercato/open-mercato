@@ -68,7 +68,7 @@ export async function readQuoteViewBody<Schema extends z.ZodTypeAny>(
 }
 
 export async function findQuoteByPublicToken(em: EntityManager, token: string): Promise<SalesQuote | null> {
-  return findOneWithDecryption(em, SalesQuote, { acceptanceToken: hashAuthToken(token) })
+  return findOneWithDecryption(em, SalesQuote, { acceptanceToken: hashAuthToken(token), deletedAt: null })
 }
 
 export function isQuoteViewUuid(value: unknown): value is string {

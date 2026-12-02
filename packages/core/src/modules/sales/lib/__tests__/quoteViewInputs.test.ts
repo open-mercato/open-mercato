@@ -1,6 +1,7 @@
 import { readBoundedJsonBody, QUOTE_VIEW_BODY_LIMIT_BYTES } from '../quoteViewBody'
 import {
   discardRateLimitRules,
+  enforceQuoteViewRateLimits,
   objectionRateLimitRules,
   pulseRateLimitRules,
   startRateLimitRules,
@@ -51,6 +52,21 @@ describe('bounded body reader', () => {
   test('parses a body at the limit and treats invalid JSON as undefined', async () => {
     await expect(readBoundedJsonBody(streamedRequest(['{"a":', '1}']))).resolves.toEqual({ ok: true, value: { a: 1 } })
     await expect(readBoundedJsonBody(streamedRequest(['{not json']))).resolves.toEqual({ ok: true, value: undefined })
+  })
+})
+
+describe('rate limiter unavailable', () => {
+  const translate = (_key: string, fallback?: string) => fallback ?? _key
+
+  test('fail-closed rules answer 503 when no limiter service exists', async () => {
+    const response = await enforceQuoteViewRateLimits(null, startRateLimitRules({ quoteId: QUOTE_ID, clientIp: null }), translate)
+    expect(response?.status).toBe(503)
+    expect(response?.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  test('fail-open rules pass when no limiter service exists', async () => {
+    const response = await enforceQuoteViewRateLimits(null, pulseRateLimitRules({ viewId: VIEW_ID, clientIp: null }), translate)
+    expect(response).toBeNull()
   })
 })
 

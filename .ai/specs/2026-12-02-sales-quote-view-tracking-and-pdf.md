@@ -1390,3 +1390,7 @@ None.
   - **Customer views tab:** the "not sent yet" empty state is derived from the document's `draft` status; the settings section and tab read the caller's features through `/api/auth/feature-check`.
   - **i18n:** additional keys beyond § Internationalization for loading/error/refresh states, read-only hints and audit/database-usage labels; `logoHint` and `logoNotQualifies` are separate keys.
   - **Integration tests:** the schedule-registration assertion moved from TC-SALES-QV-007 to its own file TC-SALES-QV-007c (`dependsOnModules: ['sales', 'scheduler']`), because `dependsOnModules` applies per file and `yarn check:module-coupling --fail` requires it; TC-SALES-QV-015 also declares `audit_logs` (it reads the audit actions API).
+- PR 1 security review (0 Critical / 0 High / 0 Medium / 4 Low / 1 Info). Fixes:
+  - **Deleted quotes:** the start and public objection routes look the token up with `deletedAt: null`, like `GET public/[token]`, so a soft-deleted quote answers `404` (not `204`) and no objection is written for it.
+  - **Degraded limiter:** when the rate limiter service cannot be constructed, the fail-closed routes (start, objections) answer `503` instead of running unlimited; pulse stays fail-open.
+  - Accepted as documented residuals: the external `https:` logo is fetched by the visitor's browser (§ Phase 2 `logoUrl` resolution), the per-quote visit cap can be filled by a token holder (§ Risk Register, inflated time), and unknown-token requests are unlimited without `RATE_LIMIT_TRUST_PROXY_DEPTH`.

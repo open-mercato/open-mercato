@@ -106,7 +106,6 @@ export async function POST(req: Request) {
       viewerClass !== 'human' ||
       settings.trackingMode === 'off' ||
       (settings.trackingMode === 'consent' && input.consent !== true) ||
-      Boolean(quote.deletedAt) ||
       !quote.sentAt
     if (skip) {
       await maybeEnqueueQuoteViewPurge(em, scope)

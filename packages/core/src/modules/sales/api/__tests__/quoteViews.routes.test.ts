@@ -15,8 +15,14 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => null),
 }))
 
+jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers'),
+  checkRateLimit: jest.fn(async () => null),
+  getClientIp: jest.fn(() => null),
+}))
+
 jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: jest.fn(() => null),
+  getCachedRateLimiterService: jest.fn(() => ({ trustProxyDepth: 0 })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -26,8 +32,12 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async (_em: unknown, entity: { name?: string }) => {
-    if (entity?.name === 'SalesQuote') return mockQuote.current
+  findOneWithDecryption: jest.fn(async (_em: unknown, entity: { name?: string }, where?: { deletedAt?: unknown }) => {
+    if (entity?.name === 'SalesQuote') {
+      const quote = mockQuote.current as { deletedAt?: Date | null } | null
+      if (quote && where && 'deletedAt' in where && where.deletedAt === null && quote.deletedAt) return null
+      return mockQuote.current
+    }
     if (entity?.name === 'SalesQuoteCustomerSettings') return mockSettings.current
     return null
   }),
@@ -135,7 +145,6 @@ describe('POST /api/sales/quote-views (start)', () => {
     ['consent mode without consent', () => { mockSettings.current = { trackingMode: 'consent', retentionDays: 180 } }, startBody, {}],
     ['a bot user agent', () => undefined, startBody, { 'user-agent': 'Googlebot/2.1' }],
     ['the webdriver flag', () => undefined, { ...startBody, webdriver: true }, {}],
-    ['a deleted quote', () => { mockQuote.current = { ...mockQuote.current, deletedAt: new Date() } }, startBody, {}],
     ['a quote that was never sent', () => { mockQuote.current = { ...mockQuote.current, sentAt: null } }, startBody, {}],
   ])('answers 204 without recording for %s', async (_label, arrange, body, headers) => {
     arrange()
@@ -172,6 +181,12 @@ describe('POST /api/sales/quote-views (start)', () => {
     expect(response.status).toBe(204)
     expect(emitSalesEvent).not.toHaveBeenCalled()
     expect(maybeEnqueueQuoteViewPurge).not.toHaveBeenCalled()
+  })
+
+  test('answers 404 for a deleted quote, like the public quote page', async () => {
+    mockQuote.current = { ...mockQuote.current, deletedAt: new Date() }
+    expect((await startRequest()).status).toBe(404)
+    expect(startQuoteVisit).not.toHaveBeenCalled()
   })
 
   test('answers 404 for an unknown token, 403 cross-site and 413 for an oversized body', async () => {

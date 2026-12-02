@@ -1,4 +1,4 @@
-import type { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkRateLimit,
@@ -96,7 +96,13 @@ export async function enforceQuoteViewRateLimits(
   rules: QuoteViewRateLimitRule[],
   translate: (key: string, fallback?: string) => string,
 ): Promise<NextResponse | null> {
-  if (!service) return null
+  if (!service) {
+    if (!rules.some((rule) => rule.failClosed)) return null
+    return NextResponse.json(
+      { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
   for (const rule of rules) {
     const response = await checkRateLimit(
       service,
