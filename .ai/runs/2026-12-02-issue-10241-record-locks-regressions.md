@@ -41,5 +41,5 @@ Make hosted CI green on PR #11508 by resolving the failing `ephemeral-integratio
 
 ### Phase 2: Fix failing CI check (`ephemeral-integration (14/15)`)
 
-- [ ] 2.1 Merge latest origin/main into fix/issue-10241-record-locks-regressions to incorporate TC-AGENT-INT-005 fix (eb8562c357)
+- [x] 2.1 Merge latest origin/main into fix/issue-10241-record-locks-regressions to incorporate TC-AGENT-INT-005 fix (eb8562c357) — 38acb1c133
 - [ ] 2.2 Verify merged Sales & record_locks tests and run full validation gate
