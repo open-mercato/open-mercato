@@ -4,9 +4,9 @@ import path from 'node:path'
 const moduleRoot = path.resolve(__dirname, '..')
 const skippedDirectories = new Set(['__tests__', '__integration__', 'migrations', 'node_modules', 'i18n'])
 
-const principalEntities = new Set(['UserMfaMethod', 'MfaRecoveryCode', 'MfaChallenge'])
+const principalEntities = new Set(['UserMfaMethod', 'MfaRecoveryCode', 'MfaChallenge', 'MfaVerificationState'])
 const audienceEntities = new Set(['MfaEnforcementPolicy'])
-const principalTables = ['user_mfa_methods', 'mfa_recovery_codes', 'mfa_challenges']
+const principalTables = ['user_mfa_methods', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_verification_states']
 
 const ormCallPattern = /\.(find|findOne|count|nativeUpdate|nativeDelete|create)\s*(?:<[^>(]*>)?\(\s*([A-Za-z_$][\w$]*)\s*,/g
 const decryptionCallPattern = /\b(findWithDecryption|findOneWithDecryption)\s*(?:<[^>(]*>)?\(\s*[\w$.]+\s*,\s*([A-Za-z_$][\w$]*)\s*,/g

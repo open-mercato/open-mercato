@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Enum, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { Entity, Enum, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import {
   ChallengeMethod,
   EnforcementAudience,
@@ -281,4 +281,34 @@ export class MfaChallenge {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'mfa_verification_states' })
+@Unique({ name: 'mfa_verification_states_tenant_principal_user_unique', properties: ['tenantId', 'principalType', 'userId'] })
+export class MfaVerificationState {
+  [OptionalProps]?: 'principalType'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Enum({ items: Object.values(PrincipalType), type: 'text', name: 'principal_type', default: PrincipalType.USER })
+  principalType: PrincipalType = PrincipalType.USER
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ type: 'integer', default: 0 })
+  attempts: number = 0
+
+  @Property({ name: 'reset_at', type: Date })
+  resetAt!: Date
+
+  @Property({ name: 'locked_until', type: Date, nullable: true })
+  lockedUntil?: Date | null
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
