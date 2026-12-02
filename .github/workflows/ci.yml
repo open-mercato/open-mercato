@@ -1879,8 +1879,8 @@ jobs:
   # time on PRs where Docker rebuilds are fast (GHA cache hit).
   #
   # On PRs it runs only when apps/docs, a Dockerfile, docker/, .dockerignore or the
-  # root dependency files (package.json, yarn.lock, .yarnrc.yml) change, or at the
-  # full level (push, stabilize/*, ci-full, ci.yml edits). Other app code is covered
+  # root dependency and build configs change, or at the full level (push,
+  # stabilize/*, ci-full, ci.yml edits). Other app code is covered
   # by the build and integration jobs; the post-merge push build still runs it.
   docker-build:
     runs-on: blacksmith-4vcpu-ubuntu-2404

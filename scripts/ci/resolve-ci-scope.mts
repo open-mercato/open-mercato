@@ -604,6 +604,9 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
         /(?:^|\/)Dockerfile(?:\.[^/]+)?$/.test(file) ||
         file.startsWith('docker/') ||
         file === '.dockerignore' ||
+        file === 'turbo.json' ||
+        file === 'tsconfig.json' ||
+        file === 'tsconfig.base.json' ||
         file === 'package.json' ||
         file === 'yarn.lock' ||
         file === '.yarnrc.yml',
