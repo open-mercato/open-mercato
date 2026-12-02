@@ -23,6 +23,9 @@ function resolveMaxSessionsPerUser(): number {
 export class CustomerSessionService {
   constructor(private em: EntityManager) {}
 
+  /**
+   * @internal — use issueCustomerSessionResponse
+   */
   async createSession(
     user: CustomerUser,
     resolvedFeatures: string[],
