@@ -15,6 +15,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
@@ -83,9 +84,36 @@ export async function POST(req: Request) {
   }
 
   const { user, invitation } = result
+  const emitAccountCreatedEvents = async () => {
+    await emitCustomerAccountsEvent('customer_accounts.user.created', {
+      id: user.id,
+      email: user.email,
+      tenantId: user.tenantId,
+      organizationId: user.organizationId,
+      invitationId: invitation.id,
+    }).catch(() => undefined)
+
+    await emitCustomerAccountsEvent('customer_accounts.invitation.accepted', {
+      invitationId: invitation.id,
+      userId: user.id,
+      tenantId: user.tenantId,
+    }).catch(() => undefined)
+  }
   return runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: user.tenantId, source: 'public-token', operation: 'customer-invitation-accepted' }, async () => {
     const tenantContainer = await createRequestContainer()
     try {
+      const gateResponse = await consultCustomerSecondFactorGate({
+        container: tenantContainer,
+        user,
+        tenantId: user.tenantId,
+        flow: 'invitation',
+        request: req,
+      })
+      if (gateResponse) {
+        await emitAccountCreatedEvents()
+        return gateResponse
+      }
+
       return await issueCustomerSessionResponse({
         request: req,
         user,
@@ -94,21 +122,7 @@ export async function POST(req: Request) {
         status: 201,
         emailVerified: true,
         emitLoginSuccess: false,
-        onSessionCreated: async () => {
-          await emitCustomerAccountsEvent('customer_accounts.user.created', {
-            id: user.id,
-            email: user.email,
-            tenantId: user.tenantId,
-            organizationId: user.organizationId,
-            invitationId: invitation.id,
-          }).catch(() => undefined)
-
-          await emitCustomerAccountsEvent('customer_accounts.invitation.accepted', {
-            invitationId: invitation.id,
-            userId: user.id,
-            tenantId: user.tenantId,
-          }).catch(() => undefined)
-        },
+        onSessionCreated: emitAccountCreatedEvents,
       })
     } finally {
       await tenantContainer.dispose()
@@ -144,6 +158,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 409, description: 'An account with this email address already exists', schema: errorSchema },
+    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
   ],
 }
 

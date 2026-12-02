@@ -8,6 +8,7 @@ import { CustomerUserService } from '@open-mercato/core/modules/customer_account
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
 import { issueCustomerSessionResponse } from '../../lib/sessionIssuance'
+import { consultCustomerSecondFactorGate } from '../../lib/secondFactorGateConsult'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
@@ -53,6 +54,15 @@ export async function POST(req: Request) {
     await customerUserService.resetFailedAttempts(user)
     await customerUserService.updateLastLoginAt(user)
 
+    const gateResponse = await consultCustomerSecondFactorGate({
+      container,
+      user,
+      tenantId: user.tenantId,
+      flow: 'magic_link',
+      request: req,
+    })
+    if (gateResponse) return gateResponse
+
     return issueCustomerSessionResponse({
       request: req,
       user,
@@ -92,6 +102,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
+    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
   ],
 }
 

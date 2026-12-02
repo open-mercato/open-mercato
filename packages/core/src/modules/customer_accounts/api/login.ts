@@ -23,6 +23,7 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -149,6 +150,15 @@ async function handlePortalLoginRequest(req: Request) {
         await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
       }
 
+      const gateResponse = await consultCustomerSecondFactorGate({
+        container: tenantContainer,
+        user,
+        tenantId,
+        flow: 'password',
+        request: req,
+      })
+      if (gateResponse) return gateResponse
+
       return await issueCustomerSessionResponse({
         request: req,
         user,
@@ -194,7 +204,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: errorSchema },
+    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), or the second-factor check is unavailable', schema: errorSchema },
   ],
 }
 

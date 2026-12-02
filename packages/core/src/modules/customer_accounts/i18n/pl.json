@@ -301,6 +301,7 @@
   "customer_accounts.errors.invitationLinkedToAnotherPerson": "Oczekujące zaproszenie na ten adres e-mail jest powiązane z inną osobą.",
   "customer_accounts.errors.invite_role_forbidden": "Nie masz uprawnień do nadania co najmniej jednej roli wskazanej w zaproszeniu.",
   "customer_accounts.errors.invite_role_invalid": "Co najmniej jedna rola wskazana w zaproszeniu jest nieprawidłowa.",
+  "customer_accounts.errors.secondFactorUnavailable": "Logowanie jest chwilowo niedostępne. Spróbuj ponownie później.",
   "customer_accounts.invitation.email.body": "Użyj bezpiecznego linku zaproszenia, aby utworzyć hasło i uzyskać dostęp do portalu klienta.",
   "customer_accounts.invitation.email.cta": "Przyjmij zaproszenie",
   "customer_accounts.invitation.email.hint": "Ten link zaproszenia wygasa po 72 godzinach. Jeśli nie spodziewasz się tego zaproszenia, możesz zignorować tę wiadomość.",
