@@ -30,6 +30,7 @@ export type ExecutorCheckpoint = {
   partSeq: number
   items: ExecutorItemState[]
   writtenAttachmentIds: string[]
+  pendingAttachmentIds: string[]
   failedFiles: Array<{ attachmentId: string; reason: string }>
   parts: ManifestPartRef[]
   startedAt: string
@@ -130,6 +131,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
   const failedFiles = [...(input.resume?.failedFiles ?? [])]
   const parts: ManifestPartRef[] = [...(input.resume?.parts ?? [])]
   const pendingAttachmentIds: string[] = []
+  const committedAttachmentIds: string[] = [...(input.resume?.pendingAttachmentIds ?? [])]
   const controller = new AbortController()
 
   const progress = (): ExecutorProgress => ({
@@ -153,6 +155,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         partSeq: part.seq,
         items: flushed.map(cloneState),
         writtenAttachmentIds: Array.from(sealedWritten),
+        pendingAttachmentIds: committedAttachmentIds.filter((id) => !sealedWritten.has(id)),
         failedFiles: [...failedFiles],
         parts: [...parts],
         startedAt,
@@ -176,27 +179,48 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
       })
       state.bytesDone += body.length
     }
-    await writePendingFiles(state)
     state.cursor = cursor
+    committedAttachmentIds.push(...pendingAttachmentIds.splice(0, pendingAttachmentIds.length))
     flushed[index] = cloneState(state)
+    await writeCommittedFiles(index)
   }
 
-  const writePendingFiles = async (state: ExecutorItemState): Promise<void> => {
-    if (!input.includeFiles || pendingAttachmentIds.length === 0) return
-    const ids = pendingAttachmentIds.splice(0, pendingAttachmentIds.length).filter((id) => !written.has(id))
-    if (ids.length === 0 || !deps.readAttachment) return
-    const rows = await loadAttachmentRows(deps.exec, Array.from(new Set(ids)), input.scope.tenantId)
+  const settleAttachment = (index: number, id: string): void => {
+    const position = committedAttachmentIds.indexOf(id)
+    if (position >= 0) committedAttachmentIds.splice(position, 1)
+    flushed[index] = cloneState(states[index])
+  }
+
+  const writeCommittedFiles = async (index: number): Promise<void> => {
+    const state = states[index]
+    if (committedAttachmentIds.length === 0) return
+    if (!input.includeFiles || !deps.readAttachment) {
+      committedAttachmentIds.splice(0, committedAttachmentIds.length)
+      flushed[index] = cloneState(state)
+      return
+    }
+    for (const id of Array.from(new Set(committedAttachmentIds))) if (written.has(id)) settleAttachment(index, id)
+    const ids = Array.from(new Set(committedAttachmentIds))
+    if (ids.length === 0) return
+    const rows = await loadAttachmentRows(deps.exec, ids, input.scope.tenantId)
     const found = new Set(rows.map((row) => row.id))
     for (const id of ids) {
-      if (!found.has(id) && !failedFiles.some((failure) => failure.attachmentId === id)) {
-        failedFiles.push({ attachmentId: id, reason: 'not_found' })
-      }
+      if (found.has(id)) continue
+      if (!failedFiles.some((failure) => failure.attachmentId === id)) failedFiles.push({ attachmentId: id, reason: 'not_found' })
+      settleAttachment(index, id)
     }
     for (const row of rows) {
-      if (written.has(row.id)) continue
+      if (written.has(row.id)) {
+        settleAttachment(index, row.id)
+        continue
+      }
       const stream = await openAttachment(row)
-      if (!stream) continue
-      const entries: PartEntry[] = [
+      if (!stream) {
+        settleAttachment(index, row.id)
+        continue
+      }
+      const metadata = Buffer.from(JSON.stringify(toJsonValue(row)), 'utf8')
+      await partSet.addGroup([
         {
           name: `files/${row.id}`,
           source: async () => stream,
@@ -204,13 +228,12 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
           compress: !isAlreadyCompressedMime(row.mime_type),
           attachmentId: row.id,
         },
-      ]
-      await partSet.add(entries[0])
-      const metadata = Buffer.from(JSON.stringify(toJsonValue(row)), 'utf8')
-      await partSet.add({ name: `files/${row.id}.json`, source: metadata, estimatedBytes: metadata.length })
+        { name: `files/${row.id}.json`, source: metadata, estimatedBytes: metadata.length },
+      ])
       written.add(row.id)
       state.filesDone += 1
       state.bytesDone += Math.max(0, row.file_size)
+      settleAttachment(index, row.id)
     }
   }
 
@@ -240,6 +263,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
       const state = states[index]
       if (state.status === 'done' || state.status === 'failed' || state.status === 'skipped') continue
       state.status = 'running'
+      await writeCommittedFiles(index)
       if (await checkCancelled()) break
       try {
         if (item.kind === 'table') {

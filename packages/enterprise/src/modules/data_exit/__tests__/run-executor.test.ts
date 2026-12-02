@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -5,74 +6,9 @@ import { Readable } from 'node:stream'
 import type { DataExitStrategy } from '@open-mercato/shared/modules/data-exit'
 import { buildDataExitPlan } from '../lib/planner'
 import { executeDataExit, type ExecutorCheckpoint, type ExecutorDeps } from '../lib/runExecutor'
-import type { TableDescriptor } from '../lib/scope'
-import type { SqlExecutor } from '../lib/tableJsonExporter'
 import type { SealedPart } from '../lib/zipPartWriter'
 import { readZip } from './helpers/zip-reader'
-
-const TENANT = '11111111-1111-4111-8111-111111111111'
-const OTHER = '22222222-2222-4222-8222-222222222222'
-
-type Row = Record<string, unknown>
-
-function uuid(index: number): string {
-  return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
-}
-
-function makeDatabase(): Record<string, Row[]> {
-  const notes: Row[] = []
-  for (let index = 1; index <= 2600; index++) {
-    notes.push({ id: uuid(index), tenant_id: index % 10 === 0 ? OTHER : TENANT, body: `note ${index} `.repeat(8) })
-  }
-  const attachments: Row[] = []
-  for (let index = 1; index <= 6; index++) {
-    attachments.push({
-      id: uuid(100000 + index),
-      tenant_id: TENANT,
-      organization_id: null,
-      partition_code: 'privateAttachments',
-      file_name: `f${index}.bin`,
-      mime_type: 'application/octet-stream',
-      file_size: 20_000,
-      storage_driver: 'local',
-      storage_path: `p/${index}`,
-      entity_id: null,
-      record_id: null,
-      created_at: null,
-    })
-  }
-  return { notes, attachments }
-}
-
-function makeExec(db: Record<string, Row[]>): SqlExecutor {
-  return async (sql, params) => {
-    const table = /from "(\w+)"/.exec(sql)?.[1]
-    if (!table || !db[table]) return []
-    if (sql.includes('"id" in (')) {
-      const ids = new Set(params.slice(1) as string[])
-      return db[table].filter((row) => row.tenant_id === params[0] && ids.has(row.id as string))
-    }
-    if (sql.startsWith('select count')) return [{ count: db[table].filter((row) => row.tenant_id === params[0]).length }]
-    const limit = params[params.length - 1] as number
-    const after = params.length === 3 ? (params[1] as string) : null
-    return db[table]
-      .filter((row) => row.tenant_id === params[0] && (after === null || (row.id as string) > after))
-      .sort((left, right) => String(left.id).localeCompare(String(right.id)))
-      .slice(0, limit)
-  }
-}
-
-const tables: TableDescriptor[] = [
-  { entityId: 'notes:note', moduleId: 'notes', tableName: 'notes', columns: ['id', 'tenant_id', 'body'], primaryKey: ['id'], relations: [] },
-  {
-    entityId: 'attachments:attachment',
-    moduleId: 'attachments',
-    tableName: 'attachments',
-    columns: ['id', 'tenant_id', 'organization_id', 'partition_code', 'file_name', 'mime_type', 'file_size', 'storage_driver', 'storage_path'],
-    primaryKey: ['id'],
-    relations: [],
-  },
-]
+import { TENANT, makeDatabase, makeExec, tables, uuid, type Row } from './helpers/fake-db'
 
 let workspace: string
 let outDir: string
@@ -187,6 +123,82 @@ describe('executeDataExit', () => {
     expect(files).toHaveLength(db.attachments.length)
     const manifestRows = (manifest?.modules as Array<{ strategyId: string; rows: number }>).find((item) => item.strategyId === 'table-json:notes:note')
     expect(manifestRows?.rows).toBe(expectedNotes)
+  })
+
+  it.each([
+    { label: 'oversize parts', partSizeBytes: 64 * 1024, fileSize: 20_000 },
+    { label: 'shared parts', partSizeBytes: 1024 * 1024 + 300 * 1024, fileSize: 100_000 },
+  ])('never duplicates or drops rows, files or file metadata when crashing at any seal ($label)', async ({ partSizeBytes, fileSize }) => {
+    const plan = buildDataExitPlan({ tables, declarations: [], scope })
+    const baseline: SealedPart[] = []
+    const randomFiles = { readAttachment: async (row: { file_size: number }) => Readable.from([crypto.randomBytes(row.file_size)]) }
+    await executeDataExit(
+      { runId: 'run-base', scope, mode: 'encrypted', includeFiles: true, partSizeBytes, plan, workspaceDir: workspace },
+      baseDeps(makeDatabase({ fileSize }), baseline, randomFiles),
+    )
+    const sealCount = baseline.length
+    expect(sealCount).toBeGreaterThan(3)
+    const expectedRows = new Map<string, number>()
+    for (const part of baseline) for (const entry of readZip(part.filePath)) {
+      if (entry.name.endsWith('.jsonl')) expectedRows.set(entry.name.split('/')[1], (expectedRows.get(entry.name.split('/')[1]) ?? 0) + entry.data.toString('utf8').split('\n').filter(Boolean).length)
+    }
+    for (let crashAt = 1; crashAt < sealCount; crashAt++) {
+      const db = makeDatabase({ fileSize })
+      const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-crash-'))
+      const sealed: SealedPart[] = []
+      let checkpoint: ExecutorCheckpoint | null = null
+      let seals = 0
+      const persist = async (part: SealedPart, state: ExecutorCheckpoint) => {
+        const target = path.join(runDir, part.fileName)
+        fs.copyFileSync(part.filePath, target)
+        fs.rmSync(part.filePath)
+        sealed.push({ ...part, filePath: target })
+        checkpoint = JSON.parse(JSON.stringify(state))
+      }
+      await expect(
+        executeDataExit(
+          { runId: `run-${crashAt}`, scope, mode: 'encrypted', includeFiles: true, partSizeBytes, plan, workspaceDir: workspace },
+          baseDeps(db, sealed, {
+            ...randomFiles,
+            onSeal: async (part, state) => {
+              seals++
+              if (seals === crashAt + 1) throw new Error('worker killed')
+              await persist(part, state)
+            },
+          }),
+        ),
+      ).rejects.toThrow('worker killed')
+      const result = await executeDataExit(
+        { runId: `run-${crashAt}`, scope, mode: 'encrypted', includeFiles: true, partSizeBytes, plan, workspaceDir: workspace, resume: checkpoint },
+        baseDeps(db, sealed, { ...randomFiles, onSeal: persist }),
+      )
+      expect(result.status).toBe('completed')
+      const rowIds = new Map<string, string[]>()
+      const fileEntries: string[] = []
+      const metadataEntries: string[] = []
+      let manifest: { modules: Array<{ strategyId: string; rows: number }>; files: { ok: number } } | null = null
+      for (const part of sealed) for (const entry of readZip(part.filePath)) {
+        if (entry.name.endsWith('.jsonl')) {
+          const key = entry.name.split('/')[1]
+          const ids = rowIds.get(key) ?? []
+          for (const line of entry.data.toString('utf8').split('\n').filter(Boolean)) ids.push(JSON.parse(line).id)
+          rowIds.set(key, ids)
+        } else if (/^files\/[0-9a-f-]{36}$/.test(entry.name)) fileEntries.push(entry.name)
+        else if (/^files\/[0-9a-f-]{36}\.json$/.test(entry.name)) metadataEntries.push(entry.name.replace(/\.json$/, ''))
+        else if (entry.name === 'manifest.json') manifest = JSON.parse(entry.data.toString('utf8'))
+      }
+      for (const [key, ids] of rowIds) {
+        expect({ crashAt, key, rows: ids.length }).toEqual({ crashAt, key, rows: new Set(ids).size })
+        expect({ crashAt, key, rows: ids.length }).toEqual({ crashAt, key, rows: expectedRows.get(key) })
+      }
+      expect({ crashAt, files: fileEntries.length }).toEqual({ crashAt, files: 6 })
+      expect(new Set(fileEntries).size).toBe(6)
+      expect(metadataEntries.sort()).toEqual([...fileEntries].sort())
+      expect(manifest?.files.ok).toBe(6)
+      const attachmentState = result.items.find((item) => item.strategyId === 'table-json:attachments:attachment')
+      expect({ crashAt, filesDone: attachmentState?.filesDone }).toEqual({ crashAt, filesDone: 6 })
+      fs.rmSync(runDir, { recursive: true, force: true })
+    }
   })
 
   it('stops between batches when cancellation is requested and keeps sealed parts', async () => {

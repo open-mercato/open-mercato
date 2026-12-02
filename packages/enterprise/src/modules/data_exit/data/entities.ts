@@ -1,3 +1,4 @@
+import { OptionalProps } from '@mikro-orm/core'
 import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import type { DataExitItemStatus, DataExitRunStatus } from '../lib/constants'
 
@@ -6,6 +7,11 @@ export type DataExitRunTotals = {
   files: number
   bytes: number
   parts: number
+}
+
+export type DataExitRunCheckpointState = {
+  failedFiles: Array<{ attachmentId: string; reason: string }>
+  pendingAttachmentIds?: string[]
 }
 
 export type DataExitEstimateSnapshot = {
@@ -27,6 +33,8 @@ export type DataExitEstimateSnapshot = {
 @Index({ name: 'data_exit_runs_tenant_created_idx', properties: ['tenantId', 'createdAt'] })
 @Index({ name: 'data_exit_runs_status_scheduled_idx', properties: ['status', 'scheduledFor'] })
 export class DataExitRun {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'kind' | 'includeFiles' | 'resumable' | 'attempt' | 'cancelRequested'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
@@ -78,6 +86,9 @@ export class DataExitRun {
   @Property({ type: 'jsonb', nullable: true })
   estimate?: DataExitEstimateSnapshot | null
 
+  @Property({ type: 'jsonb', nullable: true })
+  checkpoint?: DataExitRunCheckpointState | null
+
   @Property({ type: 'boolean', default: false })
   resumable: boolean = false
 
@@ -106,6 +117,8 @@ export class DataExitRun {
 @Entity({ tableName: 'data_exit_run_items' })
 @Index({ name: 'data_exit_run_items_run_module_idx', properties: ['runId', 'moduleId'] })
 export class DataExitRunItem {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'format' | 'position' | 'recordsDone' | 'bytesDone' | 'filesDone' | 'restarted'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
@@ -161,6 +174,8 @@ export class DataExitRunItem {
 @Entity({ tableName: 'data_exit_parts' })
 @Unique({ name: 'data_exit_parts_run_seq_unique', properties: ['runId', 'seq'] })
 export class DataExitPart {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'entries' | 'oversize'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
@@ -201,6 +216,8 @@ export class DataExitPart {
 @Entity({ tableName: 'data_exit_part_files' })
 @Unique({ name: 'data_exit_part_files_run_attachment_unique', properties: ['runId', 'attachmentId'] })
 export class DataExitPartFile {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 

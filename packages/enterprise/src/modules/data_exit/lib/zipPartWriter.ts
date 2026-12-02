@@ -268,6 +268,7 @@ export class ZipPartSet {
   private currentSeq: number
   private currentOversize = false
   private currentAttachmentIds: string[] = []
+  private sealPending = false
   private readonly sealed: SealedPart[] = []
 
   constructor(private readonly options: ZipPartSetOptions) {
@@ -299,6 +300,7 @@ export class ZipPartSet {
   }
 
   async sealCurrent(): Promise<SealedPart | null> {
+    this.sealPending = false
     const writer = this.current
     if (!writer) return null
     const result = await writer.finalize()
@@ -324,21 +326,28 @@ export class ZipPartSet {
   }
 
   async add(entry: PartEntry): Promise<void> {
-    const isOversize = entry.estimatedBytes + ZIP_ENTRY_OVERHEAD_BYTES + this.reserve > this.options.partSizeBytes
+    await this.addGroup([entry])
+  }
+
+  async addGroup(entries: readonly PartEntry[]): Promise<void> {
+    if (entries.length === 0) return
+    if (this.sealPending) await this.sealCurrent()
+    const estimatedBytes = entries.reduce((sum, entry) => sum + entry.estimatedBytes, 0) + ZIP_ENTRY_OVERHEAD_BYTES * (entries.length - 1)
+    const isOversize = estimatedBytes + ZIP_ENTRY_OVERHEAD_BYTES + this.reserve > this.options.partSizeBytes
     if (isOversize) {
       if (this.current && this.current.entryCount > 1) await this.sealCurrent()
       const writer = this.current ?? (await this.openPart(true))
       this.currentOversize = true
-      await this.write(writer, entry)
-      await this.sealCurrent()
+      for (const entry of entries) await this.write(writer, entry)
+      this.sealPending = true
       return
     }
     let writer = this.current ?? (await this.openPart())
-    if (!this.fits(writer, entry.estimatedBytes) && writer.entryCount > 1) {
+    if (!this.fits(writer, estimatedBytes) && writer.entryCount > 1) {
       await this.sealCurrent()
       writer = await this.openPart()
     }
-    await this.write(writer, entry)
+    for (const entry of entries) await this.write(writer, entry)
   }
 
   private async write(writer: ZipArchiveWriter, entry: PartEntry): Promise<void> {
@@ -347,12 +356,14 @@ export class ZipPartSet {
   }
 
   async finish(trailer: (parts: readonly SealedPart[], finalSeq: number) => PartEntry[]): Promise<SealedPart | null> {
+    if (this.sealPending) await this.sealCurrent()
     const writer = this.current ?? (await this.openPart())
     for (const entry of trailer(this.sealed, this.currentSeq)) await this.write(writer, entry)
     return this.sealCurrent()
   }
 
   async abort(): Promise<void> {
+    this.sealPending = false
     await this.current?.abort()
     this.current = null
   }
