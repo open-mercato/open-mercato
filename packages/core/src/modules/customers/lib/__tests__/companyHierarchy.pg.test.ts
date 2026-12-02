@@ -117,6 +117,15 @@ postgres('CRM company hierarchy queries on PostgreSQL', () => {
     expect(chain.ids.length).toBeLessThanOrEqual(COMPANY_HIERARCHY_MAX_ANCESTORS + 2)
   })
 
+  it('leads the parent index with the foreign-key column so restrict checks can use it', async () => {
+    const { rows } = await pool.query(
+      'select indexdef from pg_indexes where schemaname = current_schema() and indexname = $1',
+      ['customer_companies_parent_company_idx'],
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0].indexdef).toMatch(/\(parent_company_id, tenant_id, organization_id\)/)
+  })
+
   it('restricts deleting a company that still has a child profile', async () => {
     const parent = await insertCompany()
     await insertCompany({ parentId: parent })

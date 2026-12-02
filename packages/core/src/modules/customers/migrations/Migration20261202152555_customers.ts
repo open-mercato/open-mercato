@@ -7,7 +7,7 @@ export class Migration20261202152555_customers extends Migration {
   override up(): void | Promise<void> {
     this.addSql(`alter table "customer_companies" add "parent_company_id" uuid null;`);
     this.addSql(`alter table "customer_companies" add constraint "customer_companies_parent_company_id_foreign" foreign key ("parent_company_id") references "customer_entities" ("id") on delete restrict;`);
-    this.addSql(`create index "customer_companies_parent_company_idx" on "customer_companies" ("tenant_id", "organization_id", "parent_company_id");`);
+    this.addSql(`create index "customer_companies_parent_company_idx" on "customer_companies" ("parent_company_id", "tenant_id", "organization_id");`);
   }
 
   override down(): void | Promise<void> {

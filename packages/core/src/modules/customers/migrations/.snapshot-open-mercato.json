@@ -1260,9 +1260,9 @@
         },
         {
           "columnNames": [
+            "parent_company_id",
             "tenant_id",
-            "organization_id",
-            "parent_company_id"
+            "organization_id"
           ],
           "composite": true,
           "constraint": false,

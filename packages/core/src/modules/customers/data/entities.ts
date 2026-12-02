@@ -286,7 +286,7 @@ export class CustomerPersonCompanyLink {
 })
 @Index({
   name: 'customer_companies_parent_company_idx',
-  properties: ['tenantId', 'organizationId', 'parentCompanyId'],
+  properties: ['parentCompanyId', 'tenantId', 'organizationId'],
 })
 export class CustomerCompanyProfile {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
