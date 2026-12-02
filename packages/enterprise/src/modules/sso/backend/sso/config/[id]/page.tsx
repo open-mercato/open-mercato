@@ -416,14 +416,14 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
           )}
 
           {/* Tabs */}
-          <div className="flex gap-1 border-b">
+          <div className="flex gap-1 overflow-x-auto border-b">
             {tabs.map((tab) => (
               <Button
                 key={tab.id}
                 type="button"
                 variant="ghost"
                 size="sm"
-                className={`h-auto rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
+                className={`h-auto shrink-0 whitespace-nowrap rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
                   activeTab === tab.id
                     ? 'border-accent-indigo text-foreground'
                     : 'border-transparent text-muted-foreground'
