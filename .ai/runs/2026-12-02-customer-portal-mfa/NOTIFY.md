@@ -7,3 +7,9 @@
 - External skill URLs: none
 - Decision: spec Q1 (principal_type discriminator) accepted — the spec PR #9439 merged with it.
 - Decision: Phase 6 (email OTP, Release 2) out of scope per spec phasing.
+
+## 2026-12-02T10:39:12Z — checkpoint 1 (Steps 0.1–0.5)
+- customer_accounts + portal unit suites green (1360 tests), core typecheck clean.
+- Decisions: fail-closed gate construction; server-derived orgSlug; full-reload redirect on public auth pages (boundary test).
+- Convention: executors write `pending` in the Commit column; the main session backfills SHAs at checkpoints. An amend-to-self-reference cannot work.
+- UI check skipped: no gate is registered before Step 3.4.
