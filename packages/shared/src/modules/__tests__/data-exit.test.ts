@@ -1,6 +1,7 @@
 import {
   collectDataExitDeclarations,
   dataExitBatchSchema,
+  getDataExitDeclarations,
   validateDataExitDeclaration,
   type DataExitStrategy,
 } from '../data-exit'
@@ -108,5 +109,24 @@ describe('dataExitBatchSchema', () => {
   it('rejects more than 1000 records per batch', () => {
     const records = Array.from({ length: 1001 }, () => ({}))
     expect(dataExitBatchSchema.safeParse({ file: 'a.jsonl', records, cursor: null }).success).toBe(false)
+  })
+})
+
+describe('getDataExitDeclarations', () => {
+  it('collects only modules that ship a declaration', () => {
+    const result = getDataExitDeclarations([
+      { id: 'customers' },
+      { id: 'sales', dataExit: { exclude: { 'sales:sales_cache': { reason: 'cache' } } } },
+    ])
+    expect(result).toEqual([{ moduleId: 'sales', exclude: { 'sales:sales_cache': { reason: 'cache' } } }])
+  })
+
+  it('throws when two modules claim the same strategy id', () => {
+    expect(() =>
+      getDataExitDeclarations([
+        { id: 'sales', dataExit: { strategies: [strategy('sales.docs', [])] } },
+        { id: 'sales', dataExit: { strategies: [strategy('sales.docs', [])] } },
+      ]),
+    ).toThrow(/Duplicate strategy id/)
   })
 })

@@ -156,3 +156,13 @@ export function collectDataExitDeclarations(
   }
   return result
 }
+
+export function getDataExitDeclarations(
+  modules: ReadonlyArray<{ id: string; dataExit?: DataExitModuleDeclaration }>,
+): ModuleDataExitDeclaration[] {
+  return collectDataExitDeclarations(
+    modules
+      .filter((mod) => mod.dataExit !== undefined && mod.dataExit !== null)
+      .map((mod) => ({ moduleId: mod.id, declaration: mod.dataExit })),
+  )
+}
