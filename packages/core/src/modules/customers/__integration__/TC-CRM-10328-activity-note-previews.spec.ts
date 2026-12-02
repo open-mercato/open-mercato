@@ -111,6 +111,7 @@ test('TC-CRM-10328: V2 person note editing preserves serialized Markdown and lit
     await login(page, 'admin')
     await page.goto(`/backend/customers/people-v2/${personId}?tab=activities`, { waitUntil: 'domcontentloaded' })
     const savedBody = await editNote(page, title)
+    expect(savedBody, 'the editor should emit the Markdown used in the deal and legacy person fixtures').toBe(serializedBody)
     await expectPreviews(page)
 
     const storedResponse = await apiRequest(request, 'GET', `${interactionsPath}?entityId=${personId}&dealId=${dealId}`, { token })
