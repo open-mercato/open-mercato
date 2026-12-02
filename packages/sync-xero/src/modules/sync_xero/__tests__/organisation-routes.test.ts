@@ -5,10 +5,17 @@ import { createFakeGrantService, type FakeGrantService } from './support/fakeGra
 import { createFakeContainer } from './support/fakeContainer'
 import { createFakeScheduleService, type FakeScheduleService } from './support/fakeScheduleService'
 import { startStubHttpServer, type StubHttpServer, type StubResponse } from './support/stubHttpServer'
+import { memoryAdvisoryLock } from './support/memoryAdvisoryLock'
 
 const mockCreateRequestContainer = jest.fn()
 const mockResolveOrganizationScope = jest.fn()
 const mockResolveEndpoints = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/db/advisoryLock'),
+  withAdvisoryXactLock: (...args: [unknown, string, (lockEm: unknown) => Promise<unknown>]) =>
+    jest.requireActual('./support/memoryAdvisoryLock').memoryAdvisoryLock.run(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -141,6 +148,7 @@ afterAll(async () => {
 })
 
 beforeEach(() => {
+  memoryAdvisoryLock.reset()
   process.env = { ...savedEnv, NODE_ENV: 'test' }
   delete process.env.APP_URL
   registerMutationGuards([])

@@ -478,7 +478,7 @@ describe('GET /api/sync_xero/oauth/callback', () => {
     }
     expect(resultOf(await finishConnect(await startConnect()))).toBe('connected')
     expect(heldDuringStore).toBe(true)
-    expect(memoryAdvisoryLock.keys).toEqual([lockKey])
+    expect(memoryAdvisoryLock.keys).toEqual([lockKey, `sync_xero_default_schedules:${TENANT_ID}:${ORG_ID}`])
   })
 
   it.each([

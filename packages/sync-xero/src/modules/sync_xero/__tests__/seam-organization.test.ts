@@ -152,6 +152,10 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     expectNoCredentialWrite(calls)
     expect(deleteUserAclInDb).toHaveBeenCalledWith('fixture-user')
     expect(sqlCalls).toEqual([
+      ...['integration_states', 'integration_logs', 'sync_external_id_mappings', 'sync_schedules', 'sync_cursors', 'sync_runs'].map((table) => ({
+        text: `delete from ${table} where organization_id = $1 and integration_id = $2`,
+        values: ['fixture-org', 'sync_xero'],
+      })),
       {
         text: expect.stringContaining('delete from custom_field_defs'),
         values: ['fixture-org', 'customers:customer_company_profile', ['xero_contact_id', 'xero_merged_into']],
@@ -191,7 +195,7 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     await expect(closing).rejects.toBeInstanceOf(AggregateError)
     await closing.catch((error: AggregateError) => {
       expect(error.errors).toEqual([deleteFailure])
-      expect(error.message).toContain('1 of 7 cleanup steps failed')
+      expect(error.message).toContain('1 of 8 cleanup steps failed')
     })
     expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
@@ -202,7 +206,7 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     const request = fakeRequest(calls, 400, 500)
     const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
     await expect(closeXeroSeamOrganization(request, 'admin-token', organization)).rejects.toMatchObject({
-      message: expect.stringContaining('2 of 7 cleanup steps failed'),
+      message: expect.stringContaining('2 of 8 cleanup steps failed'),
     })
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
   })
@@ -228,7 +232,7 @@ describe('the throwaway organization behind TC-XERO-005', () => {
 
     await expect(closing).rejects.toBeInstanceOf(AggregateError)
     await closing.catch((error: AggregateError) => {
-      expect(error.message).toContain('1 of 7 cleanup steps failed')
+      expect(error.message).toContain('1 of 8 cleanup steps failed')
       expect(String((error.errors[0] as Error).message)).toContain('(reset) answered 409')
     })
     expect(deleteUserAclInDb).toHaveBeenCalledWith('fixture-user')

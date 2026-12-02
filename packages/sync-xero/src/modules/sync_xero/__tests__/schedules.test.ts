@@ -3,6 +3,13 @@ import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-g
 import { ensureDefaultSchedules, listXeroSchedules } from '../lib/schedules'
 import { createFakeContainer } from './support/fakeContainer'
 import { createFakeScheduleService, type FakeScheduleService } from './support/fakeScheduleService'
+import { memoryAdvisoryLock } from './support/memoryAdvisoryLock'
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/db/advisoryLock'),
+  withAdvisoryXactLock: (...args: [unknown, string, (lockEm: unknown) => Promise<unknown>]) =>
+    jest.requireActual('./support/memoryAdvisoryLock').memoryAdvisoryLock.run(...args),
+}))
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
 const req = new Request('http://localhost:3000/api/sync_xero/organisation', { method: 'PUT' })
@@ -12,6 +19,7 @@ const logWrites: Array<Record<string, unknown>> = []
 
 function container() {
   return createFakeContainer({
+    em: {},
     dataSyncScheduleService: schedules,
     integrationLogService: { write: async (entry: Record<string, unknown>) => { logWrites.push(entry) } },
     rbacService: { getGrantedFeatures: async () => ['data_sync.*'] },
@@ -21,6 +29,7 @@ function container() {
 beforeEach(() => {
   schedules = createFakeScheduleService()
   logWrites.length = 0
+  memoryAdvisoryLock.reset()
   registerMutationGuards([])
 })
 
@@ -46,6 +55,22 @@ describe('ensureDefaultSchedules', () => {
       }),
     ])
     expect(first).toEqual({ schedules: [{ entityType: 'xero.contacts', exists: true, isEnabled: true, fullSync: false, scheduleValue: '1h' }], failed: [] })
+  })
+
+  it('creates one schedule when the callback, the Organisation save and the restore overlap', async () => {
+    const results = await Promise.all([1, 2, 3].map(() => ensureDefaultSchedules({ container: container(), scope, guard: { req, userId: 'user-1' } })))
+    expect(schedules.saves).toBe(1)
+    expect(schedules.schedules.size).toBe(1)
+    expect(results.map((result) => result.failed)).toEqual([[], [], []])
+    expect(memoryAdvisoryLock.keys).toEqual(Array(3).fill(`sync_xero_default_schedules:${scope.tenantId}:${scope.organizationId}`))
+  })
+
+  it('reports every type as xero.schedule_create_failed when the lock cannot be taken', async () => {
+    memoryAdvisoryLock.failNext('deadline')
+    const result = await ensureDefaultSchedules({ container: container(), scope, guard: { req, userId: 'user-1' } })
+    expect(result.failed).toEqual(['xero.contacts'])
+    expect(schedules.saves).toBe(0)
+    expect(logWrites).toEqual([expect.objectContaining({ level: 'warn', code: 'xero.schedule_create_failed', payload: { entityType: 'xero.contacts' } })])
   })
 
   it('never changes an existing schedule, even a disabled one with full sync', async () => {
