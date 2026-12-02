@@ -38,3 +38,6 @@
 - Allowed-method options come from a new read route `GET /api/security/enforcement/methods?audience=` (registry `listForAudience`), not `/api/security/mfa/providers`: that endpoint is filtered by the caller's own effective policy, which would let the policy being edited restrict its own options.
 - Backend enforcement pages stay gated on `security.admin.manage` (page metadata cannot express OR); a portal-only manager uses the API. Revisit if a portal-only admin UI is wanted.
 - Pre-existing, not from this step: `packages/core/src/__tests__/optimistic-lock-ui-coverage-workspace.test.ts` flags `components/portal/PortalSecurityPage.tsx` and `components/portal/portalMfaClient.ts` (Phase 3 files) — needs an allowlist entry or header wiring.
+
+## 2026-12-02T15:24:46Z — checkpoint 5 (Steps 3.1–4.3 (Phase 3 close + Phase 4 partial))
+- Phase 3 closed, Phase 4 3/4. Unit 860+1689 green, typechecks green. Ephemeral run: all TC-SEC-PORTAL green; the broader regression hit parallel admin-mutation 401s, and its serial rerun was stopped by the background limit — it re-runs at the final gate. The ephemeral app was stopped by the 2 h background limit.

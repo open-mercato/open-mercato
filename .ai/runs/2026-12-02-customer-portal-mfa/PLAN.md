@@ -31,16 +31,16 @@
 | 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | done | f4f8b92a33 |
 | 2 | 2.5 | Integration test TC-SEC-PORTAL-001 (portal enrolment) | dispatch | done | 82f7c42114 |
 | 2 | 2.4-review-fix | Revoke other portal sessions through customerSessionService instead of writing its table | inline | done | c3c12a2342 |
-| 3 | 3.1 | Portal challenge routes and pending-token enrolment support | dispatch:capable | done | pending |
-| 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | done | pending |
-| 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | done | pending |
-| 3 | 3.4 | Register customerAuthSecondFactorGate in security DI | dispatch | done | pending |
-| 3 | 3.5 | Portal challenge integration tests (TC-SEC-PORTAL-002..007, 013, 014, 016) | dispatch:capable | done | pending |
-| 3 | 3.5-review-fix | Wait for portal login hydration and use the real Log In label in TC-SEC-PORTAL-013 | inline | done | pending |
-| 3 | 3.3-review-fix | Record the optimistic-lock decision for the portal MFA security page and client | inline | done | pending |
-| 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | done | pending |
-| 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | done | pending |
-| 4 | 4.3 | Admin portal-user MFA section widget | dispatch | done | pending |
+| 3 | 3.1 | Portal challenge routes and pending-token enrolment support | dispatch:capable | done | bd42afe2c4 |
+| 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | done | 5244cfb8c1 |
+| 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | done | b8083a4ac3 |
+| 3 | 3.4 | Register customerAuthSecondFactorGate in security DI | dispatch | done | d7440d8511 |
+| 3 | 3.5 | Portal challenge integration tests (TC-SEC-PORTAL-002..007, 013, 014, 016) | dispatch:capable | done | ecb5883060 |
+| 3 | 3.5-review-fix | Wait for portal login hydration and use the real Log In label in TC-SEC-PORTAL-013 | inline | done | 66ded5f88b |
+| 3 | 3.3-review-fix | Record the optimistic-lock decision for the portal MFA security page and client | inline | done | bcc1b7b075 |
+| 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | done | a5d1bc77d2 |
+| 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | done | ad1bf0dac7 |
+| 4 | 4.3 | Admin portal-user MFA section widget | dispatch | done | 3ddf7f8cbd |
 | 4 | 4.4 | Admin enforcement and reset integration tests (TC-SEC-PORTAL-008..011, 015, 017) | dispatch:capable | todo | — |
 | 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | todo | — |
 | 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | todo | — |
