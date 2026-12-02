@@ -128,6 +128,7 @@
   "auth.acl.features.channel_imap.configure": "Configure IMAP channel defaults",
   "auth.acl.features.channel_imap.view": "View IMAP channel configuration",
   "auth.acl.features.channel_ms365.configure": "Microsoft 365 OAuth 기본값 구성",
+  "auth.acl.features.channel_ms365.contacts.import": "Microsoft 365에서 연락처 가져오기",
   "auth.acl.features.channel_ms365.view": "Microsoft 365 채널 구성 보기",
   "auth.acl.features.channel_resend.configure": "Configure Resend channel defaults",
   "auth.acl.features.channel_resend.view": "View Resend channel configuration",

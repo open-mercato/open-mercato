@@ -66,6 +66,14 @@ export const integration: IntegrationDefinition = {
         helpText:
           'Defaults cover send + receive + profile lookup. Leave blank to use defaults; offline_access is always added because refresh tokens require it.',
       },
+      {
+        key: 'contactsImportEnabled',
+        label: 'Enable Outlook contacts import',
+        type: 'boolean',
+        required: false,
+        helpText:
+          'Lets users import selected Outlook contacts into the CRM. Requests the extra delegated Graph permission Contacts.Read (read-only), so add it to the app registration; users who connected earlier must reconnect once to grant it. Enable only when your organization has a lawful basis for importing these contacts.',
+      },
     ],
   },
   healthCheck: { service: 'channelMs365HealthCheck' },
