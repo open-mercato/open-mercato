@@ -75,4 +75,35 @@ describe('redacting span processor', () => {
       await provider.shutdown()
     }
   })
+
+  it('exports quote paths and span names with credentials redacted', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    const quoteCredential = '00000000-0000-4000-8000-000000000001'
+    const quoteId = '00000000-0000-4000-8000-000000000002'
+    try {
+      const span = provider.getTracer('quote-redaction').startSpan(`GET /quote/${quoteCredential}`)
+      span.setAttributes({
+        'url.path': `/quote/${quoteCredential}`,
+        'http.target': `/api/sales/quotes/public/${quoteCredential}`,
+        'url.full': `https://example.com/api/sales/quotes/public/${quoteCredential}`,
+        'next.span_name': `GET /api/sales/quotes/public/${quoteCredential}`,
+        'quote.id': quoteId,
+      })
+      span.end()
+
+      expect(processor.onEnd.mock.calls[0][0]).toMatchObject({
+        name: 'GET /quote/[redacted]',
+        attributes: {
+          'url.path': '/quote/[redacted]',
+          'http.target': '/api/sales/quotes/public/[redacted]',
+          'url.full': 'https://example.com/api/sales/quotes/public/[redacted]',
+          'next.span_name': 'GET /api/sales/quotes/public/[redacted]',
+          'quote.id': quoteId,
+        },
+      })
+    } finally {
+      await provider.shutdown()
+    }
+  })
 })
