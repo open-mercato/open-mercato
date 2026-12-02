@@ -79,13 +79,9 @@ export const portalMfaRecoveryRequestSchema = z.object({
 
 export type PortalMfaReauthInput = z.infer<typeof portalMfaReauthSchema>
 
-export const PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE = 'Portal enforcement policies are not supported yet'
+export const ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE = 'The audience of an existing enforcement policy cannot be changed'
 
-export const enforcementAudienceSchema = z
-  .nativeEnum(EnforcementAudience)
-  .refine((audience) => audience !== EnforcementAudience.PORTAL, {
-    message: PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE,
-  })
+export const enforcementAudienceSchema = z.nativeEnum(EnforcementAudience)
 
 export const enforcementPolicySchema = z.object({
   audience: enforcementAudienceSchema.optional(),

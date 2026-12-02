@@ -1,10 +1,11 @@
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerMfaPrincipalResolver } from '../CustomerMfaPrincipalResolver'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
@@ -16,6 +17,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/data/entities', () => ({
 }))
 
 const findOneMock = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const findManyMock = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 const tenantActiveMock = isCustomerTenantActive as jest.MockedFunction<typeof isCustomerTenantActive>
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -176,6 +178,32 @@ describe('CustomerMfaPrincipalResolver', () => {
 
       await expect(resolver.loadActiveUser(USER_ID, TENANT_ID)).resolves.toBeNull()
       await expect(resolver.loadActiveUser(USER_ID, '')).resolves.toBeNull()
+    })
+  })
+
+  describe('listActiveCustomerUserIds', () => {
+    test('lists active, non-deleted customer user ids scoped to the tenant and organization', async () => {
+      const services = createServices()
+      const resolver = new CustomerMfaPrincipalResolver(createContainer(services))
+      findManyMock.mockResolvedValueOnce([{ id: 'customer-1' }, { id: 'customer-2' }] as never)
+
+      await expect(
+        resolver.listActiveCustomerUserIds({ tenantId: TENANT_ID, organizationId: ORG_ID }),
+      ).resolves.toEqual(['customer-1', 'customer-2'])
+      expect(findManyMock).toHaveBeenCalledWith(
+        services.em,
+        CustomerUser,
+        { deletedAt: null, isActive: true, tenantId: TENANT_ID, organizationId: ORG_ID },
+        { fields: ['id'] },
+        { tenantId: TENANT_ID },
+      )
+    })
+
+    test('returns an empty list when customer accounts are unavailable', async () => {
+      const resolver = new CustomerMfaPrincipalResolver(createContainer({ em: { marker: 'em' } }))
+
+      await expect(resolver.listActiveCustomerUserIds({ tenantId: TENANT_ID, organizationId: null })).resolves.toEqual([])
+      expect(findManyMock).not.toHaveBeenCalled()
     })
   })
 })

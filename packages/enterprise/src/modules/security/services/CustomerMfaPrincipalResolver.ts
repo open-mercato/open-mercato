@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import type { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
@@ -15,6 +15,11 @@ export const CUSTOMER_RBAC_SERVICE_DI_KEY = 'customerRbacService'
 
 export type CustomerMfaPrincipalScope = {
   tenantId?: string
+}
+
+export type CustomerMfaComplianceScope = {
+  tenantId: string | null
+  organizationId: string | null
 }
 
 export class CustomerMfaPrincipalResolver implements CustomerMfaPrincipalResolverLike {
@@ -57,6 +62,24 @@ export class CustomerMfaPrincipalResolver implements CustomerMfaPrincipalResolve
     if (userService.checkLockout(user)) return null
     if (!(await isCustomerTenantActive(this.getEntityManager(), tenantId))) return null
     return user
+  }
+
+  async listActiveCustomerUserIds(scope: CustomerMfaComplianceScope): Promise<string[]> {
+    if (!this.getUserService()) return []
+    const where: { deletedAt: null; isActive: true; tenantId?: string; organizationId?: string } = {
+      deletedAt: null,
+      isActive: true,
+    }
+    if (scope.tenantId) where.tenantId = scope.tenantId
+    if (scope.organizationId) where.organizationId = scope.organizationId
+    const users = await findWithDecryption(
+      this.getEntityManager(),
+      CustomerUser,
+      where,
+      { fields: ['id'] },
+      scope.tenantId ? { tenantId: scope.tenantId } : undefined,
+    )
+    return users.map((user) => user.id)
   }
 
   private async findUser(customerUserId: string, tenantId?: string): Promise<CustomerUser | null> {

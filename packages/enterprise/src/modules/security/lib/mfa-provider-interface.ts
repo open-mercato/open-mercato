@@ -85,8 +85,24 @@ export type MfaProviderComponents = {
   challenge?: string
 }
 
+export type MfaProviderAudience = 'backoffice' | 'portal'
+
+export const ALL_MFA_PROVIDER_AUDIENCES: readonly MfaProviderAudience[] = ['backoffice', 'portal']
+
 export type MfaProviderSetup = MfaProviderInterface & {
   readonly components?: MfaProviderComponents
+  readonly audiences?: MfaProviderAudience[]
+}
+
+export function resolveMfaProviderAudiences(provider: Pick<MfaProviderSetup, 'audiences'>): MfaProviderAudience[] {
+  return provider.audiences?.length ? [...provider.audiences] : [...ALL_MFA_PROVIDER_AUDIENCES]
+}
+
+export function mfaProviderSupportsAudience(
+  provider: Pick<MfaProviderSetup, 'audiences'>,
+  audience: MfaProviderAudience,
+): boolean {
+  return resolveMfaProviderAudiences(provider).includes(audience)
 }
 
 export function buildMfaProviderComponentHandles(providerType: string): Required<MfaProviderComponents> {

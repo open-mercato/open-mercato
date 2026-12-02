@@ -50,6 +50,16 @@ type MethodRow = {
   deletedAt: Date | null
 }
 
+function matchesAudience(item: PolicyRow, audienceFilter: unknown): boolean {
+  if (audienceFilter === undefined) return true
+  const audience = item.audience ?? EnforcementAudience.BACKOFFICE
+  if (typeof audienceFilter === 'object' && audienceFilter !== null) {
+    const inFilter = (audienceFilter as { $in?: EnforcementAudience[] }).$in
+    return Array.isArray(inFilter) ? inFilter.includes(audience) : true
+  }
+  return audience === audienceFilter
+}
+
 function createContext() {
   const policies: PolicyRow[] = []
   const users: UserRow[] = []
@@ -87,13 +97,13 @@ function createContext() {
           policies.find(
             (item) => item.id === query.id
               && item.deletedAt === (query.deletedAt as Date | null)
-              && (query.audience === undefined || (item.audience ?? EnforcementAudience.BACKOFFICE) === query.audience),
+              && matchesAudience(item, query.audience),
           ) ?? null
         )
       }
       return (
         policies.find((item) => {
-          if (query.audience !== undefined && (item.audience ?? EnforcementAudience.BACKOFFICE) !== query.audience) return false
+          if (!matchesAudience(item, query.audience)) return false
           if (item.scope !== query.scope) return false
           if (item.tenantId !== ((query.tenantId as string | null | undefined) ?? null)) return false
           if (item.organizationId !== ((query.organizationId as string | null | undefined) ?? null)) return false
@@ -1126,22 +1136,154 @@ describe('MfaEnforcementService', () => {
       }))
     })
 
-    test('listPolicies and by-id lookups stay on the backoffice audience', async () => {
-      const { service, em, policies } = createContext()
-      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+    test('listPolicies spans every audience unless filtered', async () => {
+      const { service, em } = createContext()
 
       await service.listPolicies(undefined, { tenantId: 'tenant-1', isSuperAdmin: true })
-      await expect(service.getPolicyById('portal-tenant')).resolves.toBeNull()
-      await expect(
-        service.deletePolicy('portal-tenant', { tenantId: 'tenant-1', isSuperAdmin: true }),
-      ).rejects.toMatchObject({ statusCode: 404 })
+      await service.listPolicies({ audience: EnforcementAudience.PORTAL }, { tenantId: 'tenant-1', isSuperAdmin: true })
 
-      expect(em.find).toHaveBeenCalledWith(
-        MfaEnforcementPolicy,
-        expect.objectContaining({ audience: EnforcementAudience.BACKOFFICE }),
-        expect.anything(),
-      )
+      const policyCalls = em.find.mock.calls.filter((entry) => entry[0] === MfaEnforcementPolicy)
+      expect(policyCalls[0]?.[1]).toMatchObject({
+        audience: { $in: [EnforcementAudience.BACKOFFICE, EnforcementAudience.PORTAL] },
+      })
+      expect(policyCalls[1]?.[1]).toMatchObject({ audience: EnforcementAudience.PORTAL })
+    })
+
+    test('by-id lookups find policies of both audiences and honour an explicit audience', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      await expect(service.getPolicyById('portal-tenant')).resolves.toMatchObject({ id: 'portal-tenant' })
+      await expect(service.getPolicyById('portal-tenant', EnforcementAudience.PORTAL)).resolves.toMatchObject({ id: 'portal-tenant' })
+      await expect(service.getPolicyById('portal-tenant', EnforcementAudience.BACKOFFICE)).resolves.toBeNull()
+    })
+
+    test('deletePolicy soft-deletes a portal policy within the actor tenant', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      await service.deletePolicy('portal-tenant', { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false })
+
+      expect(policies[0].deletedAt).toBeInstanceOf(Date)
+    })
+
+    test('deletePolicy keeps rejecting a foreign-tenant portal policy', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-2' }))
+
+      await expect(
+        service.deletePolicy('portal-tenant', { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false }),
+      ).rejects.toMatchObject({ statusCode: 403 })
       expect(policies[0].deletedAt).toBeNull()
+    })
+
+    test('updatePolicy updates a portal policy and keeps it on the portal audience', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      const updated = await service.updatePolicy(
+        'portal-tenant',
+        { isEnforced: false },
+        'admin-1',
+        { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false },
+      )
+
+      expect(updated.isEnforced).toBe(false)
+      expect(updated.audience).toBe(EnforcementAudience.PORTAL)
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.enforcement.updated', expect.objectContaining({
+        policyId: 'portal-tenant',
+        audience: EnforcementAudience.PORTAL,
+      }))
+    })
+
+    test('updatePolicy rejects changing the audience of an existing policy', async () => {
+      const { service, policies, em } = createContext()
+      policies.push(policyRow({ id: 'backoffice-tenant', scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      await expect(
+        service.updatePolicy(
+          'backoffice-tenant',
+          { audience: EnforcementAudience.PORTAL },
+          'admin-1',
+          { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: true },
+        ),
+      ).rejects.toMatchObject({ statusCode: 400 })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    test('updatePolicy checks scope uniqueness within the policy audience only', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }),
+        policyRow({ id: 'backoffice-org', scope: EnforcementScope.ORGANISATION, tenantId: 'tenant-1', organizationId: 'org-1' }),
+      )
+
+      const updated = await service.updatePolicy(
+        'portal-tenant',
+        { scope: EnforcementScope.ORGANISATION, tenantId: 'tenant-1', organizationId: 'org-1' },
+        'admin-1',
+        { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false },
+      )
+
+      expect(updated.scope).toBe(EnforcementScope.ORGANISATION)
+    })
+
+    test('getPortalComplianceReport counts customer users enrolled with an allowed customer method', async () => {
+      const { service, policies, methods } = createContext()
+      policies.push(policyRow({
+        id: 'portal-tenant',
+        audience: EnforcementAudience.PORTAL,
+        scope: EnforcementScope.TENANT,
+        tenantId: 'tenant-1',
+        allowedMethods: ['totp'],
+        enforcementDeadline: new Date(Date.now() + 86_400_000),
+      }))
+      methods.push(
+        { id: 'm-1', principalType: 'customer_user', userId: 'customer-1', type: 'totp', isActive: true, deletedAt: null },
+        { id: 'm-2', principalType: 'customer_user', userId: 'customer-2', type: 'passkey', isActive: true, deletedAt: null },
+        { id: 'm-3', principalType: 'user', userId: 'customer-3', type: 'totp', isActive: true, deletedAt: null },
+      )
+      const listActiveCustomerUserIds = jest.fn(async () => ['customer-1', 'customer-2', 'customer-3'])
+
+      const report = await service.getPortalComplianceReport(
+        EnforcementScope.TENANT,
+        'tenant-1',
+        { isAvailable: () => true, listActiveCustomerUserIds },
+        { tenantId: 'tenant-1', isSuperAdmin: false },
+      )
+
+      expect(listActiveCustomerUserIds).toHaveBeenCalledWith({ tenantId: 'tenant-1', organizationId: null })
+      expect(report).toEqual({ total: 3, enrolled: 1, pending: 2, overdue: 0 })
+    })
+
+    test('getPortalComplianceReport returns zeros when customer accounts are unavailable', async () => {
+      const { service } = createContext()
+
+      await expect(
+        service.getPortalComplianceReport(EnforcementScope.TENANT, 'tenant-1', null, { tenantId: 'tenant-1', isSuperAdmin: false }),
+      ).resolves.toEqual({ total: 0, enrolled: 0, pending: 0, overdue: 0 })
+      await expect(
+        service.getPortalComplianceReport(
+          EnforcementScope.TENANT,
+          'tenant-1',
+          { isAvailable: () => false, listActiveCustomerUserIds: jest.fn() },
+        ),
+      ).resolves.toEqual({ total: 0, enrolled: 0, pending: 0, overdue: 0 })
+    })
+
+    test('getPortalComplianceReport rejects a foreign tenant for a non-superadmin', async () => {
+      const { service } = createContext()
+      const listActiveCustomerUserIds = jest.fn(async () => [])
+
+      await expect(
+        service.getPortalComplianceReport(
+          EnforcementScope.TENANT,
+          'tenant-2',
+          { isAvailable: () => true, listActiveCustomerUserIds },
+          { tenantId: 'tenant-1', isSuperAdmin: false },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 })
+      expect(listActiveCustomerUserIds).not.toHaveBeenCalled()
     })
 
     test('checkUserCompliance restricts the statement to user principals and backoffice policies', async () => {

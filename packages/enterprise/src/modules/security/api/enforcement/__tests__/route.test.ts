@@ -3,7 +3,6 @@ import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { EnforcementScope } from '../../../data/entities'
 import {
   enforcementPolicySchema,
-  PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE,
   updateEnforcementPolicySchema,
 } from '../../../data/validators'
 import { GET, POST } from '../route'
@@ -41,11 +40,20 @@ const mockedAttachPolicyScopeNames = attachPolicyScopeNames as jest.MockedFuncti
 const tenantA = '33333333-3333-4333-8333-333333333333'
 const tenantB = '44444444-4444-4444-8444-444444444444'
 
-function buildContext(options: { listPolicies?: jest.Mock; commandExecute?: jest.Mock } = {}) {
+function buildContext(options: {
+  listPolicies?: jest.Mock
+  commandExecute?: jest.Mock
+  grantedFeatures?: string[]
+} = {}) {
   const execute = options.commandExecute ?? jest.fn(async () => ({ result: { id: 'policy-1' } }))
+  const grantedFeatures = options.grantedFeatures ?? ['security.admin.manage']
+  const rbacService = {
+    userHasAllFeatures: jest.fn(async (_userId: string, required: string[]) =>
+      required.every((feature) => grantedFeatures.includes(feature))),
+  }
   return {
     auth: { sub: 'admin-1', tenantId: tenantA, orgId: 'org-1' },
-    container: { resolve: jest.fn(() => ({ execute })) },
+    container: { resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : { execute })) },
     commandContext: {} as never,
     enforcementService: { listPolicies: options.listPolicies ?? jest.fn(async () => []) } as never,
   } as never
@@ -67,7 +75,72 @@ describe('security enforcement list/create route', () => {
     const response = await GET(req)
 
     expect(response.status).toBe(200)
-    expect(listPolicies).toHaveBeenCalledWith({ scope: undefined }, { tenantId: tenantA, isSuperAdmin: false })
+    expect(listPolicies).toHaveBeenCalledWith(
+      { scope: undefined, audience: undefined },
+      { tenantId: tenantA, isSuperAdmin: false },
+    )
+  })
+
+  test('list forwards the audience filter', async () => {
+    const listPolicies = jest.fn(async () => [])
+    mockedResolveEnforcementContext.mockResolvedValue(buildContext({ listPolicies }))
+
+    const req = new Request('https://example.test/api/security/enforcement?audience=portal', { method: 'GET' })
+    const response = await GET(req)
+
+    expect(response.status).toBe(200)
+    expect(listPolicies).toHaveBeenCalledWith(
+      { scope: undefined, audience: 'portal' },
+      { tenantId: tenantA, isSuperAdmin: false },
+    )
+  })
+
+  test('list rejects an unknown audience filter', async () => {
+    mockedResolveEnforcementContext.mockResolvedValue(buildContext())
+
+    const req = new Request('https://example.test/api/security/enforcement?audience=partners', { method: 'GET' })
+    const response = await GET(req)
+
+    expect(response.status).toBe(400)
+  })
+
+  test('list narrows to portal policies for a portal-only manager', async () => {
+    const listPolicies = jest.fn(async () => [])
+    mockedResolveEnforcementContext.mockResolvedValue(
+      buildContext({ listPolicies, grantedFeatures: ['security.portal_mfa.manage'] }),
+    )
+
+    const response = await GET(new Request('https://example.test/api/security/enforcement', { method: 'GET' }))
+
+    expect(response.status).toBe(200)
+    expect(listPolicies).toHaveBeenCalledWith(
+      { scope: undefined, audience: 'portal' },
+      { tenantId: tenantA, isSuperAdmin: false },
+    )
+  })
+
+  test('list rejects the backoffice audience for a portal-only manager', async () => {
+    const listPolicies = jest.fn(async () => [])
+    mockedResolveEnforcementContext.mockResolvedValue(
+      buildContext({ listPolicies, grantedFeatures: ['security.portal_mfa.manage'] }),
+    )
+
+    const response = await GET(
+      new Request('https://example.test/api/security/enforcement?audience=backoffice', { method: 'GET' }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(listPolicies).not.toHaveBeenCalled()
+  })
+
+  test('list rejects a caller without either enforcement feature', async () => {
+    const listPolicies = jest.fn(async () => [])
+    mockedResolveEnforcementContext.mockResolvedValue(buildContext({ listPolicies, grantedFeatures: [] }))
+
+    const response = await GET(new Request('https://example.test/api/security/enforcement', { method: 'GET' }))
+
+    expect(response.status).toBe(403)
+    expect(listPolicies).not.toHaveBeenCalled()
   })
 
   test('create rejects a foreign tenant scope before dispatching the command', async () => {
@@ -100,8 +173,27 @@ describe('security enforcement list/create route', () => {
     expect(commandExecute).toHaveBeenCalled()
   })
 
-  test('create rejects the portal audience with 400 until portal enforcement ships', async () => {
-    const commandExecute = jest.fn()
+  test('create accepts a portal-audience policy from a manager holding only security.portal_mfa.manage', async () => {
+    const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
+    mockedResolveEnforcementContext.mockResolvedValue(
+      buildContext({ commandExecute, grantedFeatures: ['security.portal_mfa.manage'] }),
+    )
+
+    const req = new Request('https://example.test/api/security/enforcement', {
+      method: 'POST',
+      body: JSON.stringify({ audience: 'portal', scope: 'tenant', tenantId: tenantA, isEnforced: true }),
+    })
+    const response = await POST(req)
+
+    expect(response.status).toBe(201)
+    expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(expect.anything(), EnforcementScope.TENANT, tenantA)
+    expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
+      input: expect.objectContaining({ audience: 'portal' }),
+    }))
+  })
+
+  test('create accepts a portal-audience policy from a security admin', async () => {
+    const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
     mockedResolveEnforcementContext.mockResolvedValue(buildContext({ commandExecute }))
 
     const req = new Request('https://example.test/api/security/enforcement', {
@@ -110,7 +202,39 @@ describe('security enforcement list/create route', () => {
     })
     const response = await POST(req)
 
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(201)
+  })
+
+  test('create rejects a backoffice-audience policy from a manager holding only security.portal_mfa.manage', async () => {
+    const commandExecute = jest.fn()
+    mockedResolveEnforcementContext.mockResolvedValue(
+      buildContext({ commandExecute, grantedFeatures: ['security.portal_mfa.manage'] }),
+    )
+
+    const req = new Request('https://example.test/api/security/enforcement', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'tenant', tenantId: tenantA, isEnforced: true }),
+    })
+    const response = await POST(req)
+
+    expect(response.status).toBe(403)
+    expect(commandExecute).not.toHaveBeenCalled()
+  })
+
+  test('portal-audience create still applies the scope ownership rules', async () => {
+    const commandExecute = jest.fn()
+    mockedResolveEnforcementContext.mockResolvedValue(
+      buildContext({ commandExecute, grantedFeatures: ['security.portal_mfa.manage'] }),
+    )
+    mockedAssertActorOwnsEnforcementScope.mockRejectedValueOnce(forbidden('Not authorized to target this tenant.'))
+
+    const req = new Request('https://example.test/api/security/enforcement', {
+      method: 'POST',
+      body: JSON.stringify({ audience: 'portal', scope: 'tenant', tenantId: tenantB, isEnforced: true }),
+    })
+    const response = await POST(req)
+
+    expect(response.status).toBe(403)
     expect(commandExecute).not.toHaveBeenCalled()
   })
 
@@ -132,13 +256,11 @@ describe('security enforcement list/create route', () => {
 })
 
 describe('enforcement policy audience validation', () => {
-  test('create and update schemas reject the portal audience and accept backoffice or no audience', () => {
+  test('create and update schemas accept backoffice, portal or no audience and reject unknown audiences', () => {
     const base = { scope: EnforcementScope.TENANT, tenantId: tenantA }
 
-    const portalCreate = enforcementPolicySchema.safeParse({ ...base, audience: 'portal' })
-    expect(portalCreate.success).toBe(false)
-    expect(portalCreate.error?.issues[0]?.message).toBe(PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE)
-    expect(updateEnforcementPolicySchema.safeParse({ audience: 'portal' }).success).toBe(false)
+    expect(enforcementPolicySchema.safeParse({ ...base, audience: 'portal' }).success).toBe(true)
+    expect(updateEnforcementPolicySchema.safeParse({ audience: 'portal' }).success).toBe(true)
     expect(enforcementPolicySchema.safeParse({ ...base, audience: 'unknown' }).success).toBe(false)
 
     expect(enforcementPolicySchema.safeParse({ ...base, audience: 'backoffice' }).success).toBe(true)

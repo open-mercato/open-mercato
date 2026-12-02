@@ -31,3 +31,10 @@
 ## 2026-12-02 — Step 3.5 scope decisions
 - TC-SEC-PORTAL-004 per-principal limiter (429) block is a separate test gated with `test.skip` on `OM_TEST_MODE=1 && OM_TEST_RATE_LIMIT_MODE=enabled`: the ephemeral integration app runs with `OM_INTEGRATION_TEST=true`, which builds the `RateLimiterService` disabled, so the failure limiter (`consume`/`get` no-op) can never return 429 there. The exhaustion/attemptsRemaining/failedLoginAttempts part always runs. Max attempts come from `OM_SECURITY_OTP_MAX_ATTEMPTS` (default 5) — there is no `OM_SECURITY_MFA_MAX_ATTEMPTS`.
 - TC-SEC-PORTAL-016 accepts 401 or 403 when a portal pending token is presented to staff `/api/security/mfa/*` (spec says "rejected"); the staff-route delete of a customer method asserts 404.
+
+## 2026-12-02 — Step 4.1 scope decisions
+- Enforcement routes (`/api/security/enforcement`, `[id]`, `compliance`) now declare `requireAuth` only and run a wildcard-aware runtime `rbacService.userHasAllFeatures` check (`api/enforcement/_access.ts`): backoffice audience needs `security.admin.manage`; portal audience accepts it OR `security.portal_mfa.manage`. Unfiltered list returns both audiences for security admins and is narrowed to portal for portal-only managers.
+- Changing the audience of an existing policy is rejected with 400 (route + service), so the uniqueness rule never has to move a row across audiences.
+- Allowed-method options come from a new read route `GET /api/security/enforcement/methods?audience=` (registry `listForAudience`), not `/api/security/mfa/providers`: that endpoint is filtered by the caller's own effective policy, which would let the policy being edited restrict its own options.
+- Backend enforcement pages stay gated on `security.admin.manage` (page metadata cannot express OR); a portal-only manager uses the API. Revisit if a portal-only admin UI is wanted.
+- Pre-existing, not from this step: `packages/core/src/__tests__/optimistic-lock-ui-coverage-workspace.test.ts` flags `components/portal/PortalSecurityPage.tsx` and `components/portal/portalMfaClient.ts` (Phase 3 files) — needs an allowlist entry or header wiring.

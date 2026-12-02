@@ -1,4 +1,4 @@
-import type { MfaProviderSetup } from './mfa-provider-interface'
+import { mfaProviderSupportsAudience, type MfaProviderAudience, type MfaProviderSetup } from './mfa-provider-interface'
 
 export class MfaProviderRegistry {
   private readonly providers = new Map<string, MfaProviderSetup>()
@@ -16,6 +16,10 @@ export class MfaProviderRegistry {
 
   listAll(): MfaProviderSetup[] {
     return Array.from(this.providers.values())
+  }
+
+  listForAudience(audience: MfaProviderAudience): MfaProviderSetup[] {
+    return this.listAll().filter((provider) => mfaProviderSupportsAudience(provider, audience))
   }
 
   listAvailable(allowedMethods?: string[] | null): MfaProviderSetup[] {
