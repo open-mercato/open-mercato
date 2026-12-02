@@ -793,6 +793,26 @@ STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.m
 
 STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped diagnostics; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported and bridged through `list` for one minor; `list` is `@deprecated`. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).
 
+## #10684 (2026-12-02)
+
+STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-domain-ownership-10684).
+
+## #10599 (2026-12-02)
+
+STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](UPGRADE_NOTES.md#instigator-audit-10599).
+
+## #10604 (2026-12-02)
+
+STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](UPGRADE_NOTES.md#security-scope-precedence-10604).
+
+## #10605 (2026-12-02)
+
+STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](UPGRADE_NOTES.md#agent-auto-approval-risk-10605).
+
+## #7530 (2026-12-02)
+
+ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-local-mfa-7530).
+
 ## #10609 (2026-12-02)
 
 STABLE signal routes refuse reserved keys, internal names and engine-owned waits. A bridge retains forgery. Waiver due. [Guide](UPGRADE_NOTES.md#signal-payloads-10609).

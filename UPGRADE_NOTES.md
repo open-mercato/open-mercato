@@ -1,12 +1,17 @@
 # Upgrade Notes
 
+<a id="security-scope-precedence-10604"></a>
+
 ## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)
 
 Enterprise `security` changes who may write tenant-wide settings and how overlapping scopes combine. No database migration is required.
 
 - **Tenant-wide writes need tenant-wide authority.** Creating, updating, moving to, or deleting a `tenant`-scope MFA enforcement policy (`/api/security/enforcement`) now requires a super admin or an administrator whose ACL is not restricted to a subset of organizations (`organizations: null` or `__all__`); otherwise the route returns `403`. The same rule applies to sudo configurations with no `organizationId` (`/api/security/sudo/configs`): an organization-restricted administrator can only create, edit or delete configurations for organizations in its ACL. `SudoAuthScope` gains an optional `allowedOrganizationIds`; the sudo config commands fill it from `rbacService.loadAcl`, so command containers must resolve `rbacService`.
 - **MFA enforcement combines scopes instead of taking the first match.** MFA is enforced when any applicable platform, tenant or organisation policy enforces it, so an organisation policy with `isEnforced: false` no longer exempts an organisation from a tenant mandate, and a tenant policy no longer opts out of a platform mandate. Allowed methods narrow from the broadest enforced list (a narrower list that shares no method with it is ignored), and the strictest deadline wins, where an enforced policy without a deadline means "enforce now". `getEffectivePolicyForUser`, `isEnforced` and `checkUserCompliance` all follow this rule. Tenants that relied on an organisation-level exemption will see MFA enforced for that organisation after upgrading; remove or relax the broader policy instead.
-- **Sudo protection.** A disabled organisation or tenant sudo configuration no longer turns off step-up when a broader, administrator-created configuration for the same target is enabled; the most specific enabled one applies. Disabling a developer-default target at tenant or organisation level still works as before.
+- **Sudo protection.** A disabled organisation or tenant sudo configuration no longer turns off step-up when a broader, administrator-created configuration for the same target is enabled, and an enabled narrower configuration can no longer weaken it: the strongest challenge method (`mfa` > `auto` > `password`) and the shortest TTL across every applicable enabled administrator configuration apply. `SudoProtectionResolution` gains an optional `ttlSeconds` (the effective TTL). Disabling or relaxing a developer-default target at tenant or organisation level still works as before.
+- **MFA compliance listing follows organization scope.** `GET /api/security/users/mfa/compliance` lists only users of the organizations in an organization-restricted administrator's ACL. `MfaAdminAuthScope` gains an optional `allowedOrganizationIds`.
+
+<a id="sso-domain-ownership-10684"></a>
 
 ## Enterprise SSO email domains require DNS ownership proof (#10684)
 
@@ -30,6 +35,8 @@ What changes with enforcement on (the default, `OM_CUSTOMER_PORTAL_DISABLE_DOMAI
 
 Compatibility mode (`true`) re-opens the domain-squatting exposure; keep it only for the verification window. Release owners must confirm the same steps separately for the `release/v0.9.x` and `release/v0.10.x` backports.
 
+<a id="sso-local-mfa-7530"></a>
+
 ## Enterprise SSO logins now complete local MFA (#7530)
 
 With the Enterprise `security` module enabled, an OIDC SSO login for an account that has an enrolled local MFA factor no longer receives a full staff session at the callback. The callback sets only a 10-minute MFA-pending `auth_token`, clears `session_token`, and redirects to `/login?mfa=sso&challengeId=<id>`; the login page shows the existing challenge panel and `POST /api/security/mfa/verify` finalizes the session, exactly as for password login. Accounts without a local factor, and deployments without the `security` module, keep the previous behavior. The callback path and its normal success redirect are unchanged.
@@ -49,9 +56,13 @@ New, additive surfaces:
 
 Accounts without a local password (SSO-provisioned users) now receive 403 with a message pointing them to their identity provider or administrator when they try to change their email or set a password from the profile form, instead of 400 "Current password is incorrect". Clients that branched on the 400 for such users should handle 403. Administrator edits through `auth.users.update` are unchanged. No database migration or configuration change is required; keep an outbound email transport configured to deliver the notice.
 
+<a id="instigator-audit-10599"></a>
+
 ## Instigator audit chain is self-only without `audit_logs.view_tenant` (#10599)
 
 `GET /api/agent_orchestrator/audit/by-instigator/:humanUserId` now returns 403 when the caller asks for another user's chain without `audit_logs.view_tenant` in every organization the read covers (wildcard grants count; a tenant-wide read needs a grant that is not organization-restricted). Reading your own chain still needs only `agent_orchestrator.identity.read`. This is the rule the audit_logs module already applies to other actors' entries. The default `employee` role holds only `audit_logs.view_self`, so it can no longer read other users' trails. No database migration is required.
+
+<a id="agent-auto-approval-risk-10605"></a>
 
 ## Agent auto-approval reads action risk from the server, not the agent (#10605)
 
