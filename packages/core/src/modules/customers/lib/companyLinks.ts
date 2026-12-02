@@ -171,9 +171,9 @@ export function resolveCompanyLinkOrientation(
     return { role: 'peer', label: type.name, relatedCompanyId }
   }
   if (viewedIsSource) {
-    return { role: 'parent', label: type.parentLabel || type.name, relatedCompanyId }
+    return { role: 'child', label: type.childLabel || type.name, relatedCompanyId }
   }
-  return { role: 'child', label: type.childLabel || type.name, relatedCompanyId }
+  return { role: 'parent', label: type.parentLabel || type.name, relatedCompanyId }
 }
 
 function uniqueSorted(ids: string[]): string[] {
