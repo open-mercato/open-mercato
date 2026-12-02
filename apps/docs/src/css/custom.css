@@ -733,7 +733,12 @@ body:has(#odx-index) .footer {
   border-bottom: 1px solid var(--rule);
 }
 
-#odx-results a {
+#odx-results > .odx-full-text-search {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#odx-results li > a {
   padding: 15px 0 16px;
   display: block;
 }

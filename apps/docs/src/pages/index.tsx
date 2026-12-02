@@ -284,6 +284,9 @@ export default function Home(): JSX.Element {
   }, [catalogEntries]);
 
   const trimmedQuery = query.trim();
+  const fullTextSearchUrl = trimmedQuery
+    ? `/search?${new URLSearchParams({ q: trimmedQuery })}`
+    : '/search';
   const normalizedQuery = normalizeSearchValue(trimmedQuery);
   const searchTerms = useMemo(
     () => normalizedQuery.split(/\s+/).filter(Boolean),
@@ -529,9 +532,12 @@ export default function Home(): JSX.Element {
             {isFiltering
               ? matchingEntries.length > 0
                 ? `${matchingEntries.length} ${matchingEntries.length === 1 ? 'page' : 'pages'} for “${trimmedQuery}”.`
-                : `No pages found for “${trimmedQuery}”. Try a module name, task or command.`
+                : `No catalog entries match “${trimmedQuery}”.`
               : ''}
           </p>
+          <Link className="odx-full-text-search" to={fullTextSearchUrl}>
+            Search article contents
+          </Link>
           <ul>
             {matchingEntries.map((row) => (
               <li key={row.url}>
