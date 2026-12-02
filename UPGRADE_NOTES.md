@@ -1,5 +1,18 @@
 # Upgrade Notes
 
+## Outlook contacts import for Microsoft 365 (opt-in)
+
+`channel-ms365` can import selected Outlook contacts into the CRM (people, optionally linked to companies matched by email domain). It is off by default; with the switch off, the OAuth scopes requested on connect are unchanged.
+
+To enable it:
+
+1. Add the delegated Microsoft Graph permission `Contacts.Read` to the Entra app registration (grant admin consent again if user consent is blocked).
+2. Turn on **Enable Outlook contacts import** in **Integrations → Microsoft 365 → Credentials**.
+3. Run `yarn mercato auth sync-role-acls` so existing tenants' default roles receive `channel_ms365.contacts.import`.
+4. Users who connected a mailbox before the switch reconnect it once to grant `Contacts.Read`.
+
+The Phase 2 migration adds the tables `channel_ms365_contact_imports` and `channel_ms365_contact_import_links` and backfills the encryption map for `request_items`; run the normal `yarn db:migrate`. `channel_ms365` now requires the `progress` module and optionally uses `customers` and `scheduler`. The new queue `channel-ms365-contacts-import` takes `OM_CHANNEL_MS365_CONTACTS_IMPORT_CONCURRENCY` (default 4, read at `yarn generate` time). See the [Microsoft 365 guide](apps/docs/docs/user-guide/communication-channels-ms365.mdx).
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.

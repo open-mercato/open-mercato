@@ -27,12 +27,19 @@ const CODE_LABELS: Record<string, Label> = {
   finalize_failed: { key: 'channel_ms365.contactsImport.codes.finalize_failed', fallback: 'The result could not be confirmed. The next import checks this contact again.' },
   provider_unavailable: { key: 'channel_ms365.contactsImport.codes.provider_unavailable', fallback: 'Microsoft 365 did not respond' },
   phone_dropped: { key: 'channel_ms365.contactsImport.codes.phone_dropped', fallback: 'The phone number was not valid and was left out' },
+  first_name_truncated: { key: 'channel_ms365.contactsImport.codes.first_name_truncated', fallback: 'The first name was shortened to fit' },
+  last_name_truncated: { key: 'channel_ms365.contactsImport.codes.last_name_truncated', fallback: 'The last name was shortened to fit' },
+  display_name_truncated: { key: 'channel_ms365.contactsImport.codes.display_name_truncated', fallback: 'The display name was shortened to fit' },
+  job_title_truncated: { key: 'channel_ms365.contactsImport.codes.job_title_truncated', fallback: 'The job title was shortened to fit' },
+  department_truncated: { key: 'channel_ms365.contactsImport.codes.department_truncated', fallback: 'The department was shortened to fit' },
+  company_name_truncated: { key: 'channel_ms365.contactsImport.codes.company_name_truncated', fallback: 'The company name was shortened to fit' },
+  email_dropped: { key: 'channel_ms365.contactsImport.codes.email_dropped', fallback: 'The email address was not valid and was left out' },
 }
 
 const COMPANY_OUTCOME_LABELS: Record<string, Label> = {
   created: { key: 'channel_ms365.contactsImport.companyOutcomes.created', fallback: 'Company created' },
   linked: { key: 'channel_ms365.contactsImport.companyOutcomes.linked', fallback: 'Linked to company' },
-  company_reused: { key: 'channel_ms365.contactsImport.companyOutcomes.company_reused', fallback: 'Linked to a company created in this import' },
+  company_reused: { key: 'channel_ms365.contactsImport.companyOutcomes.company_reused', fallback: 'Linked to a company created meanwhile' },
 }
 
 const STATUS_LABELS: Record<ImportStatus, Label> = {
@@ -58,6 +65,7 @@ const ERROR_LABELS: Record<string, Label> = {
   folder_not_allowed: { key: 'channel_ms365.contactsImport.errors.folder_not_allowed', fallback: 'This contact folder is not allowed by the import policy.' },
   rate_limited: { key: 'channel_ms365.contactsImport.errors.rate_limited', fallback: 'Too many requests. Wait a moment and try again.' },
   permission_revoked: { key: 'channel_ms365.contactsImport.errors.permission_revoked', fallback: 'Your permissions changed before the import ran, so nothing was imported.' },
+  channel_changed: { key: 'channel_ms365.contactsImport.errors.channel_changed', fallback: 'Your Microsoft 365 mailbox changed after the import started, so it was stopped. Start it again.' },
   abandoned: { key: 'channel_ms365.contactsImport.errors.abandoned', fallback: 'The import stopped responding and was abandoned. Contacts imported before that are kept.' },
   progress_unavailable: { key: 'channel_ms365.contactsImport.errors.progress_unavailable', fallback: 'The import could not be started because progress tracking is unavailable.' },
   enqueue_failed: { key: 'channel_ms365.contactsImport.errors.enqueue_failed', fallback: 'The import could not be queued. Try again.' },
