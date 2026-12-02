@@ -93,8 +93,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<string | null>(null)
 
-  const fetchConfig = React.useCallback(async () => {
-    setIsLoading(true)
+  const hasLoadedConfigRef = React.useRef(false)
+  React.useEffect(() => {
+    hasLoadedConfigRef.current = false
+  }, [configId])
+
+  const fetchConfig = React.useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent && !hasLoadedConfigRef.current) {
+      setIsLoading(true)
+    }
     setIsNotFound(false)
     const call = await apiCall<SsoConfigDetail>(`/api/sso/config/${configId}`)
     if (call.ok && call.result) {
@@ -107,6 +114,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setAutoLinkByEmail(c.autoLinkByEmail)
       setSaveError(null)
       setError(null)
+      hasLoadedConfigRef.current = true
     } else if (call.status === 404) {
       setIsNotFound(true)
     } else {
@@ -507,7 +515,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                 isActive={config.isActive}
                 isSuperAdmin={config.isSuperAdmin === true}
                 domainOwnershipVerificationDisabled={config.domainOwnershipVerificationDisabled === true}
-                onRefresh={fetchConfig}
+                onRefresh={() => { void fetchConfig({ silent: true }) }}
                 runMutationWithContext={runMutationWithContext}
               />
             </div>
