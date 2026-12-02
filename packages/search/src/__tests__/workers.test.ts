@@ -531,6 +531,7 @@ describe('Fulltext Index Worker', () => {
       ],
       tenantId: 'tenant-123',
       organizationId: undefined,
+      strategyId: 'fulltext',
     })
     expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
   })

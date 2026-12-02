@@ -2302,6 +2302,7 @@ export const evalSetExportVersionSchema = z.union([
 export const evalSetExportQuerySchema = z.object({
   agentDefinitionId: z.string().min(1).max(100),
   format: z.enum(EVAL_SET_TEXT_FORMATS).default('json'),
+  includeCaseVersions: queryBooleanSchema,
 })
 export type EvalSetExportQuery = z.infer<typeof evalSetExportQuerySchema>
 
