@@ -7,7 +7,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: jest.fn(async () => ({ result: { settings: undefined } })),
+  apiCall: jest.fn(async () => ({ ok: true, result: { settings: undefined } })),
   apiCallOrThrow: jest.fn(async () => ({ result: { settings: undefined } })),
 }))
 

@@ -6,6 +6,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { TagsInput } from '@open-mercato/ui/backend/inputs'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -13,7 +14,6 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Switch } from '@open-mercato/ui/primitives/switch'
-import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { E } from '@open-mercato/core/generated-shims/entities.ids.generated'
 import { DEFAULT_RECORD_LOCK_SETTINGS } from '../../../lib/config'
 
@@ -62,6 +62,7 @@ export default function RecordLockingSettingsPage() {
   const [settings, setSettings] = React.useState<RecordLockSettings>(DEFAULT_SETTINGS)
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
 
   const normalizeResources = React.useCallback((input: string[]): string[] => {
@@ -78,8 +79,13 @@ export default function RecordLockingSettingsPage() {
 
   const load = React.useCallback(async () => {
     setLoading(true)
+    setLoadFailed(false)
     try {
       const call = await apiCall<RecordLockSettingsResponse>('/api/record_locks/settings')
+      if (!call.ok) {
+        setLoadFailed(true)
+        return
+      }
       const next = call.result?.settings ?? DEFAULT_SETTINGS
       setUpdatedAt(call.result?.updatedAt ?? null)
       setSettings({
@@ -87,11 +93,11 @@ export default function RecordLockingSettingsPage() {
         enabledResources: normalizeResources(next.enabledResources ?? []),
       })
     } catch {
-      flash(t('record_locks.settings.save_error', 'Failed to load settings'), 'error')
+      setLoadFailed(true)
     } finally {
       setLoading(false)
     }
-  }, [normalizeResources, t])
+  }, [normalizeResources])
 
   React.useEffect(() => {
     void load()
@@ -135,7 +141,22 @@ export default function RecordLockingSettingsPage() {
   if (loading) {
     return (
       <div className="p-6">
-        <Spinner />
+        <LoadingMessage label={t('loading', 'Loading…')} />
+      </div>
+    )
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="p-6">
+        <ErrorMessage
+          label={t('loadError', 'Failed to load data.')}
+          action={
+            <Button type="button" variant="outline" onClick={() => void load()}>
+              {t('ui.forms.conflict.refresh', 'Refresh')}
+            </Button>
+          }
+        />
       </div>
     )
   }

@@ -74,6 +74,22 @@ describe('record locking settings page optimistic locking', () => {
     expect(withScopedApiRequestHeaders).toHaveBeenNthCalledWith(2, { [LOCK_HEADER]: SAVED_AT }, expect.any(Function))
   })
 
+  it('keeps the form unavailable after a failed read until settings are refreshed', async () => {
+    jest.mocked(apiCall).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: null,
+    } as Awaited<ReturnType<typeof apiCall>>)
+    renderPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load data.')
+    expect(screen.queryByRole('button', { name: 'Save settings' })).not.toBeInTheDocument()
+    expect(apiCallOrThrow).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('button', { name: 'Save settings' })).toBeEnabled()
+  })
+
   it('surfaces a stale-save conflict instead of reporting success', async () => {
     const conflict = Object.assign(new Error('record_modified'), {
       status: 409,
