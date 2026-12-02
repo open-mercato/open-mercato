@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type {
   AttachmentAccessInput,
   AttachmentAccessResolver,
@@ -108,7 +108,10 @@ async function capabilitiesForMessage(
     if (
       message.visibility === 'public'
       && message.sourceEntityType === EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE
-      && hasFeature(subject.userFeatures, CHANNEL_THREAD_FALLBACK_FEATURE)
+      && authorizeFeatures([CHANNEL_THREAD_FALLBACK_FEATURE], {
+        grantedFeatures: subject.userFeatures,
+        unrestricted: subject.isSuperAdmin,
+      })
     ) {
       const channelThread = await resolveMessageChannelThreadAccess(
         container,
