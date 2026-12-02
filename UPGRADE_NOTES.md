@@ -1,5 +1,13 @@
 # Upgrade Notes
 
+## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)
+
+Enterprise `security` changes who may write tenant-wide settings and how overlapping scopes combine. No database migration is required.
+
+- **Tenant-wide writes need tenant-wide authority.** Creating, updating, moving to, or deleting a `tenant`-scope MFA enforcement policy (`/api/security/enforcement`) now requires a super admin or an administrator whose ACL is not restricted to a subset of organizations (`organizations: null` or `__all__`); otherwise the route returns `403`. The same rule applies to sudo configurations with no `organizationId` (`/api/security/sudo/configs`): an organization-restricted administrator can only create, edit or delete configurations for organizations in its ACL. `SudoAuthScope` gains an optional `allowedOrganizationIds`; the sudo config commands fill it from `rbacService.loadAcl`, so command containers must resolve `rbacService`.
+- **MFA enforcement combines scopes instead of taking the first match.** MFA is enforced when any applicable platform, tenant or organisation policy enforces it, so an organisation policy with `isEnforced: false` no longer exempts an organisation from a tenant mandate, and a tenant policy no longer opts out of a platform mandate. Allowed methods narrow from the broadest enforced list (a narrower list that shares no method with it is ignored), and the strictest deadline wins, where an enforced policy without a deadline means "enforce now". `getEffectivePolicyForUser`, `isEnforced` and `checkUserCompliance` all follow this rule. Tenants that relied on an organisation-level exemption will see MFA enforced for that organisation after upgrading; remove or relax the broader policy instead.
+- **Sudo protection.** A disabled organisation or tenant sudo configuration no longer turns off step-up when a broader, administrator-created configuration for the same target is enabled; the most specific enabled one applies. Disabling a developer-default target at tenant or organisation level still works as before.
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.

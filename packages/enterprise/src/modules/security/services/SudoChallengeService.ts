@@ -599,6 +599,7 @@ export class SudoChallengeService {
     if (criteria === null) throw configNotFound()
     const config = await this.em.findOne(SudoChallengeConfig, criteria)
     if (!config) throw configNotFound()
+    this.assertWritableLocation(scope, config.tenantId ?? null, config.organizationId ?? null)
     return config
   }
 
@@ -614,6 +615,13 @@ export class SudoChallengeService {
       || authority.tenantId !== tenantId
       || (authority.organizationId !== null && organizationId !== null && authority.organizationId !== organizationId)
     ) {
+      throw configNotFound()
+    }
+    if (authority.allowedOrganizationIds === null) return
+    if (organizationId === null) {
+      throw new SudoChallengeServiceError('Tenant-wide security settings require access to all organizations.', 403)
+    }
+    if (!authority.allowedOrganizationIds.includes(organizationId)) {
       throw configNotFound()
     }
   }
@@ -671,15 +679,17 @@ export class SudoChallengeService {
       deletedAt: null,
     })
 
-    const resolved = candidates
+    const ordered = candidates
       .filter((config) => this.matchesScope(config, tenantId, organizationId))
-      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))[0]
+      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))
+    const resolved = ordered[0]
+    if (!resolved) return { protected: false }
+    if (resolved.isEnabled) return { protected: true, config: resolved }
 
-    if (!resolved || !resolved.isEnabled) {
-      return { protected: false }
-    }
+    const broaderMandate = ordered.find((config) => config.isEnabled && !config.isDeveloperDefault)
+    if (broaderMandate) return { protected: true, config: broaderMandate }
 
-    return { protected: true, config: resolved }
+    return { protected: false }
   }
 
   private matchesScope(config: SudoChallengeConfig, tenantId: string | null, organizationId: string | null): boolean {
