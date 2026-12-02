@@ -14,7 +14,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 0 | 0.1 | Add customer_accounts second-factor gate contract | dispatch | done | 8023bc0058 |
-| 0 | 0.2 | Extract issueCustomerSessionResponse and refactor the three session routes | dispatch | todo | — |
+| 0 | 0.2 | Extract issueCustomerSessionResponse and refactor the three session routes | dispatch | done | pending |
 | 0 | 0.3 | Wire the gate before session creation in login, magic-link verify and invitation accept | dispatch | todo | — |
 | 0 | 0.4 | Document the mfa_required branch in the three routes' OpenAPI | dispatch:cheap | todo | — |
 | 0 | 0.5 | Portal login, magic-link and invite pages follow the mfa_required redirect | dispatch | todo | — |

@@ -6,10 +6,8 @@ import { runWithCustomerTokenTenant } from '../../lib/token-tenant'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { issueCustomerSessionResponse } from '../../lib/sessionIssuance'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
@@ -36,7 +34,6 @@ export async function POST(req: Request) {
     const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
     const customerUserService = container.resolve('customerUserService') as CustomerUserService
     const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
-    const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
     const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
     const result = await em.transactional(async (tx) => {
@@ -56,49 +53,13 @@ export async function POST(req: Request) {
     await customerUserService.resetFailedAttempts(user)
     await customerUserService.updateLastLoginAt(user)
 
-    const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+    return issueCustomerSessionResponse({
+      request: req,
+      user,
       tenantId: user.tenantId,
-      organizationId: user.organizationId,
+      container,
+      emailVerified: true,
     })
-
-    const ip = getClientIp(req, 0)
-    const userAgent = req.headers.get('user-agent') || null
-    const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-    await emitCustomerAccountsEvent('customer_accounts.login.success', {
-      id: user.id,
-      email: user.email,
-      tenantId: user.tenantId,
-      organizationId: user.organizationId,
-    }).catch(() => undefined)
-
-    const res = NextResponse.json({
-      ok: true,
-      user: {
-        id: user.id,
-        email: user.email,
-        displayName: user.displayName,
-        emailVerified: true,
-      },
-      resolvedFeatures,
-    })
-
-    res.cookies.set('customer_auth_token', jwt, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 60 * 60 * 8,
-    })
-    res.cookies.set('customer_session_token', rawToken, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 60 * 60 * 24 * 30,
-    })
-
-    return res
   })
   return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
 }

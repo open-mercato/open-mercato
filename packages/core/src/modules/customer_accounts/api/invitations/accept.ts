@@ -13,10 +13,8 @@ import {
   CustomerInvitationService,
   isCustomerInvitationEmailConflictError,
 } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
@@ -88,58 +86,30 @@ export async function POST(req: Request) {
   return runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: user.tenantId, source: 'public-token', operation: 'customer-invitation-accepted' }, async () => {
     const tenantContainer = await createRequestContainer()
     try {
-      const customerSessionService = tenantContainer.resolve('customerSessionService') as CustomerSessionService
-      const customerRbacService = tenantContainer.resolve('customerRbacService') as CustomerRbacService
-      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+      return await issueCustomerSessionResponse({
+        request: req,
+        user,
         tenantId: user.tenantId,
-        organizationId: user.organizationId,
-      })
+        container: tenantContainer,
+        status: 201,
+        emailVerified: true,
+        emitLoginSuccess: false,
+        onSessionCreated: async () => {
+          await emitCustomerAccountsEvent('customer_accounts.user.created', {
+            id: user.id,
+            email: user.email,
+            tenantId: user.tenantId,
+            organizationId: user.organizationId,
+            invitationId: invitation.id,
+          }).catch(() => undefined)
 
-      const ip = getClientIp(req, 0)
-      const userAgent = req.headers.get('user-agent') || null
-      const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-      await emitCustomerAccountsEvent('customer_accounts.user.created', {
-        id: user.id,
-        email: user.email,
-        tenantId: user.tenantId,
-        organizationId: user.organizationId,
-        invitationId: invitation.id,
-      }).catch(() => undefined)
-
-      await emitCustomerAccountsEvent('customer_accounts.invitation.accepted', {
-        invitationId: invitation.id,
-        userId: user.id,
-        tenantId: user.tenantId,
-      }).catch(() => undefined)
-
-      const res = NextResponse.json({
-        ok: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          displayName: user.displayName,
-          emailVerified: true,
+          await emitCustomerAccountsEvent('customer_accounts.invitation.accepted', {
+            invitationId: invitation.id,
+            userId: user.id,
+            tenantId: user.tenantId,
+          }).catch(() => undefined)
         },
-        resolvedFeatures,
-      }, { status: 201 })
-
-      res.cookies.set('customer_auth_token', jwt, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 8,
       })
-      res.cookies.set('customer_session_token', rawToken, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 24 * 30,
-      })
-
-      return res
     } finally {
       await tenantContainer.dispose()
     }

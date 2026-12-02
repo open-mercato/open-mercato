@@ -7,12 +7,9 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   checkAuthRateLimit,
   resetAuthRateLimit,
@@ -25,6 +22,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -135,8 +133,6 @@ async function handlePortalLoginRequest(req: Request) {
     const tenantContainer = await createRequestContainer()
     try {
       const customerUserService = tenantContainer.resolve('customerUserService') as CustomerUserService
-      const customerSessionService = tenantContainer.resolve('customerSessionService') as CustomerSessionService
-      const customerRbacService = tenantContainer.resolve('customerRbacService') as CustomerRbacService
 
       if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
         void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
@@ -153,51 +149,13 @@ async function handlePortalLoginRequest(req: Request) {
         await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
       }
 
-      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+      return await issueCustomerSessionResponse({
+        request: req,
+        user,
         tenantId,
-        organizationId: user.organizationId,
+        container: tenantContainer,
+        onEventError: reportLoginEventError,
       })
-
-      const ip = getClientIp(req, 0)
-      const userAgent = req.headers.get('user-agent') || null
-      const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-      await emitCustomerAccountsEvent('customer_accounts.login.success', {
-        id: user.id,
-        email: user.email,
-        tenantId,
-        organizationId: user.organizationId,
-      }).catch(reportLoginEventError)
-
-      const res = NextResponse.json({
-        ok: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          displayName: user.displayName,
-          emailVerified: !!user.emailVerifiedAt,
-        },
-        resolvedFeatures,
-      })
-
-      res.cookies.set('customer_auth_token', jwt, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 8,
-      })
-      res.cookies.set('customer_session_token', rawToken, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 24 * 30,
-      })
-
-      return res
-
-      return res
     } finally {
       await tenantContainer.dispose()
     }
