@@ -11,7 +11,7 @@ import {
   type DataExitScope,
 } from '@open-mercato/shared/modules/data-exit'
 import { createAttachmentFileReader, type AttachmentFileReader } from './fileStreamer'
-import { buildTableInventory, listUnmappedTenantTables } from './inventory'
+import { buildTableInventory, listUnmappedTenantTables, readPhysicalSchema, reconcileWithPhysicalSchema } from './inventory'
 import { buildDataExitPlan, type DataExitPlan, type PlannedItem } from './planner'
 import { createEmSqlExecutor } from './sql'
 import { readTableBatch, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
@@ -42,8 +42,10 @@ export async function loadDataExitPlan(
 ): Promise<DataExitRuntime> {
   const em = (container.resolve('em') as EntityManager).fork()
   const exec = createEmSqlExecutor(em)
-  const mapped = buildTableInventory(em)
-  const unmapped = await listUnmappedTenantTables(exec, new Set(mapped.map((table) => table.tableName)))
+  const schema = await readPhysicalSchema(exec)
+  const declared = buildTableInventory(em)
+  const mapped = reconcileWithPhysicalSchema(declared, schema)
+  const unmapped = listUnmappedTenantTables(schema, new Set(declared.map((table) => table.tableName)))
   const plan = buildDataExitPlan({
     tables: [...mapped, ...unmapped],
     declarations: getDataExitDeclarations(getModules()),

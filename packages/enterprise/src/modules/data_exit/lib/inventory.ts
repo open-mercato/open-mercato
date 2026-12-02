@@ -93,10 +93,25 @@ export function buildTableInventory(source: unknown): TableDescriptor[] {
 
 const IGNORED_UNMAPPED_TABLES = new Set(['mikro_orm_migrations'])
 
-export async function listUnmappedTenantTables(
+export type PhysicalSchema = {
+  columns: Map<string, string[]>
+  primaryKeys: Map<string, string[]>
+}
+
+function groupByTable(rows: Record<string, unknown>[]): Map<string, string[]> {
+  const grouped = new Map<string, string[]>()
+  for (const row of rows) {
+    const table = String(row.table)
+    const list = grouped.get(table) ?? []
+    list.push(String(row.column))
+    grouped.set(table, list)
+  }
+  return grouped
+}
+
+export async function readPhysicalSchema(
   exec: (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>,
-  knownTables: ReadonlySet<string>,
-): Promise<TableDescriptor[]> {
+): Promise<PhysicalSchema> {
   const columnRows = await exec(
     `select c.table_name as "table", c.column_name as "column" from information_schema.columns c join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name where c.table_schema = current_schema() and t.table_type = 'BASE TABLE' order by c.table_name, c.ordinal_position`,
     [],
@@ -105,25 +120,31 @@ export async function listUnmappedTenantTables(
     `select k.table_name as "table", k.column_name as "column" from information_schema.table_constraints tc join information_schema.key_column_usage k on k.constraint_name = tc.constraint_name and k.table_schema = tc.table_schema where tc.table_schema = current_schema() and tc.constraint_type = 'PRIMARY KEY' order by k.table_name, k.ordinal_position`,
     [],
   )
-  const columns = new Map<string, string[]>()
-  for (const row of columnRows) {
-    const table = String(row.table)
-    const list = columns.get(table) ?? []
-    list.push(String(row.column))
-    columns.set(table, list)
-  }
-  const keys = new Map<string, string[]>()
-  for (const row of keyRows) {
-    const table = String(row.table)
-    const list = keys.get(table) ?? []
-    list.push(String(row.column))
-    keys.set(table, list)
-  }
+  return { columns: groupByTable(columnRows), primaryKeys: groupByTable(keyRows) }
+}
+
+export function reconcileWithPhysicalSchema(tables: TableDescriptor[], schema: PhysicalSchema): TableDescriptor[] {
   const result: TableDescriptor[] = []
-  for (const [tableName, tableColumns] of columns) {
+  for (const table of tables) {
+    const physical = schema.columns.get(table.tableName)
+    if (!physical) continue
+    const present = new Set(physical)
+    if (!table.primaryKey.every((column) => present.has(column))) continue
+    result.push({
+      ...table,
+      columns: table.columns.filter((column) => present.has(column)),
+      relations: table.relations.filter((relation) => relation.fkColumns.every((column) => present.has(column))),
+    })
+  }
+  return result
+}
+
+export function listUnmappedTenantTables(schema: PhysicalSchema, knownTables: ReadonlySet<string>): TableDescriptor[] {
+  const result: TableDescriptor[] = []
+  for (const [tableName, tableColumns] of schema.columns) {
     if (knownTables.has(tableName) || IGNORED_UNMAPPED_TABLES.has(tableName)) continue
     if (!tableColumns.includes('tenant_id')) continue
-    const primaryKey = keys.get(tableName) ?? []
+    const primaryKey = schema.primaryKeys.get(tableName) ?? []
     if (primaryKey.length === 0) continue
     result.push({ entityId: null, moduleId: '_unmapped', tableName, columns: tableColumns, primaryKey, relations: [] })
   }
