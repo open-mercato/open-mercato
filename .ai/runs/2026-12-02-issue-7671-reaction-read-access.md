@@ -50,17 +50,19 @@ Ensure reaction mutations (`POST`/`DELETE`), reaction enrichment (`_reactions`),
 
 ### Phase 2: Canonical message-read access for reaction mutations (Row 7 / #7671)
 
-- [ ] 2.1 Use canonical `hasChannelThreadReadAccess` before reaction availability checks and support NULL-org shared channels in `toggle-outbound-reaction.ts`
-- [ ] 2.2 Add unit and integration regression tests for denied channel-thread fallback on both POST and DELETE
+- [x] 2.1 Use canonical `hasChannelThreadReadAccess` before reaction availability checks and support NULL-org shared channels in `toggle-outbound-reaction.ts` — cd732fbc52
+- [x] 2.2 Add unit and integration regression tests for denied channel-thread fallback on both POST and DELETE — cd732fbc52
 
 ### Phase 3: Remaining Kapsik89 QA findings (#10388, #10390) and CI budget
 
-- [ ] 3.1 Enrich `_reactions` for authorized non-participant public channel readers in `enrichers.ts` with unit and integration tests (#10388)
-- [ ] 3.2 Add `role="group"` and `aria-pressed` to `ReactionBarWidget` with unit tests (#10390)
-- [ ] 3.3 Verify `packages/create-app` budget and `source-link-inventory` tests pass
+- [x] 3.1 Enrich `_reactions` for authorized non-participant public channel readers in `enrichers.ts` with unit and integration tests (#10388) — 9afe8bc7e2
+- [x] 3.2 Add `role="group"` and `aria-pressed` to `ReactionBarWidget` with unit tests (#10390) — fe810af81a
+- [x] 3.3 Verify `packages/create-app` budget and `source-link-inventory` tests pass — a92a1e38aa
 
 ### Phase 4: Validation, review, and iterative browser QA
 
-- [ ] 4.1 Run full `validation.commands` gate and record DB statement counts in PR description
-- [ ] 4.2 Run `om-auto-review-pr` with autofix and resolve any findings
-- [ ] 4.3 Run iterative `om-auto-qa-pr` (up to 6 rounds with autofix) until green and finalize PR
+- [x] 4.1 Run full `validation.commands` gate and record DB statement counts in PR description — fe810af81a
+- [x] 4.2 Run `om-auto-review-pr` with autofix and resolve any findings — fe810af81a
+- [x] 4.3 Run iterative `om-auto-qa-pr` (up to 6 rounds with autofix) until green and finalize PR — a264d1cc4f
+- [x] Post-QA Round 1 fix: restore all `channel_thread_mappings` columns in `TC-CHANNEL-REACTION-READ-001` — dd997eba03
+- [x] Post-QA Round 1 fix: clear replaced reaction pressed state in `ReactionBarWidget` — a264d1cc4f
