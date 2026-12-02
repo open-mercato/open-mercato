@@ -5,6 +5,8 @@ import type { CatalogModule } from './types.js'
 
 const ANSI_ESCAPE = /\u001b\[[0-9;]*[A-Za-z]/g
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g
+const WIDE_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u1100-\u115f\u2329\u232a\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u
+const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
 export type IndexedCatalogModule = {
   entry: CatalogModule
@@ -50,6 +52,7 @@ export type SearchablePickerRenderOptions = {
   alreadyInAppCount?: number
   warningFor?: (entry: CatalogModule) => string | null
   maxVisibleRows?: number
+  viewport?: { columns: number; rows: number }
 }
 
 export type SearchablePickerPromptOptions = {
@@ -241,70 +244,109 @@ function visibleWindow(total: number, focusIndex: number, maxVisible: number): {
   return { start, end }
 }
 
+function wrapTerminalLine(line: string, columns: number): string[] {
+  const rows: string[] = []
+  let current = ''
+  let width = 0
+  for (const { segment } of graphemes.segment(line.replace(ANSI_ESCAPE, ''))) {
+    const cells = /^\p{Mark}+$/u.test(segment) ? 0 : WIDE_GRAPHEME.test(segment) ? 2 : 1
+    if (width + cells > columns && current) {
+      rows.push(current)
+      current = ''
+      width = 0
+    }
+    current += segment
+    width += cells
+  }
+  rows.push(current)
+  return rows
+}
+
+function fitTerminalLines(lines: string[], rows: number, columns: number): string[] {
+  const wrapped = lines.flatMap((line) => wrapTerminalLine(line, columns))
+  if (wrapped.length <= rows) return lines
+  if (rows <= 0) return []
+  const last = wrapped[rows - 1]!
+  const lastGrapheme = [...graphemes.segment(last)].at(-1)
+  return [...wrapped.slice(0, rows - 1), `${last.slice(0, lastGrapheme?.index ?? 0)}…`]
+}
+
 export function renderSearchablePickerFrame(
   state: SearchablePickerState,
   indexed: readonly IndexedCatalogModule[],
   options: SearchablePickerRenderOptions,
 ): { lines: string[]; plainLines: string[] } {
-  const { line, alreadyInAppCount = 0, warningFor = (entry) => entry.warning } = options
+  const { line, alreadyInAppCount = 0, warningFor = (entry) => entry.warning, viewport } = options
   const matches = filterIndexedCatalogModules(indexed, state.query)
   const idWidth = indexed.length > 0 ? Math.max(...indexed.map((item) => item.entry.id.length)) : 0
   const numWidth = String(indexed.length).length
   const selectedSet = new Set(state.selectedKeys)
   const maxVisibleRows = options.maxVisibleRows ?? indexed.length
 
-  const lines: string[] = []
   const searchFocused = state.focusIndex === -1
   const searchPointer = searchFocused ? pc.cyan('>') : ' '
-  lines.push(`   ${searchPointer} Search modules: ${state.query}`)
-
-  if (matches.length === 0) {
-    lines.push(`     ${pc.yellow('No matching modules. Press Esc or Backspace to clear search.')}`)
-  } else {
-    const { start, end } = visibleWindow(matches.length, state.focusIndex, Math.max(1, maxVisibleRows))
-    if (start > 0) {
-      lines.push(`     ${pc.dim(`↑ ${start} more above`)}`)
-    }
-    for (let matchIndex = start; matchIndex < end; matchIndex += 1) {
-      const item = matches[matchIndex] as IndexedCatalogModule
-      const focused = state.focusIndex === matchIndex
-      const checked = selectedSet.has(catalogModuleKey(item.entry))
-      const pointer = focused ? pc.cyan('>') : ' '
-      const checkbox = checked ? pc.green('[x]') : '[ ]'
-      const rowText = formatCatalogModuleRow(item, indexed.length, idWidth, line)
-      lines.push(`   ${pointer} ${checkbox} ${focused ? pc.bold(rowText) : rowText}`)
-      const warning = warningFor(item.entry)
-      if (warning) {
-        lines.push(`   ${' '.repeat(numWidth + 6)}  ${pc.yellow(`Warning: ${warning}`)}`)
-      }
-    }
-    if (end < matches.length) {
-      lines.push(`     ${pc.dim(`↓ ${matches.length - end} more below`)}`)
-    }
-  }
-
-  lines.push(`   ${pc.dim(`${matches.length} of ${indexed.length} modules · ${state.selectedKeys.length} selected`)}`)
-  lines.push(`   ${pc.dim('↑/↓ Move · Space Toggle · Esc Clear · Enter Continue')}`)
-
+  const heading = [`   ${searchPointer} Search modules: ${state.query}`]
+  const footer = [
+    `   ${pc.dim(`${matches.length} of ${indexed.length} modules · ${state.selectedKeys.length} selected`)}`,
+    `   ${pc.dim('↑/↓ Move · Space Toggle · Esc Clear · Enter Continue')}`,
+  ]
   if (alreadyInAppCount > 0) {
-    lines.push(
+    footer.push(
       `   Not listed: ${alreadyInAppCount} catalog module${alreadyInAppCount === 1 ? '' : 's'} the app already registers in src/modules.ts.`,
     )
   }
-  lines.push('')
-  lines.push("   Third-party modules run with access to all tenants' data. Check the license before you pick.")
+  footer.push('', "   Third-party modules run with access to all tenants' data. Check the license before you pick.")
+
+  const formatRow = (item: IndexedCatalogModule, matchIndex: number): string[] => {
+    const focused = state.focusIndex === matchIndex
+    const checked = selectedSet.has(catalogModuleKey(item.entry))
+    const pointer = focused ? pc.cyan('>') : ' '
+    const checkbox = checked ? pc.green('[x]') : '[ ]'
+    const rowText = formatCatalogModuleRow(item, indexed.length, idWidth, line)
+    const row = [`   ${pointer} ${checkbox} ${focused ? pc.bold(rowText) : rowText}`]
+    const warning = warningFor(item.entry)
+    if (warning) row.push(`   ${' '.repeat(numWidth + 6)}  ${pc.yellow(`Warning: ${warning}`)}`)
+    return row
+  }
+  const formatWindow = ({ start, end }: { start: number; end: number }): string[] => {
+    const body: string[] = []
+    if (start > 0) {
+      body.push(`     ${pc.dim(`↑ ${start} more above`)}`)
+    }
+    body.push(...matches.slice(start, end).flatMap((item, index) => formatRow(item, start + index)))
+    if (end < matches.length) {
+      body.push(`     ${pc.dim(`↓ ${matches.length - end} more below`)}`)
+    }
+    return body
+  }
+
+  let visibleCount = Math.max(1, Math.min(matches.length, maxVisibleRows, viewport?.rows ?? Infinity))
+  let body = matches.length > 0
+    ? formatWindow(visibleWindow(matches.length, state.focusIndex, visibleCount))
+    : [`     ${pc.yellow('No matching modules. Press Esc or Backspace to clear search.')}`]
+  let lines = [...heading, ...body, ...footer]
+  if (viewport) {
+    const { columns, rows } = viewport
+    const fittedHeading = fitTerminalLines(heading, 1, columns)
+    const fittedFooter = fitTerminalLines(footer, rows - 4, columns)
+    const bodyRows = rows - countWrappedRows([...fittedHeading, ...fittedFooter], columns)
+    while (visibleCount > 1 && countWrappedRows(body, columns) > bodyRows) {
+      visibleCount -= 1
+      body = formatWindow(visibleWindow(matches.length, state.focusIndex, visibleCount))
+    }
+    if (matches.length > 0 && countWrappedRows(body, columns) > bodyRows) {
+      const focusedIndex = Math.max(0, state.focusIndex)
+      body = formatRow(matches[focusedIndex]!, focusedIndex)
+    }
+    lines = [...fittedHeading, ...fitTerminalLines(body, bodyRows, columns), ...fittedFooter]
+  }
 
   const plainLines = lines.map((entry) => entry.replace(ANSI_ESCAPE, ''))
   return { lines, plainLines }
 }
 
-function countWrappedRows(plainLines: readonly string[], columns: number): number {
-  const width = Math.max(20, columns)
-  let rows = 0
-  for (const line of plainLines) {
-    rows += Math.max(1, Math.ceil(line.length / width))
-  }
-  return rows
+function countWrappedRows(lines: readonly string[], columns: number): number {
+  return lines.reduce((rows, line) => rows + wrapTerminalLine(line, columns).length, 0)
 }
 
 export async function promptSearchableCatalogModules(
@@ -334,21 +376,19 @@ export async function promptSearchableCatalogModules(
   options.log('')
 
   const render = () => {
-    const columns = stdout.columns ?? 80
-    const terminalRows = stdout.rows ?? 24
-    // Reserve space for search line, status/help/footnotes and scroll indicators.
-    const maxVisibleRows = Math.max(4, terminalRows - 10)
-    const { lines, plainLines } = renderSearchablePickerFrame(state, indexed, {
+    const columns = stdout.columns || 80
+    const terminalRows = stdout.rows || 24
+    const { lines } = renderSearchablePickerFrame(state, indexed, {
       line: options.line,
       alreadyInAppCount: options.alreadyInAppCount,
       warningFor: options.warningFor,
-      maxVisibleRows,
+      viewport: { columns, rows: Math.max(1, terminalRows - 1) },
     })
     if (previousRows > 0) {
       stdout.write(`\x1b[${previousRows}A\r\x1b[J`)
     }
     stdout.write(`${lines.join('\n')}\n`)
-    previousRows = Math.min(countWrappedRows(plainLines, columns), Math.max(1, terminalRows - 1))
+    previousRows = countWrappedRows(lines, columns)
   }
 
   emitKeypressEvents(stdin)
@@ -387,8 +427,6 @@ export async function promptSearchableCatalogModules(
         stdout.write('\n')
         if (options.onCancel) {
           options.onCancel()
-        } else if (stdin === process.stdin) {
-          process.kill(process.pid, 'SIGINT')
         }
         reject(new CatalogPickerCancelledError())
         return

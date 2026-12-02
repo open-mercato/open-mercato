@@ -1332,6 +1332,25 @@ test('structured recipe eligibility, parity fallback, selected-line isolation an
   assert.ok(failures.some((f) => f.line === '0.9' && f.parity === 'legacy-unavailable'))
 })
 
+test('publisher parity skips commandless older lines and still validates published recipes', () => {
+  const live = parsePickerIndex(livePicker())!
+  const entry = live.modules.find((module) => module.id === 'ai_assistant')!
+  const recipe = installRecipeFromCommand(entry.install, entry)!
+  const olderLine = '0.9'
+  const index = { ...live, lines: ['0.10', ...live.lines], modules: [entry] }
+
+  assert.deepEqual(checkCatalogRecipeParity(index), [])
+  index.modules = [{ ...entry, installationByLine: { [olderLine]: recipe } }]
+  assert.deepEqual(checkCatalogRecipeParity(index), [])
+  assert.deepEqual(selectableModules(index, olderLine), [])
+
+  index.modules = [{ ...entry, installationByLine: { [olderLine]: { steps: [] } } }]
+  assert.deepEqual(checkCatalogRecipeParity(index).map(({ parity }) => parity), ['invalid'])
+
+  index.modules = [{ ...entry, installByLine: { [olderLine]: entry.install } }]
+  assert.deepEqual(checkCatalogRecipeParity(index).map(({ parity }) => parity), ['absent'])
+})
+
 test('every entry in the live picker.json (2026-11-05) round-trips through typed recipes with zero parity failures', () => {
   const raw = livePicker() as { lines: string[]; modules: Record<string, unknown>[] }
   const live = parsePickerIndex(raw) as PickerIndex

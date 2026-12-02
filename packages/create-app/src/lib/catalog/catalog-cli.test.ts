@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import test, { after } from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -186,7 +186,7 @@ const CLI_ENTRY = join(PACKAGE_ROOT, 'src', 'index.ts')
 const TSX_LOADER = import.meta.resolve('tsx')
 
 const PTY_DRIVER_PY = `
-import fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
+import codecs, fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
 
 ANSI_RE = re.compile(r'\\x1b\\[[0-9;?]*[A-Za-z]|\\x1b\\][^\\x07]*\\x07')
 
@@ -210,6 +210,7 @@ proc = subprocess.Popen(
 os.close(slave)
 
 chunks = []
+decoder = codecs.getincrementaldecoder('utf-8')('replace')
 step_cursor = 0
 steps = cfg.get('steps', [])
 step_index = 0
@@ -225,7 +226,7 @@ def read_available(timeout):
         return False
     if not data:
         return False
-    chunks.append(data.decode('utf-8', 'replace'))
+    chunks.append(decoder.decode(data))
     return True
 
 try:
@@ -269,12 +270,13 @@ print(json.dumps({
     'timedOut': False,
     'stepIndex': step_index,
     'output': strip_ansi(raw).replace('\\r\\n', '\\n').replace('\\r', ''),
+    'raw': raw,
     'exitCode': proc.returncode,
 }))
 `
 
 type PtyStep = { waitFor?: string; send?: string; delayMs?: number }
-type PtyResult = { timedOut: boolean; stepIndex: number; output: string; exitCode: number | null }
+type PtyResult = { timedOut: boolean; stepIndex: number; output: string; raw: string; exitCode: number | null }
 
 function hasPythonPty(): boolean {
   const probe = spawnSync('python3', ['-c', 'import pty, termios'], { encoding: 'utf8' })
@@ -287,6 +289,8 @@ async function runCliInPty(options: {
   env: Record<string, string>
   steps: PtyStep[]
   timeoutSec?: number
+  cols?: number
+  rows?: number
 }): Promise<PtyResult> {
   const payload = JSON.stringify({
     cmd: [process.execPath, '--import', TSX_LOADER, CLI_ENTRY, ...options.args],
@@ -294,6 +298,8 @@ async function runCliInPty(options: {
     env: options.env,
     steps: options.steps,
     timeoutSec: options.timeoutSec ?? 30,
+    cols: options.cols,
+    rows: options.rows,
   })
   const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn('python3', ['-c', PTY_DRIVER_PY], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -587,7 +593,51 @@ test('PTY searchable picker matches numbered fallback output, indentation and sa
   }
 })
 
-test('PTY searchable picker supports empty confirmation and Ctrl+C cancellation', { skip: !hasPythonPty() }, async () => {
+test('PTY redraw fits wrapped rows and warnings on 80-column terminals', { skip: !hasPythonPty() }, async () => {
+  const { body } = ptyCatalogFixture()
+  const warning = 'A module in this preset owns the same backend route. Choose only one of the conflicting modules.'
+  const modules = body.modules as Record<string, unknown>[]
+  for (const entry of modules.slice(0, 7)) {
+    entry.title = `${entry.title} with a title long enough to wrap on eighty-column terminals`
+    entry.warning = warning
+    entry.conflictsWith = []
+  }
+  const server = await startCatalogServer(body)
+  try {
+    for (const rows of [24, 15]) {
+      const cols = 80
+      const result = await runCliInPty({
+        cwd: scratchDir(),
+        args: ['narrow-picker-app', '--preset', 'empty', '--module-picker', '--agents', 'none', '--no-init-git'],
+        env: { OM_MODULES_PICKER_URL: server.url, TERM: 'xterm-256color', NO_COLOR: '1' },
+        cols,
+        rows,
+        steps: [
+          { waitFor: 'Search modules:', send: '\x1b[B\x1b[B\x1b[B ' },
+          { waitFor: '1 selected', send: '\r' },
+        ],
+      })
+      assert.equal(result.exitCode, 0, result.output)
+      assert.match(result.output, /\[x\] 3\. durable_work/)
+      const start = result.raw.search(/^ +> Search modules: /m)
+      assert.ok(start >= 0, 'initial search frame is present')
+      const frames = result.raw.slice(start).split(/\x1b\[(\d+)A\r\x1b\[J/)
+      assert.equal(frames.length, 9, result.raw)
+      for (let frameIndex = 0; frameIndex < frames.length - 1; frameIndex += 2) {
+        const [frame, cursorUp] = frames.slice(frameIndex, frameIndex + 2) as [string, string]
+        const lines = frame.split('\r\n').slice(0, -1)
+        const wrappedRows = lines.reduce((total, line) => total + Math.max(1, Math.ceil(line.length / cols)), 0)
+        assert.ok(wrappedRows < rows, `frame has ${wrappedRows} physical rows in a ${rows}-row terminal`)
+        assert.equal(Number(cursorUp), wrappedRows)
+        assert.ok(frame.includes('Warning:'))
+      }
+    }
+  } finally {
+    await server.close()
+  }
+})
+
+test('PTY searchable picker supports empty confirmation and both pickers explain Ctrl+C cancellation', { skip: !hasPythonPty() }, async () => {
   const { body } = ptyCatalogFixture()
   const server = await startCatalogServer(body)
   try {
@@ -603,16 +653,21 @@ test('PTY searchable picker supports empty confirmation and Ctrl+C cancellation'
     assert.equal(existsSync(join(cwdEmpty, 'empty-pick-app', CATALOG_SELECTION_FILE)), false)
     assert.ok(!emptyRun.output.includes('Modules you planned from the catalog:'))
 
-    const cwdCancel = scratchDir()
-    const cancelRun = await runCliInPty({
-      cwd: cwdCancel,
-      args: ['cancel-pick-app', '--preset', 'crm', '--module-picker', '--agents', 'none', '--no-init-git'],
-      env: { OM_MODULES_PICKER_URL: server.url, TERM: 'xterm-256color', NO_COLOR: '1' },
-      steps: [{ waitFor: 'Search modules:', send: '\x03' }],
-    })
-    assert.notEqual(cancelRun.exitCode, 0, cancelRun.output)
-    assert.ok(!cancelRun.output.includes('Success! Created cancel-pick-app'))
-    assert.equal(existsSync(join(cwdCancel, 'cancel-pick-app', CATALOG_SELECTION_FILE)), false)
+    for (const [term, prompt] of [['xterm-256color', 'Search modules:'], ['dumb', 'Numbers to add']]) {
+      const cwdCancel = scratchDir()
+      const target = join(realpathSync(cwdCancel), 'cancel-pick-app')
+      const cancelRun = await runCliInPty({
+        cwd: cwdCancel,
+        args: ['cancel-pick-app', '--preset', 'crm', '--module-picker', '--agents', 'none', '--no-init-git'],
+        env: { OM_MODULES_PICKER_URL: server.url, TERM: term, NO_COLOR: '1' },
+        steps: [{ waitFor: prompt, send: '\x03' }],
+      })
+      assert.equal(cancelRun.exitCode, 130, cancelRun.output)
+      assert.ok(cancelRun.output.includes(`Module picker cancelled. The scaffold was kept at ${target}.`))
+      assert.ok(!cancelRun.output.includes('Success! Created cancel-pick-app'))
+      assert.equal(existsSync(join(target, 'package.json')), true)
+      assert.equal(existsSync(join(target, CATALOG_SELECTION_FILE)), false)
+    }
   } finally {
     await server.close()
   }

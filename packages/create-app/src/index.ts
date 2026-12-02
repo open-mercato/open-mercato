@@ -805,7 +805,14 @@ export async function maybeRunCatalogStep(
   const ask = interactive
     ? (question: string) => {
         const rl = (terminal.rl ??= createInterface({ input: process.stdin, output: process.stdout }))
-        return new Promise<string>((resolveAnswer) => rl.question(question, (answer) => resolveAnswer(answer.trim())))
+        return new Promise<string>((resolveAnswer, reject) => {
+          const onClose = () => reject(new CatalogPickerCancelledError())
+          rl.once('close', onClose)
+          rl.question(question, (answer) => {
+            rl.off('close', onClose)
+            resolveAnswer(answer.trim())
+          })
+        })
       }
     : null
   const searchablePrompt =
@@ -954,6 +961,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const catalogPlan: CatalogPlan = importsApp
     ? { commands: [], commandWarnings: {} }
     : await maybeRunCatalogStep(targetDir, presetId, requestedCatalogModules, shouldOfferModulePicker(options, readyAppSource))
+      .catch((error: unknown) => {
+        if (error instanceof CatalogPickerCancelledError) {
+          console.error(`\nModule picker cancelled. The scaffold was kept at ${targetDir}. Continue there or rerun with a different app name.`)
+        }
+        throw error
+      })
 
   console.log(pc.green('Success!') + ` Created ${pc.bold(appName)}`)
   console.log('')
@@ -988,7 +1001,8 @@ const isEntrypoint =
 if (isEntrypoint) {
   main().catch((error) => {
     if (error instanceof CatalogPickerCancelledError) {
-      process.exit(130)
+      process.exitCode = 130
+      return
     }
     const message = error instanceof Error ? error.message : String(error)
     console.error(pc.red('Error creating app:'), message)

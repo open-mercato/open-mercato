@@ -449,9 +449,14 @@ export type LineInstallationResolution = {
   legacyCommand: string | null
 }
 
-function legacyInstallCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
+function publishedLegacyCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
   const hasLineCommand = entry.installByLine !== null && Object.hasOwn(entry.installByLine, line)
-  const command = hasLineCommand ? entry.installByLine?.[line] : line === lines[0] ? entry.install : null
+  if (hasLineCommand) return entry.installByLine?.[line] ?? null
+  return line === lines[0] ? entry.install : null
+}
+
+function legacyInstallCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
+  const command = publishedLegacyCommandFor(entry, line, lines)
   const steps = typeof command === 'string' ? parseInstallSteps(command) : null
   return steps && stepsFitEntry(steps, entry) ? formatInstallSteps(steps) : null
 }
@@ -517,8 +522,8 @@ export type CatalogRecipeParityFailure = {
 }
 
 /**
- * Publisher-facing parity audit across every non-core entry's verified lines (and any lines carrying
- * `installationByLine`): reports every missing, invalid, mismatched or legacy-less structured recipe.
+ * Publisher-facing parity audit for non-core entries. A line with no published legacy command has nothing to compare,
+ * but an invalid structured recipe is still reported.
  */
 export function checkCatalogRecipeParity(index: PickerIndex): CatalogRecipeParityFailure[] {
   const failures: CatalogRecipeParityFailure[] = []
@@ -530,6 +535,7 @@ export function checkCatalogRecipeParity(index: PickerIndex): CatalogRecipeParit
     }
     for (const line of linesToCheck) {
       const resolved = resolveLineInstallation(entry, line, index.lines)
+      if (resolved.parity !== 'invalid' && !publishedLegacyCommandFor(entry, line, index.lines)?.trim()) continue
       if (resolved.parity !== 'matched') {
         failures.push({
           id: entry.id,
