@@ -203,6 +203,7 @@
   "auth.acl.features.data_sync.configure": "Configure sync mappings and schedules",
   "auth.acl.features.data_sync.run": "Run sync operations",
   "auth.acl.features.data_sync.view": "View sync runs",
+  "auth.acl.features.database_usage.automation": "Access installation-wide database usage through API keys and MCP tools",
   "auth.acl.features.database_usage.refresh": "Refresh installation-wide database usage snapshot",
   "auth.acl.features.database_usage.view": "View installation-wide database usage",
   "auth.acl.features.design_system.view": "View the design system gallery",
