@@ -23,6 +23,17 @@ const totalsCalculatedPayloadSchema: EventPayloadSchema = {
   ],
 }
 
+const quoteViewedPayloadSchema: EventPayloadSchema = {
+  fields: [
+    { path: 'quoteId', type: 'text' },
+    { path: 'viewId', type: 'text' },
+    { path: 'channel', type: 'text' },
+    { path: 'isFirstView', type: 'boolean' },
+    { path: 'organizationId', type: 'text' },
+    { path: 'tenantId', type: 'text' },
+  ],
+}
+
 const events = [
   // Orders
   { id: 'sales.order.created', label: 'Sales Order Created', entity: 'order', category: 'crud' },
@@ -36,6 +47,7 @@ const events = [
   { id: 'sales.quote.updated', label: 'Quote Updated', entity: 'quote', category: 'crud' },
   { id: 'sales.quote.deleted', label: 'Quote Deleted', entity: 'quote', category: 'crud' },
   { id: 'sales.quote.expiring', label: 'Quote Expiring', entity: 'quote', category: 'lifecycle' },
+  { id: 'sales.quote.viewed', label: 'Quote Viewed', entity: 'quote', category: 'lifecycle', payloadSchema: quoteViewedPayloadSchema },
 
   // Invoices
   { id: 'sales.invoice.created', label: 'Invoice Created', entity: 'invoice', category: 'crud' },
