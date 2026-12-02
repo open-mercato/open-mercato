@@ -778,3 +778,113 @@ test('CLI --dry-run prints JSON plan and exits 0 when no runs are planned', () =
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('planRelatedUnitTests onlyWorkspace keeps that workspace and turns a root-infra full suite into its full run', () => {
+  const root = createFixtureRepo()
+  try {
+    const related = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/core/src/modules/configs/index.ts', 'packages/ui/src/Button.tsx'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.equal(related.fullSuite, false)
+    assert.deepEqual(related.jestRuns.map((run) => [run.workspaceDir, run.mode]), [['packages/core', 'related']])
+    assert.deepEqual(related.nonJestWorkspaces, [])
+
+    const untouched = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/ui/src/Button.tsx'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.deepEqual(untouched, { fullSuite: false, jestRuns: [], nonJestWorkspaces: [] })
+
+    const infra = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['jest.setup.ts'],
+      onlyWorkspace: 'packages/core/',
+    })
+    assert.equal(infra.fullSuite, false)
+    assert.deepEqual(infra.jestRuns.map((run) => [run.workspaceDir, run.mode]), [['packages/core', 'full']])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('planRelatedUnitTests onlyWorkspace with areaModules runs the area module tests even when that workspace has no changed file', () => {
+  const root = createFixtureRepo()
+  try {
+    const plan = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/ui/src/Button.tsx'],
+      areaModules: ['catalog', 'customers'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.deepEqual(plan, {
+      fullSuite: false,
+      jestRuns: [
+        {
+          workspaceDir: 'packages/core',
+          packageName: '@open-mercato/core',
+          mode: 'related',
+          files: [],
+          areaModulePaths: ['src/modules/catalog/', 'src/modules/customers/'],
+          guardTestPaths: [],
+          extraRoots: [],
+          forceExit: false,
+        },
+      ],
+      nonJestWorkspaces: [],
+    })
+
+    const docsOnly = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['README.md'],
+      areaModules: ['catalog'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.deepEqual(docsOnly.jestRuns.map((run) => run.areaModulePaths), [['src/modules/catalog/']])
+
+    const otherWorkspaceArea = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/ui/src/Button.tsx'],
+      areaModules: ['tools'],
+      onlyWorkspace: 'packages/core',
+    })
+    assert.deepEqual(otherWorkspaceArea, { fullSuite: false, jestRuns: [], nonJestWorkspaces: [] })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('CLI --workspace and --workspace= restrict the dry-run plan to one workspace', () => {
+  const root = createFixtureRepo()
+  try {
+    const changedFile = path.join(root, 'changed.txt')
+    fs.writeFileSync(changedFile, ['packages/core/src/modules/configs/index.ts', 'packages/ui/src/Button.tsx'].join('\n'), 'utf8')
+    const runDryRun = (workspaceArgs: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [runnerPath, '--repo-root', root, '--changed-files-file', changedFile, ...workspaceArgs, '--dry-run'],
+        { encoding: 'utf8' },
+      )
+      assert.equal(result.status, 0, result.stderr)
+      return JSON.parse(result.stdout) as { fullSuite: boolean; jestRuns: { workspaceDir: string }[]; nonJestWorkspaces: unknown[] }
+    }
+
+    const unrestricted = runDryRun([])
+    assert.deepEqual(unrestricted.jestRuns.map((run) => run.workspaceDir), ['packages/core', 'packages/ui'])
+
+    for (const workspaceArgs of [['--workspace', 'packages/core'], ['--workspace=packages/core']]) {
+      const plan = runDryRun(workspaceArgs)
+      assert.equal(plan.fullSuite, false)
+      assert.deepEqual(plan.jestRuns.map((run) => run.workspaceDir), ['packages/core'], workspaceArgs.join(' '))
+      assert.deepEqual(plan.nonJestWorkspaces, [])
+    }
+
+    const missingValue = spawnSync(process.execPath, [runnerPath, '--repo-root', root, '--changed-files-file', changedFile, '--workspace'], { encoding: 'utf8' })
+    assert.notEqual(missingValue.status, 0)
+    assert.match(missingValue.stderr, /--workspace requires a workspace directory argument/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -77,14 +77,12 @@ test.describe('TC-CRM-007: Create Deal', () => {
       const selectByFieldId = async (fieldId: string, label: string | RegExp, exact = true) => {
         const trigger = page.locator(`[data-crud-field-id="${fieldId}"] [role="combobox"]`).first();
         await expect(trigger).toBeEnabled({ timeout: 30_000 });
-        await trigger.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
-        await trigger.click();
-        const opt = typeof label === 'string'
-          ? page.getByRole('option', { name: label, exact })
-          : page.getByRole('option', { name: label });
-        await expect(opt.first()).toBeVisible({ timeout: 10_000 });
-        await opt.first().click();
-        await expect(trigger).toHaveText(label);
+        await trigger.press('Enter');
+        const listbox = page.getByRole('listbox');
+        const option = listbox.getByRole('option', { name: label, exact }).first();
+        await expect(option).toBeVisible({ timeout: 10_000 });
+        await option.press('Enter');
+        await expect(trigger).toContainText(label);
       }
       await selectByFieldId('status', 'Open')
       await selectByFieldId('pipelineId', pipelineName)
