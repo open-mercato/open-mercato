@@ -464,4 +464,29 @@ describe.each(['order', 'quote'] as const)('sales %s update — customer assignm
       contact: null,
     })
   })
+
+  it('keeps manual buyer edits while updating contact when Customers is enabled and honors explicit customerSnapshot', async () => {
+    const manualCustomer = { id: CUSTOMER_ID, displayName: 'Edited Buyer Name', primaryEmail: 'edited@example.com' }
+    const contactOnly = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerSnapshot = { customer: manualCustomer, contact: { id: CONTACT_ID } }
+      },
+      true,
+    )
+    expect(contactOnly.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(customerSnapshotOf(contactOnly)?.customer).toEqual(manualCustomer)
+    expect(customerSnapshotOf(contactOnly)?.contact?.id).toBe(OTHER_CONTACT_ID)
+
+    const explicitSnapshot = { customer: { displayName: 'Explicit Override' }, contact: null }
+    const overridden = await updateDocument(
+      kind,
+      { customerEntityId: OTHER_CUSTOMER_ID, customerSnapshot: explicitSnapshot },
+      undefined,
+      true,
+    )
+    expect(overridden.customerEntityId).toBe(OTHER_CUSTOMER_ID)
+    expect(overridden.customerSnapshot).toEqual(explicitSnapshot)
+  })
 })

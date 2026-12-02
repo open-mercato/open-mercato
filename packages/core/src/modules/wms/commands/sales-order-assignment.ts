@@ -98,23 +98,29 @@ function snapshotAssignment(
   }
 }
 
+function isAssignmentSnapshot(value: unknown): value is AssignmentSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    record.id.length > 0 &&
+    typeof record.salesOrderId === 'string' &&
+    record.salesOrderId.length > 0 &&
+    typeof record.tenantId === 'string' &&
+    record.tenantId.length > 0 &&
+    typeof record.organizationId === 'string' &&
+    record.organizationId.length > 0
+  )
+}
+
 function unwrapAssignmentSnapshot(
   value: unknown,
   nestedKey: 'before' | 'after',
 ): AssignmentSnapshot | null {
+  if (isAssignmentSnapshot(value)) return value
   if (!value || typeof value !== 'object') return null
-  const record = value as Record<string, unknown>
-  if (typeof record.id === 'string' && typeof record.salesOrderId === 'string') {
-    return record as unknown as AssignmentSnapshot
-  }
-  const nested = record[nestedKey]
-  if (nested && typeof nested === 'object') {
-    const nestedRecord = nested as Record<string, unknown>
-    if (typeof nestedRecord.id === 'string' && typeof nestedRecord.salesOrderId === 'string') {
-      return nestedRecord as unknown as AssignmentSnapshot
-    }
-  }
-  return null
+  const nested = (value as Record<string, unknown>)[nestedKey]
+  return isAssignmentSnapshot(nested) ? nested : null
 }
 
 const assignWarehouseHandler: CommandHandler<
@@ -125,6 +131,7 @@ const assignWarehouseHandler: CommandHandler<
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
     return { before: snapshotAssignment(existing) }
@@ -225,7 +232,7 @@ const assignWarehouseHandler: CommandHandler<
       )
       if (!assignment) return
 
-      if (!before) {
+      if (!before || !before.warehouseId) {
         assignment.deletedAt = new Date()
         await em.flush()
         await invalidateAssignmentEnricherCache(ctx, scope.tenantId)

@@ -66,6 +66,13 @@ test.describe('Sales with Customers disabled', () => {
       await page.getByRole('textbox', { name: 'Customer', exact: true }).fill(displayName)
       await page.getByRole('textbox', { name: 'Send to', exact: true }).fill('buyer@example.test')
       await page.getByRole('textbox', { name: 'Currency', exact: true }).fill('EUR')
+
+      // Verify manual address editor in Customers-free Fulfillment (#11524, #11527)
+      await page.getByLabel('Define new address').first().click()
+      await expect(page.getByRole('combobox', { name: 'Address type' }).first()).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Manage address types' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Add address type' })).toHaveCount(0)
+
       const form = page.locator('form').filter({
         has: page.getByRole('textbox', { name: 'Currency', exact: true }),
       })

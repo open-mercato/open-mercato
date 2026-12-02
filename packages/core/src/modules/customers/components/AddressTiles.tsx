@@ -516,6 +516,7 @@ export function CustomerAddressTiles({
             errors={fieldErrors}
             showFormatHint={!formatLoading}
             showCoordinateFields={showCoordinateFields}
+            addressTypesEnabled
           />
           {generalError ? <p className="text-xs text-status-error-text">{generalError}</p> : null}
           <div className="flex flex-wrap justify-end gap-2">

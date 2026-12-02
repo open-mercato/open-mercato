@@ -22,6 +22,9 @@ type UseAddressTypesResult = {
   refresh: () => Promise<void>
 }
 
+const EMPTY_OPTIONS: AddressTypeOption[] = []
+const EMPTY_MAP = new Map<string, string>()
+
 export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesResult {
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
@@ -34,18 +37,19 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
   })
 
   const options = React.useMemo<AddressTypeOption[]>(() => {
-    if (!data?.entries) return []
+    if (!enabled || !data?.entries) return EMPTY_OPTIONS
     return data.entries
       .map((entry) => ({ value: entry.value, label: entry.label }))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
-  }, [data])
+  }, [data, enabled])
 
   const map = React.useMemo(() => {
+    if (!enabled || options.length === 0) return EMPTY_MAP
     return options.reduce((acc, entry) => {
       acc.set(entry.value, entry.label)
       return acc
     }, new Map<string, string>())
-  }, [options])
+  }, [enabled, options])
 
   const createType = React.useCallback(
     async (value: string) => {
@@ -105,8 +109,8 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
   }, [data, enabled])
 
   return {
-    options: enabled ? options : [],
-    map: enabled ? map : new Map<string, string>(),
+    options,
+    map,
     loading: enabled && (isLoading || isFetching || creating),
     error: enabled ? error : null,
     createType,

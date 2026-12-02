@@ -1219,54 +1219,65 @@ async function applyDocumentUpdate({
       entity.shippingAddressId = null;
       entity.billingAddressSnapshot = null;
       entity.shippingAddressSnapshot = null;
-      if (!nextCustomerEntityId) {
-        entity.customerSnapshot = null;
-      } else {
-        const snapshot = await resolveCustomerSnapshot(
-          container,
-          em,
-          organizationId,
-          tenantId,
-          nextCustomerEntityId,
-          nextContactId,
-        );
-        entity.customerSnapshot = snapshot ?? null;
+      if (input.customerSnapshot === undefined) {
+        if (!nextCustomerEntityId) {
+          entity.customerSnapshot = null;
+        } else {
+          const snapshot = await resolveCustomerSnapshot(
+            container,
+            em,
+            organizationId,
+            tenantId,
+            nextCustomerEntityId,
+            nextContactId,
+          );
+          entity.customerSnapshot = snapshot ?? null;
+        }
       }
     } else if (contactChanged) {
       entity.customerContactId = nextContactId;
-      if (entity.customerEntityId) {
+      if (input.customerSnapshot === undefined) {
         const existingSnapshot =
           entity.customerSnapshot &&
           typeof entity.customerSnapshot === "object"
             ? cloneJson(entity.customerSnapshot)
             : null;
-        const snapshot = await resolveCustomerSnapshot(
-          container,
-          em,
-          organizationId,
-          tenantId,
-          entity.customerEntityId,
-          nextContactId,
-        );
-        if (snapshot) {
-          entity.customerSnapshot =
-            existingSnapshot && existingSnapshot.customer
-              ? {
-                  ...snapshot,
-                  ...existingSnapshot,
-                  contact: snapshot.contact ?? null,
-                }
-              : snapshot;
-        } else if (existingSnapshot) {
-          if (
-            nextContactId === null ||
-            Object.prototype.hasOwnProperty.call(existingSnapshot, "contact")
+        if (entity.customerEntityId) {
+          const snapshot = await resolveCustomerSnapshot(
+            container,
+            em,
+            organizationId,
+            tenantId,
+            entity.customerEntityId,
+            nextContactId,
+          );
+          if (snapshot) {
+            entity.customerSnapshot =
+              existingSnapshot && existingSnapshot.customer
+                ? {
+                    ...snapshot,
+                    ...existingSnapshot,
+                    contact: snapshot.contact ?? null,
+                  }
+                : snapshot;
+          } else if (
+            existingSnapshot &&
+            (nextContactId === null ||
+              Object.prototype.hasOwnProperty.call(existingSnapshot, "contact"))
           ) {
             entity.customerSnapshot = {
               ...existingSnapshot,
               contact: null,
             };
           }
+        } else if (
+          existingSnapshot &&
+          Object.prototype.hasOwnProperty.call(existingSnapshot, "contact")
+        ) {
+          entity.customerSnapshot = {
+            ...existingSnapshot,
+            contact: null,
+          };
         }
       }
     }

@@ -253,4 +253,98 @@ describe('wms sales order warehouse assignment commands', () => {
     expect(assignment.warehouse).toBe(warehouseA)
     expect(assignment.notes).toBe('before note')
   })
+
+  it('soft-deletes an initial assignment on undo when before is null or previous warehouse was deleted', async () => {
+    const em = createEm()
+    const assignment = {
+      id: 'assignment-1',
+      salesOrderId: 'order-1',
+      warehouse: { id: 'warehouse-b' },
+      notes: null as string | null,
+      organizationId: ORG,
+      tenantId: TENANT,
+      deletedAt: null as Date | null,
+    }
+    em.findOne.mockResolvedValueOnce(assignment)
+
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    await handler.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: null,
+            after: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-b',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+          },
+        },
+      },
+      ctx: createCtx(em) as never,
+    } as never)
+
+    expect(assignment.deletedAt).toBeInstanceOf(Date)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+
+    const missingPrevAssignment = { ...assignment, deletedAt: null as Date | null }
+    em.findOne.mockResolvedValueOnce(missingPrevAssignment).mockResolvedValueOnce(null)
+    await handler.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-deleted',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+            after: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-b',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+          },
+        },
+      },
+      ctx: createCtx(em) as never,
+    } as never)
+
+    expect(missingPrevAssignment.deletedAt).toBeInstanceOf(Date)
+    expect(em.flush).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects cross-organization assignment undo with 403 before querying', async () => {
+    const em = createEm()
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    await expect(
+      handler.undo!({
+        logEntry: {
+          commandPayload: {
+            undo: {
+              before: null,
+              after: {
+                id: 'assignment-1',
+                salesOrderId: 'order-1',
+                warehouseId: 'warehouse-b',
+                notes: null,
+                organizationId: 'org-other',
+                tenantId: TENANT,
+              },
+            },
+          },
+        },
+        ctx: createCtx(em) as never,
+      } as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
 })

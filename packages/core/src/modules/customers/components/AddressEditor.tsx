@@ -139,7 +139,7 @@ export function AddressEditor({
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const detectedCustomersEnabled = useModuleEnabled('customers')
-  const addressTypesAvailable = addressTypesEnabled ?? (detectedCustomersEnabled !== false)
+  const addressTypesAvailable = addressTypesEnabled ?? (detectedCustomersEnabled === true)
   const { options: addressTypes, loading: addressTypesLoading, error: addressTypeError, createType } = useAddressTypes(
     t,
     addressTypesAvailable,
@@ -260,7 +260,7 @@ export function AddressEditor({
           >
             <SelectTrigger
               className={errors.purpose ? 'border-destructive' : undefined}
-              aria-label={t('customers.people.detail.addresses.types.placeholder', 'Address type')}
+              aria-label={t('customers.people.detail.addresses.fields.type', 'Address type')}
               aria-invalid={errors.purpose ? 'true' : undefined}
             >
               <SelectValue

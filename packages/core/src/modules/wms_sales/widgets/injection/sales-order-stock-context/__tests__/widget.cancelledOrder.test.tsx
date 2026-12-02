@@ -33,9 +33,18 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: jest.fn(async ({ operation }: { operation: () => Promise<void> }) => {
+      await operation()
+    }),
+    retryLastMutation: jest.fn(),
+  }),
 }))
-jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({ ComboboxInput: () => null }))
+jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
+  ComboboxInput: ({ onChange }: { onChange: (value: string) => void }) => (
+    <button type="button" onClick={() => onChange('warehouse-2')}>Select warehouse</button>
+  ),
+}))
 jest.mock('@open-mercato/core/modules/wms/components/backend/useWmsInventoryMutationAccess', () => ({
   useWmsInventoryMutationAccess: () => ({ canRelease: true, canAdjust: true }),
 }))
@@ -109,6 +118,21 @@ describe('SalesOrderStockContextWidget on a cancelled order (issue #4521)', () =
     expect(emitSalesDocumentDataRefresh).toHaveBeenCalledWith({
       documentId: 'order-1',
       kind: 'order',
+    })
+  })
+
+  it('refreshes the open sales order document after saving warehouse assignment', async () => {
+    jest.mocked(apiCall).mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } } as never)
+    jest.mocked(emitSalesDocumentDataRefresh).mockClear()
+
+    renderWidget('confirmed')
+    fireEvent.click(screen.getByRole('button', { name: 'Select warehouse' }))
+
+    await waitFor(() => {
+      expect(emitSalesDocumentDataRefresh).toHaveBeenCalledWith({
+        documentId: 'order-1',
+        kind: 'order',
+      })
     })
   })
 })

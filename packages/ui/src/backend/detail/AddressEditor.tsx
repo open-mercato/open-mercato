@@ -264,7 +264,7 @@ export function AddressEditor<C = unknown>({
           >
             <SelectTrigger
               className={cn('min-w-0 flex-1', errors.purpose && 'border-status-error-border')}
-              aria-label={label('types.placeholder', 'Address type')}
+              aria-label={label('fields.type', 'Address type')}
               aria-invalid={errors.purpose ? 'true' : undefined}
             >
               <SelectValue
