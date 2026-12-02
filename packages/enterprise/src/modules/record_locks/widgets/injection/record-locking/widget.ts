@@ -1,6 +1,11 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
-import RecordLockingWidget, { resolveLockAfterValidate, validateBeforeSave } from './widget.client'
-import { getRecordLockFormState, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
+import RecordLockingWidget, {
+  RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
+  resolveLockAfterValidate,
+  resolveValidationUnavailableMessage,
+  validateBeforeSave,
+} from './widget.client'
+import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 function isUuid(value: string | null | undefined): value is string {
@@ -20,6 +25,7 @@ type CrudInjectionContext = {
   query?: string
   kind?: string
   operation?: 'create' | 'update' | 'delete'
+  mutationSurface?: 'customer_portal'
   personId?: string
   companyId?: string
   dealId?: string
@@ -62,7 +68,9 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
   Widget: RecordLockingWidget,
   eventHandlers: {
     async onBeforeSave(data, context) {
+      if (context.mutationSurface === 'customer_portal') return { ok: true }
       if (context.formId) {
+        rememberLockedOperation(context.formId, context.retryLastMutation)
         const currentState = getRecordLockFormState(context.formId)
         if (currentState?.recordDeleted) {
           return {
@@ -94,6 +102,13 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         }
       }
       const validation = await validateBeforeSave(data ?? {}, context)
+      if (!validation.ok && validation.code === RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE) {
+        return {
+          ok: false,
+          message: resolveValidationUnavailableMessage(),
+          details: { code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE },
+        }
+      }
       if (!context.formId) {
         if (!validation.ok) {
           return {
@@ -173,7 +188,8 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
       }
     },
     async onAfterSave(_data, context) {
-      if (!context.formId) return
+      if (context.mutationSurface === 'customer_portal' || !context.formId) return
+      forgetLockedOperation(context.formId)
       const state = getRecordLockFormState(context.formId)
       if (!state?.resourceKind || !state.resourceId) {
         clearSavedRecordLockState(context.formId)
