@@ -9987,6 +9987,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/onboarding@workspace:*, @open-mercato/onboarding@workspace:packages/onboarding":
   version: 0.0.0-use.local
   resolution: "@open-mercato/onboarding@workspace:packages/onboarding"
