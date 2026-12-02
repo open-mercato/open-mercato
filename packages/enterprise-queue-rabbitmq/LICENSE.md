@@ -16,4 +16,4 @@ You may not:
 
 A valid commercial license is required for production or commercial use.
 
-For licensing terms, permissions, and partnership model details, see [`README.md`](README.md).
+For licensing terms, permissions, and partnership model details, see [the enterprise README](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise/README.md).
