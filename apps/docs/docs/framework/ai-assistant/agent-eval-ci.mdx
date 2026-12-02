@@ -192,9 +192,31 @@ The report's **Environment** section shows the effective settings: models, provi
 An `llm_judge` assertion can reference a reusable rubric with `config: { rubricRef: <key> }`.
 
 - Built-ins: `rationale_quality`, `groundedness`, `appropriate_abstention`.
-- An agent can declare more through `evalRubrics` in `defineAgent`. An agent rubric shadows a built-in of the same key.
-- A `rubricRef` that resolves to neither is rejected by `eval-set validate`. File-based (OpenCode) agents cannot declare rubrics yet.
+- A code agent can declare more through `evalRubrics` in `defineAgent`. A file-based agent declares them as `agents/<id>/rubrics/<key>.json`, one rubric object per file; the file name is the key. An agent rubric shadows a built-in of the same key.
+- A `rubricRef` that resolves to neither is rejected by `eval-set validate`.
+- The assertion form's **Library rubric** field lists rubrics for the selected agent and the built-ins it does not shadow. The preview shows the selected rubric's wording, evaluation steps, and scoring. `GET /api/agent_orchestrator/eval-scorers?agentDefinitionId=<id>` requires `agent_orchestrator.eval.manage`. Agent rubric entries include their full `rubric` only when the caller also has `agent_orchestrator.agents.view` in the active organization scope. Other eval managers can still select those entries by key or title.
 - A reference may be tuned with `threshold`, `samples`, `model`, `temperature`, `seed`, `aggregation`, `direction` and `requireReasoning`. The wording and scoring always come from the library.
+
+A rubric file for a file-based agent, for example `agents/deal_summary/rubrics/house_style.json`:
+
+```json
+{
+  "promptTemplate": "Judge whether the summary follows the house style: plain sentences, the deal stage first, no speculation.",
+  "evaluationSteps": [
+    "Check that the first sentence names the deal stage.",
+    "Look for speculative wording such as \"probably\" or \"might\"."
+  ],
+  "scoring": {
+    "kind": "binary",
+    "passDescription": "Follows the house style.",
+    "failDescription": "Breaks at least one house-style rule."
+  },
+  "temperature": 0,
+  "samples": 3
+}
+```
+
+`yarn generate` checks that each file is a JSON object with `promptTemplate` and `scoring` and that its name is a valid key, then bakes the rubrics into the file-agent manifest. The full rubric schema is checked when the agent loads; an invalid rubric keeps the agent from registering and is logged. Rubric files appear in the agent's **Files** tab and do not change the agent's version hash, because an eval run freezes the resolved rubric into its dataset manifest.
 
 Judges are model calls and therefore noisy. Keep them at `warn` and gate on deterministic assertions.
 

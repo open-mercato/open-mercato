@@ -695,7 +695,11 @@ export class NativeAgentRunner {
             allowedTools: effectiveTools,
             attemptedTools: buildAttemptedTools(integrityToolCalls),
             guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-            scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+            scope: {
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              principal: { userId: ctx.userId || null },
+            },
             container: this.container,
             shadow: !isAgentIntegrityEnforced(),
           })
