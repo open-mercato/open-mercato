@@ -23,6 +23,8 @@ Stop the product-create variant price inputs from losing characters while typing
 - 1.1 Reproduce locally and identify the regressing commit.
 - 1.2 Fix the product so every keystroke builds on the latest variant state, with a unit test.
 
+- [x] Post-review fix: keep a cleared draft across a delayed non-empty commit — 24e236fb57
+
 ### Phase 2: Verification
 
 - 2.1 Run `TC-CAT-PRICES-002` against an ephemeral environment and the validation gate.
@@ -62,7 +64,9 @@ Stop the product-create variant price inputs from losing characters while typing
 ### Phase 1: Root cause and fix
 
 - [x] 1.1 Reproduce locally and identify the regressing commit — d36e2db577
-- [ ] 1.2 Fix the product so every keystroke builds on the latest variant state, with a unit test
+- [x] 1.2 Fix the product so every keystroke builds on the latest variant state, with a unit test — d36e2db577
+
+- [x] Post-review fix: keep a cleared draft across a delayed non-empty commit — 24e236fb57
 
 ### Phase 2: Verification
 
