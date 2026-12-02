@@ -20,11 +20,8 @@ Run the entire stack in Docker with live reload:
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
 
-<<<<<<< HEAD
-=======
-Every published development port binds to `127.0.0.1` by default. `INFRA_BIND_HOST` explicitly overrides that host binding for all published services. OpenCode requires HTTP Basic authentication as user `opencode`; the compose stack passes `OPENCODE_PASSWORD` to the app and as `OPENCODE_SERVER_PASSWORD` to the server. Missing or empty passwords stop compose before containers start. For a local probe, use `curl -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/global/health`. The same authentication applies to the production and hybrid agent services. The hybrid starter generates a local credential for the app and its OpenCode container. For direct Compose use and standalone agent profiles, set `OPENCODE_PASSWORD` before starting OpenCode.
+The production full-app and hybrid OpenCode services require HTTP Basic authentication as user `opencode`; the compose stacks pass `OPENCODE_PASSWORD` to the app and as `OPENCODE_SERVER_PASSWORD` to the server. For a local probe, use `curl -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/global/health`. The hybrid starter generates a local credential for the app and its OpenCode container. For direct Compose use and standalone agent profiles, set `OPENCODE_PASSWORD` before starting OpenCode.
 
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 The app container mounts the repo, runs `yarn dev` (packages watch + Next.js dev server), and does init/migrate + generate on start. Named volumes keep `node_modules` and `.next` in the container.
 
 ### AI assistant services in the fullapp stacks (mcp + opencode)

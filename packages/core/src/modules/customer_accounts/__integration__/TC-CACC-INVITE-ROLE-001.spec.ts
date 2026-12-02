@@ -107,7 +107,7 @@ test('TC-CACC-INVITE-ROLE-001: a restricted portal invitation respects the invit
     await page.goto(`/backend/customers/people-v2/${personId}`)
     await page.getByRole('main').getByRole('button', { name: 'More', exact: true }).first().click()
     await page.getByRole('menuitem', { name: 'Portal account', exact: true }).click()
-    const accountPanel = page.getByRole('tabpanel', { name: 'Portal account' })
+    const accountPanel = page.getByRole('tabpanel')
     await accountPanel.getByRole('button', { name: 'Invite to Portal', exact: true }).click()
     await accountPanel.getByRole('button', { name: portalRole.name, exact: true }).click()
 
