@@ -8,7 +8,7 @@ import {
   hashForLookup,
   isEncryptedPayloadShape,
 } from './aes'
-import { createKmsService, type KmsService, type TenantDek } from './kms'
+import { createKmsService, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled } from './toggles'
 import { createLogger } from '../logger'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -397,7 +397,10 @@ export class TenantDataEncryptionService {
    * Lists the other read keys once per tenant and current key, like `getDek`: a process-wide entry
    * that expires with the current key, shared by concurrent callers. A service built per
    * EntityManager gets its own KMS client, so listing per call made a live Vault read each time —
-   * a full request timeout per read while Vault hangs.
+   * a full request timeout per read while Vault hangs. When the current key is derived,
+   * the list can be empty because Vault is unavailable or has no key for the tenant.
+   * The shorter expiry uses the configured Vault recovery interval so the next lookup
+   * can pick up a Vault key once it becomes available.
    */
   private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
     if (typeof this.kms.getTenantReadDeks !== 'function') return []
@@ -411,10 +414,13 @@ export class TenantDataEncryptionService {
     try {
       const resolved = await deks
       if (resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
+        const currentKeyExpiresAt = (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
         this.readDekLists.set(keyId, {
           currentKey,
           deks: resolved,
-          expiresAt: (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS,
+          expiresAt: resolved.length > 0
+            ? currentKeyExpiresAt
+            : Math.min(currentKeyExpiresAt, Date.now() + resolveVaultRecoveryCooldownMs()),
         })
       }
       return resolved ?? []
@@ -474,6 +480,11 @@ export class TenantDataEncryptionService {
       ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
       : []
 
+    return this.resolvePolicyRecords(key, records)
+  }
+
+  private resolvePolicyRecords(key: MapCacheKey, records: Record<string, unknown>[]): ResolvedEncryptionPolicy {
+    const includeAllOrganizations = key.organizationId == null
     const map = this.pickMostSpecificMap(key, records)
     const mapRules = normalizeEncryptedFieldRules(map?.fields)
     if (!includeAllOrganizations) return { map, fields: mapRules }
@@ -561,14 +572,16 @@ export class TenantDataEncryptionService {
       lookupEm,
       () => this.loadPolicy(key, lookupEm),
       { memoizeNonTransactionalEntityManager: em !== undefined },
-    ).then((policy) => {
-      const map = this.applySystemDefault(policy.map, key.entityId)
-      const mapFields = map === policy.map ? policy.fields : normalizeEncryptedFieldRules(map?.fields)
-      const fields = policy.organizationFields
-        ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
-        : mapFields
-      return { map, fields }
-    })
+    ).then((policy) => this.applyPolicyDefaults(key.entityId, policy))
+  }
+
+  private applyPolicyDefaults(entityId: string, policy: ResolvedEncryptionPolicy): ResolvedEncryptionPolicy {
+    const map = this.applySystemDefault(policy.map, entityId)
+    const mapFields = map === policy.map ? policy.fields : normalizeEncryptedFieldRules(map?.fields)
+    const fields = policy.organizationFields
+      ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
+      : mapFields
+    return { map, fields }
   }
 
   /**
@@ -617,6 +630,63 @@ export class TenantDataEncryptionService {
       options?.em,
     )
     return fields.map((rule) => rule.field)
+  }
+
+  /** @internal */
+  async getEncryptedFieldNamesBatch(
+    entityIds: readonly string[],
+    tenantId: string | null | undefined,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+  ): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (options?.ignoreRuntimeHealth ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) return new Map()
+    const lookupEm = options?.em ?? this.em
+    if (lookupEm.isInTransaction?.()) return new Map()
+    const distinctIds = [...new Set(entityIds)]
+    if (!distinctIds.length) return new Map()
+    const connection = getSqlExecutor(lookupEm)
+    if (!connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
+    const missingIds = new Set<string>()
+    let pendingRows: Promise<Record<string, unknown>[]> | undefined
+    const load = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
+      missingIds.add(key.entityId)
+      pendingRows ??= Promise.resolve().then(async () => {
+        const candidates = [...missingIds]
+        const includeAllOrganizations = organizationId == null
+        const scopeClause = includeAllOrganizations
+          ? 'tenant_id is not distinct from ?'
+          : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
+        const placeholders = candidates.map(() => '?').join(', ')
+        const parameters = includeAllOrganizations
+          ? [...candidates, tenantId ?? null]
+          : [...candidates, tenantId ?? null, organizationId]
+        const rows = await connection.execute(`
+          select entity_id, tenant_id, organization_id, fields_json
+          from encryption_maps
+          where entity_id in (${placeholders})
+            and is_active = true
+            and deleted_at is null
+            and (${scopeClause} or (tenant_id is null and organization_id is null))
+          order by organization_id asc, created_at asc, id asc
+        `, parameters)
+        return Array.isArray(rows)
+          ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+          : []
+      })
+      return pendingRows.then((records) => this.resolvePolicyRecords(
+        key,
+        records.filter((record) => (record.entity_id ?? record.entityId) === key.entityId),
+      ))
+    }
+    return new Map(await Promise.all(distinctIds.map(async (entityId) => {
+      const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
+      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, () => load(key), {
+        memoizeNonTransactionalEntityManager: options?.em !== undefined,
+        cacheOnlyOnSuccess: true,
+      })
+      const policy = this.applyPolicyDefaults(entityId, rawPolicy)
+      return [entityId, policy.fields.map((rule) => rule.field)] as const
+    })))
   }
 
   async getLookupHashRules(

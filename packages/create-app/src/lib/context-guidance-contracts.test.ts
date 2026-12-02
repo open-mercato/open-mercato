@@ -383,6 +383,26 @@ test('both standalone roots route infrastructure provider registration to the sh
   assert.match(guide, /explicit lazy npm loaders/)
 })
 
+test('standalone provider guidance explains default providers and opt-in queue drivers', () => {
+  const guide = readAgentic('guides/infrastructure-providers.md')
+  assert.match(guide, /Local .*queue-provider-local.* is the default/)
+  assert.match(guide, /`QUEUE_STRATEGY=async` for BullMQ .*queue-provider-bullmq/)
+  assert.match(guide, /`QUEUE_STRATEGY=npm:<package>`/)
+  assert.match(guide, /`baseline` applies only to queues without an explicit route/)
+  for (const contract of [
+    'defineQueueProviderRegistration',
+    'defineQueueDriver',
+    'openMercato.queueDriver',
+    'queueRouteQualifications',
+    'createRoutedQueueProducer',
+    '@open-mercato/queue/testing',
+    'yarn mercato queue routing',
+    'https://docs.openmercato.com/framework/events/queue-workers#add-a-queue-driver',
+  ]) {
+    assert.ok(guide.includes(contract), `missing queue driver guidance for ${contract}`)
+  }
+})
+
 test('every emitted root states the ordered spec-first gate exactly once', () => {
   for (const { label, read } of ROOT_INSTRUCTION_SOURCES) {
     const root = read()

@@ -6,7 +6,7 @@ import { applyModuleOverridesFromEnabledModules } from '@open-mercato/shared/mod
 import '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-overrides'
 
 import { modules } from '@/.mercato/generated/modules.bootstrap.generated'
-import { entities } from '@/.mercato/generated/entities.generated'
+import { entities, entityOwnershipEntries } from '@/.mercato/generated/entities.generated'
 import { diRegistrars } from '@/.mercato/generated/di.generated'
 import { E } from '@/.mercato/generated/entities.ids.generated'
 import { entityFieldsRegistry } from '@/.mercato/generated/entity-fields-registry'
@@ -29,8 +29,8 @@ import { registerMessageTypes } from '@open-mercato/core/modules/messages/lib/me
 import { registerMessageObjectTypes } from '@open-mercato/core/modules/messages/lib/message-objects-registry'
 import { registerNotificationTypes } from '@open-mercato/core/modules/notifications/lib/notification-type-registry'
 import { runBootstrapRegistrations } from '@/.mercato/generated/bootstrap-registrations.generated'
-import { allCodeWorkflows } from '@/.mercato/generated/workflows.generated'
-import { registerCodeWorkflows } from '@open-mercato/core/modules/workflows/lib/code-registry'
+import { registerGeneratedCodeWorkflows } from '@/.mercato/generated/workflow-registrations.generated'
+import { setQueueProviderManifestLoader } from '@open-mercato/queue/driver-runtime'
 import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/providers'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
@@ -38,8 +38,9 @@ registerEventModuleConfigs(eventModuleConfigs)
 registerMessageTypes(messageTypes, { replace: true })
 registerMessageObjectTypes(messageObjectTypes, { replace: true })
 registerNotificationTypes(notificationTypes, { replace: true })
-registerCodeWorkflows(allCodeWorkflows)
+registerGeneratedCodeWorkflows()
 setCacheProviderManifestLoader(() => import('@/.mercato/generated/cache-providers.generated'))
+setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<
@@ -53,6 +54,7 @@ type ServerFoundationBootstrapData = Omit<
 export const serverFoundationBootstrapData: ServerFoundationBootstrapData = {
   modules,
   entities,
+  entityOwnershipEntries,
   diRegistrars,
   entityIds: E,
   entityFieldsRegistry,
