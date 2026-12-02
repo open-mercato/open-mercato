@@ -88,4 +88,31 @@ describe('ReactionBarWidget accessibility and toggle state (#10390)', () => {
     fireEvent.click(thumbBtn)
     await waitFor(() => expect(thumbBtn.getAttribute('aria-pressed')).toBe('false'))
   })
+
+  it('clears the replaced reaction pressed state when a single-reaction channel replaces a prior reaction', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      result: { id: 'rx-party', messageId: 'msg-1', emoji: '🎉', replaced: 1 },
+    })
+
+    render(
+      <ReactionBarWidget
+        data={{
+          id: 'msg-1',
+          _reactions: [
+            { emoji: '🔥', count: 1, users: [], reactedByMe: true, myReactionId: 'rx-fire' },
+            { emoji: '🎉', count: 1, users: [], reactedByMe: false, myReactionId: null },
+          ],
+        }}
+        context={{}}
+        onDataChange={() => {}}
+      />,
+    )
+
+    const partyBtn = screen.getByRole('button', { name: 'Toggle 🎉 reaction' })
+    fireEvent.click(partyBtn)
+
+    await waitFor(() => expect(partyBtn.getAttribute('aria-pressed')).toBe('true'))
+    expect(screen.queryByRole('button', { name: 'Toggle 🔥 reaction' })).toBeNull()
+  })
 })
