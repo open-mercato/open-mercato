@@ -12,6 +12,7 @@ Load only the selected branch.
 - **Browser reaction:** reactive notifications use `notifications.handlers.ts`/`useNotificationEffect` and keep the visible reaction idempotent (`idempotent-client-side-effect`); general typed real-time events use `clientBroadcast`, `useAppEvent`, or `useOperationProgress` with authorization on the emitting API.
 - **Integration UI:** typed definition, wizard, health/status renderer, provider-scoped detail `widgetSpotId`, and deterministic tab/group/stack placement; add the integration and UI skills.
 - **Search/vector/AI/domain registry:** use `search.ts`/`vector.ts`, `<AiChat>`, or the typed payment/shipping/currency/workflow contract and route to its specialist procedure.
+- **Retention guidance:** `references/retention-provider.md`.
 - **Component override:** stable handle, preserve props/accessibility; prefer transform/wrapper.
 - **Module override:** supported domain/key, key/value identity, `null` disable semantics, generation/cache/nav cleanup.
 
