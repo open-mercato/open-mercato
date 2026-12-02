@@ -34,6 +34,12 @@ import {
   type ActivityContext,
 } from '../activity-executor'
 import { handleInvokeAgentJob } from '../activity-worker-handler'
+import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  resolveWorkflowFailureMessage,
+} from '../workflow-failure-message'
 import type { WorkflowActivityJobInvokeAgent } from '../activity-queue-types'
 import { StepInstance, WorkflowInstance } from '../../data/entities'
 import type { StepInstanceStatus } from '../../data/entities'
@@ -168,7 +174,10 @@ describe('executeInvokeAgent (enqueue + park)', () => {
       { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
       context,
       container,
-    )).rejects.toThrow(/Grant this workflow the features the agent needs/)
+    )).rejects.toMatchObject({
+      code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+      message: INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+    })
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
@@ -255,7 +264,10 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
 
     expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
     expect(completeWorkflowMock).toHaveBeenCalledWith(
-      em, container, 'instance-1', 'FAILED', expect.anything(),
+      em, container, 'instance-1', 'FAILED', {
+        error: `INVOKE_AGENT step ${stepId} failed: ${INVOKE_AGENT_TRIGGER_GRANT_FALLBACK}`,
+        details: { agentId: makeJob().agentId, stepId, code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED },
+      },
     )
   })
 
@@ -508,5 +520,24 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     const [, , , status, result] = completeWorkflowMock.mock.calls[0]
     expect(status).toBe('FAILED')
     expect(result).toMatchObject({ details: { code: 'agent_invoke_denied' } })
+  })
+})
+
+describe('workflow grant failure presentation', () => {
+  it('uses the viewer translation only for the known structured error', () => {
+    const translate = jest.fn(() => 'Translated grant guidance')
+    const raw = 'Activity failed: ' + INVOKE_AGENT_TRIGGER_GRANT_FALLBACK
+
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBe('Translated grant guidance')
+    expect(translate).toHaveBeenCalledWith(
+      INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+      INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+    )
+    expect(resolveWorkflowFailureMessage(raw, null, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(raw, { code: 'agent_invoke_denied' }, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(null, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBeNull()
+    expect(translate).toHaveBeenCalledTimes(1)
   })
 })

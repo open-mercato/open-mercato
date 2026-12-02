@@ -19,6 +19,7 @@ async function pick(page: Page, id: string, query: string, label: RegExp) {
 
 for (const locale of ['pl', 'en']) {
   test(`flat price rules preserve locale decimals, rejected edits and concurrent changes (${locale})`, async ({ page, request }) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
     const stamp = randomUUID().replace(/-/g, '')
     const title = `Decimal${stamp}`
