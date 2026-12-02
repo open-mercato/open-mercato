@@ -134,7 +134,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List the relationships of a company',
-      description: `Returns one page of the company's active relationships, each oriented from the viewed company: \`role\` is \`parent\` when the related company is its parent, \`child\` when it is a child and \`peer\` for equal relationships, and \`label\` is the matching side label (or the type name for equal types). Search matches the related company name or the label, case-insensitively. A company holds at most ${MAX_COMPANY_LINKS} relationships.`,
+      description: `Returns one page of the company's active relationships, each oriented from the viewed company: \`role\` is \`parent\` when the related company is its parent, \`child\` when it is a child and \`peer\` for equal relationships, and \`label\` is the matching side label (or the type name for equal types). Search matches the related company name as a case-insensitive substring; rows are ordered by type name, then related company name (\`sort\`), then id. A company holds at most ${MAX_COMPANY_LINKS} relationships.`,
       pathParams: paramsSchema,
       query: querySchema,
       responses: [
