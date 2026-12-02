@@ -49,9 +49,9 @@ Add a clickable, commentable `om-mockup-prototype` backend prototype under `.ai/
 ### Phase 2: Story map and interactive prototype
 
 - [x] 2.1 Write story map REQUIREMENTS.md and initialize .ai/prototypes/work-inbox-bounded-pagination/ via init-mockup.mjs — 507440ce72
-- [ ] 2.2 Build interactive screens s1–s10 covering Q1–Q4, A1–A10, role/empty/degraded/error states, and link prototype from spec UI/UX section
+- [x] 2.2 Build interactive screens s1–s10 covering Q1–Q4, A1–A10, role/empty/degraded/error states, and link prototype from spec UI/UX section — 349ac3505b
 
 ### Phase 3: Verification, review, and PR handoff
 
-- [ ] 3.1 Verify tokens sync, click-through, keyboard navigation, dark/light themes, comments, and storage isolation in Playwright and capture PR screenshots
+- [x] 3.1 Verify tokens sync, click-through, keyboard navigation, dark/light themes, comments, and storage isolation in Playwright and capture PR screenshots — 349ac3505b
 - [ ] 3.2 Run docs/prototype validation checks and authoritative om-auto-review-pr pass
