@@ -19,11 +19,14 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 
 type UserDetail = {
   id: string
+  tenantId?: string
+  organizationId?: string
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -844,6 +847,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           onRunMutation={runMutationWithContext}
         />
       )}
+      <InjectionSpot
+        spotId="customer_accounts.portal-user.detail:sections"
+        context={{
+          customerUserId: data.id,
+          tenantId: data.tenantId ?? null,
+          organizationId: data.organizationId ?? null,
+        }}
+      />
       {ConfirmDialogElement}
     </>
   )
