@@ -824,7 +824,7 @@
   "customers.companies.hierarchy.errors.repairNeeded": "La jerarquía de empresas contiene un vínculo no válido y debe repararse antes de modificarla.",
   "customers.companies.hierarchy.errors.replay": "La jerarquía de empresas cambió desde esta acción, por lo que no se puede revertir.",
   "customers.companies.hierarchy.errors.selfLink": "Una empresa no puede ser su propia matriz.",
-  "customers.companies.hierarchy.errors.tooDeep": "La jerarquía de empresas no puede tener más de {{max}} niveles.",
+  "customers.companies.hierarchy.errors.tooDeep": "Una empresa no puede tener más de {{max}} niveles de empresas matrices por encima.",
   "customers.companies.hierarchy.errors.unavailable": "No se pudo actualizar la jerarquía de empresas en este momento. Inténtalo de nuevo.",
   "customers.companies.hierarchy.inactive": "Inactiva",
   "customers.companies.hierarchy.loading": "Cargando jerarquía…",

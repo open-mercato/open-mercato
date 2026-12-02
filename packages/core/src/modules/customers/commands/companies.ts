@@ -958,6 +958,7 @@ const updateCompanyCommand = {
     rawInput: CompanyUpdateInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
+    replayExpectedParentId?: string | null,
   ): Promise<{ entityId: string; updatedAt: Date }> {
     const { parsed: parsedInput, custom } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, ['annualRevenue'] as const)
@@ -990,8 +991,16 @@ const updateCompanyCommand = {
           current: record.updatedAt,
           request: ctx.request ?? null,
         })
+        const currentParentId = profile.parentCompanyId ?? null
+        if (
+          replayExpectedParentId !== undefined &&
+          currentParentId !== replayExpectedParentId &&
+          currentParentId !== nextParentId
+        ) {
+          throw await buildCompanyHierarchyConflictError('replay')
+        }
         lockedBefore = await loadCompanySnapshot(em, record.id, ctx)
-        parentChanged = (profile.parentCompanyId ?? null) !== nextParentId
+        parentChanged = currentParentId !== nextParentId
         if (parentChanged && nextParentId) {
           await assertCompanyParentAssignable(em, { tenantId: record.tenantId, organizationId: record.organizationId }, record.id, nextParentId)
         }
@@ -1338,8 +1347,12 @@ const updateCompanyCommand = {
       await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues)
     }
   },
-  redo({ input, ctx }): Promise<{ entityId: string }> {
-    return updateCompanyCommand.execute(input, ctx, true)
+  redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
+    const loggedBefore = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)?.before
+    const replayExpectedParentId = loggedBefore && snapshotCarriesParent(loggedBefore.profile)
+      ? loggedBefore.profile.parentCompanyId ?? null
+      : undefined
+    return updateCompanyCommand.execute(input, ctx, true, replayExpectedParentId)
   },
 } satisfies CommandHandler<CompanyUpdateInput, { entityId: string }>
 

@@ -303,6 +303,38 @@ describe('customers.companies.update — parent company', () => {
     expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
   })
 
+  it('refuses to redo a reparent once another writer moved the company since the undo', async () => {
+    const THIRD_PARENT_ID = '66666666-6666-4666-8666-666666666666'
+    const company = makeCompany()
+    const profile = makeProfile(THIRD_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: OTHER_PARENT_ID }, tagIds: [], custom: {} }
+    await expect(handler('customers.companies.update').redo!({
+      input: { id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID },
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)).rejects.toMatchObject({ status: 409, body: { code: 'company_hierarchy_conflict' } })
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
+    expect(company.updatedAt).toBe(LOADED_VERSION)
+  })
+
+  it('redoes a reparent when the company is still where the undo left it', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(PARENT_ID)
+    const em = makeEm(company, profile)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: OTHER_PARENT_ID }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').redo!({
+      input: { id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID },
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(em),
+    } as never)
+    expect(mockAssertCompanyParentAssignable).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID, OTHER_PARENT_ID)
+    expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
+  })
+
   it('undoes an unrelated edit without touching a parent that changed since', async () => {
     const company = makeCompany()
     const profile = makeProfile(OTHER_PARENT_ID)

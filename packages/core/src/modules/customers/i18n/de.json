@@ -824,7 +824,7 @@
   "customers.companies.hierarchy.errors.repairNeeded": "Die Unternehmenshierarchie enthält eine ungültige Verknüpfung und muss vor einer Änderung repariert werden.",
   "customers.companies.hierarchy.errors.replay": "Die Unternehmenshierarchie hat sich seit dieser Aktion geändert, daher kann sie nicht rückgängig gemacht werden.",
   "customers.companies.hierarchy.errors.selfLink": "Ein Unternehmen kann nicht sein eigenes übergeordnetes Unternehmen sein.",
-  "customers.companies.hierarchy.errors.tooDeep": "Die Unternehmenshierarchie darf nicht tiefer als {{max}} Ebenen sein.",
+  "customers.companies.hierarchy.errors.tooDeep": "Über einem Unternehmen dürfen höchstens {{max}} Ebenen übergeordneter Unternehmen liegen.",
   "customers.companies.hierarchy.errors.unavailable": "Die Unternehmenshierarchie konnte gerade nicht aktualisiert werden. Versuchen Sie es erneut.",
   "customers.companies.hierarchy.inactive": "Inaktiv",
   "customers.companies.hierarchy.loading": "Hierarchie wird geladen…",

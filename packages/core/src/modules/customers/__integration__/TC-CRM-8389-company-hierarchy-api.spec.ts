@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { createPersonFixture, deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, redoOk, undoByToken, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, redoOk, undoByToken, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
  * TC-CRM-8389: company hierarchy (parent company) through the public API.
@@ -247,6 +247,38 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
       expect(await readParent(request, token, childId)).toBe(firstParentId)
     } finally {
       await cleanup(request, token, [childId, secondParentId, firstParentId])
+    }
+  })
+
+  test('refuses to redo a reparent that a newer reparent has replaced', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let firstParentId: string | null = null
+    let secondParentId: string | null = null
+    let thirdParentId: string | null = null
+    let childId: string | null = null
+    try {
+      firstParentId = await createCompany(request, token, `QA Hier Redo A ${stamp}`)
+      secondParentId = await createCompany(request, token, `QA Hier Redo B ${stamp}`)
+      thirdParentId = await createCompany(request, token, `QA Hier Redo C ${stamp}`)
+      childId = await createCompany(request, token, `QA Hier Redo Moved ${stamp}`, { parentCompanyId: firstParentId })
+
+      const move = await updateCompany(request, token, { id: childId, parentCompanyId: secondParentId })
+      expect(move.status).toBe(200)
+      const moveOperation = expectOperation(move.response, 'reparent')
+      await undoOk(request, token, moveOperation.undoToken, 'reparent')
+      expect(await readParent(request, token, childId)).toBe(firstParentId)
+
+      const newerMove = await updateCompany(request, token, { id: childId, parentCompanyId: thirdParentId })
+      expect(newerMove.status).toBe(200)
+
+      const refused = await redoByLogId(request, token, moveOperation.logId)
+      expect(refused.status()).toBe(409)
+      expect((await readJsonSafe<{ code?: string }>(refused))?.code).toBe('company_hierarchy_conflict')
+      expect(await readParent(request, token, childId)).toBe(thirdParentId)
+    } finally {
+      await cleanup(request, token, [childId, thirdParentId, secondParentId, firstParentId])
     }
   })
 

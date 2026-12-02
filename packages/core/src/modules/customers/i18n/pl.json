@@ -824,7 +824,7 @@
   "customers.companies.hierarchy.errors.repairNeeded": "Struktura firm zawiera nieprawidłowe powiązanie i wymaga naprawy przed zmianą.",
   "customers.companies.hierarchy.errors.replay": "Struktura firm zmieniła się od czasu tej operacji, więc nie można jej cofnąć.",
   "customers.companies.hierarchy.errors.selfLink": "Firma nie może być swoją własną firmą nadrzędną.",
-  "customers.companies.hierarchy.errors.tooDeep": "Struktura firm nie może mieć więcej niż {{max}} poziomów.",
+  "customers.companies.hierarchy.errors.tooDeep": "Firma nie może mieć nad sobą więcej niż {{max}} poziomów firm nadrzędnych.",
   "customers.companies.hierarchy.errors.unavailable": "Nie udało się teraz zaktualizować struktury firm. Spróbuj ponownie.",
   "customers.companies.hierarchy.inactive": "Nieaktywna",
   "customers.companies.hierarchy.loading": "Wczytywanie struktury…",
