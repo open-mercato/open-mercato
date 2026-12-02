@@ -61,7 +61,7 @@ Prevent same-organization non-participants from reading, rendering, listing, mod
 
 ### Phase 2: Message attachment linking & forwarding integrity
 
-- [ ] 2.1 Guard message attachment linking against hijacking and keep assignment metadata synced
+- [x] 2.1 Guard message attachment linking against hijacking and keep assignment metadata synced — ab864a7142
 
 ### Phase 3: Tests and compatibility documentation
 
