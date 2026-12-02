@@ -49,13 +49,19 @@ Stop the product-create variant price inputs from losing characters while typing
 
 - Full-matrix CI passed all 319 tests on the catalog shard. The decimal-comma scenario ran 200th, matching the earlier failing runs. All nine expected events reached the focused inputs and the committed React values matched the DOM after each event. No failing event was captured. The temporary probe was removed. Step 1.1 remains open pending new evidence from a failing run. [Full-matrix probe](https://github.com/open-mercato/open-mercato/actions/runs/46867317866/job/143416922403)
 
+## Root cause and fix (2026-12-02)
+
+- The full-shard rerun reproduced `12,50` becoming `2,50`. The failed trace recorded every native key, beforeinput, and input event. React restored the first typed character to the empty committed value before the input event reached the window bubble listener. The second event started from that empty value. Subsequent keys committed normally. [Failing probe](https://github.com/open-mercato/open-mercato/actions/runs/46867317866/job/143432147772)
+- The controlled price binding was introduced by `bbdfae10bb`. The narrower CI timing trigger remains unknown. The regression test reproduces the observed failure by withholding form commits during typing. It fails with the original controlled binding and passes when the input owns its draft.
+- The price field publishes each edit to CrudForm and keeps the browser draft while form state catches up. The form still validates and persists the raw edit through the existing flow, including decimal commas and clearing a price. Negative drafts are rejected immediately.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Root cause and fix
 
-- [ ] 1.1 Reproduce locally and identify the regressing commit
+- [x] 1.1 Reproduce locally and identify the regressing commit — d36e2db577
 - [ ] 1.2 Fix the product so every keystroke builds on the latest variant state, with a unit test
 
 ### Phase 2: Verification
