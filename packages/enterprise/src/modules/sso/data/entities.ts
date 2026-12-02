@@ -51,7 +51,16 @@ export class SsoConfig {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({
+    name: 'updated_at',
+    type: Date,
+    onCreate: () => new Date(),
+    onUpdate: (config: SsoConfig) => {
+      const currentTime = config?.updatedAt instanceof Date ? config.updatedAt.getTime() : Number.NaN
+      const nextTime = Number.isFinite(currentTime) ? Math.max(Date.now(), currentTime + 1) : Date.now()
+      return new Date(nextTime)
+    },
+  })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
