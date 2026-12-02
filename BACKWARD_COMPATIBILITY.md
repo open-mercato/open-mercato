@@ -364,7 +364,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Command Interceptor HTTP Status (2026-08-06)
 
-`.ai/specs/2026-08-06-command-interceptor-http-status.md` lets a command interceptor's deliberate rejection carry an HTTP status and body, so a business block surfaces as (for example) `422` instead of a generic `500`. **All changes are additive** and pass the contract-surface checks above:
+`.ai/specs/2026-08-06-command-interceptor-http-status.md` lets a command interceptor's deliberate rejection carry an HTTP status and body, so a business block surfaces as (for example) `422` instead of a generic `500`. All changes are additive.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -406,7 +406,7 @@ authored route constant directly to the interceptor runner.
 
 ## CRUD Foreign-Key Violations Answer 409 (2026-09-07)
 
-Deleting a user who had customised their sidebar failed on the `user_sidebar_preferences` / `sidebar_variants` foreign keys and surfaced as a generic `500`. The fix clears those rows in `auth.users.delete`, gives both FKs `ON DELETE CASCADE`, and teaches `makeCrudRoute` to recognise a Postgres foreign-key violation (SQLSTATE 23503). **All changes are additive** and pass the contract-surface checks above:
+Deleting a user who had customised their sidebar failed on the `user_sidebar_preferences` / `sidebar_variants` foreign keys and surfaced as a generic `500`. The fix clears those rows in `auth.users.delete`, gives both FKs `ON DELETE CASCADE`, and teaches `makeCrudRoute` to recognise a Postgres foreign-key violation (SQLSTATE 23503). All changes are additive.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -813,6 +813,6 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
 
-## Record-lock settings (2026-11-21, #3889)
+## Record locks (#3889)
 
-STABLE service: `saveSettings` requires a trusted tenant ID to prevent writes across tenants. Emergency exception pending named approval. [Migration](UPGRADE_NOTES.md#record-lock-settings-are-scoped-per-tenant-3889) and [spec](.ai/specs/enterprise/implemented/SPEC-ENT-003-2026-01-23-record-locking-module.md#migration--backward-compatibility).
+STABLE: `saveSettings` requires a trusted tenant ID. Security waiver pending named approval. [Migration and spec][up].
