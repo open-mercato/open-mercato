@@ -98,5 +98,8 @@
   "notifications.types.overrideConflict": "Another operator just saved this notification type. Reload and try again.",
   "notifications.types.unknownChannel": "Unknown notification channel",
   "notifications.types.unknownType": "Unknown notification type",
-  "notifications.unreadSummary": "{count} unread"
+  "notifications.unreadSummary": "{count} unread",
+  "notifications.upgrade.legacyCommands.applied": "Expired {count} legacy notifications and removed their command actions. Run again to process the next batch.",
+  "notifications.upgrade.legacyCommands.preview": "Preview: {count} pending legacy notifications in this batch. No changes made. Review the cutoff and scope before using --apply.",
+  "notifications.upgrade.legacyCommands.usage": "Usage: node apps/mercato/scripts/cleanup-legacy-notification-commands.mjs --tenant <uuid> --before <past ISO timestamp> [--org <uuid>] [--limit 1-100] [--apply]. Preview is the default. Applying also removes command actions from matching notifications."
 }

@@ -1,3 +1,4 @@
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -6,10 +7,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { getOverrides } from '../../lib/queries'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
 import { FeatureToggleOverride } from '../../data/entities'
 import { buildContext } from '../../lib/utils'
@@ -74,14 +72,16 @@ export async function GET(req: Request) {
   })
 }
 
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 400 })
+}
+
 export async function PUT(req: Request) {
   try {
     const { ctx } = await buildContext(req)
 
     const parsed = changeOverrideStateBaseSchema.safeParse(await req.json())
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 })
-    }
+    if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
     const { scope, organizationId } = await resolveFeatureCheckContext({
       container: ctx.container,
@@ -112,29 +112,41 @@ export async function PUT(req: Request) {
       })
     }
 
-    // Run the CRUD mutation guard lifecycle so this custom write route honors
-    // module-level guard injections (and after-success hooks) like every other
-    // mutating endpoint. The override either updates an existing row or creates a
-    // new one, so the resource id falls back to the toggle id when no row exists.
     const guardUserId = ctx.auth?.userId ?? ctx.auth?.sub ?? null
     if (!guardUserId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const guardResourceKind = 'feature_toggles.feature_toggle_override'
     const guardResourceId = existingOverride?.id ?? parsed.data.toggleId
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: scope.tenantId,
-      organizationId: organizationId ?? null,
-      userId: guardUserId,
-      resourceKind: guardResourceKind,
-      resourceId: guardResourceId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: parsed.data,
+    const operation = parsed.data.isOverride ? (existingOverride ? 'update' : 'create') : 'delete'
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: scope.tenantId,
+        organizationId: organizationId ?? null,
+        userId: guardUserId,
+        featurePrincipalId: ctx.auth?.sub,
+      },
+      legacyOperation: 'update',
+      input: {
+        resourceKind: guardResourceKind,
+        resourceId: guardResourceId,
+        operation,
+        mutationPayload: parsed.data,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = changeOverrideStateBaseSchema.safeParse({
+        ...guardResult.modifiedPayload,
+        toggleId: parsed.data.toggleId,
+        isOverride: parsed.data.isOverride,
+      })
+      if (!updated.success) return invalidPayloadResponse(updated.error)
+      parsed.data = updated.data
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -148,19 +160,7 @@ export async function PUT(req: Request) {
       ctx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: scope.tenantId,
-        organizationId: organizationId ?? null,
-        userId: guardUserId,
-        resourceKind: guardResourceKind,
-        resourceId: result?.overrideToggleId ?? guardResourceId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(result?.overrideToggleId ?? guardResourceId)
 
     const response = NextResponse.json({
       ok: true,
