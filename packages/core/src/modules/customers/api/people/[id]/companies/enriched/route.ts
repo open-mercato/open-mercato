@@ -13,6 +13,7 @@ import {
   CustomerEntity,
   CustomerCompanyProfile,
   CustomerPersonCompanyLink,
+  CustomerPersonProfile,
   CustomerAddress,
   CustomerCompanyBilling,
   CustomerPersonCompanyRole,
@@ -136,6 +137,22 @@ function buildSubtitle(industry: string | null | undefined, address: CustomerAdd
   return parts.length > 0 ? parts.join(', ') : null
 }
 
+type PersonCompanyRow = {
+  linkId: string
+  company: CustomerEntity
+  isPrimary: boolean
+}
+
+function resolveProfileCompany(
+  profile: CustomerPersonProfile | null,
+  person: CustomerEntity,
+): CustomerEntity | null {
+  const company = profile?.company && typeof profile.company !== 'string' ? profile.company : null
+  if (!company || company.kind !== 'company' || company.deletedAt) return null
+  if (company.tenantId !== person.tenantId || company.organizationId !== person.organizationId) return null
+  return company
+}
+
 function matchesSearch(item: Record<string, unknown>, query: string): boolean {
   const normalized = query.trim().toLowerCase()
   if (!normalized.length) return true
@@ -204,7 +221,29 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       ),
     )
 
-    const companyIds = links.map((link) => (link.company as CustomerEntity).id)
+    const rows: PersonCompanyRow[] = links.map((link) => ({
+      linkId: link.id,
+      company: link.company as CustomerEntity,
+      isPrimary: Boolean(link.isPrimary),
+    }))
+
+    const personProfile = await findOneWithDecryption(
+      em,
+      CustomerPersonProfile,
+      { entity: person, tenantId: auth.tenantId, organizationId: person.organizationId },
+      { populate: ['company'] },
+      entityScope,
+    )
+    const profileCompany = resolveProfileCompany(personProfile ?? null, person)
+    if (profileCompany && !rows.some((row) => row.company.id === profileCompany.id)) {
+      rows.push({
+        linkId: profileCompany.id,
+        company: profileCompany,
+        isPrimary: !rows.some((row) => row.isPrimary),
+      })
+    }
+
+    const companyIds = rows.map((row) => row.company.id)
 
     if (companyIds.length === 0) {
       return NextResponse.json({
@@ -271,8 +310,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       }
     }
 
-    const items = links.map((link) => {
-      const company = link.company as CustomerEntity
+    const items = rows.map((row) => {
+      const company = row.company
       const companyId = company.id
       const profile = profileByCompany.get(companyId) ?? null
       const primaryAddress = addressByCompany.get(companyId) ?? null
@@ -307,10 +346,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       }
 
       return {
-        linkId: link.id,
+        linkId: row.linkId,
         companyId,
         displayName: company.displayName,
-        isPrimary: Boolean(link.isPrimary),
+        isPrimary: row.isPrimary,
         subtitle: buildSubtitle(profile?.industry, primaryAddress),
         profile: profile
           ? {

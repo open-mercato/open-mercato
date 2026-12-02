@@ -163,3 +163,26 @@ test('propagates a lookup failure and retains safe metadata after a payload decr
     disposeTelemetry()
   }
 })
+
+test('returns only metadata for message conflict history when no viewer is available', async () => {
+  const encryption = { isEnabled: jest.fn().mockReturnValue(true), getDek: jest.fn() }
+  const { executeQuery, service } = fixture(encryption as unknown as TenantDataEncryptionService)
+  const createdAt = new Date('2026-11-24T10:00:00.000Z')
+  executeQuery.mockResolvedValue({ rows: [{
+    id: rowId,
+    tenant_id: tenantId,
+    organization_id: organizationId,
+    actor_user_id: actorUserId,
+    created_at: createdAt,
+    changes_json: { 'message.body': { from: 'before', to: 'after' } },
+    snapshot_before: { message: { body: 'before' } },
+    snapshot_after: { message: { body: 'after' } },
+  }] })
+  const resourceQuery = { ...exact, resourceKind: 'messages.message' }
+  const expected = { id: rowId, actorUserId, createdAt, changesJson: null, snapshotBefore: null, snapshotAfter: null }
+
+  await expect(service.findLatestResourceHistory(resourceQuery)).resolves.toEqual(expected)
+  await expect(service.findLatestActorHistory(resourceQuery, actorUserId)).resolves.toEqual(expected)
+  await expect(service.findResourceHistoryById(resourceQuery, rowId)).resolves.toEqual(expected)
+  expect(encryption.getDek).not.toHaveBeenCalled()
+})
