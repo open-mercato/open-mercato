@@ -657,6 +657,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API가 {location}(으)로의 리디렉션 {status}을(를) 따르지 않았습니다",
   "workflows.errors.createFailed": "워크플로우 생성에 실패했습니다",
   "workflows.errors.fetchFailed": "워크플로우를 가져오는 데 실패했습니다",
+  "workflows.errors.invokeAgent.triggerGrantRequired": "이벤트로 워크플로를 실행하기 전에 에이전트에 필요한 권한을 이 워크플로에 부여하세요.",
   "workflows.errors.loadFailed": "워크플로우를 불러오지 못했습니다. 다시 시도해 주세요.",
   "workflows.errors.notFound": "워크플로우를 찾을 수 없습니다.",
   "workflows.errors.updateFailed": "워크플로우 업데이트에 실패했습니다",
