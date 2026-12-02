@@ -103,7 +103,7 @@
   "data_exit.list.columns.created": "Creada",
   "data_exit.list.columns.files": "Archivos",
   "data_exit.list.columns.mode": "Datos cifrados",
-  "data_exit.list.columns.partSize": "Tamaño del archivo",
+  "data_exit.list.columns.partSize": "Tamaño máx. de parte",
   "data_exit.list.columns.progress": "Progreso",
   "data_exit.list.columns.scope": "Ámbito",
   "data_exit.list.columns.status": "Estado",

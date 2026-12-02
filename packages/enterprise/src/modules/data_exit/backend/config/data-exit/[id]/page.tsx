@@ -167,7 +167,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.list.columns.files', 'Files')}>
                 {run.includeFiles ? t('data_exit.common.yes', 'Yes') : t('data_exit.common.no', 'No')}
               </Fact>
-              <Fact label={t('data_exit.list.columns.partSize', 'Archive size')}>{formatBytes(run.partSizeBytes)}</Fact>
+              <Fact label={t('data_exit.list.columns.partSize', 'Max part size')}>{formatBytes(run.partSizeBytes)}</Fact>
               <Fact label={t('data_exit.detail.modules', 'Modules')}>
                 {run.moduleIds?.length ? run.moduleIds.join(', ') : t('data_exit.form.modulesAll', 'All modules')}
               </Fact>

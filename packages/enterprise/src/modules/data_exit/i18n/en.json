@@ -103,7 +103,7 @@
   "data_exit.list.columns.created": "Created",
   "data_exit.list.columns.files": "Files",
   "data_exit.list.columns.mode": "Encrypted data",
-  "data_exit.list.columns.partSize": "Archive size",
+  "data_exit.list.columns.partSize": "Max part size",
   "data_exit.list.columns.progress": "Progress",
   "data_exit.list.columns.scope": "Scope",
   "data_exit.list.columns.status": "Status",

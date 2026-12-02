@@ -103,7 +103,7 @@
   "data_exit.list.columns.created": "생성",
   "data_exit.list.columns.files": "파일",
   "data_exit.list.columns.mode": "암호화 데이터",
-  "data_exit.list.columns.partSize": "아카이브 크기",
+  "data_exit.list.columns.partSize": "최대 파트 크기",
   "data_exit.list.columns.progress": "진행률",
   "data_exit.list.columns.scope": "범위",
   "data_exit.list.columns.status": "상태",

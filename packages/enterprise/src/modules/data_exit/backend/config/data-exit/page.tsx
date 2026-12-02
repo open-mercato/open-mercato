@@ -94,7 +94,7 @@ export default function DataExitRunsPage() {
       },
       {
         accessorKey: 'partSizeBytes',
-        header: t('data_exit.list.columns.partSize', 'Archive size'),
+        header: t('data_exit.list.columns.partSize', 'Max part size'),
         cell: ({ row }) => formatBytes(row.original.partSizeBytes),
       },
       {
