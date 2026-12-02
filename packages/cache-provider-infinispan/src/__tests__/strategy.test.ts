@@ -12,9 +12,9 @@ const baseSettings = {
   servers: [{ host: 'fake' }],
   cacheName: 'fake',
   auth: { username: 'u', password: 'p' },
-  commandTimeoutMs: 200,
-  connectTimeoutMs: 200,
-  indexPruneGraceMs: 1_200,
+  commandTimeoutMs: 5_000,
+  connectTimeoutMs: 5_000,
+  indexPruneGraceMs: 30_000,
   tagIndexShards: 4,
   iteratorBatchSize: 64,
 }
@@ -74,7 +74,7 @@ describe('infinispan strategy (in-memory Hot Rod fake, logic only)', () => {
     const shardA = tagShardKey('grace', 'a', tagShardIndex('k', 4), 4)
     expect(await strategy.deleteByTags(['a'])).toBe(0)
     expect(store.raw(shardA)).toContain('"k"')
-    clock += 5_000
+    clock += baseSettings.indexPruneGraceMs + 1
     expect(await strategy.deleteByTags(['a'])).toBe(0)
     expect(store.raw(shardA)).toBeUndefined()
     expect(await strategy.get('k')).toBe(2)
@@ -135,7 +135,7 @@ describe('infinispan strategy (in-memory Hot Rod fake, logic only)', () => {
 
   it('reconnects after a transport failure and bounds hung commands', async () => {
     const store = createFakeHotRodStore()
-    const strategy = strategyFor(store)
+    const strategy = strategyFor(store, 'unit', { commandTimeoutMs: 200 })
     await strategy.set('k', 1)
     store.failNext = 1
     await expect(strategy.get('k')).rejects.toMatchObject({ code: 'unavailable' })
@@ -150,7 +150,7 @@ describe('infinispan strategy (in-memory Hot Rod fake, logic only)', () => {
   })
 
   it('fails connect within connectTimeoutMs without leaking credentials', async () => {
-    const config = settings({ auth: { username: 'u', password: 'leak-me-not' } })
+    const config = settings({ connectTimeoutMs: 200, auth: { username: 'u', password: 'leak-me-not' } })
     const gateway = createHotRodGateway({ connector: () => new Promise(() => undefined), config })
     const error = await gateway.connect().then(() => null, (reason: unknown) => reason)
     expect(error).toMatchObject({ code: 'timeout' })
@@ -166,7 +166,7 @@ describe('infinispan strategy (in-memory Hot Rod fake, logic only)', () => {
     store.entries.delete(entryKey('gc', 'gone'))
     expect(await strategy.cleanup()).toBe(0)
     expect(Array.from(store.entries.keys()).length).toBe(1)
-    clock += 5_000
+    clock += baseSettings.indexPruneGraceMs + 1
     expect(await strategy.cleanup()).toBe(0)
     expect(Array.from(store.entries.keys())).toEqual([])
     await strategy.close()
