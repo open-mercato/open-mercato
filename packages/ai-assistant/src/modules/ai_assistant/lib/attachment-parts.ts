@@ -1,8 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { promises as fs } from 'fs'
 import type { AwilixContainer } from 'awilix'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
   AiAgentAcceptedMediaType,
   AiAgentDefinition,
@@ -13,20 +10,6 @@ import type {
 } from './attachment-bridge-types'
 
 const logger = createLogger('ai_assistant')
-
-// Provider-native inline byte limit. Most AI providers accept inline image/PDF
-// payloads comfortably under 4 MB; anything larger SHOULD travel as a short-lived
-// signed URL (see AttachmentSigner below). Above this ceiling and with no signer
-// configured, the helper downgrades to `metadata-only` so the model at least sees
-// that the attachment exists.
-const DEFAULT_MAX_INLINE_BYTES = 4 * 1024 * 1024
-
-// Extracted text cap. The `content` column on the `attachments` table is the
-// OCR/text-extraction output; we forward it verbatim up to this character count
-// so the system prompt + messages combined do not blow past model context
-// limits. Truncation is signaled to the model via a trailing `[... truncated]`
-// marker.
-const DEFAULT_MAX_TEXT_CHARS = 64 * 1024
 
 /**
  * Optional attachment-signer. When the DI container resolves a value under
@@ -62,290 +45,27 @@ export interface ResolveAttachmentPartsInput {
   maxTextChars?: number
 }
 
-function classifyMediaType(mimeType: string | null | undefined): AiAgentAcceptedMediaType {
-  const normalized = (mimeType ?? '').toLowerCase().trim()
-  if (normalized.startsWith('image/')) return 'image'
-  if (normalized === 'application/pdf') return 'pdf'
-  return 'file'
-}
-
-function isTextLikeMime(mimeType: string | null | undefined): boolean {
-  const normalized = (mimeType ?? '').toLowerCase().trim()
-  if (!normalized) return false
-  if (normalized.startsWith('text/')) return true
-  if (normalized === 'application/json') return true
-  if (normalized === 'application/xml') return true
-  if (normalized === 'application/x-yaml' || normalized === 'text/yaml') return true
-  if (normalized === 'application/csv') return true
-  return false
-}
-
-function truncateText(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value
-  return `${value.slice(0, Math.max(0, maxChars - 16))}\n[... truncated]`
-}
-
-function resolveEm(container: AwilixContainer | undefined): EntityManager | null {
-  if (!container) return null
-  try {
-    const candidate = container.resolve('em') as EntityManager | undefined
-    return candidate ?? null
-  } catch {
-    return null
-  }
-}
-
-function resolveSigner(container: AwilixContainer | undefined): AttachmentSigner | null {
-  if (!container) return null
-  try {
-    const candidate = container.resolve('attachmentSigner') as AttachmentSigner | undefined
-    if (candidate && typeof candidate.sign === 'function') {
-      return candidate
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-type AttachmentRow = {
-  id: string
-  entityId: string
-  fileName: string
-  mimeType: string
-  fileSize: number
-  storagePath: string
-  storageDriver: string
-  partitionCode: string
-  tenantId: string | null
-  organizationId: string | null
-  content: string | null
-}
-
-async function loadAttachmentRow(
-  em: EntityManager,
-  attachmentId: string,
-  authContext: AiChatRequestContext,
-): Promise<AttachmentRow | null> {
-  // Attachment entity is imported lazily to keep ai-assistant isomorphic — the
-  // core package owns the MikroORM metadata and is the only place tests would
-  // need to bootstrap for real DB access.
-  const { Attachment } = await import('@open-mercato/core/modules/attachments/data/entities')
-  // Tenant isolation is enforced in the SQL WHERE clause, not just the JS
-  // post-filter below: the decryption scope (5th arg) only drives field
-  // decryption, so omitting tenant/org from `where` would let `em.findOne`
-  // return a row from another tenant. Super-admins bypass the scope. Org-scoped
-  // callers also constrain by org; tenant-wide callers (organizationId === null)
-  // may read any org within their tenant.
-  const where: Record<string, unknown> = { id: attachmentId }
-  if (!authContext.isSuperAdmin) {
-    where.tenantId = authContext.tenantId
-    if (authContext.organizationId != null) {
-      where.organizationId = authContext.organizationId
-    }
-  }
-  const record = await findOneWithDecryption(
-    em,
-    Attachment as never,
-    where as never,
-    undefined,
-    {
-      tenantId: authContext.tenantId,
-      organizationId: authContext.organizationId,
-    },
-  )
-  if (!record) return null
-  const row = record as unknown as AttachmentRow
-  return {
-    id: row.id,
-    entityId: row.entityId,
-    fileName: row.fileName,
-    mimeType: row.mimeType,
-    fileSize: row.fileSize,
-    storagePath: row.storagePath,
-    storageDriver: row.storageDriver,
-    partitionCode: row.partitionCode,
-    tenantId: row.tenantId ?? null,
-    organizationId: row.organizationId ?? null,
-    content: row.content ?? null,
-  }
-}
-
-function rowBelongsToCaller(row: AttachmentRow, authContext: AiChatRequestContext): boolean {
-  if (authContext.isSuperAdmin) return true
-  // Tenant scope: fail closed. The record MUST carry the caller's tenant.
-  // A null `tenant_id` (a supported "global"/unscoped attachment state) is NOT
-  // accessible through the AI path: it has no `partition.isPublic` gate, so a
-  // truthiness short-circuit here would leak the bytes / extracted text into a
-  // different tenant's LLM context (cross-tenant IDOR, issue #2663). Requiring
-  // strict equality also rejects a non-super-admin caller with a null tenant.
-  if (authContext.tenantId == null || row.tenantId !== authContext.tenantId) return false
-  // Organization scope: when the caller is org-scoped, the record MUST match
-  // that organization (this also rejects null-org rows for an org-scoped
-  // caller). Tenant-wide callers (organizationId === null) may read any org
-  // within their tenant.
-  if (authContext.organizationId != null && row.organizationId !== authContext.organizationId) return false
-  return true
-}
-
-async function readAttachmentBytes(row: AttachmentRow): Promise<Uint8Array | null> {
-  const { resolveAttachmentAbsolutePath } = await import(
-    '@open-mercato/core/modules/attachments/lib/storage'
-  )
-  const absolutePath = resolveAttachmentAbsolutePath(
-    row.partitionCode,
-    row.storagePath,
-    row.storageDriver,
-  )
-  try {
-    const buffer = await fs.readFile(absolutePath)
-    return new Uint8Array(buffer)
-  } catch (error) {
-    logger.warn('Failed to read attachment from storage; falling back to metadata-only', { attachmentId: row.id, err: error })
-    return null
-  }
-}
-
-async function classifyAndBuildPart(
-  row: AttachmentRow,
-  mediaClass: AiAgentAcceptedMediaType,
-  maxInlineBytes: number,
-  maxTextChars: number,
-  signer: AttachmentSigner | null,
-  authContext: AiChatRequestContext,
-): Promise<AiResolvedAttachmentPart> {
-  const base: Pick<AiResolvedAttachmentPart, 'attachmentId' | 'fileName' | 'mediaType'> = {
-    attachmentId: row.id,
-    fileName: row.fileName,
-    mediaType: row.mimeType || 'application/octet-stream',
-  }
-
-  // Text-like generic files — use the pre-extracted content column if present.
-  if (mediaClass === 'file' && isTextLikeMime(row.mimeType) && typeof row.content === 'string' && row.content.length > 0) {
-    return {
-      ...base,
-      source: 'text',
-      textContent: truncateText(row.content, maxTextChars),
-    }
-  }
-
-  // Images + PDFs — prefer inline bytes when small enough; otherwise signed URL
-  // if the container registered an attachmentSigner; otherwise metadata-only.
-  if (mediaClass === 'image' || mediaClass === 'pdf') {
-    if (row.fileSize > 0 && row.fileSize <= maxInlineBytes) {
-      const bytes = await readAttachmentBytes(row)
-      if (bytes) {
-        return {
-          ...base,
-          source: 'bytes',
-          data: bytes,
-        }
-      }
-    }
-    if (signer) {
-      try {
-        const url = await signer.sign({
-          attachmentId: row.id,
-          fileName: row.fileName,
-          mediaType: row.mimeType,
-          tenantId: authContext.tenantId,
-          organizationId: authContext.organizationId,
-        })
-        if (typeof url === 'string' && url.length > 0) {
-          return {
-            ...base,
-            source: 'signed-url',
-            url,
-          }
-        }
-      } catch (error) {
-        logger.warn('attachmentSigner failed; falling back to metadata-only', { attachmentId: row.id, err: error })
-      }
-    }
-    return { ...base, source: 'metadata-only' }
-  }
-
-  // Generic file without extracted text — metadata-only so the model at least
-  // knows the attachment is present.
-  return { ...base, source: 'metadata-only' }
-}
-
 /**
  * Resolves each `attachmentId` into a model-ready {@link AiResolvedAttachmentPart}.
  *
- * Contract:
- *
- * - Tenant/org scope is enforced: records that don't belong to the caller are
- *   dropped with a logger warning. Super-admin callers bypass the scope check.
- * - When the agent declares `acceptedMediaTypes`, parts whose classified media
- *   type is not in the whitelist are dropped with a logger warning.
- *   `acceptedMediaTypes: undefined` means "no filter".
- * - When the DI container is missing or the attachments service is
- *   unavailable, the helper returns `[]` with a single logger warning and
- *   does NOT throw — the caller's `attachmentIds` pass-through to
- *   {@link resolveAiAgentTools} remains the Step 3.6 parity behavior.
- * - The returned parts are ordered to match `attachmentIds`. Any id that
- *   cannot be resolved (not found, out-of-scope, unreadable) is silently
- *   dropped from the result — the caller observes a shorter list.
+ * Fail-closed on `release/v0.9.x`: direct attachment reads require the
+ * attachment owner-access checks (#6726 / #10762), which are not on this release
+ * line. A tenant/org scope check alone would let a caller read a same-organization
+ * attachment whose owning record they cannot access, so every requested id is
+ * refused (logged) and the caller observes an empty list until those checks are
+ * backported.
  */
 export async function resolveAttachmentParts(
   input: ResolveAttachmentPartsInput,
 ): Promise<AiResolvedAttachmentPart[]> {
   const ids = Array.from(input.attachmentIds ?? [])
   if (ids.length === 0) return []
-
-  const em = resolveEm(input.container)
-  if (!em) {
-    logger.warn('resolveAttachmentParts called without a DI container exposing `em`; skipping attachment resolution')
-    return []
-  }
-
-  const maxInlineBytes = input.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES
-  const maxTextChars = input.maxTextChars ?? DEFAULT_MAX_TEXT_CHARS
-  const signer = resolveSigner(input.container)
-  const acceptedSet = input.acceptedMediaTypes
-    ? new Set<AiAgentAcceptedMediaType>(input.acceptedMediaTypes)
-    : null
-
-  const parts: AiResolvedAttachmentPart[] = []
-  for (const id of ids) {
-    if (typeof id !== 'string' || id.length === 0) continue
-    let row: AttachmentRow | null
-    try {
-      row = await loadAttachmentRow(em, id, input.authContext)
-    } catch (error) {
-      logger.warn('Failed to load attachment; skipping', { attachmentId: id, err: error })
-      continue
-    }
-    if (!row) {
-      logger.warn('Attachment not found; skipping', { attachmentId: id })
-      continue
-    }
-    if (!rowBelongsToCaller(row, input.authContext)) {
-      logger.warn('Attachment is out of scope for caller; skipping', { attachmentId: id, tenantId: input.authContext.tenantId, organizationId: input.authContext.organizationId })
-      continue
-    }
-    const mediaClass = classifyMediaType(row.mimeType)
-    if (acceptedSet && !acceptedSet.has(mediaClass)) {
-      logger.warn('Attachment is not in agent acceptedMediaTypes; skipping', { attachmentId: id, mimeType: row.mimeType, acceptedMediaTypes: [...acceptedSet].join(',') })
-      continue
-    }
-    try {
-      const part = await classifyAndBuildPart(
-        row,
-        mediaClass,
-        maxInlineBytes,
-        maxTextChars,
-        signer,
-        input.authContext,
-      )
-      parts.push(part)
-    } catch (error) {
-      logger.warn('Failed to build attachment part; skipping', { attachmentId: id, err: error })
-    }
-  }
-
-  return parts
+  logger.warn('Direct attachment reads are disabled until attachment owner-access checks are available; skipping attachments', {
+    attachmentCount: ids.length,
+    tenantId: input.authContext.tenantId,
+    organizationId: input.authContext.organizationId,
+  })
+  return []
 }
 
 /**

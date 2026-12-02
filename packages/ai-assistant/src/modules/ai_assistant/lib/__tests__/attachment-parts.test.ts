@@ -1,10 +1,9 @@
 /**
  * Step 3.7 — Attachment-to-model conversion bridge.
  *
- * Covers the four source kinds (`bytes`, `signed-url`, `text`,
- * `metadata-only`), the agent `acceptedMediaTypes` whitelist, the cross-
- * tenant drop, and the unavailable-service graceful skip required by the
- * Step brief.
+ * On `release/v0.9.x` the resolver fails closed (no attachment owner-access
+ * checks on this line): every requested id is denied before any record or
+ * storage read. The part-conversion helpers are covered unchanged.
  */
 
 import type { AiAgentAcceptedMediaType } from '../ai-agent-definition'
@@ -126,468 +125,127 @@ function makeContainer(options?: { signer?: AttachmentSigner | null; omitEm?: bo
   } as unknown as Parameters<typeof resolveAttachmentParts>[0]['container']
 }
 
-describe('resolveAttachmentParts — source classification', () => {
+const AGENT = {
+  id: 'customers.assistant',
+  moduleId: 'customers',
+  label: 'x',
+  description: 'x',
+  systemPrompt: 'x',
+  allowedTools: [],
+  acceptedMediaTypes: ['image', 'pdf'] as AiAgentAcceptedMediaType[],
+}
+
+function expectNoAttachmentRead() {
+  expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  expect(resolveAttachmentAbsolutePathMock).not.toHaveBeenCalled()
+  expect(fsReadFileMock).not.toHaveBeenCalled()
+}
+
+describe('resolveAttachmentParts — fail-closed without owner-access checks', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    findOneWithDecryptionMock.mockResolvedValue(makeRow({ mimeType: 'image/png', fileSize: 10 }))
+    fsReadFileMock.mockResolvedValue(Buffer.from([1, 2, 3]))
   })
 
-  afterEach(() => {
-    ;(console.warn as jest.Mock).mockRestore?.()
-  })
-
-  it('emits `bytes` for small images (inline fits under the threshold)', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({ id: 'img-1', fileName: 'photo.jpg', mimeType: 'image/jpeg', fileSize: 512 }),
-    )
-    fsReadFileMock.mockResolvedValueOnce(Buffer.from([1, 2, 3, 4]))
-
+  it('denies a same-organization attachment without reading the record or its bytes', async () => {
     const parts = await resolveAttachmentParts({
-      attachmentIds: ['img-1'],
+      attachmentIds: ['att-1'],
       authContext: makeAuth(),
       container: makeContainer(),
     })
 
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('bytes')
-    expect(parts[0].attachmentId).toBe('img-1')
-    expect(parts[0].mediaType).toBe('image/jpeg')
-    expect(parts[0].data).toBeInstanceOf(Uint8Array)
-    expect(Array.from(parts[0].data as Uint8Array)).toEqual([1, 2, 3, 4])
-  })
-
-  it('emits `signed-url` for oversized images when the container provides an attachmentSigner', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({ id: 'img-2', fileName: 'huge.png', mimeType: 'image/png', fileSize: 50 * 1024 * 1024 }),
-    )
-    const signer: AttachmentSigner = {
-      sign: jest.fn(async () => 'https://signed.example/huge.png?sig=abc'),
-    }
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['img-2'],
-      authContext: makeAuth(),
-      container: makeContainer({ signer }),
-    })
-
-    expect(signer.sign).toHaveBeenCalledWith(
-      expect.objectContaining({ attachmentId: 'img-2', mediaType: 'image/png' }),
-    )
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('signed-url')
-    expect(parts[0].url).toBe('https://signed.example/huge.png?sig=abc')
-    expect(fsReadFileMock).not.toHaveBeenCalled()
-  })
-
-  it('emits `text` for text-like files with extracted content', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'txt-1',
-        fileName: 'notes.md',
-        mimeType: 'text/markdown',
-        fileSize: 42,
-        content: '# Notes\n- bullet a\n- bullet b',
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['txt-1'],
-      authContext: makeAuth(),
-      container: makeContainer(),
-    })
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('text')
-    expect(parts[0].textContent).toContain('bullet a')
-    // text branch MUST NOT read bytes from disk
-    expect(fsReadFileMock).not.toHaveBeenCalled()
-  })
-
-  it('emits `metadata-only` for generic binary files without extracted text', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'bin-1',
-        fileName: 'archive.zip',
-        mimeType: 'application/zip',
-        fileSize: 9999,
-        content: null,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['bin-1'],
-      authContext: makeAuth(),
-      container: makeContainer(),
-    })
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('metadata-only')
-    expect(parts[0].data).toBeUndefined()
-    expect(parts[0].textContent).toBeUndefined()
-    expect(parts[0].url).toBeUndefined()
-  })
-
-  it('downgrades images to `metadata-only` when disk read fails and no signer is configured', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({ id: 'img-3', fileName: 'bad.jpg', mimeType: 'image/jpeg', fileSize: 256 }),
-    )
-    fsReadFileMock.mockRejectedValueOnce(new Error('ENOENT'))
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['img-3'],
-      authContext: makeAuth(),
-      container: makeContainer(),
-    })
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('metadata-only')
-  })
-})
-
-describe('resolveAttachmentParts — acceptedMediaTypes whitelist', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
-  })
-
-  afterEach(() => {
-    ;(console.warn as jest.Mock).mockRestore?.()
-  })
-
-  it('drops parts whose classified type is not in the agent whitelist', async () => {
-    findOneWithDecryptionMock
-      .mockResolvedValueOnce(
-        makeRow({ id: 'img-1', fileName: 'photo.jpg', mimeType: 'image/jpeg', fileSize: 128 }),
-      )
-      .mockResolvedValueOnce(
-        makeRow({ id: 'pdf-1', fileName: 'invoice.pdf', mimeType: 'application/pdf', fileSize: 256 }),
-      )
-      .mockResolvedValueOnce(
-        makeRow({ id: 'bin-1', fileName: 'archive.zip', mimeType: 'application/zip', fileSize: 999 }),
-      )
-    fsReadFileMock
-      .mockResolvedValueOnce(Buffer.from([1, 2]))
-      .mockResolvedValueOnce(Buffer.from([3, 4]))
-
-    const acceptedMediaTypes: AiAgentAcceptedMediaType[] = ['image', 'pdf']
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['img-1', 'pdf-1', 'bin-1'],
-      authContext: makeAuth(),
-      acceptedMediaTypes,
-      container: makeContainer(),
-    })
-
-    expect(parts.map((part) => part.attachmentId)).toEqual(['img-1', 'pdf-1'])
+    expect(parts).toEqual([])
+    expectNoAttachmentRead()
     expect(testLogger.warn).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ attachmentId: 'bin-1' }),
+      expect.stringContaining('Direct attachment reads are disabled'),
+      expect.objectContaining({ attachmentCount: 1, tenantId: 'tenant-1', organizationId: 'org-1' }),
     )
   })
 
-  it('omits the whitelist filter entirely when acceptedMediaTypes is undefined', async () => {
-    findOneWithDecryptionMock
-      .mockResolvedValueOnce(
-        makeRow({ id: 'bin-1', fileName: 'archive.zip', mimeType: 'application/zip', fileSize: 999 }),
-      )
-
+  it('denies super-admin callers too', async () => {
     const parts = await resolveAttachmentParts({
-      attachmentIds: ['bin-1'],
-      authContext: makeAuth(),
-      container: makeContainer(),
-    })
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0].attachmentId).toBe('bin-1')
-  })
-})
-
-describe('resolveAttachmentParts — tenant / org scope enforcement', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
-  })
-
-  afterEach(() => {
-    ;(console.warn as jest.Mock).mockRestore?.()
-  })
-
-  it('drops records that belong to a different tenant (non super-admin)', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'cross-1',
-        tenantId: 'tenant-OTHER',
-        organizationId: 'org-OTHER',
-        mimeType: 'image/png',
-        fileSize: 64,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['cross-1'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: 'org-1' }),
-      container: makeContainer(),
-    })
-
-    expect(parts).toEqual([])
-    expect(fsReadFileMock).not.toHaveBeenCalled()
-    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('out of scope'), expect.anything())
-  })
-
-  it('lets super-admin callers through regardless of tenant scope', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'cross-2',
-        tenantId: 'tenant-OTHER',
-        organizationId: 'org-OTHER',
-        mimeType: 'application/zip',
-        fileSize: 64,
-        content: null,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['cross-2'],
+      attachmentIds: ['att-1', 'att-2'],
       authContext: makeAuth({ isSuperAdmin: true }),
       container: makeContainer(),
     })
 
-    expect(parts).toHaveLength(1)
-    expect(parts[0].attachmentId).toBe('cross-2')
+    expect(parts).toEqual([])
+    expectNoAttachmentRead()
   })
 
-  it('drops ids that do not resolve to a record', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(null)
-
+  it('denies tenant-wide callers (null org)', async () => {
     const parts = await resolveAttachmentParts({
-      attachmentIds: ['missing-1'],
-      authContext: makeAuth(),
+      attachmentIds: ['att-1'],
+      authContext: makeAuth({ organizationId: null }),
       container: makeContainer(),
     })
 
     expect(parts).toEqual([])
-    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('not found'), expect.anything())
+    expectNoAttachmentRead()
   })
 
-  // Regression for #2663 — null-scoped rows used to bypass the tenant check via
-  // a truthiness short-circuit and leak into the caller's LLM context.
-  it('drops a null-tenant (global) record for a non super-admin caller', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'null-tenant-1',
-        tenantId: null,
-        organizationId: null,
-        mimeType: 'image/png',
-        fileSize: 64,
-        content: 'secret OCR text',
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['null-tenant-1'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: 'org-1' }),
-      container: makeContainer(),
-    })
-
-    expect(parts).toEqual([])
-    expect(fsReadFileMock).not.toHaveBeenCalled()
-    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('out of scope'), expect.anything())
-  })
-
-  // Regression for #2663 — `tenantId='X', organizationId=null` used to be
-  // readable by every org within tenant X.
-  it('drops a null-org record in the caller tenant for an org-scoped caller', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'null-org-1',
-        tenantId: 'tenant-1',
-        organizationId: null,
-        mimeType: 'image/png',
-        fileSize: 64,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['null-org-1'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: 'org-1' }),
-      container: makeContainer(),
-    })
-
-    expect(parts).toEqual([])
-    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('out of scope'), expect.anything())
-  })
-
-  it('lets a tenant-wide caller (null org) read any org within its tenant', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({
-        id: 'same-tenant-other-org',
-        tenantId: 'tenant-1',
-        organizationId: 'org-OTHER',
-        mimeType: 'application/zip',
-        fileSize: 64,
-        content: null,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['same-tenant-other-org'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: null }),
-      container: makeContainer(),
-    })
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0].attachmentId).toBe('same-tenant-other-org')
-  })
-
-  it('scopes the ORM query by tenant + org for a non super-admin caller', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(makeRow({ id: 'att-scope-1', fileSize: 0 }))
-
-    await resolveAttachmentParts({
-      attachmentIds: ['att-scope-1'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: 'org-1' }),
-      container: makeContainer(),
-    })
-
-    const whereArg = findOneWithDecryptionMock.mock.calls[0][2]
-    expect(whereArg).toEqual({ id: 'att-scope-1', tenantId: 'tenant-1', organizationId: 'org-1' })
-  })
-
-  it('omits org from the ORM query for a tenant-wide caller (null org)', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(makeRow({ id: 'att-scope-2', fileSize: 0 }))
-
-    await resolveAttachmentParts({
-      attachmentIds: ['att-scope-2'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: null }),
-      container: makeContainer(),
-    })
-
-    const whereArg = findOneWithDecryptionMock.mock.calls[0][2]
-    expect(whereArg).toEqual({ id: 'att-scope-2', tenantId: 'tenant-1' })
-    expect(whereArg).not.toHaveProperty('organizationId')
-  })
-
-  it('does not scope the ORM query for super-admin callers', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({ id: 'att-scope-3', tenantId: 'tenant-OTHER', organizationId: 'org-OTHER', fileSize: 0 }),
-    )
-
-    await resolveAttachmentParts({
-      attachmentIds: ['att-scope-3'],
-      authContext: makeAuth({ isSuperAdmin: true }),
-      container: makeContainer(),
-    })
-
-    const whereArg = findOneWithDecryptionMock.mock.calls[0][2]
-    expect(whereArg).toEqual({ id: 'att-scope-3' })
-  })
-})
-
-describe('resolveAttachmentParts — unavailable service graceful skip', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
-  })
-
-  afterEach(() => {
-    ;(console.warn as jest.Mock).mockRestore?.()
-  })
-
-  it('returns [] without throwing when no container is provided', async () => {
+  it('never mints a signed URL for a denied attachment', async () => {
+    const sign = jest.fn(async () => 'https://signed.example/att-1')
     const parts = await resolveAttachmentParts({
       attachmentIds: ['att-1'],
       authContext: makeAuth(),
+      container: makeContainer({ signer: { sign } }),
+      maxInlineBytes: 1,
     })
 
     expect(parts).toEqual([])
-    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
-    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('without a DI container'))
+    expect(sign).not.toHaveBeenCalled()
+    expectNoAttachmentRead()
   })
 
-  it('returns [] without throwing when the container cannot resolve `em`', async () => {
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['att-1'],
-      authContext: makeAuth(),
-      container: makeContainer({ omitEm: true }),
-    })
-
-    expect(parts).toEqual([])
-    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
-  })
-
-  it('returns [] without throwing when attachmentIds is empty', async () => {
+  it('returns [] without logging when attachmentIds is empty', async () => {
     const parts = await resolveAttachmentParts({
       attachmentIds: [],
       authContext: makeAuth(),
       container: makeContainer(),
     })
+
     expect(parts).toEqual([])
-    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(testLogger.warn).not.toHaveBeenCalled()
   })
 })
 
 describe('resolveAttachmentPartsForAgent', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    findOneWithDecryptionMock.mockResolvedValue(makeRow({ mimeType: 'image/png', fileSize: 10 }))
   })
 
-  afterEach(() => {
-    ;(console.warn as jest.Mock).mockRestore?.()
-  })
-
-  it('threads the agent acceptedMediaTypes into the resolver', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(
-      makeRow({ id: 'bin-2', fileName: 'x.zip', mimeType: 'application/zip', fileSize: 1 }),
-    )
-
+  it('denies attachments requested through an agent', async () => {
     const parts = await resolveAttachmentPartsForAgent({
-      agent: {
-        id: 'customers.assistant',
-        moduleId: 'customers',
-        label: 'x',
-        description: 'x',
-        systemPrompt: 'x',
-        allowedTools: [],
-        acceptedMediaTypes: ['image', 'pdf'],
-      },
-      attachmentIds: ['bin-2'],
+      agent: AGENT,
+      attachmentIds: ['att-1'],
       authContext: makeAuth(),
       container: makeContainer(),
     })
 
     expect(parts).toEqual([])
+    expectNoAttachmentRead()
   })
 
   it('short-circuits when attachmentIds is undefined or empty', async () => {
     const noIds = await resolveAttachmentPartsForAgent({
-      agent: {
-        id: 'a.b',
-        moduleId: 'a',
-        label: 'x',
-        description: 'x',
-        systemPrompt: 'x',
-        allowedTools: [],
-      },
+      agent: AGENT,
       attachmentIds: undefined,
       authContext: makeAuth(),
       container: makeContainer(),
     })
-    expect(noIds).toEqual([])
-
     const emptyIds = await resolveAttachmentPartsForAgent({
-      agent: {
-        id: 'a.b',
-        moduleId: 'a',
-        label: 'x',
-        description: 'x',
-        systemPrompt: 'x',
-        allowedTools: [],
-      },
+      agent: AGENT,
       attachmentIds: [],
       authContext: makeAuth(),
       container: makeContainer(),
     })
+
+    expect(noIds).toEqual([])
     expect(emptyIds).toEqual([])
-    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(testLogger.warn).not.toHaveBeenCalled()
   })
 })
 
