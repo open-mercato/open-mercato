@@ -62,14 +62,23 @@ describe('gateway_autopay status poller worker', () => {
     expect(delegatedJob.payload).not.toHaveProperty('providerKey')
   })
 
-  it('caps the batch at the documented limit and falls back to it when the payload has none', async () => {
+  it('caps the batch at the documented limit and falls back to it when the payload has none or an invalid number', async () => {
     await runWorker({ scope: { tenantId: 'tenant-1', organizationId: 'organization-1' }, limit: 10_000 })
     await runWorker({ scope: { tenantId: 'tenant-1', organizationId: 'organization-1' } })
+    await runWorker({ scope: { tenantId: 'tenant-1', organizationId: 'organization-1' }, limit: 0.5 })
+    await runWorker({ scope: { tenantId: 'tenant-1', organizationId: 'organization-1' }, limit: 12.9 })
+    await runWorker({ scope: { tenantId: 'tenant-1', organizationId: 'organization-1' }, limit: Number.POSITIVE_INFINITY })
 
     const [capped] = pollPaymentStatuses.mock.calls[0] as [QueuedJob<Payload>]
     const [defaulted] = pollPaymentStatuses.mock.calls[1] as [QueuedJob<Payload>]
+    const [subOne] = pollPaymentStatuses.mock.calls[2] as [QueuedJob<Payload>]
+    const [truncated] = pollPaymentStatuses.mock.calls[3] as [QueuedJob<Payload>]
+    const [infinite] = pollPaymentStatuses.mock.calls[4] as [QueuedJob<Payload>]
     expect(capped.payload.limit).toBe(AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
     expect(defaulted.payload.limit).toBe(AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
+    expect(subOne.payload.limit).toBe(AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
+    expect(truncated.payload.limit).toBe(12)
+    expect(infinite.payload.limit).toBe(AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
   })
 
   it('does nothing without a trusted tenant and organization scope', async () => {

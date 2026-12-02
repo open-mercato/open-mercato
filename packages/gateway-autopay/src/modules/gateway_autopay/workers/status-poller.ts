@@ -39,8 +39,11 @@ export default async function handle(
     return
   }
 
-  const limit = typeof job.payload?.limit === 'number' && job.payload.limit > 0
-    ? Math.min(job.payload.limit, AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
+  const rawLimit = typeof job.payload?.limit === 'number' && Number.isFinite(job.payload.limit)
+    ? Math.trunc(job.payload.limit)
+    : 0
+  const limit = rawLimit > 0
+    ? Math.min(rawLimit, AUTOPAY_STATUS_POLLER_BATCH_LIMIT)
     : AUTOPAY_STATUS_POLLER_BATCH_LIMIT
 
   await pollPaymentStatuses(
