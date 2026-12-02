@@ -1,3 +1,4 @@
+import { asFunction, asValue, createContainer } from 'awilix'
 import { createAuditLogsRetentionProvider } from '@open-mercato/core/modules/audit_logs/di'
 import { createAuthRetentionProvider } from '@open-mercato/core/modules/auth/di'
 import { createCustomerAccountsRetentionProvider } from '@open-mercato/core/modules/customer_accounts/di'
@@ -36,7 +37,6 @@ function makeEntity(moduleId: string, exportName: string): DatabaseUsageEntitySn
 
 function makeContainer(providers: Record<string, ModuleRetentionPolicyProvider>) {
   return {
-    hasRegistration: (key: string) => key in providers,
     resolve: <T,>(key: string) => providers[key] as unknown as T,
   }
 }
@@ -169,5 +169,24 @@ describe('createRetentionPolicyResolver & owning-module providers', () => {
     const disabledSafe = await resolve(makeEntity('safe_mod', 'Item'))
     expect(disabledSafe.status).toBe('disabled')
     expect(disabledSafe.operatorRoute).toBeNull()
+  })
+
+  it('soft-resolves providers from a real awilix container: absent → unsupported, construction failure → unavailable', async () => {
+    const container = createContainer()
+    container.register({
+      [databaseUsageRetentionProviderKey('broken_mod')]: asFunction(() => {
+        throw new Error('[internal] provider construction failed')
+      }),
+      [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+    })
+
+    const resolve = createRetentionPolicyResolver({
+      container,
+      enabledModuleIds: new Set(['broken_mod', 'missing_mod', 'auth']),
+    })
+
+    expect((await resolve(makeEntity('missing_mod', 'Item'))).status).toBe('unsupported')
+    expect((await resolve(makeEntity('broken_mod', 'Item'))).status).toBe('unavailable')
+    expect((await resolve(makeEntity('auth', 'Session'))).status).toBe('unsupported')
   })
 })

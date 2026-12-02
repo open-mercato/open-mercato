@@ -4,6 +4,7 @@ import {
   type ModuleRetentionPolicyProvider,
 } from '@open-mercato/shared/lib/db/retentionProvider'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -127,7 +128,7 @@ function sanitizeDescriptor(
 }
 
 export function createRetentionPolicyResolver(params: {
-  container: Pick<AppContainer, 'hasRegistration' | 'resolve'>
+  container: Pick<AppContainer, 'resolve'>
   enabledModuleIds?: ReadonlySet<string>
 }): (entity: DatabaseUsageEntitySnapshot) => Promise<DatabaseUsageRetentionPolicyDto> {
   return async (entity: DatabaseUsageEntitySnapshot): Promise<DatabaseUsageRetentionPolicyDto> => {
@@ -142,14 +143,9 @@ export function createRetentionPolicyResolver(params: {
     }
 
     const token = databaseUsageRetentionProviderKey(entity.moduleId)
-    if (!params.container.hasRegistration(token)) {
-      return buildUnsupportedPolicy(entity)
-    }
 
     try {
-      const provider = params.container.resolve<ModuleRetentionPolicyProvider>(token, {
-        allowUnregistered: true,
-      })
+      const provider = tryResolve<ModuleRetentionPolicyProvider>(params.container, token)
       if (!provider || typeof provider.resolvePolicy !== 'function') {
         return buildUnsupportedPolicy(entity)
       }
