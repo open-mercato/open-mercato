@@ -273,15 +273,21 @@ export class SsoConfigService {
   }
 
   async delete(scope: SsoAdminScope, id: string): Promise<void> {
-    const config = await this.resolveConfig(scope, id)
+    const config = await this.em.transactional(async (txEm) => {
+      const tx = txEm as EntityManager
+      await this.lockActiveDomainMutation(tx, id)
+      const target = await this.resolveConfig(scope, id, tx, true)
 
-    if (config.isActive) {
-      throw new SsoConfigError('Cannot delete an active SSO configuration — deactivate it first', 400, { key: 'sso.admin.error.deleteActive' })
-    }
+      if (target.isActive) {
+        throw new SsoConfigError('Cannot delete an active SSO configuration — deactivate it first', 400, { key: 'sso.admin.error.deleteActive' })
+      }
 
-    config.deletedAt = new Date()
-    await this.em.flush()
-    await releaseDomainProofs(this.em, { ssoConfigId: config.id, actorUserId: scope.actorUserId, reason: 'config_deleted' })
+      await this.lockActiveDomains(tx, target.allowedDomains)
+      target.deletedAt = new Date()
+      await tx.flush()
+      await releaseDomainProofs(tx, { ssoConfigId: target.id, actorUserId: scope.actorUserId, reason: 'config_deleted' })
+      return target
+    })
 
     void emitSsoEvent('sso.config.deleted', {
       id: config.id,
