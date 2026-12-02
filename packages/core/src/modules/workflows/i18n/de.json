@@ -657,6 +657,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API hat die Weiterleitung {status} zu {location} abgelehnt",
   "workflows.errors.createFailed": "Workflow konnte nicht erstellt werden",
   "workflows.errors.fetchFailed": "Workflow konnte nicht abgerufen werden",
+  "workflows.errors.invokeAgent.triggerGrantRequired": "Weisen Sie diesem Workflow die vom Agenten benötigten Berechtigungen zu, bevor Sie ihn über einen Ereignisauslöser ausführen.",
   "workflows.errors.loadFailed": "Workflow konnte nicht geladen werden. Bitte versuchen Sie es erneut.",
   "workflows.errors.notFound": "Workflow nicht gefunden.",
   "workflows.errors.updateFailed": "Workflow konnte nicht aktualisiert werden",
