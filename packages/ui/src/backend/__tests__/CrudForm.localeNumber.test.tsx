@@ -201,7 +201,7 @@ describe('CrudForm rejects malformed numeric input (#9847)', () => {
 
     await submitWith(view.container, '12abc')
 
-    expect(await view.findByText('Enter a valid number.')).toBeInTheDocument()
+    await waitFor(() => expect(amountInput(view.container)).toHaveAccessibleDescription('Enter a valid number.'))
     expect(amountInput(view.container).value).toBe('12abc')
     expect(onSubmit).not.toHaveBeenCalled()
 
@@ -243,7 +243,7 @@ describe('CrudForm rejects malformed numeric input (#9847)', () => {
     fireEvent.change(input, { target: { value: '12abc' } })
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
 
-    expect(await view.findByText('Enter a valid number.')).toBeInTheDocument()
+    await waitFor(() => expect(input).toHaveAccessibleDescription('Enter a valid number.'))
     expect(onSubmit).not.toHaveBeenCalled()
 
     fireEvent.keyDown(input, { key: 'ArrowUp' })
