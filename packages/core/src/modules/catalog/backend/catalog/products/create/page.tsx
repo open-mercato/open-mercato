@@ -48,6 +48,7 @@ import {
   type ProductMediaItem,
 } from "@open-mercato/core/modules/catalog/components/products/ProductMediaManager";
 import { ProductCategorizeSection } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
+import { VariantPriceInput } from "@open-mercato/core/modules/catalog/components/products/VariantPriceInput";
 import {
   PRODUCT_FORM_STEPS,
   type PriceKindSummary,
@@ -1253,7 +1254,6 @@ function ProductBuilder({
 
   const setVariantPrice = React.useCallback(
     (variantId: string, priceKindId: string, amount: string) => {
-      if (amount.trim().startsWith("-")) return;
       const next = (Array.isArray(values.variants) ? values.variants : []).map(
         (variant) => {
           if (variant.id !== variantId) return variant;
@@ -1798,18 +1798,11 @@ function ProductBuilder({
                             <span className="text-xs text-muted-foreground">
                               {kind.currencyCode ?? "—"}
                             </span>
-                            <Input
-                              type="text"
-                              inputMode="decimal"
-                              value={variant.prices?.[kind.id]?.amount ?? ""}
-                              onChange={(event) =>
-                                setVariantPrice(
-                                  variant.id,
-                                  kind.id,
-                                  event.target.value,
-                                )
+                            <VariantPriceInput
+                              amount={variant.prices?.[kind.id]?.amount ?? ""}
+                              onAmountChange={(amount) =>
+                                setVariantPrice(variant.id, kind.id, amount)
                               }
-                              placeholder="0.00"
                             />
                           </div>
                         </td>
