@@ -13,3 +13,6 @@
 - Decisions: fail-closed gate construction; server-derived orgSlug; full-reload redirect on public auth pages (boundary test).
 - Convention: executors write `pending` in the Commit column; the main session backfills SHAs at checkpoints. An amend-to-self-reference cannot work.
 - UI check skipped: no gate is registered before Step 3.4.
+
+## 2026-12-02T10:45:49Z — checkpoint 2 (Steps 0.6–0.8 (Phase 0 close))
+- Phase 0 closed; core unit tests 1383 green, typecheck clean. TC-PORTAL-MFA-OSS-001 gated (needs a non-security boot).

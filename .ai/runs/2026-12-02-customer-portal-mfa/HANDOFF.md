@@ -1,16 +1,16 @@
 # Handoff — 2026-12-02-customer-portal-mfa
 
-**Last updated:** 2026-12-02T10:39:12Z
+**Last updated:** 2026-12-02T10:45:49Z
 **Branch:** feat/customer-portal-mfa
 **PR:** https://github.com/open-mercato/open-mercato/pull/11510 (draft, claimed: run 7d68b56a-79f9-43d4-83c7-a05d4d7acd48, lock refs/om-locks/pr-11510 @7361bf5e9e, claim comment 7342006178)
-**Current phase/step:** Phase 0 Step 0.6
-**Last commit:** a8bde21a3e — feat(portal): follow the second-factor redirect after portal sign-in
+**Current phase/step:** Step 1.1
+**Last commit:** b6dea20eda — test(customer_accounts): pin OSS portal sign-in without the second-factor gate
 
 ## What just happened
-- Checkpoint 1: Steps 0.1–0.5 landed (gate contract, session helper, routes gated, OpenAPI, portal redirect); unit tests and typecheck green.
+- Checkpoint 2: Steps 0.6–0.8 (Phase 0 close) verified (4a38ca590c..b6dea20eda).
 
 ## Next concrete action
-- Step 0.6: the customer_accounts.portal-user.detail:sections injection spot.
+- Step 1.1: principal_type/audience columns, constants and migration
 
 ## Blockers / open questions
 - none

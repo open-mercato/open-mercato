@@ -18,9 +18,9 @@
 | 0 | 0.3 | Wire the gate before session creation in login, magic-link verify and invitation accept | dispatch | done | ebb5aecdf4 |
 | 0 | 0.4 | Document the mfa_required branch in the three routes' OpenAPI | dispatch:cheap | done | a83eb828e5 |
 | 0 | 0.5 | Portal login, magic-link and invite pages follow the mfa_required redirect | dispatch | done | a8bde21a3e |
-| 0 | 0.6 | Add the customer_accounts.portal-user.detail:sections injection spot | dispatch:cheap | done | pending |
-| 0 | 0.7 | Guard tests for createSession call sites and customer_accounts decoupling | dispatch:cheap | done | pending |
-| 0 | 0.8 | OSS integration test TC-PORTAL-MFA-OSS-001 plus BC and upgrade notes | dispatch | done | pending |
+| 0 | 0.6 | Add the customer_accounts.portal-user.detail:sections injection spot | dispatch:cheap | done | 4a38ca590c |
+| 0 | 0.7 | Guard tests for createSession call sites and customer_accounts decoupling | dispatch:cheap | done | c8d3b79dd1 |
+| 0 | 0.8 | OSS integration test TC-PORTAL-MFA-OSS-001 plus BC and upgrade notes | dispatch | done | b6dea20eda |
 | 1 | 1.1 | Add principal_type and audience columns, constants and migration | dispatch:capable | todo | — |
 | 1 | 1.2 | Make MFA services principal-aware with MfaPrincipal overloads | dispatch:capable | todo | — |
 | 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | todo | — |
