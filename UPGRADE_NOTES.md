@@ -1,5 +1,42 @@
 # Upgrade Notes
 
+## Message audit history visibility
+
+Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
+
+## Reference resolvers receive the run principal (#11420)
+
+`ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
+
+If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
+
+## Opt-in enterprise tenant RLS (#9424)
+
+Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
+remain unchanged with `OM_TENANT_RLS` absent or off. Before enabling it, follow the
+[operator rollout and rollback guide](packages/enterprise/README.md#tenant-rls-operations).
+The initial enforced table is `customer_entities`; other declared tables retain their
+existing application scoping. This is not automatic protection for every tenant table.
+
+Generate registries with enterprise modules enabled, provision distinct restricted runtime
+and reviewed maintenance logins, and run the existing migration workflow before starting
+protected traffic. Runtime connections must use PostgreSQL 16–18 with direct or session
+pooling; transaction pooling is unsupported. PUBLIC TEMP and schema CREATE grants can
+make an otherwise restricted login unsafe. Activation rejects unsafe grants, missing
+policies and unclassified tenant tables. Configuration changes require draining work,
+closing pools and restarting every app/worker process. Do not disable the adapter while
+FORCE policies remain installed: roll back the exact policy migration under maintenance
+authority first, after draining traffic. See the guide for the security tradeoff.
+
+The pool-40 before/after acceptance comparison passed isolation but measured a slowdown;
+review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
+
+## Re-seeding sales status dictionaries keeps tenant-set colors and icons
+
+`mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
+
+Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
@@ -182,7 +219,8 @@ request saves one full auth pass.
   dispatcher's result, not a fresh one. Resolve the new state from the database directly,
   or pass a new `Request`.
 - **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
-  before. App code: `shareDispatcherAuthResolution` from
+  before, when tenant RLS is off. With tenant RLS enabled, the dispatcher keeps the authenticated result
+  for the selected database scope. App code: `shareDispatcherAuthResolution` from
   `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
   dispatcher, so copy the one-line call from the template to get the saving.
 
@@ -825,6 +863,40 @@ relied on `sync_akeneo` to force `sales` (and its `customers` chain) on. No API,
 or configuration change. See
 [module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
 
+## MFA removal audit history (#9144)
+
+**Users and clients:** removing an MFA method can no longer be undone through
+audit history, including entries created before this upgrade. Enroll a new factor
+to replace a removed one. Audit snapshots no longer expose `secret` or
+`providerMetadata`; consumers must not depend on these fields or undo payloads.
+The removal endpoint and its success response are unchanged.
+
+**Operators:** stop old application and worker writers and deploy the fixed code
+to every replica. Apply `Migration20261115120000_mfa_removal_audit_redaction`
+through the normal upgrade process before restoring audit access. It scrubs
+credential snapshots, nested undo payloads and recorded credential changes from
+`security.mfa.method.remove` history, drops stored replay input, and clears undo
+tokens across all tenants, including deleted logs and undo traces. No schema
+change is required. Encrypted command IDs are located using the dedicated
+unencrypted MFA resource kind. Encrypted snapshot, payload and change columns
+are erased completely, including their non-sensitive contents; audit resource
+identifiers remain available. Redaction is irreversible; rollback cannot recover secrets.
+Secure or expire historical exports, replicas and backups separately, and rerun
+redaction before exposing a restored backup. Treat any previously exposed MFA
+credentials as compromised and have affected users remove/re-enroll factors;
+log cleanup does not revoke factors already restored through the old undo path.
+
+The security exception to the compatibility bridge requires named human
+maintainer approval acknowledging the waiver before merge.
+
+The encrypted-history selector assumes the default audit map leaves
+`resource_kind` plaintext and that only MFA removal uses
+`security.mfa_method`. Before upgrading a customized installation, review its
+maps and audit producers: encrypting that resource kind prevents selection,
+while another encrypted command sharing it has its JSONB/undo data scrubbed.
+Such deployments need an adapted, key-aware cleanup before audit access resumes.
+See the [migration specification](.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
+
 ## Deal detail header inputs and `CollapsibleGroup.fieldCount` deprecated (#8552)
 
 The deal detail page moved stage changes from a header dropdown to the clickable stage strip in
@@ -1119,6 +1191,44 @@ No API, schema, configuration, or client migration is required. Restart all work
 when deploying. Poll-success concurrency protection is tracked separately in #8711;
 this fix does not replace it. Already ingested messages remain idempotent on replay.
 
+## Catalog services and sales service lines
+
+Catalog gains a Services surface (`/backend/catalog/services`, `/api/catalog/services`) guarded by
+the new `catalog.services.view` and `catalog.services.manage` features. New tenants receive them
+through the catalog role defaults (`employee` gets both; `admin` keeps `catalog.*`). **Existing
+tenants must run `yarn mercato auth sync-role-acls`** so their roles pick up the features; until
+then the Services page is hidden and the sales line dialog's Service lookup returns no results.
+The service work-requirements editor only lists staff and resources the user may read
+(`staff.view`, `resources.view`).
+
+Sales quote, order, invoice and credit memo lines accept an optional `serviceId` (credit memo
+lines also gain `kind`, default `product`). Apply the catalog and sales migrations. Writes now
+reject a line that carries a `serviceId` without `kind: 'service'`, or a `serviceId` together with
+a `productId`/`productVariantId` (400); `kind: 'service'` lines without a catalog `serviceId`
+behave as before, including when edited in the line dialog. A new or changed `serviceId` must reference
+a service in the caller's organization (quotes/orders: not archived; invoices/credit memos may keep a
+service archived since the order). Shipments reject order lines that reference a catalog service, and a line with
+shipped quantity can no longer change its kind or catalog references. Products navigation and
+page titles now read "Products" instead of "Products & services". Line upserts accept an explicit
+`null` to clear a line's unit, product, variant or catalog snapshot. Every quote/order line input
+shape shares one line schema, so the change reaches `OrderLineCreateInput`, `OrderLineUpdateInput`,
+`QuoteLineCreateInput`, `QuoteLineUpdateInput`, the `lines` items of `OrderCreateInput`,
+`OrderUpdateInput`, `QuoteCreateInput` and `QuoteUpdateInput`, and the `lines` entries of
+`OrderLineBulkUpsertInput` (with the matching
+`POST /api/sales/orders`, `POST /api/sales/quotes`, line and bulk line request bodies): `quantityUnit`,
+`productId` and `productVariantId` are now `string | null | undefined`, `catalogSnapshot` is
+`Record<string, unknown> | null | undefined`, and each gains `serviceId?: string | null`. The `lines`
+items of `InvoiceCreateInput`/`CreditMemoCreateInput` gain `serviceId` (credit memo lines also `kind`).
+Code that reads these fields as non-nullable needs a type update. Editing a line without a product recomputes
+its normalized quantity, unit and unit snapshot from the quantity and unit, replacing any values an API
+caller supplied when creating the line.
+When an update changes a line's product without naming a unit, the stored unit is kept if the new
+product can resolve it and otherwise falls back to the new product's default unit, or to no unit when
+the new product has none (previously this returned `uom.conversion_not_found` or
+`uom.default_unit_missing`). Warranty replacement orders skip claim lines
+whose catalog service has been archived and list them in the new additive `unavailableServiceLines`
+field of the replacement-order response.
+
 ## Starter reuse and optional AI
 
 `yarn setup` can continue with pre-existing services after an explicit interactive confirmation. It shows port owners and restart/health states and then leaves those containers untouched, using the URLs already configured in `.env`. Declining shows `yarn om stop` guidance for the original checkout. Non-interactive users must explicitly pass `--no-infra` to use external services.
@@ -1149,6 +1259,28 @@ columns and row actions.
 Move any custom text out of the section, for example into `header`.
 
 Both stay for at least one minor release. No database migration is required.
+
+## Private attachment reads require the read capability (#8760)
+
+Private original files, forced downloads, inline content and derived images now
+require current `attachments.view` permission. Successful private byte responses
+use `Cache-Control: private, no-store`, including cached thumbnails.
+Same-scope authentication or knowing an attachment ID no longer suffices;
+`attachments.manage` alone does not grant read access. Existing covering wildcards
+and live superadmin grants follow the consolidated feature policy. Owner-policy
+denials still apply, and public partition behavior and tenant/org isolation remain.
+
+**Clients:** use an authenticated principal with the intended read grant and handle
+403 responses. **Operators:** audit role, user and API-key ACLs before rollout,
+grant read only to intended readers, deploy all byte-serving instances together,
+and purge affected previously cached private responses where possible. No database
+migration or stored-file rewrite is required. Previously downloaded content cannot
+be recalled. A binary rollback reopens the bypass; block private byte routes at the
+deployment boundary before an unavoidable rollback.
+
+This intentional security tightening requires named human maintainer approval of
+the Emergency Security Exception before merge; automated review cannot grant it.
+[Policy and migration specification](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 
 ## Search writes honor entity strategy pins (#5930)
 
@@ -7385,6 +7517,14 @@ When opening a PR that bumps a dependency across a major boundary, add an entry 
 the same PR. The `auto-upgrade-...` skill for the window picks up entries from this file;
 keep the headings stable (exactly `#### \`<package>\` \`^<from>\` → \`^<to>\``) so the
 skill can parse them.
+
+## Credential policy enforcement (#3821)
+
+Supplied plaintext setup passwords, explicit derived-account environment overrides, and customer password creation/reset/change now follow the configured shared password policy. Production `auth setup` no longer honors weak-password skip aliases; provide a compliant password instead. Existing hashes and login inputs are unchanged. Explicit development-only demo/skip flows and trusted prehashed imports remain supported.
+
+The isolated integration runner retains its historical disposable fixture credentials. It uses an explicit fixture password policy only in its database-initialization subprocess; the app and test subprocesses retain the configured runtime policy. This does not relax production credential validation or change existing hashes/login behavior.
+
+Client applications must send compliant passwords for customer signup, invitation acceptance, reset confirmation, password change, administrator creation and administrator reset, and handle validation failures without retrying the rejected value. Operators and direct setup-service callers must supply policy-compliant plaintext passwords and explicit derived-account overrides; production bootstrap scripts must stop relying on all four skip aliases and handle primary validation exit code 2. Review credentials created under the former bypass and rotate them through authorized flows when appropriate; this update does not rotate stored credentials. Piotr Karwatka (@pkarw) approved the scoped direct-setup/customer security exception on 2026-11-13; see [migration and compatibility scope](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
 
 ### Access-log overload admission
 

@@ -695,7 +695,11 @@ export class NativeAgentRunner {
             allowedTools: effectiveTools,
             attemptedTools: buildAttemptedTools(integrityToolCalls),
             guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-            scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+            scope: {
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              principal: { userId: ctx.userId || null },
+            },
             container: this.container,
             shadow: !isAgentIntegrityEnforced(),
           })
@@ -757,10 +761,10 @@ export class NativeAgentRunner {
 
     // Pass/warn: persist the audit rows (one per check). A pass verdict records
     // pass rows but otherwise does NOT change behavior; warn proceeds + flags.
-    let guardResults: GuardResults
+    let outputGuardResults: GuardResults
     let result: AgentResult
     try {
-      guardResults = await persistVerdict({ em: guardEm }, guardScope, {
+      outputGuardResults = await persistVerdict({ em: guardEm }, guardScope, {
         verdict,
         capability: agentId,
         phase: 'output',
@@ -794,7 +798,12 @@ export class NativeAgentRunner {
         confidence: deriveEnvelopeConfidence(result.proposal),
         workflowInstanceId: ctx.workflowInstanceId ?? null,
         stepId: ctx.stepId ?? null,
-        guardResults,
+        guardResults: [
+          ...outputGuardResults,
+          ...inputVerdict.checks
+            .filter((check) => check.result === 'warn')
+            .map(({ kind, result, guardrailSetVersion }) => ({ kind, result, guardrailSetVersion })),
+        ],
       })
     }
 

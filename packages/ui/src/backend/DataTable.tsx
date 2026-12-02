@@ -1287,15 +1287,13 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
       className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
     >
-      {/* Always-visible short grip marks the column edge as resizable; it grows
-          to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
           'w-0.5 rounded-full transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full bg-muted-foreground'
+            : 'h-3.5 bg-border group-hover/resize:h-full',
         )}
       />
     </div>
@@ -1825,18 +1823,20 @@ function DataTableImpl<T extends RowData>({
   const { widgets: columnWidgets, isLoading: injectedColumnsLoading, error: injectedColumnsError } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'columns') : '__disabled__:columns',
   )
+  const { widgets: rowActionWidgets, isLoading: injectedRowActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
+  )
+  const { widgets: bulkActionWidgets, isLoading: injectedBulkActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
+  )
   const [hasInitializedColumns, setHasInitializedColumns] = React.useState(false)
-  const columnsPending = Boolean(isLoading || (extensionTableId && injectedColumnsLoading))
+  const columnsPending = Boolean(isLoading || (extensionTableId && (
+    injectedColumnsLoading || injectedRowActionsLoading || injectedBulkActionsLoading
+  )))
   const isInitializingColumns = !hasInitializedColumns && columnsPending
   React.useEffect(() => {
     if (!columnsPending) setHasInitializedColumns(true)
   }, [columnsPending])
-  const { widgets: rowActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
-  )
-  const { widgets: bulkActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
-  )
   const { widgets: filterWidgets } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'filters') : '__disabled__:filters',
   )
@@ -2088,6 +2088,8 @@ function DataTableImpl<T extends RowData>({
       onExpandedChange: handleExpandedChange,
     } : {}),
     manualSorting: manualSorting === true,
+    sortDescFirst: false,
+    enableMultiSort: false,
     getRowId: resolveDataTableRowId,
     state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
@@ -3801,6 +3803,9 @@ function DataTableImpl<T extends RowData>({
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
   const stickyHeaderSurfaceClass = `${stickySurfaceClass} ${STICKY_HEADER_TINT_CLASS}`
   const stickyBodySurfaceClass = `${stickySurfaceClass} ${STICKY_ROW_HOVER_TINT_CLASS}`
+  const stickySelectionColumn = stickyFirstColumn && hasInjectedBulkActions
+  const selectionCellClass = 'w-12 min-w-12 max-w-12'
+  const stickyFirstColumnLeftClass = stickySelectionColumn ? 'md:left-12' : 'md:left-0'
 
   const virtualScrollRef = React.useRef<HTMLDivElement>(null)
   // Measure the horizontal scroll viewport so the empty and error states can center within
@@ -4068,12 +4073,18 @@ function DataTableImpl<T extends RowData>({
               <TableRow key={hg.id}>
                 {hasInjectedBulkActions ? (
                   <TableHead
-                    className="w-8"
+                    className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass}`)}
                     data-column-width-key={BULK_SELECT_WIDTH_KEY}
                     style={fixedWidthStyle(resolveHeaderWidth(BULK_SELECT_WIDTH_KEY))}
                   >
                     <Checkbox
-                      checked={selectedTableRows.length > 0 && selectedTableRows.length === allRows.length}
+                      checked={
+                        selectedTableRows.length > 0 && selectedTableRows.length === allRows.length
+                          ? true
+                          : selectedTableRows.length > 0
+                            ? 'indeterminate'
+                            : false
+                      }
                       disabled={!rowsAreDisplayed || allRows.length === 0}
                       onCheckedChange={(checked) => {
                         setSelection(checked === true ? capturePageSelection(allRows, pagination?.page, selectionScopeKey) : null)
@@ -4086,7 +4097,7 @@ function DataTableImpl<T extends RowData>({
                   const columnMeta = (header.column.columnDef as any)?.meta
                   const priority = resolvePriority(header.column)
                   const isFirstDataColumn = headerIndex === 0
-                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
+                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
                   const headerSortState = !header.isPlaceholder && isColumnSortable ? header.column.getIsSorted() : false
@@ -4100,7 +4111,7 @@ function DataTableImpl<T extends RowData>({
                       variant="ghost"
                       type="button"
                       className="h-auto p-0 has-[>svg]:px-0 font-medium cursor-pointer select-none"
-                      onClick={() => header.column.toggleSorting?.(header.column.getIsSorted() === 'asc')}
+                      onClick={header.column.getToggleSortingHandler()}
                     >
                       {headerContent}
                       {(() => {
@@ -4219,7 +4230,7 @@ function DataTableImpl<T extends RowData>({
                     } : undefined}
                   >
                     {hasInjectedBulkActions ? (
-                      <TableCell className="w-8">
+                      <TableCell className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass}`)}>
                         <Checkbox
                           checked={row.getIsSelected()}
                           onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
@@ -4315,7 +4326,7 @@ function DataTableImpl<T extends RowData>({
                       return (
                         <TableCell
                           key={cell.id}
-                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass} ${stickyLeftShadowClass}` : '')}
+                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyBodySurfaceClass} ${stickyLeftShadowClass}` : '')}
                           style={typeof sizedWidth === 'number' ? { width: sizedWidth, minWidth: sizedWidth, maxWidth: sizedWidth } : undefined}
                         >
                           {expandAffordance ? (
