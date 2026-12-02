@@ -22,7 +22,8 @@ During the outage `FallbackKmsService.getTenantReadDeks` (`packages/shared/src/l
 
 ## Risks
 
-- While Vault hangs, one read per process may pay a Vault request timeout once per cooldown (default 30 s) instead of once per 15 min. The "once per tenant" test keeps the default cooldown and stays green.
+- While Vault hangs, each active tenant can trigger one Vault read-key lookup per process per cooldown (default 30 s). Concurrent readers of that tenant share the lookup and can wait up to the Vault request timeout.
+- If healthy Vault has no key for an active tenant using the derived key, the process also retries that lookup once per cooldown.
 
 ## Implementation Plan
 
