@@ -1204,6 +1204,42 @@ describe('Workflow Signals - Phase 9.1', () => {
   })
 
   describe('Transition Execution', () => {
+    it('hands a fork opened by an agent completion signal back to the executor', async () => {
+      const agentInstance = { ...mockInstance, currentStepId: 'agent' }
+      const forkTransition = { transitionId: 'agent-to-fork', fromStepId: 'agent', toStepId: 'fork', trigger: 'auto' }
+      const agentDefinition = {
+        ...mockDefinition,
+        definition: {
+          steps: [
+            { stepId: 'agent', stepType: 'AUTOMATED', activities: [{ activityType: 'INVOKE_AGENT' }] },
+            { stepId: 'fork', stepType: 'PARALLEL_FORK' },
+          ],
+          transitions: [forkTransition],
+        },
+      }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(agentInstance as never)
+        .mockResolvedValueOnce(agentDefinition as never)
+        .mockResolvedValueOnce({ ...mockStepInstance, stepId: 'agent' } as never)
+      mockFindValidTransitions.mockResolvedValueOnce([{ transition: forkTransition, isValid: true }])
+      mockExecuteTransition.mockImplementationOnce(async () => {
+        agentInstance.status = 'FORKED'
+        agentInstance.currentStepId = 'fork'
+        return { success: true, paused: false }
+      })
+
+      await sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'agent_orchestrator.proposal.ready',
+        userId,
+        tenantId,
+        organizationId,
+      })
+
+      expect(mockExecuteWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, instanceId, { userId })
+      expect(agentInstance.status).toBe('FORKED')
+    })
+
     it('completes the instance when a resumed agent outcome is unhandled', async () => {
       const agentInstance = { ...mockInstance, currentStepId: 'agent' }
       const agentDefinition = {
