@@ -16,6 +16,7 @@ import {
   type AttachmentPartition,
 } from '../data/entities'
 import { assertAttachmentScopeInvariant } from '../lib/access'
+import { isOwnerManagedTextAttachment } from '../lib/metadata'
 import type { StorageDriverFactory } from '../lib/drivers'
 import {
   createDocumentStructureEngineRegistry,
@@ -564,6 +565,7 @@ export async function runDocumentStructureExtraction(
     logger.info('Attachment not found for structure extraction', { attachmentId: payload.attachmentId })
     return { kind: 'not_found' }
   }
+  if (isOwnerManagedTextAttachment(attachment.storageMetadata)) return { kind: 'disabled' }
   const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment, { decrypt: true })
   if (!partition) return { kind: 'disabled' }
   if (!partition.extractDocumentStructure && payload.onDemand !== true) return { kind: 'disabled' }

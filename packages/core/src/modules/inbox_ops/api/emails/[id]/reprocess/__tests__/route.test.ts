@@ -46,7 +46,7 @@ jest.mock('@open-mercato/core/modules/inbox_ops/events', () => ({
 }))
 
 function makeRequest() {
-  return new Request('http://localhost/api/inbox_ops/emails/email-1/reprocess', {
+  return new Request('http://localhost/api/inbox_ops/emails/0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e/reprocess', {
     method: 'POST',
   })
 }
@@ -73,7 +73,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
   it('returns 409 when an active proposal already has execution started', async () => {
     const email = {
-      id: 'email-1',
+      id: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'failed',
       processingError: 'previous error',
       tenantId: 'tenant-1',
@@ -84,7 +84,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
     const proposal = {
       id: 'proposal-1',
-      inboxEmailId: 'email-1',
+      inboxEmailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'pending',
       isActive: true,
       metadata: null,
@@ -113,7 +113,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
   it('supersedes active proposals and requeues email for processing', async () => {
     const email = {
-      id: 'email-1',
+      id: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'failed',
       processingError: 'previous error',
       tenantId: 'tenant-1',
@@ -124,7 +124,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
     const proposal = {
       id: 'proposal-1',
-      inboxEmailId: 'email-1',
+      inboxEmailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'pending',
       isActive: true,
       metadata: {},
@@ -189,12 +189,12 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     expect(mockEmitInboxOpsEvent).toHaveBeenNthCalledWith(
       1,
       'inbox_ops.email.reprocessed',
-      expect.objectContaining({ emailId: 'email-1' }),
+      expect.objectContaining({ emailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e' }),
     )
     expect(mockEmitInboxOpsEvent).toHaveBeenNthCalledWith(
       2,
       'inbox_ops.email.received',
-      expect.objectContaining({ emailId: 'email-1' }),
+      expect.objectContaining({ emailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e' }),
       { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
 
@@ -208,7 +208,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
   it('rolls back and emits no events when the atomic flush fails', async () => {
     const email = {
-      id: 'email-1',
+      id: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'failed',
       processingError: 'previous error',
       tenantId: 'tenant-1',
@@ -219,7 +219,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
 
     const proposal = {
       id: 'proposal-1',
-      inboxEmailId: 'email-1',
+      inboxEmailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'pending',
       isActive: true,
       metadata: {},

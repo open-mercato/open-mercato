@@ -10,6 +10,7 @@ import {
 } from '../../data/entities'
 import { assertAttachmentScopeInvariant, isSuperAdminAuth } from '../access'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from '../access-runner'
+import { isOwnerManagedTextAttachment } from '../metadata'
 import {
   buildCitation,
   buildCitationRef,
@@ -591,7 +592,7 @@ export function createAttachmentDocumentStructureService(
 
     async requestExtraction(input) {
       const grant = await authorize(input.attachmentId, input.scope)
-      if (!grant) return null
+      if (!grant || isOwnerManagedTextAttachment(grant.attachment.storageMetadata)) return null
       if (!input.force) {
         const live = await findLiveExtraction(grant, ['id', 'status', 'skipReason'])
         if (live && isReusableDocumentExtraction(live)) {
