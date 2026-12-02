@@ -52,11 +52,7 @@ import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret, findSessionApiKeyWithSecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
-<<<<<<< HEAD
-=======
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
@@ -78,6 +74,12 @@ export type McpHttpServerOptions = {
    * explicitly to opt into that, paired with a firewall and a strong, rotated key.
    */
   host?: string
+  /**
+   * Programmatic shutdown trigger, for callers (tests) that need to tear the
+   * server down deterministically without sending a process-wide SIGINT/SIGTERM
+   * — a real signal would also reach unrelated fixtures sharing the process.
+   */
+  signal?: AbortSignal
 }
 
 export type McpHttpRequestHandlerOptions = {
@@ -968,6 +970,8 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
     })
 
     const shutdown = async () => {
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
       logger.info('Shutting down')
       httpServer.close(() => {
         logger.info('Server closed')
@@ -977,5 +981,10 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
 
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)
+
+    if (options.signal) {
+      if (options.signal.aborted) void shutdown()
+      else options.signal.addEventListener('abort', () => void shutdown(), { once: true })
+    }
   })
 }

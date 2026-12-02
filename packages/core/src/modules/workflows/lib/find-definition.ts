@@ -149,8 +149,12 @@ export async function findDefinitionForInstance(
     tenantId: string
     organizationId: string
   },
+  scope?: { tenantId: string; organizationId: string },
 ): Promise<WorkflowDefinition | null> {
-  const dbDef = await em.findOne(WorkflowDefinition, { id: instance.definitionId })
+  const dbDef = await em.findOne(WorkflowDefinition, {
+    id: instance.definitionId,
+    ...(scope ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : {}),
+  })
   if (dbDef) return dbDef
   return resolveCodeDefinitionForInstance(instance)
 }

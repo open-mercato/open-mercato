@@ -52,7 +52,6 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const compoundKey = options.compoundConfig && options.compoundIdentifier
       ? `${clientKey}:${computeEmailHash(options.compoundIdentifier)}`
       : null
-<<<<<<< HEAD
     const identifierFirst = Boolean(!clientIp && options.isolateByIdentifierWithoutTrustedIp && options.compoundConfig && compoundKey)
     let aggregateConsumed = false
     if (identifierFirst && options.compoundConfig && compoundKey) {
@@ -71,17 +70,9 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       }
       const identifierError = await checkRateLimit(rateLimiterService, options.compoundConfig, compoundKey, errorMessage)
       if (identifierError) return { error: identifierError, compoundKey }
-=======
-    const ipKey = !clientIp && options.isolateByIdentifierWithoutTrustedIp && compoundKey
-      ? `identifier:${compoundKey}`
-      : clientKey
-    if (options.ipCheck !== 'untrusted-only' || !clientIp) {
-      const ipError = await checkRateLimit(rateLimiterService, options.ipConfig, ipKey, errorMessage)
-      if (ipError) return { error: ipError, compoundKey: null }
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
     }
 
-    if (!aggregateConsumed) {
+    if (!aggregateConsumed && (options.ipCheck !== 'untrusted-only' || !clientIp)) {
       const ipError = await checkRateLimit(rateLimiterService, options.ipConfig, clientKey, errorMessage)
       if (ipError) return { error: ipError, compoundKey: null }
     }

@@ -417,8 +417,6 @@ describe('isAuthContextValid', () => {
     expect(callOrder).toContain('roleAcl')
   })
 
-<<<<<<< HEAD
-=======
   it('rejects a session credential bearing an obsolete login email', async () => {
     mockFindOneByEntity({
       session: validSession,
@@ -445,24 +443,6 @@ describe('isAuthContextValid', () => {
     })).resolves.toBeNull()
   })
 
-  it.each([true, false])('honors the injected SSO session eligibility result (%s)', async (eligible) => {
-    const user = { id: userId, tenantId, organizationId }
-    const session = {
-      ...validSession,
-      ssoProvenance: { configId: organizationId, configUpdatedAt: 1 },
-    }
-    mockFindOneByEntity({ session, user })
-    const isSessionEligible = jest.fn().mockResolvedValue(eligible)
-    const auth = { sub: userId, sid: sessionId, tenantId, orgId: organizationId, roles: [] }
-
-    const result = await resolveCanonicalStaffAuthContext(em, auth, () => ({ isSessionEligible }))
-
-    expect(result).toEqual(eligible ? { ...auth, isSuperAdmin: false } : null)
-    expect(isSessionEligible).toHaveBeenCalledWith(session, user)
-    await expect(resolveCanonicalStaffAuthContext(em, auth)).resolves.toBeNull()
-  })
-
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
   it('skips user integrity lookup for api key auth', async () => {
     await expect(
       isAuthContextValid(em, {

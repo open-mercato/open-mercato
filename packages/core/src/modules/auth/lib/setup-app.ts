@@ -20,13 +20,7 @@ import {
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD
-=======
 import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
-import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
-import type { TenantSetupScope } from '@open-mercato/shared/modules/setup'
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 
 const logger = createLogger('auth').child({ component: 'setup' })
 

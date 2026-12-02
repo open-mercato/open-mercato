@@ -1,12 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
-<<<<<<< HEAD
-import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-=======
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { SsoUserDeactivation } from '../../data/entities'
