@@ -14,6 +14,8 @@ import { MfaEnforcementService } from './services/MfaEnforcementService'
 import { MfaAdminService } from './services/MfaAdminService'
 import { SudoChallengeService } from './services/SudoChallengeService'
 import { CustomerMfaPrincipalResolver } from './services/CustomerMfaPrincipalResolver'
+import { PortalMfaGate } from './services/PortalMfaGate'
+import { CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { mfaProviders as defaultMfaProviders } from './security.mfa-providers'
 
 export function register(container: AppContainer) {
@@ -39,6 +41,7 @@ export function register(container: AppContainer) {
     mfaEnforcementService: asClass(MfaEnforcementService).scoped(),
     mfaAdminService: asClass(MfaAdminService).scoped(),
     sudoChallengeService: asClass(SudoChallengeService).scoped(),
+    [CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY]: asClass(PortalMfaGate).scoped(),
   })
 }
 
