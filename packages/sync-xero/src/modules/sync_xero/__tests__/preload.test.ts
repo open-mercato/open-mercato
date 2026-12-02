@@ -18,11 +18,14 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
-const em = { fork: () => em } as unknown as EntityManager
+const pageEm = {} as EntityManager
+const fork = jest.fn(() => pageEm)
+const em = { fork } as unknown as EntityManager
 
 beforeEach(() => {
   mockFindWithDecryption.mockReset()
   mockLoadCustomFieldValues.mockReset()
+  fork.mockClear()
 })
 
 describe('loadXeroRunIndex', () => {
@@ -35,7 +38,8 @@ describe('loadXeroRunIndex', () => {
     const index = await loadXeroRunIndex(em, scope)
 
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
-    expect(mockFindWithDecryption).toHaveBeenCalledWith(em, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
+    expect(fork).toHaveBeenCalledWith({ clear: true })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(pageEm, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
     expect(index.lookup('org:c1')).toBe('e1')
     expect(index.isMapped('e1')).toBe(true)
     expect(index.lookup('org:c2')).toBeNull()
@@ -55,10 +59,12 @@ describe('loadXeroRunIndex', () => {
     const index = await loadXeroRunIndex(em, scope)
 
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
-    expect(mockFindWithDecryption).toHaveBeenNthCalledWith(1, em, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
+    expect(fork).toHaveBeenCalledTimes(2)
+    expect(fork).toHaveBeenNthCalledWith(2, { clear: true })
+    expect(mockFindWithDecryption).toHaveBeenNthCalledWith(1, pageEm, SyncExternalIdMapping, mappingFilter, pageOptions, scope)
     expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
       2,
-      em,
+      pageEm,
       SyncExternalIdMapping,
       { ...mappingFilter, id: { $gt: firstPage[firstPage.length - 1].id } },
       pageOptions,

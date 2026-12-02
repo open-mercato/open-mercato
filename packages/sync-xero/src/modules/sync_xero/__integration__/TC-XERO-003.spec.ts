@@ -3,13 +3,12 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import {
   createRoleFixture,
   createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { createCompanyFixture } from '@open-mercato/core/helpers/integration/crmFixtures'
 import {
   closeXeroSeamOrganization,
+  deleteByIdOrThrow,
   openXeroSeamOrganization,
   runCleanupSteps,
   signInToOrganization,
@@ -68,9 +67,9 @@ test.describe('TC-XERO-003: the Xero badge on the Company page', () => {
     roleId = null
     await runCleanupSteps('TC-XERO-003 teardown', [
       () => closeXeroSeamOrganization(request, adminToken, other),
-      ...companies.map((companyId) => () => deleteEntityIfExists(request, organization?.token ?? null, '/api/customers/companies', companyId)),
-      () => deleteUserIfExists(request, adminToken, viewerId),
-      () => deleteRoleIfExists(request, adminToken, viewerRoleId),
+      ...companies.map((companyId) => () => deleteByIdOrThrow(request, organization?.token ?? null, '/api/customers/companies', companyId)),
+      () => deleteByIdOrThrow(request, adminToken, '/api/auth/users', viewerId),
+      () => deleteByIdOrThrow(request, adminToken, '/api/auth/roles', viewerRoleId),
       () => closeXeroSeamOrganization(request, adminToken, organization),
     ])
   })

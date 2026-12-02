@@ -2,8 +2,6 @@
 import {
   createRoleFixture,
   createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
@@ -17,6 +15,7 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { XERO_TEST_FAKES_PATH } from '../__integration__/helpers/xeroTestFakes'
 import {
   closeXeroSeamOrganization,
+  deleteByIdOrThrow,
   openXeroSeamOrganization,
   runCleanupSteps,
   XERO_SEAM_ORGANIZATION_FEATURES,
@@ -33,8 +32,6 @@ jest.mock('@open-mercato/core/helpers/integration/generalFixtures', () => ({
 jest.mock('@open-mercato/core/helpers/integration/authFixtures', () => ({
   createRoleFixture: jest.fn(),
   createUserFixture: jest.fn(),
-  deleteRoleIfExists: jest.fn(async () => undefined),
-  deleteUserIfExists: jest.fn(async () => undefined),
   setUserAclVisibility: jest.fn(async () => undefined),
 }))
 jest.mock('@open-mercato/core/helpers/integration/dbFixtures', () => ({
@@ -49,12 +46,12 @@ const sqlCalls: Array<{ text: string; values?: readonly unknown[] }> = []
 
 type FetchCall = { path: string; method: string; data?: unknown; authorization?: string }
 
-function fakeRequest(calls: FetchCall[], probeStatus: number) {
+function fakeRequest(calls: FetchCall[], probeStatus: number, deleteStatus = 200) {
   return {
     fetch: async (path: string, options: { method: string; data?: unknown; headers?: Record<string, string> }) => {
       calls.push({ path, method: options.method, data: options.data, authorization: options.headers?.Authorization })
       const isProbe = (options.data as { action?: string } | undefined)?.action === '__probe__'
-      const status = isProbe ? probeStatus : 200
+      const status = isProbe ? probeStatus : options.method === 'DELETE' ? deleteStatus : 200
       const body = isProbe && status === 404 ? { error: 'Not found' } : { reset: true, mappings: 0 }
       return {
         ok: () => status >= 200 && status < 300,
@@ -71,9 +68,7 @@ const fixtureMocks = [
   createUserFixture,
   setUserAclVisibility,
   getAuthToken,
-  deleteUserIfExists,
   deleteUserAclInDb,
-  deleteRoleIfExists,
   deleteIntegrationCredentialsInDb,
   deleteOrganizationInDb,
   withClient,
@@ -143,11 +138,11 @@ describe('the throwaway organization behind TC-XERO-005', () => {
 
     expect(calls.slice(1)).toEqual([
       { path: XERO_TEST_FAKES_PATH, method: 'POST', data: { action: 'reset' }, authorization: 'Bearer fixture-token' },
+      { path: expect.stringContaining('/api/auth/users?id=fixture-user'), method: 'DELETE', data: undefined, authorization: 'Bearer admin-token' },
+      { path: expect.stringContaining('/api/auth/roles?id=fixture-role'), method: 'DELETE', data: undefined, authorization: 'Bearer admin-token' },
     ])
     expectNoCredentialWrite(calls)
-    expect(deleteUserIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-user')
     expect(deleteUserAclInDb).toHaveBeenCalledWith('fixture-user')
-    expect(deleteRoleIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-role')
     expect(sqlCalls).toEqual([
       {
         text: expect.stringContaining('delete from custom_field_defs'),
@@ -167,10 +162,11 @@ describe('the throwaway organization behind TC-XERO-005', () => {
 
     await expect(openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')).rejects.toThrow('user create failed')
 
-    expect(calls).toHaveLength(1)
+    expect(calls.slice(1)).toEqual([
+      { path: expect.stringContaining('/api/auth/roles?id=fixture-role'), method: 'DELETE', data: undefined, authorization: 'Bearer admin-token' },
+    ])
     expectNoCredentialWrite(calls)
-    expect(deleteUserIfExists).toHaveBeenCalledWith(request, 'admin-token', null)
-    expect(deleteRoleIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-role')
+    expect(deleteUserAclInDb).not.toHaveBeenCalled()
     expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
   })
@@ -193,6 +189,16 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
   })
 
+  it('makes a failed user delete fail the organization cleanup after the later steps ran', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400, 500)
+    const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
+    await expect(closeXeroSeamOrganization(request, 'admin-token', organization)).rejects.toMatchObject({
+      message: expect.stringContaining('2 of 7 cleanup steps failed'),
+    })
+    expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
   it('keeps the setup error and reports a cleanup failure next to it', async () => {
     const calls: FetchCall[] = []
     const request = fakeRequest(calls, 400)
@@ -210,6 +216,22 @@ describe('the throwaway organization behind TC-XERO-005', () => {
       expect((error.errors[1] as AggregateError).errors).toEqual([cleanupFailure])
     })
   })
+})
+
+describe('deleteByIdOrThrow', () => {
+  it.each([200, 204, 404])('accepts %s', async (status) => {
+    const calls: FetchCall[] = []
+    await expect(deleteByIdOrThrow(fakeRequest(calls, 400, status), 'admin-token', '/api/auth/users', 'user-1')).resolves.toBeUndefined()
+    expect(calls).toEqual([{ path: expect.stringContaining('/api/auth/users?id=user-1'), method: 'DELETE', data: undefined, authorization: 'Bearer admin-token' }])
+  })
+
+  it('throws on any other status and does nothing without an id', async () => {
+    const calls: FetchCall[] = []
+    await expect(deleteByIdOrThrow(fakeRequest(calls, 400, 500), 'admin-token', '/api/auth/users', 'user-1')).rejects.toThrow('DELETE /api/auth/users answered 500')
+    await deleteByIdOrThrow(fakeRequest(calls, 400, 500), 'admin-token', '/api/auth/users', null)
+    expect(calls).toHaveLength(1)
+  })
+
 })
 
 describe('runCleanupSteps', () => {

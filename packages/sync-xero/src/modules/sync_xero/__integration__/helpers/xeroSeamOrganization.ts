@@ -1,10 +1,8 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
   createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
@@ -123,6 +121,22 @@ export async function signInToXeroSeamOrganization(page: Page, organization: Xer
   await signInToOrganization(page, { email: organization.email, password: SEAM_USER_PASSWORD }, organization)
 }
 
+/**
+ * Deletes one record through its CRUD route and throws unless the route answers 2xx or 404, unlike
+ * the core's `delete…IfExists` helpers, which ignore every failure. Does nothing for a `null` id.
+ */
+export async function deleteByIdOrThrow(
+  request: APIRequestContext,
+  token: string | null,
+  path: string,
+  id: string | null,
+): Promise<void> {
+  if (!token || !id) return
+  const response = await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(id)}`, { token })
+  if (response.ok() || response.status() === 404) return
+  throw new Error(`[internal] DELETE ${path} answered ${response.status()}`)
+}
+
 async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<void> {
   await withClient(async (client) => {
     await client.query(
@@ -133,10 +147,11 @@ async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<v
 }
 
 /**
- * Removes only what {@link openXeroSeamOrganization} and the Organisation save created: the seam's
- * rows, the user, the role, the two Xero Company field definitions, and the throwaway organization
- * with its credential rows. Every step runs even when an earlier one fails; unexpected failures are
- * thrown together afterwards. Does nothing for `null`.
+ * Cleans up what {@link openXeroSeamOrganization} and the Organisation save created: resets the
+ * seam's rows, deletes the user and the role through their routes (soft deletes), and hard-deletes
+ * the two Xero Company field definitions, the credential rows and the throwaway organization. Every
+ * step runs even when an earlier one fails; unexpected failures are thrown together afterwards.
+ * Does nothing for `null`.
  */
 export async function closeXeroSeamOrganization(
   request: APIRequestContext,
@@ -147,9 +162,9 @@ export async function closeXeroSeamOrganization(
   const { token, userId, roleId, organizationId } = organization
   await runCleanupSteps(`closing Xero seam organization ${organizationId}`, [
     async () => { if (token) await resetXeroFakes(request, token) },
-    () => deleteUserIfExists(request, adminToken, userId),
+    () => deleteByIdOrThrow(request, adminToken, '/api/auth/users', userId),
     async () => { if (userId) await deleteUserAclInDb(userId) },
-    () => deleteRoleIfExists(request, adminToken, roleId),
+    () => deleteByIdOrThrow(request, adminToken, '/api/auth/roles', roleId),
     () => deleteXeroFieldDefinitionsInDb(organizationId),
     () => deleteIntegrationCredentialsInDb(organizationId),
     () => deleteOrganizationInDb(organizationId),
