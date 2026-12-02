@@ -52,5 +52,5 @@ Merge the latest `origin/main` into `cez/5a709a12`, cleanly resolve merge confli
 ### Phase 2: Merge latest main and resolve conflicts
 
 - [x] 2.1 Merge origin/main into cez/5a709a12 and resolve conflicts in apps/mercato/src/__tests__/api-authorization.test.ts and packages/core/package.json, verifying API dispatcher and create-app template parity — ff9a706a02
-- [ ] 2.2 Run full configured validation gate on the merged branch and fix any regressions
+- [x] 2.2 Run full configured validation gate on the merged branch and fix any regressions — ff9a706a02
 - [ ] 2.3 Run authoritative om-auto-review-pr --autofix pass and address any actionable findings
