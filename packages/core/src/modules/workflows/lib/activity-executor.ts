@@ -27,6 +27,12 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
+import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
 } from './definition-grant'
@@ -258,6 +264,7 @@ export interface ActivityExecutionResult {
   success: boolean
   output?: any
   error?: string
+  errorCode?: WorkflowFailureCode
   retryCount: number
   executionTimeMs: number
   async?: boolean // Marks activity as async (queued)
@@ -684,6 +691,7 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
+    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -1619,13 +1627,15 @@ function tryResolveAgentWorkflowBridge(
   }
 }
 
-class InvokeAgentTriggerGrantError extends Error {}
+class InvokeAgentTriggerGrantError extends Error {
+  readonly code = INVOKE_AGENT_TRIGGER_GRANT_REQUIRED
+}
 
 export async function createInvokeAgentTriggerGrantError(): Promise<Error> {
   const { t } = await resolveTranslations()
   return new InvokeAgentTriggerGrantError(t(
-    'workflows.errors.invokeAgent.triggerGrantRequired',
-    'Grant this workflow the features the agent needs before running it from an event trigger.',
+    INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+    INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
   ))
 }
 
