@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
+  deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
@@ -19,6 +21,8 @@ test('keeps message content private in audit history and exports', async ({ requ
   const userIds: string[] = []
   const messages: { id: string; token: string }[] = []
   let roleId: string | null = null
+  let otherRoleId: string | null = null
+  let otherOrganizationId: string | null = null
 
   try {
     roleId = await createRoleFixture(request, setupToken, { tenantId, name: `message-audit-${seed}` })
@@ -111,11 +115,42 @@ test('keeps message content private in audit history and exports', async ({ requ
     const ownerExport = await exportActionLogs(request, sender.token, draftHistory)
     expect(ownerExport.status()).toBe(200)
     expect(await ownerExport.text()).toContain(updatedBody)
+
+    otherOrganizationId = await createOrganizationFixture(request, setupToken, {
+      tenantId,
+      name: `Message audit other organization ${seed}`,
+    })
+    otherRoleId = await createRoleFixture(request, setupToken, { tenantId, name: `message-audit-other-${seed}` })
+    await setRoleAclFeatures(request, setupToken, {
+      roleId: otherRoleId,
+      features: ['audit_logs.view_self', 'audit_logs.view_tenant'],
+      organizations: [otherOrganizationId],
+    })
+    const otherEmail = `message-audit-other-${seed}@example.com`
+    userIds.push(await createUserFixture(request, setupToken, {
+      email: otherEmail,
+      password,
+      organizationId: otherOrganizationId,
+      roles: [otherRoleId],
+    }))
+    const otherToken = await getAuthToken(request, otherEmail, password)
+    const otherHistory = await listActionLogs(request, otherToken, sentHistory)
+    expect(otherHistory.status).toBe(200)
+    expect(otherHistory.body?.canViewTenant).toBe(true)
+    expect(otherHistory.body?.items).toEqual([])
+    const otherExport = await exportActionLogs(request, otherToken, sentHistory)
+    expect(otherExport.status()).toBe(200)
+    const otherCsv = await otherExport.text()
+    expect(otherCsv).not.toContain(sentId)
+    expect(otherCsv).not.toContain(body)
+    expect(otherCsv).not.toContain(replyBody)
   } finally {
     for (const message of messages.reverse()) {
       await apiRequest(request, 'DELETE', `/api/messages/${message.id}`, { token: message.token }).catch(() => undefined)
     }
     for (const userId of userIds) await deleteUserIfExists(request, setupToken, userId)
+    await deleteRoleIfExists(request, setupToken, otherRoleId)
     await deleteRoleIfExists(request, setupToken, roleId)
+    await deleteOrganizationIfExists(request, setupToken, otherOrganizationId)
   }
 })

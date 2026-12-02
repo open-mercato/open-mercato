@@ -19,6 +19,7 @@ type AuditEntry = Parameters<ActionLogRedactionProvider['loadContext']>[3][numbe
 
 const uuid = z.uuid()
 const AUTHORITY_BATCH_SIZE = 500
+const CHANNEL_LOOKUP_CONCURRENCY = 8
 
 async function loadReadableEntries(
   em: EntityManager,
@@ -28,7 +29,7 @@ async function loadReadableEntries(
 ): Promise<ReadonlySet<AuditEntry>> {
   const messageIds = Array.from(entriesByMessageId.keys())
   const { userId, tenantId, organizationId } = scope
-  const channelAccess = new Map<string, Promise<boolean>>()
+  const channelCandidates = new Map<string, { message: Message; entries: AuditEntry[] }>()
   const readable = new Set<AuditEntry>()
 
   for (let offset = 0; offset < messageIds.length; offset += AUTHORITY_BATCH_SIZE) {
@@ -70,14 +71,21 @@ async function loadReadableEntries(
           || !snapshots.every((snapshot) => wasPublicOnThread(snapshot, message))) continue
 
         const threadId = message.threadId ?? message.id
-        let canReadThread = channelAccess.get(threadId)
-        if (!canReadThread) {
-          canReadThread = hasChannelThreadReadAccess(caller, scope, message)
-          channelAccess.set(threadId, canReadThread)
-        }
-        if (await canReadThread) readable.add(entry)
+        const candidate = channelCandidates.get(threadId) ?? { message, entries: [] }
+        candidate.entries.push(entry)
+        channelCandidates.set(threadId, candidate)
       }
     }
+  }
+
+  const candidates = Array.from(channelCandidates.values())
+  for (let offset = 0; offset < candidates.length; offset += CHANNEL_LOOKUP_CONCURRENCY) {
+    const batch = candidates.slice(offset, offset + CHANNEL_LOOKUP_CONCURRENCY)
+    await Promise.all(batch.map(async ({ message, entries }) => {
+      if (await hasChannelThreadReadAccess(caller, scope, message)) {
+        for (const entry of entries) readable.add(entry)
+      }
+    }))
   }
 
   return readable
