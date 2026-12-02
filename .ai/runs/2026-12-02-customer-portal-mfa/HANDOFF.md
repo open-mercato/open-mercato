@@ -1,16 +1,16 @@
 # Handoff — 2026-12-02-customer-portal-mfa
 
-**Last updated:** 2026-12-02T11:06:03Z
+**Last updated:** 2026-12-02T11:28:44Z
 **Branch:** feat/customer-portal-mfa
 **PR:** https://github.com/open-mercato/open-mercato/pull/11510 (draft, claimed: run 7d68b56a-79f9-43d4-83c7-a05d4d7acd48, lock refs/om-locks/pr-11510 @7361bf5e9e, claim comment 7342006178)
-**Current phase/step:** Step 2.1
-**Last commit:** 6d4d98ea71 — feat(security): guard backoffice MFA subscribers and clean up deleted customer principals
+**Current phase/step:** Step 3.1
+**Last commit:** c3c12a2342 — refactor(security): revoke other portal sessions through the customer session service
 
 ## What just happened
-- Checkpoint 3: Steps 1.1–1.4 (Phase 1 close) verified (5aad1ef112..6d4d98ea71).
+- Checkpoint 4: Steps 2.1–2.5 + 2.4-review-fix (Phase 2 close) verified (5d6b68537e..c3c12a2342).
 
 ## Next concrete action
-- Step 2.1: CustomerMfaPrincipalResolver
+- Step 3.1: portal challenge routes and pending-token enrolment support
 
 ## Blockers / open questions
 - none

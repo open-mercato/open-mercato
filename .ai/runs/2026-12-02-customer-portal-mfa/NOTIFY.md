@@ -19,3 +19,6 @@
 
 ## 2026-12-02T11:06:03Z — checkpoint 3 (Steps 1.1–1.4 (Phase 1 close))
 - Phase 1 closed; security 630 unit tests + enterprise typecheck green. The backoffice integration regression is deferred to the Phase 3 ephemeral boot. Follow-up: add portal.security.mfa.manage to the customer role editor's feature list in 3.3.
+
+## 2026-12-02T11:28:44Z — checkpoint 4 (Steps 2.1–2.5 + 2.4-review-fix (Phase 2 close))
+- Phase 2 closed: 718 security unit tests, both typechecks green. Review fix: session revocation goes through the OSS service instead of a cross-module table write.

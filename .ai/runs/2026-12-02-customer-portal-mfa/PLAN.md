@@ -25,12 +25,12 @@
 | 1 | 1.2 | Make MFA services principal-aware with MfaPrincipal overloads | dispatch:capable | done | bdf3e8127a |
 | 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | done | 4c98cccd18 |
 | 1 | 1.4 | Subscriber principal guards and customer-user deletion cleanup | dispatch | done | 6d4d98ea71 |
-| 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | done | pending |
-| 2 | 2.2 | Add the portal MFA pending token library | dispatch | done | pending |
-| 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | done | pending |
-| 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | done | pending |
-| 2 | 2.5 | Integration test TC-SEC-PORTAL-001 (portal enrolment) | dispatch | done | pending |
-| 2 | 2.4-review-fix | Revoke other portal sessions through customerSessionService instead of writing its table | inline | done | pending |
+| 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | done | 5d6b68537e |
+| 2 | 2.2 | Add the portal MFA pending token library | dispatch | done | 99ec7381b2 |
+| 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | done | 1f2fef58c9 |
+| 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | done | f4f8b92a33 |
+| 2 | 2.5 | Integration test TC-SEC-PORTAL-001 (portal enrolment) | dispatch | done | 82f7c42114 |
+| 2 | 2.4-review-fix | Revoke other portal sessions through customerSessionService instead of writing its table | inline | done | c3c12a2342 |
 | 3 | 3.1 | Portal challenge routes and pending-token enrolment support | dispatch:capable | todo | — |
 | 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | todo | — |
 | 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | todo | — |
