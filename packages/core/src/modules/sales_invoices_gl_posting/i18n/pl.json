@@ -12,6 +12,7 @@
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Przypisz dokładnie jedno konto przychodów do każdej pozycji faktury.",
   "sales_invoices_gl_posting.errors.invalidPostingRequest": "Żądanie zaksięgowania jest nieprawidłowe.",
   "sales_invoices_gl_posting.errors.invalidRequest": "Żądanie zapisu ustawień jest nieprawidłowe.",
+  "sales_invoices_gl_posting.errors.invoiceGuardBusy": "Ta faktura jest właśnie księgowana. Spróbuj wprowadzić zmianę za chwilę.",
   "sales_invoices_gl_posting.errors.invoiceIdRequired": "Nie udało się ustalić, której faktury dotyczy ta zmiana, więc nie została zapisana.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "Nie znaleziono faktury sprzedaży.",
   "sales_invoices_gl_posting.errors.invoicePosted": "Ta faktura jest zaksięgowana. Zamiast ją zmieniać, skoryguj ją notą kredytową.",

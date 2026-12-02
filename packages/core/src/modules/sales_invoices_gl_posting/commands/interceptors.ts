@@ -6,30 +6,25 @@ import type {
 } from '@open-mercato/shared/lib/commands/command-interceptor'
 import { requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { decimalsEqual, resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { SalesInvoice } from '@open-mercato/core/modules/sales/data/entities'
+import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { SalesInvoiceGlPosting } from '../data/entities'
+import {
+  GUARDED_AMOUNT_FIELDS,
+  findGuardedInvoiceSnapshot,
+  type GuardedInvoiceSnapshot,
+} from '../lib/guardedInvoiceSnapshot'
+import { resolveSalesEntityIds } from '../lib/invoiceReadModel'
+import { postingLockKey } from '../lib/postingLock'
+
+export { GUARDED_AMOUNT_FIELDS }
 
 export const POSTED_INVOICE_GUARD_ID = 'sales_invoices_gl_posting.posted-invoice-guard'
 
-/** Header amounts the journal entry is built from; settlement amounts (paid, outstanding) stay editable. */
-export const GUARDED_AMOUNT_FIELDS = [
-  'subtotalNetAmount',
-  'subtotalGrossAmount',
-  'discountTotalAmount',
-  'taxTotalAmount',
-  'grandTotalNetAmount',
-  'grandTotalGrossAmount',
-] as const
-
-type StoredInvoice = {
-  invoiceNumber: string
-  currencyCode: string
-  issueDate?: Date | null
-  order?: { id: string } | null
-} & Record<(typeof GUARDED_AMOUNT_FIELDS)[number], string>
+type StoredInvoice = GuardedInvoiceSnapshot
 
 type Candidate = Record<string, unknown>
 
@@ -55,7 +50,7 @@ export function changedPostedInvoiceFields(candidate: Candidate, invoice: Stored
   if (candidate.invoiceNumber !== undefined && candidate.invoiceNumber !== invoice.invoiceNumber) changed.push('invoiceNumber')
   if (candidate.currencyCode !== undefined && candidate.currencyCode !== invoice.currencyCode) changed.push('currencyCode')
   if (candidate.issueDate !== undefined && !sameInstant(candidate.issueDate, invoice.issueDate ?? null)) changed.push('issueDate')
-  if (candidate.orderId !== undefined && (candidate.orderId ?? null) !== (invoice.order?.id ?? null)) changed.push('orderId')
+  if (candidate.orderId !== undefined && (candidate.orderId ?? null) !== invoice.orderId) changed.push('orderId')
   for (const field of GUARDED_AMOUNT_FIELDS) {
     const exact = candidate[`${field}Exact`]
     const legacy = candidate[field]
@@ -83,10 +78,6 @@ export function resolveInvoiceId(...sources: unknown[]): string | null {
   return null
 }
 
-function forkEm(context: CommandInterceptorContext): EntityManager {
-  return (context.container.resolve('em') as EntityManager).fork()
-}
-
 async function findPosting(em: EntityManager, invoiceId: string, context: CommandInterceptorContext) {
   const tenantId = context.auth?.tenantId ?? null
   return findOneWithDecryption(
@@ -98,15 +89,17 @@ async function findPosting(em: EntityManager, invoiceId: string, context: Comman
   )
 }
 
-async function loadStoredInvoice(em: EntityManager, posting: SalesInvoiceGlPosting): Promise<StoredInvoice | null> {
-  const invoice = await findOneWithDecryption(
-    em,
-    SalesInvoice,
-    { id: posting.salesInvoiceId, tenantId: posting.tenantId, organizationId: posting.organizationId },
-    undefined,
+async function loadStoredInvoice(
+  posting: SalesInvoiceGlPosting,
+  context: CommandInterceptorContext,
+): Promise<StoredInvoice | null> {
+  const { translate } = await resolveTranslations()
+  return findGuardedInvoiceSnapshot(
+    context.container.resolve('queryEngine') as QueryEngine,
+    resolveSalesEntityIds(translate),
     { tenantId: posting.tenantId, organizationId: posting.organizationId },
+    posting.salesInvoiceId,
   )
-  return invoice as StoredInvoice | null
 }
 
 async function refusal(fields: string[]): Promise<CommandInterceptorBeforeResult> {
@@ -140,6 +133,44 @@ async function invoiceIdRequired(): Promise<CommandInterceptorBeforeResult> {
   }
 }
 
+async function guardBusy(): Promise<CommandInterceptorBeforeResult> {
+  const { translate } = await resolveTranslations()
+  return {
+    ok: false,
+    status: 503,
+    body: {
+      error: translate(
+        'sales_invoices_gl_posting.errors.invoiceGuardBusy',
+        'This invoice is being posted to the ledger right now. Try the change again in a moment.',
+      ),
+      code: 'INVOICE_POSTING_IN_PROGRESS',
+    },
+  }
+}
+
+async function checkInvoiceWrite(
+  em: EntityManager,
+  commandId: string,
+  invoiceId: string,
+  candidate: Candidate | null,
+  context: CommandInterceptorContext,
+): Promise<CommandInterceptorBeforeResult | void> {
+  const posting = await findPosting(em, invoiceId, context)
+  if (!posting) return
+  if (commandId !== 'sales.invoices.update') return refusal([])
+  const invoice = await loadStoredInvoice(posting, context)
+  if (!invoice) return refusal([])
+  const changed = changedPostedInvoiceFields(candidate ?? {}, invoice)
+  if (changed.length > 0) return refusal(changed)
+}
+
+/**
+ * Checks a write under the invoice posting lock (`postingLockKey`), so it
+ * never runs while a posting of the same invoice is in flight: it sees either
+ * no posting, or the committed one. When the lock is not free before the wait
+ * deadline, the write is refused with 503 `INVOICE_POSTING_IN_PROGRESS`
+ * instead of passing unchecked.
+ */
 async function guardInvoiceWrite(
   commandId: string,
   invoiceId: string | null,
@@ -147,14 +178,15 @@ async function guardInvoiceWrite(
   context: CommandInterceptorContext,
 ): Promise<CommandInterceptorBeforeResult | void> {
   if (!invoiceId) return invoiceIdRequired()
-  const em = forkEm(context)
-  const posting = await findPosting(em, invoiceId, context)
-  if (!posting) return
-  if (commandId !== 'sales.invoices.update') return refusal([])
-  const invoice = await loadStoredInvoice(em, posting)
-  if (!invoice) return refusal([])
-  const changed = changedPostedInvoiceFields(candidate ?? {}, invoice)
-  if (changed.length > 0) return refusal(changed)
+  const em = context.container.resolve('em') as EntityManager
+  try {
+    return await withAdvisoryXactLock(em, postingLockKey(invoiceId), (txEm) =>
+      checkInvoiceWrite(txEm, commandId, invoiceId, candidate, context),
+    )
+  } catch (err) {
+    if (err instanceof AdvisoryLockUnavailableError) return guardBusy()
+    throw err
+  }
 }
 
 type InvoiceUndoPayload = { before?: { invoice?: Candidate & { id?: string } } | null }

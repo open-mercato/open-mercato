@@ -12,6 +12,7 @@
   "sales_invoices_gl_posting.errors.invalidLineAccounts": "Asigna exactamente una cuenta de ingresos a cada línea de la factura.",
   "sales_invoices_gl_posting.errors.invalidPostingRequest": "La solicitud de contabilización no es válida.",
   "sales_invoices_gl_posting.errors.invalidRequest": "La solicitud de configuración no es válida.",
+  "sales_invoices_gl_posting.errors.invoiceGuardBusy": "Esta factura se está contabilizando ahora mismo. Vuelve a intentar el cambio en un momento.",
   "sales_invoices_gl_posting.errors.invoiceIdRequired": "No se pudo identificar la factura a la que se refiere este cambio, por lo que no se aplicó.",
   "sales_invoices_gl_posting.errors.invoiceNotFound": "No se encontró la factura de venta.",
   "sales_invoices_gl_posting.errors.invoicePosted": "Esta factura está contabilizada. Corrígela con una nota de crédito en lugar de modificarla.",

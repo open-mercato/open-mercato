@@ -3,11 +3,50 @@ import {
   runCommandInterceptorsBefore,
   runCommandInterceptorsBeforeUndo,
 } from '@open-mercato/shared/lib/commands/command-interceptor-runner'
-import { SalesInvoice } from '@open-mercato/core/modules/sales/data/entities'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { SalesInvoiceGlPosting } from '../../data/entities'
 
 type Row = Record<string, unknown>
 const store = new Map<unknown, Row[]>()
+const SalesInvoice = 'sales:sales_invoice'
+const lockKeys: string[] = []
+const mockLock = jest.fn()
+const queryCalls: Array<{ entityId: string; options: QueryOptions }> = []
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/db/advisoryLock')
+  return {
+    AdvisoryLockUnavailableError: actual.AdvisoryLockUnavailableError,
+    withAdvisoryXactLock: (em: unknown, key: string, fn: (txEm: unknown) => Promise<unknown>) => mockLock(em, key, fn),
+  }
+})
+
+jest.mock('@open-mercato/shared/lib/encryption/entityIds', () => ({
+  getEntityIds: () => ({ sales: { sales_invoice: 'sales:sales_invoice', sales_invoice_line: 'sales:sales_invoice_line' } }),
+}))
+
+const queryEngine = {
+  query: async (entityId: string, options: QueryOptions) => {
+    queryCalls.push({ entityId, options })
+    const id = (options.filters as { id: { $eq: string } }).id.$eq
+    const items = (store.get(entityId) ?? [])
+      .filter((row) => row.id === id && row.tenantId === options.tenantId && (options.organizationIds ?? []).includes(row.organizationId as string))
+      .map((row) => ({
+        id: row.id,
+        invoice_number: row.invoiceNumber,
+        currency_code: row.currencyCode,
+        issue_date: row.issueDate,
+        order_id: (row.order as { id: string } | undefined)?.id ?? null,
+        subtotal_net_amount: row.subtotalNetAmount,
+        subtotal_gross_amount: row.subtotalGrossAmount,
+        discount_total_amount: row.discountTotalAmount,
+        tax_total_amount: row.taxTotalAmount,
+        grand_total_net_amount: row.grandTotalNetAmount,
+        grand_total_gross_amount: row.grandTotalGrossAmount,
+      }))
+    return { items, total: items.length, page: 1, pageSize: 1 }
+  },
+}
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (_em: unknown, entity: unknown, where: Row) =>
@@ -18,6 +57,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { changedPostedInvoiceFields, interceptors, resolveInvoiceId } from '../interceptors'
 
 const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -47,7 +87,9 @@ function context(commandId: string): CommandInterceptorContext {
     commandId,
     auth: { sub: 'user-without-module-features', tenantId: TENANT, orgId: ORG } as CommandInterceptorContext['auth'],
     selectedOrganizationId: ORG,
-    container: { resolve: () => ({ fork: () => ({}) }) } as unknown as CommandInterceptorContext['container'],
+    container: {
+      resolve: (name: string) => (name === 'queryEngine' ? queryEngine : { name }),
+    } as unknown as CommandInterceptorContext['container'],
   }
 }
 
@@ -56,6 +98,13 @@ async function update(input: Row) {
 }
 
 beforeEach(() => {
+  lockKeys.length = 0
+  queryCalls.length = 0
+  mockLock.mockReset()
+  mockLock.mockImplementation(async (_em: unknown, key: string, fn: (txEm: unknown) => Promise<unknown>) => {
+    lockKeys.push(key)
+    return fn({ tx: true })
+  })
   store.clear()
   store.set(SalesInvoiceGlPosting, [{ salesInvoiceId: POSTED, tenantId: TENANT, organizationId: ORG }])
   store.set(SalesInvoice, [storedInvoice])
@@ -66,6 +115,31 @@ describe('posted invoice guard', () => {
     expect(interceptors).toHaveLength(1)
     expect(interceptors[0].features).toBeUndefined()
     expect(interceptors[0].targetCommand).toBe('sales.invoices.*')
+  })
+
+  it('checks every write under the invoice posting lock and reads the stored invoice through the query engine', async () => {
+    await update({ id: POSTED, invoiceNumber: 'FV/2' })
+    expect(lockKeys).toEqual([`sales_invoices_gl_posting:invoice:${POSTED}`])
+    expect(queryCalls).toHaveLength(1)
+    expect(queryCalls[0]).toMatchObject({
+      entityId: SalesInvoice,
+      options: { tenantId: TENANT, organizationId: ORG, organizationIds: [ORG], withDeleted: true, filters: { id: { $eq: POSTED } } },
+    })
+    await update({ id: UNPOSTED, invoiceNumber: 'FV/2' })
+    expect(lockKeys).toEqual([`sales_invoices_gl_posting:invoice:${POSTED}`, `sales_invoices_gl_posting:invoice:${UNPOSTED}`])
+    expect(queryCalls).toHaveLength(1)
+  })
+
+  it('refuses the write with 503 when the posting lock is not free before the deadline, instead of letting it through', async () => {
+    mockLock.mockRejectedValueOnce(new AdvisoryLockUnavailableError('deadline', 'key'))
+    const result = await update({ id: UNPOSTED, dueDate: '2027-01-15' })
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatchObject({ status: 503, body: expect.objectContaining({ code: 'INVOICE_POSTING_IN_PROGRESS' }) })
+  })
+
+  it('does not swallow an unexpected failure of the guard check', async () => {
+    mockLock.mockRejectedValueOnce(new Error('connection reset'))
+    await expect(update({ id: UNPOSTED, dueDate: '2027-01-15' })).rejects.toThrow('connection reset')
   })
 
   it('refuses a line replacement and real changes of the posting fields, for a user without module features', async () => {
@@ -222,8 +296,28 @@ describe('posted invoice guard: invoice id shapes', () => {
 })
 
 describe('changedPostedInvoiceFields', () => {
+  const snapshot = {
+    invoiceNumber: 'FV/1',
+    currencyCode: 'PLN',
+    issueDate: '2026-11-30T00:00:00.000Z',
+    orderId: ORDER,
+    subtotalNetAmount: '200.0000',
+    subtotalGrossAmount: '246.0000',
+    discountTotalAmount: '0',
+    taxTotalAmount: '46.0000',
+    grandTotalNetAmount: '200.0000',
+    grandTotalGrossAmount: '246.0000',
+  }
+
   it('compares amounts as exact decimals and prefers the exact field', () => {
-    expect(changedPostedInvoiceFields({ grandTotalGrossAmountExact: '246', grandTotalGrossAmount: 246 }, storedInvoice)).toEqual([])
-    expect(changedPostedInvoiceFields({ grandTotalGrossAmountExact: '246.00001' }, storedInvoice)).toEqual(['grandTotalGrossAmount'])
+    expect(changedPostedInvoiceFields({ grandTotalGrossAmountExact: '246', grandTotalGrossAmount: 246 }, snapshot)).toEqual([])
+    expect(changedPostedInvoiceFields({ grandTotalGrossAmountExact: '246.00001' }, snapshot)).toEqual(['grandTotalGrossAmount'])
+  })
+
+  it('compares the order and the issue date with the stored values', () => {
+    expect(changedPostedInvoiceFields({ orderId: ORDER, issueDate: new Date('2026-11-30T00:00:00.000Z') }, snapshot)).toEqual([])
+    expect(changedPostedInvoiceFields({ orderId: null }, { ...snapshot, orderId: null })).toEqual([])
+    expect(changedPostedInvoiceFields({ orderId: ORDER }, { ...snapshot, orderId: null })).toEqual(['orderId'])
+    expect(changedPostedInvoiceFields({ issueDate: null }, { ...snapshot, issueDate: null })).toEqual([])
   })
 })
