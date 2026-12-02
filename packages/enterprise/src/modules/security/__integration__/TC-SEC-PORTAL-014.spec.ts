@@ -3,11 +3,22 @@ import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/
 import { portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { generateTotpCode } from './helpers/securityFixtures'
 import {
+  PORTAL_MFA_BASE_PATH,
+  createDedicatedPortalOrganization,
+  createEnforcementPolicyInOrganization,
   createPortalMfaUserFixture,
+  createPortalMfaUserInOrganization,
+  deleteDedicatedPortalOrganization,
+  deleteEnforcementPolicy,
   deletePortalMfaUserFixture,
+  deletePortalMfaUserInOrganization,
+  enrollPortalTotp,
   expectedRecoveryCodeCount,
   fetchAdminOrganizationSlug,
+  portalSessionFetch,
+  readPortalMethods,
   setPortalSessionCookies,
+  type DedicatedPortalOrganization,
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
@@ -84,6 +95,49 @@ test.describe('TC-SEC-PORTAL-014: portal security page manages the second factor
       await expect(page.getByRole('button', { name: 'Add authenticator app' })).toBeVisible()
     } finally {
       await deletePortalMfaUserFixture(request, adminToken, fixture)
+    }
+  })
+
+  test('the last method cannot be removed while a portal policy enforces MFA', async ({ page, request }) => {
+    test.slow()
+    let organization: DedicatedPortalOrganization | null = null
+    let fixture: PortalMfaUserFixture | null = null
+    let policyId: string | null = null
+
+    try {
+      organization = await createDedicatedPortalOrganization(request)
+      fixture = await createPortalMfaUserInOrganization(request, organization)
+      const enrollment = await enrollPortalTotp(fixture)
+      policyId = await createEnforcementPolicyInOrganization(request, organization, {
+        audience: 'portal',
+        enforcementDeadline: null,
+      })
+
+      const before = await readPortalMethods(request, enrollment.session)
+      expect(before.methods ?? []).toHaveLength(1)
+      const methodId = before.methods?.[0]?.id
+      expect(typeof methodId, 'the enrolled method id').toBe('string')
+
+      const removal = await portalSessionFetch(
+        request,
+        'DELETE',
+        `${PORTAL_MFA_BASE_PATH}/methods/${methodId as string}`,
+        enrollment.session,
+        { reauth: { currentPassword: fixture.user.password } },
+      )
+      expect(removal.status(), 'removing the last method under enforcement is refused').toBe(409)
+      const after = await readPortalMethods(request, enrollment.session)
+      expect(after.methods ?? [], 'the method is kept').toHaveLength(1)
+
+      await setPortalSessionCookies(page.context(), enrollment.session)
+      await page.goto(`/${organization.orgSlug}/portal/security`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('portal-security-page')).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByTestId('portal-mfa-method-row')).toHaveCount(1)
+      await expect(page.getByRole('button', { name: /^Remove / }), 'the security page disables removal').toBeDisabled()
+    } finally {
+      await deleteEnforcementPolicy(request, organization?.superadminToken ?? null, policyId)
+      await deletePortalMfaUserInOrganization(request, organization, fixture)
+      await deleteDedicatedPortalOrganization(request, organization)
     }
   })
 })
