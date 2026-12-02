@@ -36,4 +36,4 @@ During the outage `FallbackKmsService.getTenantReadDeks` (`packages/shared/src/l
 
 ### Phase 1: Fix and regression test
 
-- [ ] 1.1 Retry empty read-key lists after the Vault recovery cooldown, with a regression test
+- [x] 1.1 Retry empty read-key lists after the Vault recovery cooldown, with a regression test — 157ec34337
