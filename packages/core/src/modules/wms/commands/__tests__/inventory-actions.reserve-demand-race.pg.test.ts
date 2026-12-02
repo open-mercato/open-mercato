@@ -6,6 +6,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
   InventoryBalance,
   InventoryLot,
@@ -134,13 +135,13 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
     // auth: null mirrors the trusted system dispatch the sales-order automation
     // uses (buildCommandContext in salesOrderInventoryAutomation.ts) — this is
     // the actual caller whose race the review flagged.
-    const ctx = {
+    const ctx: CommandRuntimeContext = {
       container: {
         resolve: (token: string) => {
           if (token === 'em') return orm.em
           throw new Error(`Unexpected resolve: ${token}`)
         },
-      },
+      } as CommandRuntimeContext['container'],
       auth: null,
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
@@ -165,8 +166,8 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
     ])
 
     const completed = Promise.allSettled([
-      command.execute(buildInput(warehouseA.id), ctx as any),
-      command.execute(buildInput(warehouseB.id), ctx as any),
+      command.execute(buildInput(warehouseA.id), ctx),
+      command.execute(buildInput(warehouseB.id), ctx),
     ])
 
     let waiters = 0
