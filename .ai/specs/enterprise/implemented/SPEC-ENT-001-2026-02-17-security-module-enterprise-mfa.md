@@ -1909,8 +1909,6 @@ Integration tests for this module must be implemented under the existing QA harn
 
 ## Migration & Backward Compatibility
 
-<<<<<<< HEAD
-=======
 ### MFA removal audit hardening (#9144)
 
 MFA removal no longer records `secret` or `providerMetadata` in audit snapshots,
@@ -1963,25 +1961,6 @@ idempotency, irreversible rollback and absent audit tables.
 Encrypted-command and JSONB fixtures use real AES-GCM payloads and verify that
 unrelated encrypted history and unrelated plaintext commands remain unchanged.
 
-TOTP setup error maintenance (#10013, #10014) keeps the provider confirmation route,
-payloads and `{ error: string }` response shape. Expected setup failures use the existing
-localized error messages: invalid codes and expired setups return 400; missing setups
-return 404. Clients should display these errors and allow retry or setup restart instead
-of treating them as unexpected server failures. Unknown failures retain the generic 500.
-No operator migration, schema, verifier, authentication or rate-limit changes are needed.
-Polish setup/login labels and the built-in TOTP page title use existing translation keys.
-Registration and last-used relative times on MFA method lists follow the UI locale via the
-existing `useDateFnsLocale` helper; no tenant date/time settings are involved.
-
-The emergency-bypass notification change (#5523) corrects shared enabled-module ownership
-for nested ACL wildcards such as `security.mfa.*`. Existing stored role and per-user grants
-can therefore authorize matching features previously discarded by the initialized registry
-across all enabled modules. Before upgrading, operators must audit these grants and replace
-unintended wildcards with approved exact feature IDs. Disabled modules, removed features,
-and tenant/organization restrictions still take precedence; exact, module-level, and global
-grants keep their semantics. See [the operator upgrade instructions](../../../../UPGRADE_NOTES.md#nested-acl-wildcards-now-grant-their-matching-enabled-module-features-5523).
-
->>>>>>> d31eb40b29 (fix(security): redact MFA removal audit history and disable undo (#9578))
 - `POST /api/security/mfa/recovery-codes/regenerate` remains the stable, supported path for creating recovery codes and is now the only generation path.
 - MFA provider confirmation routes keep the existing response shape compatibility bridge (`recoveryCodes?: string[]` remains tolerated by local types/OpenAPI), but the platform no longer populates that field during setup. Consumers must call the regeneration endpoint after enrollment when they need a fresh recovery-code set.
 - Sudo challenge request and response contracts remain unchanged. `targetIdentifier`, `tenantId`, and `organizationId` supplied at verification are compatibility assertions and must exactly match the values captured at initiation.
@@ -2204,6 +2183,12 @@ Ordinary self-service MFA management now requires `security.mfa.manage`, and the
 
 `OM_SECURITY_MFA_EMERGENCY_BYPASS` keeps its fail-closed default (`false`) and bypass semantics. When truthy, the system emits a warn-level structured log via `createLogger('security').child({ component: 'mfa-emergency-bypass' })` with a stable message `MFA emergency bypass is active` and fields `emergencyBypass:true, context` plus call-site context. Startup emits once per process (`context:startup, startup:true`); per-challenge warnings emit only when the flag actually changes the MFA outcome — login `api/interceptors.ts` after claims/service validation (`context:login MFA challenge bypassed, userId`), enrollment `lib/enforcement-redirect.ts` after enforcement/compliance/deadline evaluation (`context:mfa-enrollment-redirect bypassed, userId, pathname, enforced/compliant/overdue or reason`), and sudo `services/SudoChallengeService.ts` only when downgrading an MFA-capable challenge to password (`context:sudo challenge downgraded to password, configuredMethod, availableMfaMethodCount`). No bypass state is returned to clients. Env documentation in `apps/mercato/.env.example`, `packages/create-app/template/.env.example`, and the spec env block is updated to break-glass parity, and unit coverage asserts active/inactive, once-per-process startup, per-path structured fields, and negative cases (compliant, unenforced, non-overdue, password-only, invalid token/service).
 
+### 2026-11-15 — Remove MFA credential audit copies and undo (#9144)
+
+Removed credential fields and replay support from MFA removal auditing; added
+irreversible historical redaction and regression coverage through the command bus
+and PostgreSQL. Security compatibility waiver awaits named human approval.
+
 ### 2026-11-17 — Enforce enrollment at the API request boundary (#9152)
 
 **Problem and scope.** Page redirects alone do not restrict an overdue user's direct business API access. Route-local CRUD interceptors also cannot protect custom reads and command endpoints. The API catch-all must run the security enrollment admission check before invoking every authenticated business handler, including custom routes. Existing page behavior, route metadata, tenant scoping and feature authorization remain authoritative.
@@ -2239,25 +2224,4 @@ The existing `TC-SEC-005` cascade/UI integration fixture also owns a separate or
 
 `TC-SEC-016` retains each main cookie principal's global or module wildcard ACL. A separate user in the same fixture organization, with explicit sales/dashboard and key-creation grants, issues the API key with its own organization-scoped sales/dashboard role. Ordinary users cannot delegate global wildcard access, and their runtime `*` grant confers no delegable features. The test verifies the issuer's login organization and, after the deadline, denies that issuer's cookie while admitting its key, proving the documented noninteractive exemption for a noncompliant key owner. Checked cleanup attempts removal of both users, all three roles, the key and the other fixture records.
 
-<<<<<<< HEAD
 For v0.9, the API dispatcher and app template own their request containers through response completion, error, or cancellation. Authorization and the request interceptor share a lazy container. Disposal waits for pending acquisition and timed-out admission work to settle. A timed-out admission response can finish while that cleanup is pending. The v0.9 container factory and registration behavior are retained.
-=======
-### 2026-11-15 — Remove MFA credential audit copies and undo (#9144)
-
-Removed credential fields and replay support from MFA removal auditing; added
-irreversible historical redaction and regression coverage through the command bus
-and PostgreSQL. Security compatibility waiver awaits named human approval.
-
-### 2026-11-18 — Make recovery-code use and enrollment confirmation atomic (#9673)
-
-Recovery verification claims the matched code with a user- and tenant-scoped conditional update that succeeds only while the code is unused. Concurrent losers return the existing invalid-code result and emit no usage event. Enrollment confirmation serializes by user with a PostgreSQL transaction advisory lock, refreshes pending and invariant reads under the lock, and commits activation before emitting the existing enrollment event. Single-instance provider limits, duplicate-label checks and same-setup rejection retain their existing errors; multi-instance providers still accept distinct labels. Unit and real PostgreSQL lock-barrier regressions cover concurrent recovery use, different and identical setups, duplicate and distinct labels, stale identity-map state, and event emission after commit. No schema, configuration, startup, dependency or public-contract change is required.
-
-### 2026-11-19 — TOTP setup errors and Polish MFA labels (#10013, #10014)
-
-Expected TOTP setup failures use the existing localized HTTP error path without changing
-verification or cleanup. Mocked unit tests cover invalid-code retry, missing/expired setup,
-unknown-error redaction, Polish labels and page title, and custom-provider label fallback.
-The errors are raised with the shared `badRequest`/`notFound` helpers, and PUT route→service→provider
-tests assert failed confirmations neither activate, flush nor emit enrollment. MFA method-list
-relative times are passed the active date-fns locale; `ui.table.registeredAt` is translated in de/es.
->>>>>>> d31eb40b29 (fix(security): redact MFA removal audit history and disable undo (#9578))
