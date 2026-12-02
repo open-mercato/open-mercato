@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerUserFixture,
@@ -32,5 +32,13 @@ test.describe('TC-FORMS-INVALID-ID-002: malformed resume-token submission IDs', 
     } finally {
       await deleteCustomerUserFixture(request, adminToken, customerUserId)
     }
+  })
+
+  test('requires a portal session before returning malformed-ID results', async () => {
+    await withCredentialIsolatedRequest(async (anonymous) => {
+      const response = await anonymous.get('/api/forms/form-submissions/abc/resume-token')
+
+      expect(response.status()).toBe(401)
+    })
   })
 })
