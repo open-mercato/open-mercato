@@ -8,6 +8,39 @@ Enterprise `security` changes who may write tenant-wide settings and how overlap
 - **MFA enforcement combines scopes instead of taking the first match.** MFA is enforced when any applicable platform, tenant or organisation policy enforces it, so an organisation policy with `isEnforced: false` no longer exempts an organisation from a tenant mandate, and a tenant policy no longer opts out of a platform mandate. Allowed methods narrow from the broadest enforced list (a narrower list that shares no method with it is ignored), and the strictest deadline wins, where an enforced policy without a deadline means "enforce now". `getEffectivePolicyForUser`, `isEnforced` and `checkUserCompliance` all follow this rule. Tenants that relied on an organisation-level exemption will see MFA enforced for that organisation after upgrading; remove or relax the broader policy instead.
 - **Sudo protection.** A disabled organisation or tenant sudo configuration no longer turns off step-up when a broader, administrator-created configuration for the same target is enabled; the most specific enabled one applies. Disabling a developer-default target at tenant or organisation level still works as before.
 
+## Enterprise SSO email domains require DNS ownership proof (#10684)
+
+**Security behavior change, enforced by default.** An SSO email domain now routes users to an identity provider only after the configuration's organization proves control of it with a DNS TXT record. Previously any tenant administrator could list `victimcorp.com`, activate a configuration pointing at their own IdP, and capture the login page for every `@victimcorp.com` user (and block the real owner's activation with `409`). Spec: `.ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md`.
+
+What changes with enforcement on (the default, `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION` empty):
+
+- New table `sso_domain_proofs` (migration `Migration20261202110000_sso_domain_proofs`). Existing domains start **unverified**; nothing is auto-verified.
+- `POST /api/sso/config/:id/activate` refuses a configuration without at least one verified domain (`400`, `sso.errors.noVerifiedDomainForActivation`). Already active configurations stay active but do not route until a domain is verified.
+- Adding a domain no longer fails with `409 sso.errors.domainClaimed` when another active configuration lists it; exclusivity moved to the verified claim (one per domain per deployment, enforced by a partial unique index). Deactivation keeps verified claims; removing a domain or deleting the configuration releases them.
+- `POST /api/sso/hrd` accepts the optional `tenantId` the login page already sends, answers `hasSso: true` only for an active configuration that owns the verified claim (and belongs to the selected tenant), and adds a short-lived signed `handoff`. The response shape is otherwise unchanged; an email whose domain is unverified or claimed by another tenant now gets `hasSso: false`.
+- `GET /api/sso/initiate` requires `handoff` (the bundled login widget sends it). The OIDC callback rechecks that the bound domain is still verified and the configuration active. Direct links to `/api/sso/initiate?configId=...` stop working; same-origin browser clients that call HRD first can set `OM_SSO_LEGACY_INITIATION=true` temporarily (HRD then sets an HttpOnly binding cookie). The bridge is default-off and is planned for removal one minor release after this change.
+- The login page no longer hides the password, remember-me and forgot-password controls when SSO is available; SSO is offered as a separate **Continue with SSO** action. `POST /api/auth/login` is unchanged (the stored `ssoRequired` flag is still not enforced by the built-in password handler).
+- New admin APIs: `GET /api/sso/config/:id/domains` now also returns `verification` and `ownershipEnforced`; `POST /api/sso/config/:id/domains/challenge`, `POST /api/sso/config/:id/domains/verify`, and super-admin-only `POST /api/sso/domains/release` (`{ domain, reason }`). New events: `sso.domain.challenge_issued`, `sso.domain.verified`, `sso.domain.released`.
+
+**Before upgrading an installation that uses SSO:**
+
+1. Inventory active SSO configurations and their domains, and name an operator who can reach **Settings -> Single Sign-On** without SSO (a local password account, or another tested recovery route). Do not upgrade an SSO-only installation without one.
+2. Either upgrade with `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` set on **every** app instance (pre-cutover behavior, proof management available), verify each domain on the Domains tab, then clear the variable everywhere and restart; or accept that unverified domains stop routing at upgrade and verify them right after.
+3. Migrate any client that links straight to `/api/sso/initiate?configId=...`, or set `OM_SSO_LEGACY_INITIATION=true` for the transition.
+
+Compatibility mode (`true`) re-opens the domain-squatting exposure; keep it only for the verification window. Release owners must confirm the same steps separately for the `release/v0.9.x` and `release/v0.10.x` backports.
+
+## Enterprise SSO logins now complete local MFA (#7530)
+
+With the Enterprise `security` module enabled, an OIDC SSO login for an account that has an enrolled local MFA factor no longer receives a full staff session at the callback. The callback sets only a 10-minute MFA-pending `auth_token`, clears `session_token`, and redirects to `/login?mfa=sso&challengeId=<id>`; the login page shows the existing challenge panel and `POST /api/security/mfa/verify` finalizes the session, exactly as for password login. Accounts without a local factor, and deployments without the `security` module, keep the previous behavior. The callback path and its normal success redirect are unchanged.
+
+New, additive surfaces:
+
+- `GET /api/security/mfa/challenge?challengeId=` (MFA-pending token only) returns the methods of an outstanding login challenge.
+- `MfaVerificationService.describeChallenge(challengeId, { userId })` and the DI service `loginMfaAdmissionService` (`admit(identity, { source })`), the single MFA admission decision now shared by the `auth/login` interceptor and the SSO callback.
+- `SsoConfig.mfaAssuranceAcrValues` / `mfaAssuranceAmrValues` (migration `Migration20261202100000_sso_mfa_assurance`, default empty). When set, the local challenge is skipped only if the verified ID token's `acr` is one of the accepted values and its `amr` contains every required value. Configure them in the SSO config **General** tab if your IdP already enforces MFA and you do not want a second local factor.
+- `SsoService.handleOidcCallback` accepts an optional fourth `options` argument (`{ mfaAdmission }`) and may return `mfaChallenge: { challengeId }`; in that case `token` is the pending token and `sessionToken` is empty.
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
