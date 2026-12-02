@@ -1,4 +1,8 @@
 {
+  "data_exit.notifications.completed.body": "데이터 반출이 완료되었습니다({status}): {parts}개 아카이브 파트에 {records}개 레코드.",
+  "data_exit.notifications.completed.title": "데이터 반출 완료",
+  "data_exit.notifications.failed.body": "데이터 반출에 실패했습니다({errorCode}). 완료된 파트는 보존되며 작업을 재개할 수 있습니다.",
+  "data_exit.notifications.failed.title": "데이터 반출 실패",
   "data_exit.settings.section": "데이터 및 규정 준수",
   "data_exit.title": "데이터 반출"
 }

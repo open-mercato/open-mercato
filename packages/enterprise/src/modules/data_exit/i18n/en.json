@@ -1,4 +1,8 @@
 {
+  "data_exit.notifications.completed.body": "Your data exit finished ({status}): {records} records in {parts} archive part(s).",
+  "data_exit.notifications.completed.title": "Data exit finished",
+  "data_exit.notifications.failed.body": "Your data exit failed ({errorCode}). Sealed parts are kept and the run can be resumed.",
+  "data_exit.notifications.failed.title": "Data exit failed",
   "data_exit.settings.section": "Data & compliance",
   "data_exit.title": "Data exit"
 }

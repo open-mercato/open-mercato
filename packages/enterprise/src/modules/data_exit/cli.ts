@@ -10,6 +10,7 @@ import { executeDataExit } from './lib/runExecutor'
 import { DataExitPart, DataExitRun, DataExitRunItem } from './data/entities'
 import { createRunRecord, findRun, requestResume } from './lib/runStore'
 import { createRunWorkerDeps } from './lib/runService'
+import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
 import { DATA_EXIT_MAX_ATTEMPTS } from './lib/constants'
 import { DataExitError } from './lib/tableJsonExporter'
@@ -178,7 +179,7 @@ const exportCommand: ModuleCli = {
 }
 
 async function processInline(container: AwilixContainer, runId: string): Promise<RunWorkerOutcome | null> {
-  const deps = createRunWorkerDeps(container)
+  const deps = createRunWorkerDeps(container, createRunLifecycleHooks(container))
   for (let attempt = 1; attempt <= DATA_EXIT_MAX_ATTEMPTS; attempt++) {
     try {
       const outcome = await processDataExitRun(runId, deps)

@@ -1,4 +1,8 @@
 {
+  "data_exit.notifications.completed.body": "Su exportación de datos ha finalizado ({status}): {records} registros en {parts} parte(s) de archivo.",
+  "data_exit.notifications.completed.title": "Exportación de datos finalizada",
+  "data_exit.notifications.failed.body": "Su exportación de datos falló ({errorCode}). Las partes selladas se conservan y la ejecución puede reanudarse.",
+  "data_exit.notifications.failed.title": "La exportación de datos falló",
   "data_exit.settings.section": "Datos y cumplimiento",
   "data_exit.title": "Exportación de datos"
 }

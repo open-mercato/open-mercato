@@ -1,4 +1,8 @@
 {
+  "data_exit.notifications.completed.body": "Ihr Datenexport ist abgeschlossen ({status}): {records} Datensätze in {parts} Archivteil(en).",
+  "data_exit.notifications.completed.title": "Datenexport abgeschlossen",
+  "data_exit.notifications.failed.body": "Ihr Datenexport ist fehlgeschlagen ({errorCode}). Versiegelte Teile bleiben erhalten und der Lauf kann fortgesetzt werden.",
+  "data_exit.notifications.failed.title": "Datenexport fehlgeschlagen",
   "data_exit.settings.section": "Daten & Compliance",
   "data_exit.title": "Datenexport"
 }
