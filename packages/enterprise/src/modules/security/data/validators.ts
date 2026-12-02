@@ -73,7 +73,7 @@ export const portalMfaVerifyRequestSchema = z.object({
 })
 
 export const portalMfaRecoveryRequestSchema = z.object({
-  challengeId: z.string().min(1).max(128),
+  challengeId: z.string().min(1).max(128).optional(),
   code: z.string().trim().min(1).max(64),
 })
 

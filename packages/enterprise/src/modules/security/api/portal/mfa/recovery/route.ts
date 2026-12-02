@@ -45,7 +45,9 @@ export async function POST(req: Request) {
 
   const parsed = portalMfaRecoveryRequestSchema.safeParse(await readJsonRecord(req))
   if (!parsed.success) return securityApiError(400, 'Invalid payload', { ok: false, issues: parsed.error.issues })
-  if (parsed.data.challengeId !== context.claims.challengeId) return portalMfaSignInExpired()
+  if (parsed.data.challengeId !== undefined && parsed.data.challengeId !== context.claims.challengeId) {
+    return portalMfaSignInExpired()
+  }
 
   const failurePrincipal = portalMfaFailurePrincipal(context)
   if (await context.failureLimiter.isExhausted(failurePrincipal)) {
@@ -80,7 +82,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Complete the portal MFA sign-in with a recovery code',
-      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). The recovery code is consumed, the challenge is marked used, the pending cookie is cleared and the customer session cookies are issued. Failures count against the per-principal failure limiter.',
+      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). `challengeId` is optional (the pending cookie binds the challenge); when sent it must match. The recovery code is consumed, the challenge is marked used, the pending cookie is cleared and the customer session cookies are issued. Failures count against the per-principal failure limiter.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaRecoveryRequestSchema,

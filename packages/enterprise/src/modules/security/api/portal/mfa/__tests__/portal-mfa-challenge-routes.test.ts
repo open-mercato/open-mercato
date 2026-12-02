@@ -684,6 +684,30 @@ describe('POST /portal/mfa/recovery', () => {
     expect(setCookieHeader(response)).toContain('customer_auth_token=customer-jwt')
   })
 
+  test('accepts the challenge-panel body without challengeId and binds the pending challenge', async () => {
+    const harness = createHarness()
+
+    const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: { code: 'AAAAA11111' } }))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaVerificationService.markChallengeVerified).toHaveBeenCalledWith(
+      CHALLENGE_ID,
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'recovery_code',
+    )
+  })
+
+  test('rejects a challengeId that does not match the pending sign-in', async () => {
+    const harness = createHarness()
+
+    const response = await verifyRecovery(buildRequest('/recovery', 'POST', {
+      body: { challengeId: 'another-challenge', code: 'AAAAA11111' },
+    }))
+
+    expect(response.status).toBe(401)
+    expect(harness.mfaVerificationService.verifyRecoveryCode).not.toHaveBeenCalled()
+  })
+
   test('records the failure on an invalid code', async () => {
     const harness = createHarness({ recoveryResult: false })
 

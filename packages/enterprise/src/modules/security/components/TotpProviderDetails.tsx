@@ -14,6 +14,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import type { MfaMethod } from '../types'
 import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type TotpSetupResponse = {
   setupId?: string
@@ -79,6 +80,7 @@ export default function TotpProviderDetails({
   onMethodsChanged,
 }: TotpProviderDetailsProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
   const dateLocale = useDateFnsLocale()
   const router = useRouter()
   const [loading, setLoading] = React.useState(false)
@@ -94,7 +96,7 @@ export default function TotpProviderDetails({
     setSetupError(null)
     try {
       const result = await readApiResultOrThrow<TotpSetupResponse>(
-        '/api/security/mfa/provider/totp',
+        buildMfaApiPath(apiBase, 'provider', 'totp'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -112,7 +114,7 @@ export default function TotpProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [hasConfiguredMethod, t])
+  }, [apiBase, hasConfiguredMethod, t])
 
   const confirmSetup = React.useCallback(async () => {
     if (!setup || hasConfiguredMethod || code.trim().length === 0) return
@@ -120,7 +122,7 @@ export default function TotpProviderDetails({
     setSetupError(null)
     try {
       await readApiResultOrThrow<TotpConfirmResponse>(
-        '/api/security/mfa/provider/totp',
+        buildMfaApiPath(apiBase, 'provider', 'totp'),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -148,7 +150,7 @@ export default function TotpProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [code, hasConfiguredMethod, onMethodsChanged, router, setup, t])
+  }, [apiBase, code, hasConfiguredMethod, onMethodsChanged, router, setup, t])
 
   React.useEffect(() => {
     if (hasConfiguredMethod || setup != null) return
