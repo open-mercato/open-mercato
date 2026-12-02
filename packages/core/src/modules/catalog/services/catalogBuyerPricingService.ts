@@ -1,16 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
-  addDecimals,
   decimalToNumber,
   decimalToString,
   decimalsEqual,
-  divideDecimals,
-  multiplyDecimals,
   parseDecimal,
   resolveAmountDecimalPlaces,
   resolveIsoCurrencyDecimalPlaces,
-  roundDecimal,
 } from '@open-mercato/shared/lib/decimal'
+import { deriveBuyerPriceSide } from '../lib/buyerPriceDerivation'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
@@ -96,12 +93,6 @@ function parseExactAmount(value: string | number | null | undefined): string | n
   return parsed ? decimalToString(parsed) : null
 }
 
-function deriveSide(other: string, ratePercent: string, target: 'net' | 'gross', decimalPlaces: number): string {
-  const factor = addDecimals(1, divideDecimals(ratePercent, 100))
-  const derived = target === 'gross' ? multiplyDecimals(other, factor) : divideDecimals(other, factor)
-  return decimalToString(roundDecimal(derived, decimalPlaces))
-}
-
 type AmountSource = {
   net: string | number | null | undefined
   gross: string | number | null | undefined
@@ -158,8 +149,14 @@ async function resolveBothSides(
   const rate = rowRate ?? (fallback === null ? null : parseExactAmount(fallback))
   if (rate === null) return toSides(net0, gross0, null)
   const ratePercent = decimalToNumber(rate)
-  if (net0 !== null) return toSides(net0, deriveSide(net0, rate, 'gross', decimalPlaces), ratePercent)
-  return toSides(deriveSide(gross0 as string, rate, 'net', decimalPlaces), gross0, ratePercent)
+  if (net0 !== null) {
+    return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
+  }
+  return toSides(
+    deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
+    gross0,
+    ratePercent,
+  )
 }
 
 function sameExactAmount(left: string | null, right: string | null): boolean {

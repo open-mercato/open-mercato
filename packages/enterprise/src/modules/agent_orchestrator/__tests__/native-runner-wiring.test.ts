@@ -122,10 +122,11 @@ function registerNativeAgent(id: string): AgentRegistryEntry {
   return entry
 }
 
-function makeService(options: { capturePolicy?: unknown } = {}): AgentRuntimeService {
+function makeService(options: { capturePolicy?: unknown; registrations?: Record<string, unknown> } = {}): AgentRuntimeService {
   const container = {
     resolve(name: string) {
       if (name === 'em') return { fork: () => ({}) }
+      if (options.registrations && name in options.registrations) return options.registrations[name]
       if (name === 'moduleConfigService' && options.capturePolicy !== undefined) {
         return { getRecord: async () => ({ value: options.capturePolicy }) }
       }
@@ -365,13 +366,14 @@ describe('post-run trace capture', () => {
 
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     expect(traceInput.steps[0].toolCalls).toEqual([
-      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0 },
+      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0, toolCallId: 'call-1' },
       {
         toolName: 'customers.list_people',
         args: { query: 'acme' },
         result: undefined,
         error: { code: 'Error', message: 'search down' },
         durationMs: 0,
+        toolCallId: 'call-2',
       },
     ])
   })
@@ -994,6 +996,39 @@ describe('output pipeline wiring', () => {
     expect(finalCall.attemptedTools).toEqual([{ name: 'customers.get_deal', isMutation: false }])
     expect(finalCall.allowedTools).toEqual(['customers.get_deal'])
     expect(finalCall.output).toEqual({ kind: 'proposal', proposal: { evidence: [{ quote: 'deliver within 30 days' }] } })
+  })
+
+  it('hands reference resolvers the run user the tools act as', async () => {
+    const entry = registerIntegrityAgent('native.integrity_reference_principal_agent', 'drop')
+    const referenceAgentId = 'native.integrity_reference_principal_rule_agent'
+    if (!getAgentEntry(referenceAgentId)) {
+      registerFileAgent({
+        ...entry,
+        id: referenceAgentId,
+        integrity: [integrityRuleSchema.parse({
+          id: 'quotes-exist',
+          kind: 'reference_exists',
+          ids: 'proposal.evidence[*].quote',
+          resolver: 'acme.quote',
+          onViolation: 'flag',
+        })],
+      })
+    }
+    mockModelWithToolCall()
+    const scopes: unknown[] = []
+    const resolver = {
+      id: 'acme.quote',
+      contractVersion: 1,
+      async resolve(refs: Array<{ id: string }>, scope: unknown) {
+        scopes.push(scope)
+        return new Map(refs.map((ref) => [ref.id, { status: 'exists' as const }]))
+      },
+    }
+
+    const service = makeService({ registrations: { 'agentReferenceResolver:acme.quote': resolver } })
+    await service.run(referenceAgentId, { content: CONTENT }, runCtx)
+
+    expect(scopes).toEqual([{ tenantId: 'tenant-1', organizationId: 'org-1', principal: { userId: 'user-1' } }])
   })
 
   it('fails the run with a guardrail block when an integrity rule blocks', async () => {

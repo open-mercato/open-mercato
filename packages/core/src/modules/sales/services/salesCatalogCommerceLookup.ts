@@ -3,50 +3,9 @@ import type { FilterQuery } from '@mikro-orm/postgresql'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { selectBuyerTaxRate } from '@open-mercato/core/modules/catalog/lib/buyerPriceDerivation'
 import type { CatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
 import { SalesChannel, SalesTaxRate } from '../data/entities'
-
-function parseAmount(value: string | number | null | undefined): number | null {
-  if (value === null || value === undefined || value === '') return null
-  const numeric = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(numeric) ? numeric : null
-}
-
-type TaxRateCandidate = Pick<
-  SalesTaxRate,
-  'rate' | 'customerGroupId' | 'channelId' | 'priority' | 'isDefault' | 'code' | 'startsAt' | 'endsAt'
->
-
-function compareTaxRates(left: TaxRateCandidate, right: TaxRateCandidate): number {
-  const channelDiff = (right.channelId ? 1 : 0) - (left.channelId ? 1 : 0)
-  if (channelDiff !== 0) return channelDiff
-  const defaultDiff = (right.isDefault ? 1 : 0) - (left.isDefault ? 1 : 0)
-  if (defaultDiff !== 0) return defaultDiff
-  const priorityDiff = (right.priority ?? 0) - (left.priority ?? 0)
-  if (priorityDiff !== 0) return priorityDiff
-  return left.code < right.code ? -1 : left.code > right.code ? 1 : 0
-}
-
-/**
- * Same multi-group rule as the storefront's `selectStorefrontTaxRate`: `sales_tax_rates.customer_group_id`
- * is single-valued, so the rate of the highest-priority group (in `customerGroupIds` order) that
- * has one wins; otherwise the ungrouped rate applies.
- */
-function selectBuyerTaxRate(rates: TaxRateCandidate[], customerGroupIds: string[], date: Date): number | null {
-  const active = rates.filter(
-    (rate) => (!rate.startsAt || rate.startsAt <= date) && (!rate.endsAt || rate.endsAt >= date),
-  )
-  const pick = (candidates: TaxRateCandidate[]): number | null => {
-    if (!candidates.length) return null
-    const [best] = [...candidates].sort(compareTaxRates)
-    return parseAmount(best.rate)
-  }
-  for (const groupId of customerGroupIds) {
-    const groupRate = pick(active.filter((rate) => rate.customerGroupId === groupId))
-    if (groupRate !== null) return groupRate
-  }
-  return pick(active.filter((rate) => !rate.customerGroupId))
-}
 
 export const salesCatalogCommerceLookup: CatalogCommerceLookup = {
   async loadTaxRate(em, scope, id) {
