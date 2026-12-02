@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -9,7 +8,6 @@ import {
   readCookieFromHeader,
   type CustomerAuthContext,
 } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CUSTOMER_SESSION_COOKIE_NAME } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { EnforcementAudience, MfaChallengeStep, PrincipalType } from '../../../data/constants'
 import type { UserMfaMethod } from '../../../data/entities'
@@ -218,15 +216,8 @@ async function resolveCurrentSessionId(context: PortalMfaCustomerContext, req: R
 }
 
 export async function revokeOtherPortalSessions(context: PortalMfaCustomerContext, req: Request): Promise<void> {
+  const sessionService = context.resolver.getSessionService()
+  if (!sessionService) return
   const currentSessionId = await resolveCurrentSessionId(context, req)
-  const em = context.container.resolve<EntityManager>('em')
-  await em.nativeUpdate(
-    CustomerUserSession,
-    {
-      user: context.auth.sub,
-      deletedAt: null,
-      ...(currentSessionId ? { id: { $ne: currentSessionId } } : {}),
-    },
-    { deletedAt: new Date() },
-  )
+  await sessionService.revokeOtherUserSessions(context.auth.sub, currentSessionId)
 }

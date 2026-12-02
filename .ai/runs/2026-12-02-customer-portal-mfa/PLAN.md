@@ -30,6 +30,7 @@
 | 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | done | pending |
 | 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | done | pending |
 | 2 | 2.5 | Integration test TC-SEC-PORTAL-001 (portal enrolment) | dispatch | done | pending |
+| 2 | 2.4-review-fix | Revoke other portal sessions through customerSessionService instead of writing its table | inline | done | pending |
 | 3 | 3.1 | Portal challenge routes and pending-token enrolment support | dispatch:capable | todo | — |
 | 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | todo | — |
 | 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | todo | — |

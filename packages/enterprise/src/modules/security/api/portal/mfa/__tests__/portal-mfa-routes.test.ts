@@ -93,7 +93,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const rbacService = { userHasAllFeatures: jest.fn(async () => options.hasManageFeature ?? true) }
   const userService = { verifyPassword: jest.fn(async (_user: unknown, password: string) => password === 'correct-password') }
-  const sessionService = { findByToken: jest.fn(async () => null) }
+  const sessionService = {
+    findByToken: jest.fn(async () => null),
+    revokeOtherUserSessions: jest.fn(async () => undefined),
+  }
   const available = options.customerAccountsAvailable ?? true
   const resolver = {
     isAvailable: jest.fn(() => available),
@@ -168,7 +171,7 @@ function createHarness(options: HarnessOptions = {}) {
       },
   )
 
-  return { resolver, rbacService, userService, mfaService, mfaVerificationService, mfaEnforcementService, commandBus, em, container }
+  return { resolver, rbacService, userService, sessionService, mfaService, mfaVerificationService, mfaEnforcementService, commandBus, em, container }
 }
 
 function buildRequest(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Request {
@@ -526,11 +529,7 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
       expect.anything(),
     )
     expect(harness.mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
-    expect(harness.em.nativeUpdate).toHaveBeenCalledWith(
-      expect.anything(),
-      { user: CUSTOMER_ID, deletedAt: null, id: { $ne: SESSION_ID } },
-      { deletedAt: expect.any(Date) },
-    )
+    expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, SESSION_ID)
     expect(await readBody(response)).toEqual({ ok: true, recoveryCodes: ['AAAAA11111', 'BBBBB22222'] })
   })
 
@@ -545,7 +544,7 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
     expect(response.status).toBe(200)
     expect(await readBody(response)).toEqual({ ok: true })
     expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
-    expect(harness.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(harness.sessionService.revokeOtherUserSessions).not.toHaveBeenCalled()
   })
 
   test('rejects cross-site confirmation', async () => {

@@ -195,6 +195,18 @@ export class CustomerSessionService {
     )
   }
 
+  async revokeOtherUserSessions(userId: string, keepSessionId: string | null): Promise<void> {
+    await this.em.nativeUpdate(
+      CustomerUserSession,
+      {
+        user: { id: userId },
+        deletedAt: null,
+        ...(keepSessionId ? { id: { $ne: keepSessionId } } : {}),
+      },
+      { deletedAt: new Date() },
+    )
+  }
+
   async revokeAllUserSessions(userId: string, em?: EntityManager): Promise<void> {
     const now = new Date()
     const target = em ?? this.em
