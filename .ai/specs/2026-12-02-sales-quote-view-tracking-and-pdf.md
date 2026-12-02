@@ -898,7 +898,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
 | `sales/components/quote-document/QuoteDocumentView.tsx` | `window.print()` handler, image `onError` fallback | Public and portal pages | No | Pure render from props | A server component would still need client children for both handlers |
 | `sales/widgets/injection/quote-views/widget.client.tsx` plus leaf components `QuoteViewKpis.tsx`, `QuoteViewsTable.tsx`, `QuoteViewErasureActions.tsx`, `QuoteViewAttention.tsx` (Phase 5) in the same folder | The widget only fetches, polls and composes the leaves, so no file exceeds 300 LOC | Injection runtime | DataTable/charts, already loaded in the backend | The polling timer is cleared on unmount | — |
 | `sales/components/QuoteCustomerSettings.tsx` | `CrudForm` | Config page | No | — | — |
-| `directory/components/DocumentLogoSection.tsx` | File input, preview | Branding page | No | Object URL is revoked | — |
+| `directory/lib/documentLogo.ts`, `directory/components/DocumentLogoSection.tsx` | File input, preview | Branding page | No | Object URL is revoked | — |
 | `sales/frontend/[orgSlug]/portal/quotes/page.tsx`, `…/[id]/page.tsx` | Portal client pages | Portal catch-all | No | — | Same convention as other portal pages |
 
 ### Budgets
@@ -1015,7 +1015,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 | `sales/frontend/quote/[token]/page.tsx`, `sales/api/quotes/public/[token]/route.ts` | Modify | 1, 2 |
 | `sales/lib/publicQuoteSerializer.ts`, `sales/components/quote-document/QuoteDocumentView.tsx` | Create | 2 |
 | `directory/data/entities.ts`, `directory/migrations/*`, `directory/commands/*`, `directory/api/organization-branding/document-logo/route.ts`, `directory/api/organization-logos/[assetId]/route.ts`, `directory/components/DocumentLogoSection.tsx`, `directory/backend/directory/branding/page.tsx` | Create / Modify | 2 |
-| `sales/lib/quoteAcceptance.ts`, `sales/api/quotes/accept/route.ts` | Create / Modify | 3 |
+| `sales/lib/quoteAcceptance.ts`, `sales/api/quotes/accept/route.ts`, `sales/lib/quoteRecipient.ts`, `sales/api/quotes/send/route.ts` (`sent_to_email_hash`), `sales/migrations/*` | Create / Modify | 3 |
 | `sales/api/portal/quotes/**`, `sales/frontend/[orgSlug]/portal/quotes/**` | Create | 3 |
 | `sales/subscribers/eraseQuoteViewsOnCustomerUserDeleted.ts`, `sales/lib/portalQuoteVisibility.ts`, `customer_accounts/backend/customer_accounts/roles/[id]/page.tsx`, `customers/services/customerReferenceReader.ts` | Create / Modify | 3 |
 | `sales/lib/quotePortalLink.ts`, `sales/api/quotes/send/route.ts`, `sales/emails/QuoteSentEmail.tsx` | Create / Modify | 4 |
