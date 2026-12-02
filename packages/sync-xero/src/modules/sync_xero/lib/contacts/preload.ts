@@ -19,6 +19,11 @@ export type XeroRunIndex = {
   add(externalId: string, entityId: string): void
 }
 
+/**
+ * Reads the mappings in id-ordered pages of {@link XERO_INDEX_CHUNK_SIZE}, each through a fresh
+ * cleared fork, so the identity map never holds more than one page of hydrated mapping rows. The
+ * returned lookups keep two strings per mapping, which still grow with the organization's mappings.
+ */
 export async function loadXeroRunIndex(em: EntityManager, scope: XeroScope): Promise<XeroRunIndex> {
   const byExternalId = new Map<string, string>()
   const mapped = new Set<string>()

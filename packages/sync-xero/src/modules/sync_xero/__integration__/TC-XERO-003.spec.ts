@@ -11,6 +11,7 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import {
   closeXeroSeamOrganization,
   openXeroSeamOrganization,
+  runCleanupSteps,
   signInToOrganization,
   type XeroSeamOrganization,
 } from './helpers/xeroSeamOrganization'
@@ -59,15 +60,19 @@ test.describe('TC-XERO-003: the Xero badge on the Company page', () => {
   })
 
   test.afterEach(async ({ request }) => {
-    await closeXeroSeamOrganization(request, adminToken, outsider)
+    const [other, organization, viewerId, viewerRoleId] = [outsider, home, userId, roleId]
+    const companies = companyIds.splice(0)
     outsider = null
-    for (const companyId of companyIds.splice(0)) await deleteEntityIfExists(request, home?.token ?? null, '/api/customers/companies', companyId)
-    await deleteUserIfExists(request, adminToken, userId)
-    await deleteRoleIfExists(request, adminToken, roleId)
-    await closeXeroSeamOrganization(request, adminToken, home)
     home = null
     userId = null
     roleId = null
+    await runCleanupSteps('TC-XERO-003 teardown', [
+      () => closeXeroSeamOrganization(request, adminToken, other),
+      ...companies.map((companyId) => () => deleteEntityIfExists(request, organization?.token ?? null, '/api/customers/companies', companyId)),
+      () => deleteUserIfExists(request, adminToken, viewerId),
+      () => deleteRoleIfExists(request, adminToken, viewerRoleId),
+      () => closeXeroSeamOrganization(request, adminToken, organization),
+    ])
   })
 
   test('shows the badge on a mapped Company to a user without integrations.view, and none on an unmapped one', async ({ page, request }) => {

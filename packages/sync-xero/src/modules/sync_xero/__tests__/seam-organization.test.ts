@@ -18,6 +18,7 @@ import { XERO_TEST_FAKES_PATH } from '../__integration__/helpers/xeroTestFakes'
 import {
   closeXeroSeamOrganization,
   openXeroSeamOrganization,
+  runCleanupSteps,
   XERO_SEAM_ORGANIZATION_FEATURES,
 } from '../__integration__/helpers/xeroSeamOrganization'
 
@@ -172,5 +173,62 @@ describe('the throwaway organization behind TC-XERO-005', () => {
     expect(deleteRoleIfExists).toHaveBeenCalledWith(request, 'admin-token', 'fixture-role')
     expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
+  it('runs the later cleanup steps when one delete fails, then reports the failure', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400)
+    const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
+    const deleteFailure = new Error('[internal] custom_field_defs delete failed')
+    ;(withClient as jest.Mock).mockRejectedValueOnce(deleteFailure)
+
+    const closing = closeXeroSeamOrganization(request, 'admin-token', organization)
+
+    await expect(closing).rejects.toBeInstanceOf(AggregateError)
+    await closing.catch((error: AggregateError) => {
+      expect(error.errors).toEqual([deleteFailure])
+      expect(error.message).toContain('1 of 7 cleanup steps failed')
+    })
+    expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
+    expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
+  it('keeps the setup error and reports a cleanup failure next to it', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400)
+    const setupFailure = new Error('[internal] user create failed')
+    const cleanupFailure = new Error('[internal] organization delete failed')
+    ;(createUserFixture as jest.Mock).mockRejectedValue(setupFailure)
+    ;(deleteOrganizationInDb as jest.Mock).mockRejectedValueOnce(cleanupFailure)
+
+    const opening = openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
+
+    await expect(opening).rejects.toBeInstanceOf(AggregateError)
+    await opening.catch((error: AggregateError) => {
+      expect(error.errors[0]).toBe(setupFailure)
+      expect(error.errors[1]).toBeInstanceOf(AggregateError)
+      expect((error.errors[1] as AggregateError).errors).toEqual([cleanupFailure])
+    })
+  })
+})
+
+describe('runCleanupSteps', () => {
+  it('runs every step and resolves when none fails', async () => {
+    const order: string[] = []
+    await runCleanupSteps('teardown', [async () => { order.push('a') }, async () => { order.push('b') }])
+    expect(order).toEqual(['a', 'b'])
+  })
+
+  it('runs every step after a failure and throws all failures together', async () => {
+    const order: string[] = []
+    const first = new Error('[internal] first')
+    const third = new Error('[internal] third')
+    const running = runCleanupSteps('teardown', [
+      async () => { order.push('a'); throw first },
+      async () => { order.push('b') },
+      async () => { order.push('c'); throw third },
+    ])
+    await expect(running).rejects.toMatchObject({ errors: [first, third], message: '[internal] teardown: 2 of 3 cleanup steps failed' })
+    expect(order).toEqual(['a', 'b', 'c'])
   })
 })

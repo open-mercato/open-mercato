@@ -73,8 +73,30 @@ export async function openXeroSeamOrganization(
     organization.token = token
     return { ...organization, token }
   } catch (error) {
-    await closeXeroSeamOrganization(request, adminToken, organization)
+    try {
+      await closeXeroSeamOrganization(request, adminToken, organization)
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `[internal] ${label}: setup failed and its cleanup failed too`)
+    }
     throw error
+  }
+}
+
+/**
+ * Runs every cleanup step even when an earlier one fails, then throws one `AggregateError` naming
+ * each failure, so a teardown never leaks rows silently.
+ */
+export async function runCleanupSteps(label: string, steps: Array<() => Promise<unknown>>): Promise<void> {
+  const failures: unknown[] = []
+  for (const step of steps) {
+    try {
+      await step()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(failures, `[internal] ${label}: ${failures.length} of ${steps.length} cleanup steps failed`)
   }
 }
 
@@ -113,7 +135,8 @@ async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<v
 /**
  * Removes only what {@link openXeroSeamOrganization} and the Organisation save created: the seam's
  * rows, the user, the role, the two Xero Company field definitions, and the throwaway organization
- * with its credential rows. Does nothing for `null`.
+ * with its credential rows. Every step runs even when an earlier one fails; unexpected failures are
+ * thrown together afterwards. Does nothing for `null`.
  */
 export async function closeXeroSeamOrganization(
   request: APIRequestContext,
@@ -121,11 +144,14 @@ export async function closeXeroSeamOrganization(
   organization: XeroSeamOrganization | null,
 ): Promise<void> {
   if (!organization) return
-  if (organization.token) await resetXeroFakes(request, organization.token).catch(() => undefined)
-  await deleteUserIfExists(request, adminToken, organization.userId)
-  if (organization.userId) await deleteUserAclInDb(organization.userId).catch(() => undefined)
-  await deleteRoleIfExists(request, adminToken, organization.roleId)
-  await deleteXeroFieldDefinitionsInDb(organization.organizationId).catch(() => undefined)
-  await deleteIntegrationCredentialsInDb(organization.organizationId).catch(() => undefined)
-  await deleteOrganizationInDb(organization.organizationId).catch(() => undefined)
+  const { token, userId, roleId, organizationId } = organization
+  await runCleanupSteps(`closing Xero seam organization ${organizationId}`, [
+    async () => { if (token) await resetXeroFakes(request, token) },
+    () => deleteUserIfExists(request, adminToken, userId),
+    async () => { if (userId) await deleteUserAclInDb(userId) },
+    () => deleteRoleIfExists(request, adminToken, roleId),
+    () => deleteXeroFieldDefinitionsInDb(organizationId),
+    () => deleteIntegrationCredentialsInDb(organizationId),
+    () => deleteOrganizationInDb(organizationId),
+  ])
 }

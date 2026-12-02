@@ -3,6 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import {
   closeXeroSeamOrganization,
   openXeroSeamOrganization,
+  runCleanupSteps,
   signInToXeroSeamOrganization,
   type XeroSeamOrganization,
 } from './helpers/xeroSeamOrganization'
@@ -43,10 +44,13 @@ test.describe('TC-XERO-001: Connect with two Organisations, choose one, then Dis
   })
 
   test.afterEach(async ({ request }) => {
-    await closeXeroSeamOrganization(request, adminToken, outsider)
-    await closeXeroSeamOrganization(request, adminToken, connected)
+    const [first, second] = [outsider, connected]
     outsider = null
     connected = null
+    await runCleanupSteps('TC-XERO-001 teardown', [
+      () => closeXeroSeamOrganization(request, adminToken, first),
+      () => closeXeroSeamOrganization(request, adminToken, second),
+    ])
   })
 
   test('a manager connects, picks the second Organisation and disconnects', async ({ page, request }) => {
