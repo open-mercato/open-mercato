@@ -1,7 +1,6 @@
-import { LockMode } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { SalesInvoice, SalesInvoiceLine } from '@open-mercato/core/modules/sales/data/entities'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { LedgerAccount } from '@open-mercato/core/modules/ledger/data/entities'
 import { SalesInvoiceGlPosting, SalesInvoiceLineRevenueAccount } from '../../data/entities'
@@ -15,6 +14,67 @@ const mockLedgerExecute = jest.fn()
 const mockEmit = jest.fn()
 const mockSettings = jest.fn()
 const findOneOptions: Array<{ entity: unknown; options: unknown }> = []
+const SalesInvoice = 'sales:sales_invoice'
+const SalesInvoiceLine = 'sales:sales_invoice_line'
+const SALES_ENTITY_IDS = { sales: { sales_invoice: SalesInvoice, sales_invoice_line: SalesInvoiceLine } }
+const mockEntityIds = jest.fn()
+const queryCalls: Array<{ entityId: string; options: QueryOptions }> = []
+
+type IdFilter = { $eq?: string; $in?: string[] }
+
+function inScope(row: Row, options: QueryOptions): boolean {
+  if (row.tenantId !== options.tenantId) return false
+  if (!(options.organizationIds ?? []).includes(row.organizationId as string)) return false
+  return options.withDeleted === true || !row.deletedAt
+}
+
+function matchesId(value: unknown, filter: IdFilter | undefined): boolean {
+  if (!filter) return true
+  if (filter.$eq !== undefined) return value === filter.$eq
+  if (filter.$in !== undefined) return filter.$in.includes(value as string)
+  return true
+}
+
+const queryEngine = {
+  query: jest.fn(async (entityId: string, options: QueryOptions) => {
+    queryCalls.push({ entityId, options })
+    const filters = (options.filters ?? {}) as Record<string, IdFilter>
+    const rows = (store.get(entityId) ?? []).filter((row) => inScope(row, options))
+    if (entityId === SalesInvoice) {
+      const items = rows
+        .filter((row) => matchesId(row.id, filters.id))
+        .map((row) => ({
+          id: row.id,
+          invoice_number: row.invoiceNumber,
+          status: null,
+          issue_date: row.issueDate,
+          due_date: null,
+          currency_code: row.currencyCode,
+          grand_total_net_amount: row.grandTotalNetAmount,
+          tax_total_amount: row.taxTotalAmount,
+          grand_total_gross_amount: row.grandTotalGrossAmount,
+        }))
+      return { items, total: items.length, page: 1, pageSize: items.length }
+    }
+    const items = rows
+      .filter((row) => matchesId(row.invoice, filters.invoice_id))
+      .sort((left, right) => Number(left.lineNumber) - Number(right.lineNumber))
+      .map((row) => ({
+        id: row.id,
+        invoice_id: row.invoice,
+        line_number: row.lineNumber,
+        kind: row.kind,
+        name: null,
+        description: null,
+        quantity: '1',
+        quantity_unit: null,
+        total_net_amount: row.totalNetAmount,
+        tax_amount: row.taxAmount,
+        total_gross_amount: null,
+      }))
+    return { items, total: items.length, page: 1, pageSize: items.length }
+  }),
+}
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, expected]) => {
@@ -29,6 +89,10 @@ function matches(row: Row, where: Row): boolean {
 
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   withAdvisoryXactLock: (em: unknown, key: string, fn: (txEm: unknown) => Promise<unknown>) => mockLock(em, key, fn),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/entityIds', () => ({
+  getEntityIds: (...args: unknown[]) => mockEntityIds(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -91,6 +155,7 @@ function ctx(overrides: Partial<CommandRuntimeContext> = {}): CommandRuntimeCont
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'queryEngine') return queryEngine
         if (name === 'commandBus') return { execute: mockLedgerExecute }
         throw new Error(`[internal] unexpected ${name}`)
       },
@@ -126,8 +191,8 @@ function seed() {
     },
   ])
   store.set(SalesInvoiceLine, [
-    { id: LINE_1, invoice: INVOICE, tenantId: TENANT, organizationId: ORG, kind: 'product', totalNetAmount: '100.0000', taxAmount: '23.0000' },
-    { id: LINE_2, invoice: INVOICE, tenantId: TENANT, organizationId: ORG, kind: 'service', totalNetAmount: '100.0000', taxAmount: '23.0000' },
+    { id: LINE_1, invoice: INVOICE, lineNumber: 1, tenantId: TENANT, organizationId: ORG, kind: 'product', totalNetAmount: '100.0000', taxAmount: '23.0000' },
+    { id: LINE_2, invoice: INVOICE, lineNumber: 2, tenantId: TENANT, organizationId: ORG, kind: 'service', totalNetAmount: '100.0000', taxAmount: '23.0000' },
   ])
   store.set(LedgerAccount, [RECEIVABLE, VAT, REVENUE].map((id) => ({ id, tenantId: TENANT, organizationId: ORG, deletedAt: null })).concat([
     { id: FOREIGN_ACCOUNT, tenantId: TENANT, organizationId: OTHER_ORG, deletedAt: null },
@@ -156,7 +221,9 @@ beforeEach(() => {
   calls.length = 0
   created.length = 0
   findOneOptions.length = 0
+  queryCalls.length = 0
   flushError = null
+  mockEntityIds.mockReturnValue(SALES_ENTITY_IDS)
   seed()
   mockLock.mockImplementation(async (lockEm: unknown, _key: string, fn: (txEm: unknown) => Promise<unknown>) => {
     const result = await fn(lockEm)
@@ -193,7 +260,7 @@ describe('postSalesInvoiceToLedger', () => {
   it('posts the invoice through the ledger in one transaction and publishes the event after the commit', async () => {
     const result = await run()
 
-    expect(mockLock).toHaveBeenCalledWith(em, `sales_invoices_gl_posting:post:${TENANT}:${ORG}:${INVOICE}`, expect.any(Function))
+    expect(mockLock).toHaveBeenCalledWith(em, `sales_invoices_gl_posting:invoice:${INVOICE}`, expect.any(Function))
     const [commandId, options] = mockLedgerExecute.mock.calls[0]
     expect(commandId).toBe('ledger.postJournalEntry')
     expect(options.ctx.transactionalEm).toBe(em)
@@ -240,7 +307,31 @@ describe('postSalesInvoiceToLedger', () => {
     expect(payload.lines).toHaveLength(4)
 
     expect(result).toMatchObject({ salesInvoiceId: INVOICE, journalEntryId: ENTRY, sequenceNumber: 7, contractorId: null, operationDate: '2026-11-30' })
-    expect(findOneOptions.find((entry) => entry.entity === SalesInvoice)?.options).toEqual({ lockMode: LockMode.PESSIMISTIC_READ })
+    expect(queryCalls.map((call) => call.entityId)).toEqual([SalesInvoice, SalesInvoiceLine])
+    for (const call of queryCalls) {
+      expect(call.options).toMatchObject({ tenantId: TENANT, organizationId: ORG, organizationIds: [ORG] })
+      expect(call.options.withDeleted).toBeUndefined()
+    }
+    expect(queryCalls[0].options.filters).toEqual({ id: { $eq: INVOICE } })
+    expect(queryCalls[1].options.filters).toEqual({ invoice_id: { $in: [INVOICE] } })
+  })
+
+  it('reads the invoice under the posting lock, inside the locked callback', async () => {
+    mockLock.mockImplementationOnce(async (lockEm: unknown, _key: string, fn: (txEm: unknown) => Promise<unknown>) => {
+      calls.push('lock')
+      expect(queryCalls).toHaveLength(0)
+      const result = await fn(lockEm)
+      calls.push('commit')
+      return result
+    })
+    await run()
+    expect(calls).toEqual(['lock', 'flush', 'commit', 'emit'])
+    expect(queryCalls).toHaveLength(2)
+  })
+
+  it('answers 503 SALES_MODULE_UNAVAILABLE when the sales entities are not registered, before any write', async () => {
+    mockEntityIds.mockReturnValue({})
+    await expectRejection('SALES_MODULE_UNAVAILABLE', 503)
   })
 
   it('refuses when posting is disabled or the accounts are not configured', async () => {
@@ -253,7 +344,7 @@ describe('postSalesInvoiceToLedger', () => {
   it('refuses an invoice that is already posted, before reading it', async () => {
     store.set(SalesInvoiceGlPosting, [{ salesInvoiceId: INVOICE, tenantId: TENANT, organizationId: ORG }])
     await expectRejection('ALREADY_POSTED', 409)
-    expect(findOneOptions.some((entry) => entry.entity === SalesInvoice)).toBe(false)
+    expect(queryCalls).toHaveLength(0)
   })
 
   it('answers 404 for an invoice of another organization or a deleted one', async () => {

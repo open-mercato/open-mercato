@@ -23,6 +23,7 @@
   "sales_invoices_gl_posting.errors.postingBusy": "Ta faktura jest właśnie księgowana przez inne żądanie. Spróbuj ponownie.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Księgowanie faktur sprzedaży nie jest włączone w tej organizacji.",
   "sales_invoices_gl_posting.errors.postingNotFound": "Ta faktura sprzedaży nie została zaksięgowana.",
+  "sales_invoices_gl_posting.errors.salesModuleUnavailable": "Faktury sprzedaży są niedostępne, bo moduł sprzedaży nie jest włączony.",
   "sales_invoices_gl_posting.errors.settingsBusy": "Ustawienia zapisuje teraz ktoś inny. Spróbuj ponownie.",
   "sales_invoices_gl_posting.errors.unauthorized": "Brak autoryzacji",
   "sales_invoices_gl_posting.errors.unexpected": "Wewnętrzny błąd serwera",

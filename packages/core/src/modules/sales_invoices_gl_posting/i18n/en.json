@@ -23,6 +23,7 @@
   "sales_invoices_gl_posting.errors.postingBusy": "This invoice is being posted by another request. Try again.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Sales invoice posting is not enabled for this organization.",
   "sales_invoices_gl_posting.errors.postingNotFound": "This sales invoice has not been posted.",
+  "sales_invoices_gl_posting.errors.salesModuleUnavailable": "Sales invoices are not available because the sales module is not enabled.",
   "sales_invoices_gl_posting.errors.settingsBusy": "The settings are being saved by someone else. Try again.",
   "sales_invoices_gl_posting.errors.unauthorized": "Unauthorized",
   "sales_invoices_gl_posting.errors.unexpected": "Internal server error",

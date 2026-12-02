@@ -1,15 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { SalesInvoice, SalesInvoiceLine } from '@open-mercato/core/modules/sales/data/entities'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import type { PostJournalEntryInput } from '@open-mercato/core/modules/ledger/data/validators'
 import type { PostJournalEntryResult } from '@open-mercato/core/modules/ledger/commands/postJournalEntry'
@@ -18,8 +17,15 @@ import { SalesInvoiceGlPosting, SalesInvoiceLineRevenueAccount } from '../data/e
 import { postSalesInvoiceToLedgerSchema, type PostSalesInvoiceToLedgerInput } from '../data/validators'
 import { readSettingsSnapshot } from '../lib/moduleConfig'
 import { assertAccountsInScope, type Translate } from '../lib/accounts'
+import {
+  findInvoice,
+  listInvoiceLines,
+  resolveSalesEntityIds,
+  type SalesInvoiceLineView,
+} from '../lib/invoiceReadModel'
 import { buildInvoiceJournalLines, invoiceTotalsBalance, isPostableLineKind } from '../lib/postingAmounts'
 import { resolvePostingDate } from '../lib/postingDates'
+import { postingLockKey } from '../lib/postingLock'
 
 export const POST_SALES_INVOICE_COMMAND_ID = 'sales_invoices_gl_posting.postSalesInvoiceToLedger'
 export const POSTING_DOCUMENT_TYPE = 'external_own'
@@ -48,9 +54,7 @@ type TransactionOutcome = {
   event: LedgerJournalEntryPostedPayload
 }
 
-export function postingLockKey(scope: PostingScope, salesInvoiceId: string): string {
-  return `sales_invoices_gl_posting:post:${scope.tenantId}:${scope.organizationId}:${salesInvoiceId}`
-}
+export { postingLockKey }
 
 function reject(status: number, code: string, message: string): CrudHttpError {
   return new CrudHttpError(status, { error: message, code })
@@ -72,29 +76,25 @@ function resolvePostingScope(ctx: CommandRuntimeContext, translate: Translate): 
   return { tenantId, organizationId }
 }
 
-async function loadInvoice(em: EntityManager, scope: PostingScope, salesInvoiceId: string, translate: Translate) {
-  const invoice = await findOneWithDecryption(
-    em,
-    SalesInvoice,
-    { id: salesInvoiceId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_READ },
-    scope,
-  )
+/**
+ * Reads the invoice and its lines through the query engine (`lib/invoiceReadModel`,
+ * the same reads the posting screens use), never through the `sales` ORM
+ * entities. The read is not part of the posting transaction; the caller holds
+ * the invoice posting lock, which the posted-invoice guard also takes.
+ */
+async function loadInvoice(ctx: CommandRuntimeContext, scope: PostingScope, salesInvoiceId: string, translate: Translate) {
+  const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
+  const entityIds = resolveSalesEntityIds(translate)
+  const invoice = await findInvoice(queryEngine, entityIds, scope, salesInvoiceId)
   if (!invoice) {
     throw reject(404, 'INVOICE_NOT_FOUND', translate('sales_invoices_gl_posting.errors.invoiceNotFound', 'Sales invoice not found.'))
   }
-  const lines = await findWithDecryption(
-    em,
-    SalesInvoiceLine,
-    { invoice: invoice.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { orderBy: { lineNumber: 'asc', id: 'asc' } },
-    scope,
-  )
+  const lines = await listInvoiceLines(queryEngine, entityIds, scope, [invoice.id])
   return { invoice, lines }
 }
 
 function assertLineAccounts(
-  lines: SalesInvoiceLine[],
+  lines: SalesInvoiceLineView[],
   input: PostSalesInvoiceToLedgerInput,
   translate: Translate,
 ): Map<string, string> {
@@ -190,7 +190,7 @@ async function runPosting(
   )
   if (alreadyPosted) throw alreadyPostedError(translate)
 
-  const { invoice, lines } = await loadInvoice(txEm, scope, input.salesInvoiceId, translate)
+  const { invoice, lines } = await loadInvoice(ctx, scope, input.salesInvoiceId, translate)
   if (!invoice.issueDate) {
     throw reject(
       422,
@@ -198,7 +198,7 @@ async function runPosting(
       translate('sales_invoices_gl_posting.errors.issueDateMissing', 'The invoice has no issue date.'),
     )
   }
-  const postingDate = resolvePostingDate(invoice.issueDate, input.operationDate)
+  const postingDate = resolvePostingDate(new Date(invoice.issueDate), input.operationDate)
   if (!postingDate.ok) {
     throw reject(
       422,
@@ -351,8 +351,9 @@ async function publishPostedEvent(event: LedgerJournalEntryPostedPayload): Promi
 
 /**
  * Posts one sales invoice to the General Ledger. Everything runs in one
- * transaction under a per-invoice advisory lock: the settings snapshot, the
- * invoice and its lines (read `for share`), the validations, the composed
+ * transaction under the per-invoice advisory lock (`postingLockKey`, also taken
+ * by the posted-invoice guard): the settings snapshot, the invoice and its
+ * lines (read through the query engine), the validations, the composed
  * `ledger.postJournalEntry` (which receives the transaction through
  * `ctx.transactionalEm`) and the append-only posting rows. A failure anywhere
  * rolls back the journal entry together with the posting rows. The
@@ -372,7 +373,7 @@ const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerIn
     const em = ctx.container.resolve('em') as EntityManager
     let outcome: TransactionOutcome
     try {
-      outcome = await withAdvisoryXactLock(em, postingLockKey(scope, input.salesInvoiceId), (txEm) =>
+      outcome = await withAdvisoryXactLock(em, postingLockKey(input.salesInvoiceId), (txEm) =>
         runPosting(txEm, ctx, scope, input, translate),
       )
     } catch (err) {

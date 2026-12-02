@@ -23,6 +23,7 @@
   "sales_invoices_gl_posting.errors.postingBusy": "다른 요청이 이 송장을 전기하는 중입니다. 다시 시도하세요.",
   "sales_invoices_gl_posting.errors.postingDisabled": "이 조직에서는 매출 송장 전기가 활성화되어 있지 않습니다.",
   "sales_invoices_gl_posting.errors.postingNotFound": "이 매출 송장은 전기되지 않았습니다.",
+  "sales_invoices_gl_posting.errors.salesModuleUnavailable": "판매 모듈이 활성화되지 않아 판매 송장을 사용할 수 없습니다.",
   "sales_invoices_gl_posting.errors.settingsBusy": "다른 사용자가 설정을 저장하는 중입니다. 다시 시도하세요.",
   "sales_invoices_gl_posting.errors.unauthorized": "인증되지 않음",
   "sales_invoices_gl_posting.errors.unexpected": "내부 서버 오류",

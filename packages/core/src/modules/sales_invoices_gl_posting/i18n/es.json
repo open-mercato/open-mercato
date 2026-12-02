@@ -23,6 +23,7 @@
   "sales_invoices_gl_posting.errors.postingBusy": "Otra solicitud está contabilizando esta factura. Inténtalo de nuevo.",
   "sales_invoices_gl_posting.errors.postingDisabled": "La contabilización de facturas de venta no está habilitada para esta organización.",
   "sales_invoices_gl_posting.errors.postingNotFound": "Esta factura de venta no se ha contabilizado.",
+  "sales_invoices_gl_posting.errors.salesModuleUnavailable": "Las facturas de venta no están disponibles porque el módulo de ventas no está habilitado.",
   "sales_invoices_gl_posting.errors.settingsBusy": "Otra persona está guardando la configuración. Inténtelo de nuevo.",
   "sales_invoices_gl_posting.errors.unauthorized": "No autorizado",
   "sales_invoices_gl_posting.errors.unexpected": "Error interno del servidor",

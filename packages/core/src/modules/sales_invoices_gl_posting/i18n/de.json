@@ -23,6 +23,7 @@
   "sales_invoices_gl_posting.errors.postingBusy": "Diese Rechnung wird gerade von einer anderen Anfrage gebucht. Versuchen Sie es erneut.",
   "sales_invoices_gl_posting.errors.postingDisabled": "Die Buchung von Ausgangsrechnungen ist für diese Organisation nicht aktiviert.",
   "sales_invoices_gl_posting.errors.postingNotFound": "Diese Ausgangsrechnung wurde nicht gebucht.",
+  "sales_invoices_gl_posting.errors.salesModuleUnavailable": "Ausgangsrechnungen sind nicht verfügbar, weil das Verkaufsmodul nicht aktiviert ist.",
   "sales_invoices_gl_posting.errors.settingsBusy": "Die Einstellungen werden gerade von jemand anderem gespeichert. Versuchen Sie es erneut.",
   "sales_invoices_gl_posting.errors.unauthorized": "Nicht autorisiert",
   "sales_invoices_gl_posting.errors.unexpected": "Interner Serverfehler",
