@@ -1,0 +1,262 @@
+/**
+ * @jest-environment jsdom
+ */
+import * as React from 'react'
+import '@testing-library/jest-dom'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import ContactsImportPage from '../page'
+import type { ContactCandidate, ContactsImportStatus } from '../types'
+
+type ApiResponse = { ok: boolean; status: number; result: unknown }
+type CellContext = { row: { original: unknown } }
+type MockColumn = { id: string; header?: string | (() => React.ReactNode); cell: (ctx: CellContext) => React.ReactNode }
+
+const mockApiCall = jest.fn<Promise<ApiResponse>, [string, RequestInit?]>()
+const mockRunMutation = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (path: string, init?: RequestInit) => mockApiCall(path, init),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({ runMutation: mockRunMutation, retryLastMutation: jest.fn() }),
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => 0,
+}))
+
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
+}))
+
+jest.mock('@open-mercato/ui/backend/Page', () => ({
+  Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}))
+
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ columns, data }: { columns: MockColumn[]; data: Array<{ id: string }> }) => (
+    <table>
+      <thead>
+        <tr>{columns.map((column) => <th key={column.id}>{typeof column.header === 'function' ? column.header() : column.header}</th>)}</tr>
+      </thead>
+      <tbody>
+        {data.map((row) => (
+          <tr key={row.id} data-testid={`row-${row.id}`}>
+            {columns.map((column) => <td key={column.id}>{column.cell({ row: { original: row } })}</td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  ),
+}))
+
+jest.mock('@open-mercato/ui/backend/detail', () => ({
+  LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
+  ErrorMessage: ({ label }: { label: string }) => <div role="alert">{label}</div>,
+}))
+
+jest.mock('../LiveImportProgress', () => ({ LiveImportProgress: () => null }))
+jest.mock('../ChooseCompanyDialog', () => ({ ChooseCompanyDialog: () => null }))
+jest.mock('../ContactsImportGate', () => ({
+  ContactsImportGate: ({ gate }: { gate: { kind: string } }) => <div data-testid="gate">{gate.kind}</div>,
+}))
+
+function contact(overrides: Partial<ContactCandidate>): ContactCandidate {
+  return {
+    contactId: 'contact-new',
+    displayName: 'Ada Lovelace',
+    givenName: 'Ada',
+    surname: 'Lovelace',
+    emails: ['ada@acme.test'],
+    phone: null,
+    companyName: null,
+    jobTitle: null,
+    state: 'new',
+    needsName: false,
+    existingPeople: [],
+    importedPersonEntityId: null,
+    pendingLink: false,
+    company: { type: 'none', reason: 'free_mail' },
+    ...overrides,
+  }
+}
+
+function status(overrides: Partial<ContactsImportStatus> = {}): ContactsImportStatus {
+  return {
+    channel: { id: 'channel-1', email: 'me@acme.test', status: 'connected' },
+    contactsImportEnabled: true,
+    scopeGranted: true,
+    crmAvailable: true,
+    canViewCrm: true,
+    canImport: true,
+    canCreateCompanies: true,
+    canViewProgress: true,
+    activeImport: null,
+    ...overrides,
+  }
+}
+
+function ok(result: unknown): ApiResponse {
+  return { ok: true, status: 200, result }
+}
+
+type Routes = {
+  status: ContactsImportStatus
+  pages?: Record<string, { items: ContactCandidate[]; hasMore: boolean; nextCursor: string | null }>
+  importRecord?: unknown
+}
+
+function installRoutes(routes: Routes) {
+  mockApiCall.mockImplementation(async (path: string) => {
+    if (path === '/api/channel_ms365/contacts/status') return ok(routes.status)
+    if (path.startsWith('/api/channel_ms365/contacts?')) {
+      const cursor = new URL(path, 'http://localhost').searchParams.get('cursor') ?? 'first'
+      const page = routes.pages?.[cursor] ?? { items: [], hasMore: false, nextCursor: null }
+      return ok({ ...page, pageSize: 50 })
+    }
+    if (path.startsWith('/api/channel_ms365/contacts/imports/')) return ok(routes.importRecord)
+    return { ok: false, status: 404, result: { error: 'not found' } }
+  })
+}
+
+function contactsCalls(): string[] {
+  return mockApiCall.mock.calls
+    .map(([path]) => path)
+    .filter((path) => path.startsWith('/api/channel_ms365/contacts?'))
+}
+
+function importCalls(): string[] {
+  return mockApiCall.mock.calls
+    .map(([path]) => path)
+    .filter((path) => path.startsWith('/api/channel_ms365/contacts/imports/'))
+}
+
+describe('ContactsImportPage', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+    mockRunMutation.mockReset()
+  })
+
+  it('only lets importable rows be selected and unlocks unnamed contacts once a name is entered', async () => {
+    installRoutes({
+      status: status(),
+      pages: {
+        first: {
+          items: [
+            contact({ contactId: 'contact-new' }),
+            contact({
+              contactId: 'contact-existing',
+              state: 'existing',
+              existingPeople: [{ entityId: 'person-1', displayName: 'Ada', email: 'ada@acme.test' }],
+            }),
+            contact({ contactId: 'contact-unnamed', displayName: null, givenName: null, surname: null, needsName: true }),
+          ],
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    const selectNew = await screen.findByTestId('contacts-import-select-contact-new')
+    expect(selectNew).toBeEnabled()
+    expect(screen.getByTestId('contacts-import-select-contact-existing')).toBeDisabled()
+    const selectUnnamed = screen.getByTestId('contacts-import-select-contact-unnamed')
+    expect(selectUnnamed).toBeDisabled()
+
+    fireEvent.click(selectNew)
+    await waitFor(() => expect(screen.getByTestId('contacts-import-selected-count')).toHaveTextContent('1 selected'))
+
+    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Grace' } })
+    expect(screen.getByTestId('contacts-import-select-contact-unnamed')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Hopper' } })
+    await waitFor(() => expect(screen.getByTestId('contacts-import-select-contact-unnamed')).toBeEnabled())
+  })
+
+  it('disables every row when the user cannot import', async () => {
+    installRoutes({
+      status: status({ canImport: false }),
+      pages: { first: { items: [contact({ contactId: 'contact-new' })], hasMore: false, nextCursor: null } },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    expect(await screen.findByTestId('contacts-import-select-contact-new')).toBeDisabled()
+  })
+
+  it('pages through contacts with the cursor returned by the API', async () => {
+    installRoutes({
+      status: status(),
+      pages: {
+        first: { items: [contact({ contactId: 'contact-1' })], hasMore: true, nextCursor: 'cursor-2' },
+        'cursor-2': { items: [contact({ contactId: 'contact-2' })], hasMore: false, nextCursor: null },
+      },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    await screen.findByTestId('row-contact-1')
+    const next = screen.getByRole('button', { name: /Next/ })
+    const previous = screen.getByRole('button', { name: /Previous/ })
+    expect(previous).toBeDisabled()
+    await waitFor(() => expect(next).toBeEnabled())
+
+    fireEvent.click(next)
+    await screen.findByTestId('row-contact-2')
+    expect(screen.getByTestId('contacts-import-page-number')).toHaveTextContent('Page 2')
+    expect(contactsCalls().at(-1)).toContain('cursor=cursor-2')
+    expect(screen.getByRole('button', { name: /Next/ })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /Previous/ }))
+    await screen.findByTestId('row-contact-1')
+    expect(screen.getByTestId('contacts-import-page-number')).toHaveTextContent('Page 1')
+    expect(contactsCalls().at(-1)).not.toContain('cursor=')
+  })
+
+  it('re-fetches the active import on mount and when the tab becomes visible again', async () => {
+    installRoutes({
+      status: status({
+        canViewProgress: false,
+        activeImport: { id: 'import-1', progressJobId: 'job-1', effectiveStatus: 'running' },
+      }),
+      importRecord: {
+        id: 'import-1',
+        status: 'running',
+        effectiveStatus: 'running',
+        itemCount: 2,
+        createdCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        errorCode: null,
+        progressJobId: 'job-1',
+        createdAt: null,
+        completedAt: null,
+        results: [],
+      },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    await waitFor(() => expect(importCalls()).toEqual(['/api/channel_ms365/contacts/imports/import-1']))
+    expect(await screen.findByText('Import in progress')).toBeInTheDocument()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(importCalls()).toHaveLength(2))
+  })
+
+  it('renders the status gate instead of the table', async () => {
+    installRoutes({ status: status({ channel: null }) })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    expect(await screen.findByTestId('gate')).toHaveTextContent('channel_not_connected')
+    expect(contactsCalls()).toHaveLength(0)
+  })
+})

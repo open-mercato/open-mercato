@@ -1,0 +1,138 @@
+/**
+ * @jest-environment jsdom
+ */
+import * as React from 'react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import FreeMailDomainsSettings from '../FreeMailDomainsSettings'
+
+type ApiResponse = { ok: boolean; status: number; result: unknown }
+
+const SETTINGS_PATH = '/api/customers/settings/free-mail-domains'
+const apiCallMock = jest.fn<Promise<ApiResponse>, [string, RequestInit?]>()
+const scopedHeaders: Array<Record<string, string>> = []
+const runMutationMock = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (path: string, init?: RequestInit) => apiCallMock(path, init),
+  withScopedApiRequestHeaders: async <T,>(headers: Record<string, string>, run: () => Promise<T>) => {
+    scopedHeaders.push(headers)
+    return run()
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: (...args: unknown[]) => runMutationMock(...(args as [{ operation: () => Promise<unknown> }])),
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
+  flash: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  surfaceRecordConflict: jest.fn(() => false),
+}))
+
+const loaded = {
+  defaults: ['gmail.com', 'wp.pl'],
+  additional: ['poczta.fm'],
+  excluded: [],
+  effective: ['gmail.com', 'wp.pl', 'poczta.fm'],
+  updatedAt: '2026-12-01T10:00:00.000Z',
+}
+
+describe('FreeMailDomainsSettings', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    scopedHeaders.length = 0
+  })
+
+  it('saves additional and excluded domains with the optimistic-lock header', async () => {
+    apiCallMock.mockImplementation(async (_path, init) => {
+      if (!init?.method) return { ok: true, status: 200, result: loaded }
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          defaults: loaded.defaults,
+          additional: ['poczta.fm', 'o2.pl'],
+          excluded: ['wp.pl'],
+          effective: ['gmail.com', 'poczta.fm', 'o2.pl'],
+          updatedAt: '2026-12-02T10:00:00.000Z',
+        },
+      }
+    })
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    expect(await screen.findByText('Effective free-mail domains: 3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude wp.pl' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'poczta.fm\no2.pl' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Free-mail domains saved.', 'success'))
+    expect(runMutationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: expect.objectContaining({ resourceKind: 'customers.settings', retryLastMutation: expect.any(Function) }),
+        mutationPayload: { additional: ['poczta.fm', 'o2.pl'], excluded: ['wp.pl'] },
+      }),
+    )
+    expect(apiCallMock).toHaveBeenCalledWith(
+      SETTINGS_PATH,
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ additional: ['poczta.fm', 'o2.pl'], excluded: ['wp.pl'] }),
+      }),
+    )
+    expect(Object.values(scopedHeaders[0])).toContain('2026-12-01T10:00:00.000Z')
+    expect(await screen.findByText('Effective free-mail domains: 3')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Include wp.pl again' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('surfaces a stale-version conflict through the shared conflict bar', async () => {
+    const conflictBody = {
+      error: 'Record was modified',
+      code: 'optimistic_lock_conflict',
+      currentUpdatedAt: '2026-12-02T09:00:00.000Z',
+      expectedUpdatedAt: loaded.updatedAt,
+    }
+    apiCallMock.mockImplementation(async (_path, init) => {
+      if (!init?.method) return { ok: true, status: 200, result: loaded }
+      return { ok: false, status: 409, result: conflictBody }
+    })
+    jest.mocked(surfaceRecordConflict).mockReturnValueOnce(true)
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(surfaceRecordConflict).toHaveBeenCalledTimes(1))
+    const [error, , options] = jest.mocked(surfaceRecordConflict).mock.calls[0]
+    expect(error).toEqual(expect.objectContaining({ status: 409, body: conflictBody }))
+    expect(options).toEqual(expect.objectContaining({ onRefresh: expect.any(Function) }))
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('shows per-domain validation errors returned by the API', async () => {
+    apiCallMock.mockImplementation(async (_path, init) => {
+      if (!init?.method) return { ok: true, status: 200, result: loaded }
+      return {
+        ok: false,
+        status: 400,
+        result: { error: 'Invalid input', fieldErrors: { 'additional.1': 'Enter a valid domain name' } },
+      }
+    })
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'poczta.fm\nbad_domain!' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
+
+    expect(await screen.findByText('bad_domain!: Enter a valid domain name')).toBeTruthy()
+  })
+})
