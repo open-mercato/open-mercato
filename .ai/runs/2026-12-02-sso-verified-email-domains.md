@@ -37,9 +37,9 @@ Require DNS TXT domain ownership verification before an email domain can route s
 
 ### Phase 1: Prepare existing and new claims
 
-- [ ] 1.1 Characterize current configuration details and domain mutations
-- [ ] 1.2 Add scoped domain proof entity, migration, partial unique index, and DNS resolver abstraction
-- [ ] 1.3 Add challenge, verify, and superadmin release routes plus Domains tab UI and i18n
+- [x] 1.1 Characterize current configuration details and domain mutations — ae2c546bf0
+- [x] 1.2 Add scoped domain proof entity, migration, partial unique index, and DNS resolver abstraction — c17a33df58
+- [x] 1.3 Add challenge, verify, and superadmin release routes plus Domains tab UI and i18n — 179b01f949
 - [ ] 1.4 Publish rollout checklist and operator recovery documentation
 
 ### Phase 2: Enforce and migrate
