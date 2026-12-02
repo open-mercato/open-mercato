@@ -734,6 +734,20 @@ describe('--help never triggers side effects (issue #5581)', () => {
       consoleErrorSpy.mockRestore()
     })
 
+    it('reports that maintenance requires Enterprise and leaves global help available', async () => {
+      const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+      try {
+        registerCliModules([])
+        expect(await run(['node', 'mercato', '--help'])).toBe(0)
+        expect(await run(['node', 'mercato', 'maintenance', 'status'])).toBe(1)
+        expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('OM_ENABLE_ENTERPRISE_MODULES=true'))
+      } finally {
+        consoleLogSpy.mockRestore()
+        consoleErrorSpy.mockRestore()
+      }
+    })
+
     it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'])(
       'reports %s as an unknown module instead of matching an inherited prototype key',
       async (inheritedKey) => {
@@ -759,6 +773,26 @@ describe('--help never triggers side effects (issue #5581)', () => {
 
 describe('db command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
+
+  it('refuses opt-in migration if bootstrap did not register the database runtime', async () => {
+    const originalTenantRls = process.env.OM_TENANT_RLS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      registerCliModules([])
+      process.env.OM_TENANT_RLS = 'on'
+
+      const exitCode = await run(['node', 'mercato', 'db', 'migrate'])
+
+      expect(exitCode).toBe(1)
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant boundaries were requested but are not registered.'))
+    } finally {
+      if (originalTenantRls === undefined) delete process.env.OM_TENANT_RLS
+      else process.env.OM_TENANT_RLS = originalTenantRls
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
 
   beforeEach(() => {
     jest.restoreAllMocks()
@@ -987,6 +1021,11 @@ describe('module command exit signal propagation', () => {
   })
 })
 
+function initDatabaseQuery(rows: Array<Record<string, string>>) {
+  return jest.fn(async (sql: string) =>
+    sql.includes('pg_try_advisory_lock') ? { rowCount: 1, rows: [{ locked: true }] } : { rowCount: 1, rows })
+}
+
 describe('init command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
 
@@ -1126,9 +1165,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        on: jest.fn(),
+        query: initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1234,7 +1272,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({ rows: [] }),
+        on: jest.fn(),
+        query: initDatabaseQuery([]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1286,6 +1325,7 @@ describe('init command failure output', () => {
     const exitCode = await mercato.run(['node', 'mercato', 'init'])
 
     expect(exitCode).toBe(1)
+    expect(consoleErrorSpy).toHaveBeenCalledWith('❌ Initialization failed:', 'strict restore rollback')
     expect(configsRestoreDefaults).toHaveBeenCalledTimes(1)
     expect(authSetup).not.toHaveBeenCalled()
     expect(authSeedRoles).not.toHaveBeenCalled()
@@ -1298,8 +1338,14 @@ describe('init command failure output', () => {
 
   function mockInitDependencies({
     authSetup,
+    databaseQuery = initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
+    restoreDefaults = jest.fn().mockResolvedValue(undefined),
+    seedEncryption = jest.fn().mockResolvedValue(undefined),
   }: {
     authSetup: jest.Mock
+    databaseQuery?: jest.Mock
+    restoreDefaults?: jest.Mock
+    seedEncryption?: jest.Mock
   }) {
     jest.doMock('child_process', () => ({
       execSync: jest.fn(),
@@ -1307,9 +1353,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        on: jest.fn(),
+        query: databaseQuery,
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1336,7 +1381,7 @@ describe('init command failure output', () => {
         modules: [
           {
             id: 'configs',
-            cli: [{ command: 'restore-defaults', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'restore-defaults', run: restoreDefaults }],
           },
           {
             id: 'auth',
@@ -1347,7 +1392,7 @@ describe('init command failure output', () => {
           },
           {
             id: 'entities',
-            cli: [{ command: 'seed-encryption', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'seed-encryption', run: seedEncryption }],
           },
           {
             id: 'query_index',
@@ -1369,6 +1414,132 @@ describe('init command failure output', () => {
       { virtual: true },
     )
   }
+
+  type InitializationScenario = {
+    outcome: string
+    staleMarker?: boolean
+    lockAvailable?: boolean
+    failDefaults?: boolean
+    failAuth?: boolean
+    failEncryption?: boolean
+    exitCodes: [number, number]
+    markerCompleted: [boolean | undefined, boolean | undefined]
+    calls: { restoreDefaults: number; authSetup: number; seedEncryption: number }
+    logs?: string[]
+    errors?: string[]
+  }
+
+  it.each<InitializationScenario>([
+    {
+      outcome: 'completed',
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Database already initialized'],
+    },
+    {
+      outcome: 'encryption failure',
+      failEncryption: true,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      errors: ['Initialization has started but has not completed', '--reinstall'],
+    },
+    {
+      outcome: 'defaults failure',
+      failDefaults: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 1, seedEncryption: 1 },
+    },
+    {
+      outcome: 'auth failure before users',
+      failAuth: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 2, seedEncryption: 1 },
+    },
+    {
+      outcome: 'a killed attempt that created no users',
+      staleMarker: true,
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Cleared an interrupted initialization attempt', 'Database already initialized'],
+    },
+    {
+      outcome: 'a live concurrent attempt',
+      staleMarker: true,
+      lockAvailable: false,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 0, authSetup: 0, seedEncryption: 0 },
+      errors: ['Another initialization already started'],
+    },
+  ])('handles initialization after $outcome', async (scenario) => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation()
+    const previousLocale = process.env.LC_ALL
+    process.env.LC_ALL = 'en'
+    let usersCount = 0
+    let marker: { id: string; completed: boolean } | undefined = scenario.staleMarker
+      ? { id: 'interrupted-attempt', completed: false }
+      : undefined
+    const authSetup = jest.fn(async () => { usersCount = 1 })
+    if (scenario.failAuth) authSetup.mockRejectedValueOnce(new Error('auth setup failed'))
+    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
+    if (scenario.failDefaults) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
+    const seedEncryption = scenario.failEncryption
+      ? jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
+      : jest.fn().mockResolvedValue(undefined)
+    const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
+      if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
+      if (sql.includes('to_regclass')) {
+        expect(sql).toMatch(/to_regclass\('(users|app_initializations)'\)/)
+        return { rows: [{ regclass: 'present' }] }
+      }
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: scenario.lockAvailable !== false }] }
+      if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
+      if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
+      if (sql.startsWith('INSERT INTO app_initializations')) {
+        if (marker) return { rowCount: 0, rows: [] }
+        marker = { id: params![0], completed: false }
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('DELETE FROM app_initializations')) {
+        expect(sql).toContain('NOT EXISTS (SELECT 1 FROM users)')
+        const matches = sql.includes('WHERE name') ? true : marker?.id === params?.[0]
+        if (!marker || !matches || marker.completed || usersCount > 0) return { rowCount: 0, rows: [] }
+        marker = undefined
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('UPDATE app_initializations')) {
+        if (!marker || marker.id !== params?.[0]) return { rowCount: 0, rows: [] }
+        marker.completed = true
+        return { rowCount: 1, rows: [] }
+      }
+      return { rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }] }
+    })
+    mockInitDependencies({ authSetup, databaseQuery, restoreDefaults, seedEncryption })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(scenario.exitCodes[0])
+      expect(marker?.completed).toBe(scenario.markerCompleted[0])
+      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(scenario.exitCodes[1])
+      expect(marker?.completed).toBe(scenario.markerCompleted[1])
+      expect(restoreDefaults).toHaveBeenCalledTimes(scenario.calls.restoreDefaults)
+      expect(authSetup).toHaveBeenCalledTimes(scenario.calls.authSetup)
+      expect(seedEncryption).toHaveBeenCalledTimes(scenario.calls.seedEncryption)
+      const logs = consoleLog.mock.calls.flat().join('\n')
+      const errors = consoleError.mock.calls.flat().join('\n')
+      for (const expected of scenario.logs ?? []) expect(logs).toContain(expected)
+      for (const expected of scenario.errors ?? []) expect(errors).toContain(expected)
+      if (scenario.exitCodes[1] !== 0) expect(logs).not.toContain('Database already initialized')
+    } finally {
+      if (previousLocale === undefined) delete process.env.LC_ALL
+      else process.env.LC_ALL = previousLocale
+    }
+  })
 
   it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
     const previousEnv = { ...process.env }
@@ -1405,6 +1576,74 @@ describe('init command failure output', () => {
       const mercato = await import('../mercato')
       expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(0)
       expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Unique-Owner-937!']))
+      expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('keeps development demo defaults out of explicit password overrides', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBeUndefined()
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBeUndefined()
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users', '--skip-password-policy']))
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('preserves explicitly configured development derived passwords', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_ADMIN_PASSWORD = 'Custom-Admin-937!'
+    process.env.OM_INIT_EMPLOYEE_PASSWORD = 'Custom-Employee-937!'
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBe('Custom-Admin-937!')
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBe('Custom-Employee-937!')
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it.each(['production', 'PRODUCTION', ' production '])('forwards policy-compliant derived passwords with NODE_ENV=%s', async (nodeEnvironment) => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = nodeEnvironment
+    process.env.OM_PASSWORD_MIN_LENGTH = '32'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'.repeat(3)
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      const { buildPasswordSchema } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+      for (const password of [process.env.OM_INIT_ADMIN_PASSWORD, process.env.OM_INIT_EMPLOYEE_PASSWORD]) {
+        expect(buildPasswordSchema().safeParse(password).success).toBe(true)
+      }
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users']))
       expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
     } finally {
       process.env = previousEnv
@@ -1594,6 +1833,7 @@ describe('init on an already initialized database', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
         end: jest.fn().mockResolvedValue(undefined),
         query: jest.fn().mockImplementation(async (sql: string) => {
           if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
