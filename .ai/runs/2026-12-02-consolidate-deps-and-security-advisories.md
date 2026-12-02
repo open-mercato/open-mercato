@@ -44,7 +44,7 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
 
 ### Phase 1: Dependency Bumps & Security Resolutions
 
-- [ ] 1.1 Update workspace manifests, security resolutions, and yarn.lock with zero low+ advisories
+- [x] 1.1 Update workspace manifests, security resolutions, and yarn.lock with zero low+ advisories — undefined
 
 ### Phase 2: Full Validation & Compatibility Verification
 
