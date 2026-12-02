@@ -166,7 +166,7 @@ Steps:
 
 A VPS can run k6 in place of the laptop. It removes the Wi-Fi and VPN noise that every round 1 report flagged. Nothing in the harness changes except the target file and where the commands run.
 
-- **Requirements.** 4 vCPU and 8 GB RAM are enough for protocol load (about 200 VUs are fine; the profiles go to about 46). Linux with Docker Engine and the compose plugin. Keep browser VUs at 2–5. Prefer dedicated vCPUs; with shared ones read the generator CPU and steal in the report. It must be a different machine from the SUT.
+- **Requirements.** 4 vCPU and 8 GB RAM are enough for protocol load (about 200 VUs are fine; the profiles go to about 46). Linux with Docker Engine, the compose plugin and Node.js (the prerequisites below say 20+; every round so far ran on 24.22.3 and nothing older was tried, so install 24.x like the repo root requires). Keep browser VUs at 2–5. Prefer dedicated vCPUs; with shared ones read the generator CPU and steal in the report. It must be a different machine from the SUT.
 - **Candidate.** Row `vps-4c8g` of `config/hardware.md` (4 vCPU EPYC-Milan, 8 GB, 100 GB NVMe). Round trip to the SUT measured with `ping -c 100`: avg 44.6 ms, jitter 0.27 ms, no loss.
 - **Setup on the generator.**
   1. Clone this branch, then `cp perf/config/target.laptop-vps.example.env perf/config/target.local.env` and fill in the `<...>` values.
