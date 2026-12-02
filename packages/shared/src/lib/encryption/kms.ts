@@ -6,6 +6,7 @@ import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
 import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { fetchWithTimeout, resolveTimeoutMs } from '../http/fetchWithTimeout'
+import { getSelectedKmsDriverService } from './kms-driver'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -518,7 +519,14 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
   return { isHealthy: () => provider.isHealthy(), getTenantDek: get, createTenantDek: get, invalidateDek() {} }
 }
 
+/**
+ * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
+ * explicitly selected npm driver (see `./kms-driver`); otherwise the legacy Vault / derived-key /
+ * disabled selection below applies unchanged.
+ */
 export function createKmsService(): KmsService {
+  const selected = getSelectedKmsDriverService()
+  if (selected) return selected
   if (!isTenantDataEncryptionEnabled()) return new NoopKmsService()
   const primary = new HashicorpVaultKmsService()
 
