@@ -2,7 +2,9 @@ import type { DataExitMode, DataExitScope } from '@open-mercato/shared/modules/d
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { buildScopeFilter, buildTenantSharedFilter, quoteIdentifier, type ResolvedScopeRule, type TableDescriptor } from './scope'
 
-export type SqlExecutor = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>
+export type SqlExecutorOptions = { statementTimeoutMs?: number }
+
+export type SqlExecutor = (sql: string, params: unknown[], options?: SqlExecutorOptions) => Promise<Record<string, unknown>[]>
 
 export type RowDecryptor = (
   entityId: string,
