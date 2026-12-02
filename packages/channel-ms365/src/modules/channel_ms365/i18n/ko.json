@@ -121,6 +121,7 @@
   "channel_ms365.contactsImport.outcomes.skipped_imported": "건너뜀: 이미 가져옴",
   "channel_ms365.contactsImport.outcomes.skipped_not_found": "건너뜀: Outlook에 더 이상 없음",
   "channel_ms365.contactsImport.outcomes.skipped_policy": "건너뜀: 가져오기 정책에서 허용하지 않음",
+  "channel_ms365.contactsImport.outcomes.skipped_unreadable": "건너뜀: Microsoft 365가 이 연락처를 반환하지 않음",
   "channel_ms365.contactsImport.pager.label": "연락처 페이지",
   "channel_ms365.contactsImport.pager.next": "다음",
   "channel_ms365.contactsImport.pager.page": "{page} 페이지",

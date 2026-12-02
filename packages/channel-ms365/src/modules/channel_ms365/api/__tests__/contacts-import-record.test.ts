@@ -323,6 +323,7 @@ describe('DELETE /api/channel_ms365/contacts/imports/:id', () => {
     })
     const response = await DELETE(request('DELETE'), idContext())
     expect(response.status).toBe(423)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
     expect(reconcileContactImportsMock).not.toHaveBeenCalled()
     expect(cancelQueuedContactImportMock).not.toHaveBeenCalled()
   })

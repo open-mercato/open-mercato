@@ -211,7 +211,7 @@ describe('GET /api/channel_ms365/contacts', () => {
     expect(resolveContactsAccessMock).not.toHaveBeenCalled()
   })
 
-  it.each([['?pageSize=0'], ['?pageSize=101'], ['?pageSize=abc'], ['?folderId=x']])(
+  it.each([['?pageSize=0'], ['?pageSize=101'], ['?pageSize=abc'], ['?folderId=x'], ['?pageSize=10&pageSize=20']])(
     'rejects an invalid query %s with 400',
     async (query) => {
       setup()

@@ -100,6 +100,7 @@ export type ContactsImportItemOutcome =
   | 'skipped_imported'
   | 'skipped_existing'
   | 'skipped_not_found'
+  | 'skipped_unreadable'
   | 'failed_validation'
   | 'failed'
 
@@ -701,7 +702,23 @@ class ContactsImportAttemptRun {
       return await access.withClient((client) => client.getContact(context.item.contactId, { retry: 'worker' }))
     } catch (error) {
       const classified = classifyContactsGraphError(error)
-      if (!classified && isUnreadableContactError(error)) return null
+      if (!classified && isUnreadableContactError(error)) {
+        logger.warn('Contacts import skipped a contact that Microsoft Graph refused to read', {
+          err: error,
+          importId: this.attempt.importId,
+          index: context.index,
+        })
+        reportError(error, 'channel_ms365.contacts_import_item_failed', {
+          importId: this.attempt.importId,
+          index: context.index,
+          itemCode: 'skipped_unreadable',
+        })
+        await this.appendResult(
+          { index: context.index, contactId: context.item.contactId, outcome: 'skipped_unreadable' },
+          'skipped',
+        )
+        return undefined
+      }
       if (!classified) throw error
       if (classified.code !== 'provider_unavailable') throw new ContactsImportJobError(classified.code)
       logger.warn('Contacts import could not read a contact from Microsoft Graph', {
@@ -837,7 +854,7 @@ class ContactsImportAttemptRun {
         await this.reject(context, { outcome: 'failed', code: rejection, ...companyFields() }, notes)
         return
       }
-      await this.recordFinalizeFailed(context, error, { personEntityId, companyEntityId, companyOutcome }, notes)
+      await this.recordFinalizeFailed(context, error, { personEntityId, companyEntityId, companyOutcome }, notes, matchService)
       return
     }
 
@@ -896,6 +913,7 @@ class ContactsImportAttemptRun {
           companyOutcome: isCompanyOutcome(entry.companyOutcome) ? entry.companyOutcome : null,
         },
         entry.notes ?? [],
+        matchService,
       )
       return
     }
@@ -945,6 +963,7 @@ class ContactsImportAttemptRun {
       companyOutcome: ContactsImportCompanyOutcome | null
     },
     notes: string[],
+    matchService: ContactsImportMatchService,
   ): Promise<void> {
     logger.error('Contacts import item outcome is unknown; its link stays pending', {
       err: error,
@@ -958,21 +977,23 @@ class ContactsImportAttemptRun {
       index: context.index,
       itemCode: 'finalize_failed',
     })
-    await this.appendResult(
-      withNotes(
-        {
-          index: context.index,
-          contactId: context.item.contactId,
-          outcome: 'failed',
-          code: 'finalize_failed',
-          ...(ids.personEntityId ? { personEntityId: ids.personEntityId } : {}),
-          ...(ids.companyEntityId ? { companyEntityId: ids.companyEntityId } : {}),
-          ...(ids.companyOutcome ? { companyOutcome: ids.companyOutcome } : {}),
-        },
-        notes,
-      ),
-      'failed',
+    const entry = withNotes(
+      {
+        index: context.index,
+        contactId: context.item.contactId,
+        outcome: 'failed',
+        code: 'finalize_failed',
+        ...(ids.personEntityId ? { personEntityId: ids.personEntityId } : {}),
+        ...(ids.companyEntityId ? { companyEntityId: ids.companyEntityId } : {}),
+        ...(ids.companyOutcome ? { companyOutcome: ids.companyOutcome } : {}),
+      },
+      notes,
     )
+    if (ids.personEntityId) {
+      await this.appendPersonResult(entry, 'failed', ids.personEntityId, matchService)
+      return
+    }
+    await this.appendResult(entry, 'failed')
   }
 
   private async appendPersonResult(

@@ -27,7 +27,7 @@ Microsoft 365 / Exchange Online email channel provider for the Communications Hu
 | `lib/graph-contacts-client.ts` | Read-only `GraphContactsClient` (`listContacts`, `getContact`, `listContactFolders`); `getGraphContactsClient` returns the in-memory test client when test seeding is on and the credentials carry `testContacts` |
 | `lib/contacts-access.ts` | `resolveContactsAccess` — channel/flag/token/scope gates for contacts import (`ContactsAccessError` codes) |
 | `lib/contact-mapping.ts` | Graph contact → match candidate, review preview and `customers.people.create` / `customers.companies.create` input |
-| `lib/contact-import-store.ts` | Every raw SQL statement for import rows and links (lease, keepalive, finalize, reconciliation, retention); raw SQL may only set `request_items` to `NULL` |
+| `lib/contact-import-store.ts` | Every raw SQL statement for import rows and links (lease, keepalive, finalize, reconciliation, retention), except the test-only backdating `UPDATE`s in `api/test-seed/route.ts`; raw SQL may only set `request_items` to `NULL` (`__tests__/request-items-encryption.test.ts` enforces this module-wide) |
 | `lib/contact-import-reconciliation.ts` | Abandonment/cancel reconciliation, retention run, `resolveContactImportEffectiveStatus` |
 | `lib/contacts-import-runner.ts` / `workers/contacts-import.ts` | Import worker on queue `channel-ms365-contacts-import` (lease, RBAC re-check, customers commands, crash-window recovery) |
 | `lib/contacts-import-retention-schedule.ts` / `workers/contacts-import-retention.ts` | Daily per-organization retention schedule (soft `schedulerService`) and its worker |

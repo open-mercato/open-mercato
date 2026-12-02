@@ -226,10 +226,15 @@ describe('runContactsImport', () => {
       await runContactsImport(payload(), harness.deps())
 
       expect(results(harness)).toEqual([
-        { index: 0, contactId: 'c-bad', outcome: 'skipped_not_found' },
+        { index: 0, contactId: 'c-bad', outcome: 'skipped_unreadable' },
         expect.objectContaining({ index: 1, contactId: 'c-good', outcome: 'created' }),
       ])
-      expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'completed' }))
+      expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'completed', skippedCount: 1 }))
+      expect(reportErrorMock).toHaveBeenCalledWith(expect.any(GraphApiError), {
+        module: 'channel_ms365',
+        code: 'channel_ms365.contacts_import_item_failed',
+        attributes: { importId: IMPORT_ID, index: 0, itemCode: 'skipped_unreadable' },
+      })
     })
 
     it('drops the contact id from a skipped entry when the person is deleted before the append', async () => {
@@ -361,6 +366,22 @@ describe('runContactsImport', () => {
       ])
       expect(harness.store.link('c-1')).toEqual(expect.objectContaining({ state: 'pending', personEntityId: null }))
       expect(harness.store.row().status).toBe('completed')
+    })
+
+    it('drops the contact id from a finalize_failed entry when the created person is already deleted', async () => {
+      const harness = createHarness()
+      harness.store.addRow({ requestItems: [noneItem('c-1')] })
+      harness.graph.add(graphContact('c-1', { emails: ['jan@acme.example'] }))
+      harness.store.failFinalize = new Error('deadlock')
+      const matchService = { ...harness.crm.service(), filterLivePersonIds: async () => [] as string[] }
+
+      await runContactsImport(payload(), harness.deps({ matchService }))
+
+      const [person] = Array.from(harness.crm.people.values())
+      expect(results(harness)).toEqual([
+        { index: 0, outcome: 'failed', code: 'finalize_failed', personEntityId: person.id },
+      ])
+      expect(harness.store.row()).toEqual(expect.objectContaining({ status: 'completed', failedCount: 1 }))
     })
 
     it('deletes the link instead of completing it when the person was deleted before finalize', async () => {

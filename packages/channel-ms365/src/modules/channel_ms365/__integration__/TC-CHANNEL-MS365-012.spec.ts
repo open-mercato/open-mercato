@@ -25,7 +25,8 @@ import {
 } from './helpers/contactsImportFixtures'
 
 const CONTACT_IDS = ['ui12-1', 'ui12-2', 'ui12-3']
-const HIDDEN_PAGE_MS = 31_000
+const EVENTS_STREAM_ROUTE = '**/api/events/stream**'
+const PROGRESS_ACTIVE_ROUTE = '**/api/progress/active**'
 const QUEUED_REASON =
   'workers are auto-spawned (AUTO_SPAWN_WORKERS is not false), so the import leaves `queued` before the page can be asserted; run with AUTO_SPAWN_WORKERS=false'
 
@@ -159,28 +160,38 @@ test.describe('TC-CHANNEL-MS365-012: contacts import progress and result', () =>
     }
   })
 
-  test('shows the result panel when an import finished while the page was hidden for more than 30 seconds', async ({ page, request }) => {
+  test('re-fetches the import on becoming visible when it finished while the page was hidden and progress updates were blocked', async ({ page, request }) => {
     test.setTimeout(240_000)
     let sandbox: ContactsImportSandbox | null = null
     try {
       sandbox = await createContactsImportSandbox(request, 'tc-ms365-012-hidden')
       const { importer } = await prepare(sandbox)
+      await page.route(EVENTS_STREAM_ROUTE, (route) => route.abort())
       await loginAsSandboxUser(page, importer)
       await selectAllContacts(page)
       const dialog = await openConfirmDialog(page)
+      await page.route(PROGRESS_ACTIVE_ROUTE, (route) => route.abort())
       await setPageVisibility(page, 'hidden')
       await dialog.getByRole('button', { name: 'Import', exact: true }).click()
 
       const importId = await waitForStartedImport(importer)
       const record = await waitForImportTerminal(sandbox, importer, importId)
       expect(record.status).toBe('completed')
-      await page.waitForTimeout(HIDDEN_PAGE_MS)
-      await setPageVisibility(page, 'visible')
-
       const resultPanel = page.getByTestId('contacts-import-result')
+      await expect(page.getByTestId('contacts-import-active')).toBeVisible()
+      await expect(resultPanel).toBeHidden()
+
+      const refetch = page.waitForRequest(
+        (candidate) => candidate.method() === 'GET' && new URL(candidate.url()).pathname === `/api/channel_ms365/contacts/imports/${importId}`,
+        { timeout: 30_000 },
+      )
+      await setPageVisibility(page, 'visible')
+      await refetch
+
       await expect(resultPanel).toBeVisible({ timeout: 30_000 })
       await expect(resultPanel).toContainText(`${CONTACT_IDS.length} imported, 0 skipped, 0 failed`)
     } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => undefined)
       await disposeContactsImportSandbox(sandbox)
     }
   })

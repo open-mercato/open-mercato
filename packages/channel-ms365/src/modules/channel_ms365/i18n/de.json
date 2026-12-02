@@ -121,6 +121,7 @@
   "channel_ms365.contactsImport.outcomes.skipped_imported": "Übersprungen: bereits importiert",
   "channel_ms365.contactsImport.outcomes.skipped_not_found": "Übersprungen: nicht mehr in Outlook",
   "channel_ms365.contactsImport.outcomes.skipped_policy": "Übersprungen: durch die Importrichtlinie nicht erlaubt",
+  "channel_ms365.contactsImport.outcomes.skipped_unreadable": "Übersprungen: Microsoft 365 hat diesen Kontakt nicht zurückgegeben",
   "channel_ms365.contactsImport.pager.label": "Kontaktseiten",
   "channel_ms365.contactsImport.pager.next": "Weiter",
   "channel_ms365.contactsImport.pager.page": "Seite {page}",

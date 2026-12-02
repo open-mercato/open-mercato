@@ -130,7 +130,7 @@ export function validationErrorResponse(translate: Translate, error: z.ZodError,
   const fieldErrors: Record<string, string> = {}
   for (const issue of error.issues) {
     const path = [...(prefix ? [prefix] : []), ...issue.path.map(String)].join('.') || 'body'
-    if (!(path in fieldErrors)) fieldErrors[path] = issue.message
+    if (!(path in fieldErrors)) fieldErrors[path] = issue.code === 'custom' ? issue.message : issue.code
   }
   return contactsErrorResponse(translate, 400, 'validation_failed', { fieldErrors })
 }
@@ -141,6 +141,12 @@ export function notFoundResponse(translate: Translate): NextResponse {
 
 export function jsonNoStore(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: NO_STORE_HEADERS })
+}
+
+export function withNoStore(response: Response): Response {
+  const headers = new Headers(response.headers)
+  headers.set('Cache-Control', NO_STORE_HEADERS['Cache-Control'])
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 function resolveUserId(auth: NonNullable<AuthContext>): string | null {
@@ -162,13 +168,13 @@ export async function resolveContactsRouteContext(
   const auth = context?.auth ?? null
   const userId = auth ? resolveUserId(auth) : null
   if (!auth || !auth.tenantId || !userId) {
-    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401, headers: NO_STORE_HEADERS })
   }
   const container = await createRequestContainer()
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth)
-  if (!organizationId) return organizationScopeRequiredResponse()
-  if (options.write && organizationScope?.selectionRejected) return organizationScopeRequiredResponse()
+  if (!organizationId) return withNoStore(organizationScopeRequiredResponse())
+  if (options.write && organizationScope?.selectionRejected) return withNoStore(organizationScopeRequiredResponse())
   const em = container.resolve('em') as EntityManager
   return {
     container,
@@ -297,12 +303,13 @@ export async function enforceContactsRateLimit(
 ): Promise<Response | null> {
   const service = tryResolve<RateLimiterService>(ctx.container, 'rateLimiterService')
   if (!service) return null
-  return checkRateLimit(
+  const limited = await checkRateLimit(
     service,
     config,
     `${ctx.tenantId}:${ctx.userId}`,
     ctx.translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
   )
+  return limited ? withNoStore(limited) : null
 }
 
 export function reportContactsRouteError(error: unknown, code: string, attributes?: Record<string, string>): void {
@@ -316,10 +323,10 @@ export function reportContactsRouteError(error: unknown, code: string, attribute
 
 /** CRUD / interceptor errors keep their status; anything else is reported and answered with 500. */
 export async function handleContactsRouteError(error: unknown, code: string): Promise<Response> {
-  if (error instanceof Response) return error
-  if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+  if (error instanceof Response) return withNoStore(error)
+  if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status, headers: NO_STORE_HEADERS })
   const rejection = getCommandInterceptorHttpRejection(error)
-  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status, headers: NO_STORE_HEADERS })
   reportContactsRouteError(error, code)
   const { translate } = await resolveTranslations()
   return NextResponse.json(

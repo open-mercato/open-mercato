@@ -25,6 +25,7 @@ import {
   resolveContactsRouteContext,
   resolveImportEffectiveStatus,
   resolveProgressService,
+  withNoStore,
   type ContactsRouteContext,
   type ContactsRouteHandlerContext,
 } from '../../../../lib/contacts-route-support'
@@ -152,7 +153,7 @@ export async function DELETE(req: Request, context?: ContactsRouteHandlerContext
         mutationPayload: { id: importId, action: 'cancel' },
       },
     })
-    if (!guard.ok) return guard.response
+    if (!guard.ok) return withNoStore(guard.response)
 
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     const ref = { ...scope, importId }

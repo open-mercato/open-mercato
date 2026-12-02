@@ -25,8 +25,10 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
+let mockScopeVersion = 0
+
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 0,
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -140,6 +142,7 @@ describe('ContactsImportPage', () => {
   beforeEach(() => {
     mockApiCall.mockReset()
     mockRunMutation.mockReset()
+    mockScopeVersion = 0
   })
 
   it('only lets importable rows be selected and unlocks unnamed contacts once a name is entered', async () => {
@@ -249,6 +252,43 @@ describe('ContactsImportPage', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
     await waitFor(() => expect(importCalls()).toHaveLength(2))
+  })
+
+  it('drops the tracked import of the previous organization when the organization changes', async () => {
+    const runningImport = {
+      id: 'import-1',
+      status: 'running',
+      effectiveStatus: 'running',
+      itemCount: 2,
+      createdCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      errorCode: null,
+      progressJobId: 'job-1',
+      createdAt: null,
+      completedAt: null,
+      results: [],
+    }
+    installRoutes({
+      status: status({
+        canViewProgress: false,
+        activeImport: { id: 'import-1', progressJobId: 'job-1', effectiveStatus: 'running' },
+      }),
+      importRecord: runningImport,
+    })
+
+    const { rerender } = renderWithProviders(<ContactsImportPage />)
+
+    expect(await screen.findByTestId('contacts-import-active')).toBeInTheDocument()
+
+    installRoutes({ status: status({ activeImport: null }), importRecord: runningImport })
+    mockScopeVersion = 1
+    rerender(<ContactsImportPage />)
+
+    await waitFor(() => expect(screen.queryByTestId('contacts-import-active')).not.toBeInTheDocument())
+    expect(screen.queryByTestId('contacts-import-result')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel import' })).not.toBeInTheDocument()
+    expect(importCalls()).toEqual(['/api/channel_ms365/contacts/imports/import-1'])
   })
 
   it('renders the status gate instead of the table', async () => {

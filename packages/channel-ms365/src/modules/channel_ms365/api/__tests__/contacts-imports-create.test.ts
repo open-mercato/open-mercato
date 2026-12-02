@@ -226,6 +226,8 @@ describe('POST /api/channel_ms365/contacts/imports', () => {
     })
     const response = await POST(request({ items: validItems }), routeContext())
     expect(response.status).toBe(423)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(await response.json()).toEqual({ error: 'Locked' })
     expect(createContactImportMock).not.toHaveBeenCalled()
   })
 

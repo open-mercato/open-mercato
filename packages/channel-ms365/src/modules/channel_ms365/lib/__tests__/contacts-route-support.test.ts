@@ -8,11 +8,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 import { z } from 'zod'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   computeContactsPaging,
   decodeContactsCursor,
   encodeContactsCursor,
+  handleContactsRouteError,
   validationErrorResponse,
+  withNoStore,
 } from '../contacts-route-support'
 
 const translate = (_key: string, fallback?: string) => fallback ?? _key
@@ -80,6 +83,40 @@ describe('validationErrorResponse', () => {
     expect(response.status).toBe(400)
     const body = (await response.json()) as { code: string; fieldErrors: Record<string, string> }
     expect(body.code).toBe('validation_failed')
-    expect(Object.keys(body.fieldErrors).sort()).toEqual(['body', 'items.0.contactId'])
+    expect(body.fieldErrors).toEqual({ body: 'unrecognized_keys', 'items.0.contactId': 'too_small' })
+  })
+
+  it('keeps the machine code of a custom issue instead of a zod message', async () => {
+    const schema = z.object({ contactId: z.string() }).superRefine((_value, ctx) => {
+      ctx.addIssue({ code: 'custom', path: ['contactId'], message: 'duplicate_contact_id' })
+    })
+    const parsed = schema.safeParse({ contactId: 'c-1' })
+    const response = validationErrorResponse(translate, (parsed as { error: z.ZodError }).error, 'items')
+    const body = (await response.json()) as { fieldErrors: Record<string, string> }
+    expect(body.fieldErrors).toEqual({ 'items.contactId': 'duplicate_contact_id' })
+  })
+})
+
+describe('no-store error responses', () => {
+  it('copies a response with Cache-Control no-store and keeps status, headers and body', async () => {
+    const original = Response.json({ error: 'Locked' }, { status: 423, headers: { 'X-Trace': 'abc' } })
+    const copy = withNoStore(original)
+    expect(copy.status).toBe(423)
+    expect(copy.headers.get('Cache-Control')).toBe('no-store')
+    expect(copy.headers.get('X-Trace')).toBe('abc')
+    expect(await copy.json()).toEqual({ error: 'Locked' })
+  })
+
+  it('answers a CrudHttpError with its status, body and no-store', async () => {
+    const response = await handleContactsRouteError(new CrudHttpError(409, { error: 'Conflict' }), 'test.code')
+    expect(response.status).toBe(409)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(await response.json()).toEqual({ error: 'Conflict' })
+  })
+
+  it('adds no-store to a thrown Response', async () => {
+    const response = await handleContactsRouteError(Response.json({ error: 'Nope' }, { status: 403 }), 'test.code')
+    expect(response.status).toBe(403)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
   })
 })

@@ -121,6 +121,7 @@
   "channel_ms365.contactsImport.outcomes.skipped_imported": "Skipped: already imported",
   "channel_ms365.contactsImport.outcomes.skipped_not_found": "Skipped: no longer in Outlook",
   "channel_ms365.contactsImport.outcomes.skipped_policy": "Skipped: not allowed by the import policy",
+  "channel_ms365.contactsImport.outcomes.skipped_unreadable": "Skipped: Microsoft 365 refused to return this contact",
   "channel_ms365.contactsImport.pager.label": "Contacts pages",
   "channel_ms365.contactsImport.pager.next": "Next",
   "channel_ms365.contactsImport.pager.page": "Page {page}",

@@ -182,6 +182,12 @@ export default function ContactsImportPage() {
   }, [])
 
   React.useEffect(() => {
+    attachImport(null)
+    setImportRecord(null)
+    setSubmitted(null)
+  }, [attachImport, scopeVersion])
+
+  React.useEffect(() => {
     let cancelled = false
     setStatusState({ phase: 'loading' })
     setContactsGate(null)

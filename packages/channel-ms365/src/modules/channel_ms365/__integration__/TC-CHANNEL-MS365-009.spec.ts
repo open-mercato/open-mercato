@@ -113,6 +113,11 @@ test.describe('TC-CHANNEL-MS365-009: contacts import worker', () => {
       expect(storedRow?.user_id).toBe(importer.id)
       if (encryptionActive && storedRow?.request_items) {
         expect(JSON.stringify(storedRow.request_items)).not.toContain('i-create-1')
+      } else if (encryptionActive) {
+        test.info().annotations.push({
+          type: 'encryption',
+          description: 'request_items was already cleared by the worker; the encrypted write path is covered by __tests__/request-items-encryption.test.ts',
+        })
       }
 
       const record = await waitForImportTerminal(sandbox, importer, importId)

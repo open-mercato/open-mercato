@@ -121,6 +121,7 @@
   "channel_ms365.contactsImport.outcomes.skipped_imported": "Omitido: ya importado",
   "channel_ms365.contactsImport.outcomes.skipped_not_found": "Omitido: ya no está en Outlook",
   "channel_ms365.contactsImport.outcomes.skipped_policy": "Omitido: no lo permite la política de importación",
+  "channel_ms365.contactsImport.outcomes.skipped_unreadable": "Omitido: Microsoft 365 se negó a devolver este contacto",
   "channel_ms365.contactsImport.pager.label": "Páginas de contactos",
   "channel_ms365.contactsImport.pager.next": "Siguiente",
   "channel_ms365.contactsImport.pager.page": "Página {page}",

@@ -121,6 +121,7 @@
   "channel_ms365.contactsImport.outcomes.skipped_imported": "Pominięto: już zaimportowano",
   "channel_ms365.contactsImport.outcomes.skipped_not_found": "Pominięto: nie ma już w Outlooku",
   "channel_ms365.contactsImport.outcomes.skipped_policy": "Pominięto: niedozwolone przez zasady importu",
+  "channel_ms365.contactsImport.outcomes.skipped_unreadable": "Pominięto: Microsoft 365 odmówił zwrócenia tego kontaktu",
   "channel_ms365.contactsImport.pager.label": "Strony kontaktów",
   "channel_ms365.contactsImport.pager.next": "Dalej",
   "channel_ms365.contactsImport.pager.page": "Strona {page}",

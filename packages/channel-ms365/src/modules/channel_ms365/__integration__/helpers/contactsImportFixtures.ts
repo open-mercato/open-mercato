@@ -703,6 +703,12 @@ export async function disposeContactsImportSandbox(sandbox: ContactsImportSandbo
       ]) {
         await client.query(`delete from ${table} where organization_id = any($1::uuid[])`, [organizationIds]).catch(() => undefined)
       }
+      await client
+        .query(`delete from scheduled_jobs where organization_id = any($1::uuid[]) and source_module = $2`, [
+          organizationIds,
+          MS365_INTEGRATION_ID,
+        ])
+        .catch(() => undefined)
     }).catch(() => undefined)
   }
   for (const organizationId of organizationIds) {

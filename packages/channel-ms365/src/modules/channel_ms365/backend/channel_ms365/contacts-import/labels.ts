@@ -11,6 +11,7 @@ const OUTCOME_LABELS: Record<string, Label> = {
   skipped_imported: { key: 'channel_ms365.contactsImport.outcomes.skipped_imported', fallback: 'Skipped: already imported' },
   skipped_existing: { key: 'channel_ms365.contactsImport.outcomes.skipped_existing', fallback: 'Skipped: already in the CRM' },
   skipped_not_found: { key: 'channel_ms365.contactsImport.outcomes.skipped_not_found', fallback: 'Skipped: no longer in Outlook' },
+  skipped_unreadable: { key: 'channel_ms365.contactsImport.outcomes.skipped_unreadable', fallback: 'Skipped: Microsoft 365 refused to return this contact' },
   skipped_policy: { key: 'channel_ms365.contactsImport.outcomes.skipped_policy', fallback: 'Skipped: not allowed by the import policy' },
   failed_validation: { key: 'channel_ms365.contactsImport.outcomes.failed_validation', fallback: 'Failed: invalid data' },
   failed: { key: 'channel_ms365.contactsImport.outcomes.failed', fallback: 'Failed' },

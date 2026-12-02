@@ -34,6 +34,7 @@ import {
   resolveContactsRouteContext,
   resolveProgressService,
   validationErrorResponse,
+  withNoStore,
   type ContactsRouteContext,
   type ContactsRouteHandlerContext,
 } from '../../../lib/contacts-route-support'
@@ -120,7 +121,7 @@ export async function POST(req: Request, context?: ContactsRouteHandlerContext):
         mutationPayload: { items: parsed.data.items },
       },
     })
-    if (!guard.ok) return guard.response
+    if (!guard.ok) return withNoStore(guard.response)
     let items = parsed.data.items
     if (guard.modifiedPayload) {
       const merged = contactImportRequestSchema.safeParse({ items: guard.modifiedPayload.items ?? items })

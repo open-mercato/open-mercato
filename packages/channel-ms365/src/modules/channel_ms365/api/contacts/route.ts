@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { classifyContactsGraphError, resolveContactsAccess } from '../../lib/contacts-access'
 import { findContactImportLinksByContactIds } from '../../lib/contact-import-store'
 import { mailboxDomains, suggestCompanyName, toContactPreview, toMatchCandidate } from '../../lib/contact-mapping'
@@ -95,7 +96,7 @@ export async function GET(req: Request, context?: ContactsRouteHandlerContext): 
     if (throttled) return throttled
 
     const url = new URL(req.url)
-    const query = contactsListQuerySchema.safeParse(Object.fromEntries(url.searchParams.entries()))
+    const query = contactsListQuerySchema.safeParse(buildQueryParams(url.searchParams))
     if (!query.success) return validationErrorResponse(ctx.translate, query.error)
     const cursor = query.data.cursor ? decodeContactsCursor(query.data.cursor) : { v: 1 as const, offset: 0 }
     if (!cursor) return contactsErrorResponse(ctx.translate, 400, 'invalid_cursor')
