@@ -197,8 +197,11 @@ test('TC-AGENT-ACC-008: an event grant failure is localized for the viewer witho
     ])
     await acknowledgeGlobalNotices(page)
     await page.goto(`/backend/instances/${instanceId}`)
-    await expect(page.getByText('Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.', { exact: true })).toBeVisible()
+    const guidance = page.getByText('Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.', { exact: true })
+    await expect(guidance).toBeVisible()
     await expect(page.getByText(rawMessage!, { exact: true })).toHaveCount(0)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(guidance).toBeVisible()
   } finally {
     await cancelWorkflowInstanceIfExists(request, token, instanceId)
     await deleteWorkflowDefinitionIfExists(request, token, definitionId)

@@ -15,7 +15,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { WorkflowInstance, WorkflowEvent } from '../../data/entities'
 import { resolveWorkflowFailureMessage } from '../../lib/workflow-failure-message'
 import { WorkflowGraphReadOnly } from '../WorkflowGraph'
-import { MobileWorkflowTimeline, type TimelineStep } from './MobileWorkflowTimeline'
+import { MobileWorkflowTimeline, resolveMobileTimelineStatus, type TimelineStep } from './MobileWorkflowTimeline'
 import { ChevronDown, ChevronUp, Maximize2 } from 'lucide-react'
 import type { Node, Edge } from '@xyflow/react'
 
@@ -65,7 +65,7 @@ export function MobileInstanceOverview({
       id: node.id,
       label: (node.data?.label as string) || node.id,
       type: node.type || 'unknown',
-      status: (node.data?.status as TimelineStep['status']) || 'pending',
+      status: resolveMobileTimelineStatus(node.data?.status),
       duration: (node.data?.duration as string) || null,
     }))
   }, [graphNodes])

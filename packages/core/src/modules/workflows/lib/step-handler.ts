@@ -663,6 +663,7 @@ async function handleAutomatedStep(
       workflowContext: context.workflowContext,
       stepContext: { stepId: stepDef.stepId, stepName: stepDef.stepName },
       stepInstanceId: stepInstance.id,
+      branchInstanceId: branch?.id,
       userId: context.userId,
       interpolationMode: context.interpolationMode,
     })
