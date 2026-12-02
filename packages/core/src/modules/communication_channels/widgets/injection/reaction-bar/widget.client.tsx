@@ -153,6 +153,7 @@ export default function ReactionBarWidget({
 
   return (
     <div
+      role="group"
       className="mt-2 flex flex-wrap gap-1"
       aria-label={t('communication_channels.reaction.bar.aria', 'Reactions')}
     >
@@ -164,6 +165,7 @@ export default function ReactionBarWidget({
           size="sm"
           disabled={busyEmoji === group.emoji}
           onClick={() => void onToggle(group)}
+          aria-pressed={group.reactedByMe}
           aria-label={t('communication_channels.reaction.toggleAria', 'Toggle {emoji} reaction', {
             emoji: group.emoji,
           })}
