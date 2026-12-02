@@ -922,6 +922,8 @@ export function LineItemDialog({
         ? (response.result?.items ?? [])
         : [];
       return items
+        .filter((item) => Boolean(resolvedOrganizationId)
+          && (item.organizationId ?? item.organization_id) === resolvedOrganizationId)
         .map((item) => {
           const option = mapServiceOption(item);
           if (!option) return null;
@@ -949,7 +951,7 @@ export function LineItemDialog({
         })
         .filter((entry): entry is LookupSelectItem => Boolean(entry));
     },
-    [],
+    [resolvedOrganizationId],
   );
 
   const loadVariantOptions = React.useCallback(
