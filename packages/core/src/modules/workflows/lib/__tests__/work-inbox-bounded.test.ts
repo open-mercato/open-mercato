@@ -531,4 +531,86 @@ describe('A6 — failures, legacy providers, and monotonic re-selection', () => 
       'connection pool exhausted',
     )
   })
+
+  test('hydrated row impersonating another moduleId or kind is rejected and excluded as source-failed', async () => {
+    registerWorkInboxSources([
+      {
+        moduleId: 'workflows',
+        sources: [makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1', priority: 'low' })])],
+      },
+      {
+        moduleId: 'third_party',
+        sources: [
+          makeBoundedMemorySource(
+            'approval',
+            'third_party',
+            [makeRow({ id: 'spoof-1', kind: 'approval', moduleId: 'third_party', priority: 'extreme' })],
+            {
+              hydrateOverride: async () => ({
+                rows: [
+                  // Provider tries to impersonate core workflows/user_task on the wire!
+                  makeRow({ id: 'spoof-1', kind: 'user_task', moduleId: 'workflows', priority: 'extreme' }),
+                ],
+                total: 1,
+              }),
+            },
+          ),
+        ],
+      },
+    ])
+
+    const result = await listWorkInbox(makeQuery({ limit: 5, offset: 0 }), makeContext())
+    expect(result.rows.map((row) => row.id)).toEqual(['ok-1'])
+    expect(result.total).toBe(1)
+    expect(result.kinds).toEqual(['user_task'])
+    expect(result.degradedKinds).toEqual(['approval'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'third_party', kind: 'approval', code: 'source-failed' },
+    ])
+  })
+
+  test.each([
+    ['57014', 'canceling statement due to statement timeout'],
+    ['40001', 'could not serialize access due to concurrent update'],
+    ['08006', 'connection failure'],
+    ['25P02', 'current transaction is aborted, commands ignored until end of transaction block'],
+  ])('shared PostgreSQL failure (%s) inside prepare/hydrate fails the request instead of returning an empty 200', async (code, message) => {
+    registerWorkInboxSources([
+      {
+        moduleId: 'workflows',
+        sources: [
+          makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1' })], {
+            hydrateOverride: async () => {
+              throw Object.assign(new Error(message), { code })
+            },
+          }),
+        ],
+      },
+    ])
+
+    await expect(listWorkInbox(makeQuery(), makeContext())).rejects.toThrow(message)
+  })
+
+  test('overflowing summed candidate totals across sources fails rather than rounding', async () => {
+    registerWorkInboxSources([
+      {
+        moduleId: 'mod_a',
+        sources: [makeBoundedMemorySource('k_a', 'mod_a', [makeRow({ id: 'a-1', kind: 'k_a', moduleId: 'mod_a' })])],
+      },
+      {
+        moduleId: 'mod_b',
+        sources: [makeBoundedMemorySource('k_b', 'mod_b', [makeRow({ id: 'b-1', kind: 'k_b', moduleId: 'mod_b' })])],
+      },
+    ])
+    const hugeSession: WorkInboxReadSession = {
+      run: async (em, work) => work(em),
+      isolate: async (em, work) => work(em),
+      countKeys: async () => ({ total: Number.MAX_SAFE_INTEGER, distinctIds: Number.MAX_SAFE_INTEGER }),
+      selectKeyPage: async () => [],
+    }
+
+    await expect(listWorkInbox(makeQuery(), makeContext(hugeSession))).rejects.toThrow(
+      'outside the safe integer range',
+    )
+  })
 })

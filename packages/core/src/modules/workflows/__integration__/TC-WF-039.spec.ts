@@ -27,9 +27,9 @@ import {
  *   projection. That is what keeps a `user_task` row a strict superset of the row
  *   `GET /api/workflows/tasks` returns (the enterprise "Review proposal" action reads
  *   `row.proposalId`, which exists only in the provider payload).
- * - Ordering is priority → due date → created (oldest first), applied by the merge service
- *   over the window each source returns. `priority` is an authored label with no ordinal
- *   column, so SQL cannot order on it; an unset priority ranks WITH `medium`, not last.
+ * - Ordering is priority → due date (NULLS LAST) → created (oldest first) → id/module/kind
+ *   (`COLLATE "C"`), applied once in PostgreSQL over the bounded `UNION ALL` key projection
+ *   (#8165); an unset priority ranks WITH `medium`, not last.
  * - `limit` is clamped to 100 (root AGENTS.md: `pageSize` never exceeds 100). The clamp is
  *   silent — an over-large request succeeds with the clamped page rather than 400-ing.
  * - Scoping trick: both fixtures bind their task to the same run-unique `entityType`, so

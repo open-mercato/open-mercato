@@ -7,7 +7,7 @@ The system SHALL select one canonical candidate page before materializing record
 
 ### Scenario: Interleaved sources and a deep page
 - WHEN two admitted sources interleave and offset is 100000 with limit 100
-- THEN the candidate page equals a global canonical reference slice, and total materialized keys/full records obey the budget above independent of offset.
+- THEN the candidate page equals a global canonical reference slice, and total materialized keys/full records stay within the bounded budget (`<= L` healthy, `<= (S + 1) * L` under attributable hydration failures) independent of offset.
 
 Source: .ai/specs/2026-11-22-bounded-work-inbox-pagination.md
 

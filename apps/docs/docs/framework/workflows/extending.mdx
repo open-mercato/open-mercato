@@ -196,6 +196,8 @@ The Work Inbox (`GET /api/workflows/work-inbox`) is a **projection over several 
 Register from your module's `di.ts`, at module-DI load time:
 
 ```typescript
+import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   registerWorkInboxSources,
   type WorkInboxSourceProvider,
@@ -214,10 +216,35 @@ const approvalSource: WorkInboxSourceProvider = {
       appliesTo: 'claimable',
     },
   ],
+  bounded: {
+    async prepare(query, context) {
+      // MUST filter on context.scope.tenantId, and on scope.organizationIds
+      // when it is non-null (null is the unrestricted-operator wildcard).
+      const where = buildApprovalWhere(query, context.scope)
+      return {
+        keys: {
+          entity: MyApproval,
+          where,
+          columns: { id: 'id', priority: 'priority', dueAt: 'dueDate', createdAt: 'createdAt' },
+        },
+        async hydrate(ids, hydrationContext) {
+          if (ids.length === 0) return { rows: [], total: 0 }
+          const em = hydrationContext.resolve<PostgresEntityManager>('em')
+          const records = await findWithDecryption(
+            em,
+            MyApproval,
+            { $and: [where, { id: { $in: [...ids] } }] },
+            undefined,
+            { tenantId: hydrationContext.scope.tenantId },
+          )
+          return { rows: records.map((r) => toApprovalRow(r, query.now)), total: records.length }
+        },
+      }
+    },
+  },
+  // @deprecated Retained for source compatibility; the Work Inbox reads through `bounded`.
   async list(query, context) {
-    const em = context.resolve<EntityManager>('em')
-    // MUST filter on context.scope.tenantId, and on scope.organizationIds
-    // when it is non-null (null is the unrestricted-operator wildcard).
+    const em = context.resolve<PostgresEntityManager>('em')
     const rows = await loadApprovals(em, query, context.scope)
     return { rows, total: rows.length }
   },
@@ -228,12 +255,13 @@ registerWorkInboxSources([{ moduleId: 'my_module', sources: [approvalSource] }])
 
 Contract notes:
 
+- **Implement `bounded` (`prepare` + `hydrate`).** The Work Inbox coordinator compiles each healthy source's typed key relation into one PostgreSQL `UNION ALL` inside a read-only `REPEATABLE READ` snapshot and hydrates ONLY the selected page's ids (`<= limit`). Legacy list-only providers are excluded without calling `list` and disclosed via `meta.degradedKinds` + `meta.sourceIssues` (`code: 'bounded-pagination-unsupported'`).
 - **Registration merges by module id.** Re-registering the same module replaces that module's providers and leaves every other module's alone, so load order between modules is irrelevant and re-registration is idempotent.
 - **`resolve` is a runtime seam, not an import.** Providers resolve their own services through `context.resolve`, so a provider registered by another module never drags that module's internals into workflows. The type is structural — there is no Awilix import.
-- **A provider that throws is degraded, not fatal.** Its kind is reported in the response's `meta.degradedKinds` and the rest of the queue still renders. One module's outage must not hide another module's work.
+- **A provider that throws is degraded, not fatal.** Per-source `SAVEPOINT` isolation rolls back only the failing source, reports it in `meta.degradedKinds` and `meta.sourceIssues` (`code: 'source-failed'`), and re-selects the page from surviving sources. Shared connection/transaction errors fail the request rather than returning an empty inbox.
 - **A provider that is not registered simply contributes nothing.** Without the enterprise module the inbox shows workflow tasks and raises no error anywhere.
 - **Actions are declarative data** (an id, a translation key, a POST endpoint template with `{id}`, and a row predicate: `claimable` / `claimed-by-me` / `open` / `always`), so the page renders every provider's actions through one code path and no provider ships UI into the inbox bundle.
-- **Ordering is applied by the merge service**, not by your provider: priority → due date → created. Return your source's own window and its own true total; `deriveWorkInboxOverdue` and `normalizeWorkInboxPriority` are exported so your rows use the same derivations.
+- **Ordering is applied once in PostgreSQL** (`priority_rank`, `due_at NULLS LAST`, `created_at NULLS LAST`, then `id`, `module_id`, `kind` `COLLATE "C"`), matching `compareWorkInboxRows`. `deriveWorkInboxOverdue` and `normalizeWorkInboxPriority` are exported so your rows use the same derivations.
 - **`POST /api/workflows/work-inbox/next` claims `user_task` rows only.** `taskHandler` is the claim seam for that kind, and a provider-generic claim would need every source to expose a server-side claim of its own. Other kinds stay claimable through the endpoints their rows advertise in `actions`.
 
 ## Task Form Renderers (`formKey`)

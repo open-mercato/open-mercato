@@ -110,7 +110,59 @@ class WorkInboxHydrationContractError extends Error {
   }
 }
 
+function getErrorCode(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const code = (value as { code?: unknown }).code
+  return typeof code === 'string' && code.length > 0 ? code : null
+}
+
+/**
+ * Shared database / transaction / connection failures belong to the request as
+ * a whole and MUST fail the request (HTTP 500) rather than being attributed to
+ * individual sources and returning an empty HTTP 200 inbox (#8165).
+ */
+function isSharedDatabaseFailure(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    const code = getErrorCode(current)
+    if (code) {
+      if (
+        code.startsWith('08') || // PostgreSQL connection exception
+        code === '25P02' || // in_failed_sql_transaction
+        code.startsWith('40') || // transaction rollback (serialization / deadlock)
+        code.startsWith('53') || // insufficient resources (OOM, disk full, too many connections)
+        code.startsWith('57') || // operator intervention (statement_timeout / admin shutdown)
+        code.startsWith('58') || // system error
+        code.startsWith('XX') || // internal PostgreSQL error
+        code === 'ECONNREFUSED' ||
+        code === 'ECONNRESET' ||
+        code === 'ETIMEDOUT' ||
+        code === 'EPIPE' ||
+        code === 'ENOTFOUND'
+      ) {
+        return true
+      }
+    }
+    const message = current instanceof Error ? current.message : typeof current === 'string' ? current : ''
+    if (
+      /connection terminated|client has encountered a connection error|cannot use a client after|current transaction is aborted|savepoint .* does not exist/i.test(
+        message,
+      )
+    ) {
+      return true
+    }
+    if (typeof current === 'object' && current !== null) {
+      const record = current as { cause?: unknown; driverError?: unknown; originalError?: unknown }
+      current = record.driverError ?? record.originalError ?? record.cause ?? null
+    } else {
+      current = null
+    }
+  }
+  return false
+}
+
 function assertHydrationWithinPage(
+  entry: WorkInboxSourceEntry,
   ids: readonly string[],
   rows: WorkInboxRow[],
   entityHidden: TaskEntityHiddenMarker[],
@@ -121,6 +173,11 @@ function assertHydrationWithinPage(
     if (!requested.has(row.id) || seen.has(row.id)) {
       throw new WorkInboxHydrationContractError(
         'work inbox hydration returned a row outside the selected page',
+      )
+    }
+    if (row.moduleId !== entry.moduleId || row.kind !== entry.provider.kind) {
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration returned a row with a mismatched source identity',
       )
     }
     seen.add(row.id)
@@ -209,6 +266,7 @@ export async function listWorkInbox(
         kinds.push(entry.provider.kind)
         if (outcome) prepared.push({ entry, ...outcome })
       } catch (error) {
+        if (isSharedDatabaseFailure(error)) throw error
         reportSourceFailure(entry, 'prepare', error)
         markIssue(entry, 'source-failed')
       }
@@ -218,6 +276,9 @@ export async function listWorkInbox(
     for (;;) {
       const active = prepared.filter((source) => !excluded.has(source))
       const total = active.reduce((sum, source) => sum + source.total, 0)
+      if (!Number.isSafeInteger(total) || total < 0) {
+        throw new Error('[internal] work inbox candidate total is outside the safe integer range')
+      }
       if (active.length === 0 || query.offset >= total) {
         return empty(total)
       }
@@ -258,13 +319,14 @@ export async function listWorkInbox(
             source.preparation.hydrate(ids, sourceContext(context, source.entry, isolated)),
           )
           const hidden = result.entityHidden ?? []
-          assertHydrationWithinPage(ids, result.rows, hidden)
+          assertHydrationWithinPage(source.entry, ids, result.rows, hidden)
           const prefix = `${sourceKey(source.entry.moduleId, source.entry.provider.kind)}\u0000`
           for (const row of result.rows) {
             hydrated.set(`${prefix}${row.id}`, row)
           }
           entityHidden.push(...hidden)
         } catch (error) {
+          if (isSharedDatabaseFailure(error)) throw error
           reportSourceFailure(source.entry, 'hydrate', error)
           failed = source
           break

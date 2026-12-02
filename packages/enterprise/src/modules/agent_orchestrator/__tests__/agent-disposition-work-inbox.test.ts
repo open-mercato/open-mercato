@@ -40,6 +40,7 @@ import type {
   WorkInboxScope,
 } from '@open-mercato/core/modules/workflows/lib/work-inbox/provider'
 import { AgentProposal } from '../data/entities'
+import * as defineAgentModule from '../lib/sdk/defineAgent'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -386,5 +387,81 @@ describe('the bounded capability (#8165)', () => {
       tenantId: TENANT_ID,
       organizationId: { $in: [] },
     })
+  })
+
+  test('omits organizationId predicate for unrestricted operator (organizationIds: null) and honors wildcard admission', async () => {
+    for (const wildcard of ['agent_orchestrator.*', '*']) {
+      expect(
+        isWorkInboxSourceAdmitted(agentDispositionWorkInboxSource, {
+          grantedFeatures: [wildcard],
+          isSuperAdmin: false,
+        }),
+      ).toBe(true)
+    }
+
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(makeQuery(), {
+      scope: makeScope(null),
+      resolve: <T,>() => ({}) as T,
+    })
+
+    expect(preparation?.keys.where).not.toHaveProperty('organizationId')
+    expect(preparation?.keys.where).toMatchObject({
+      tenantId: TENANT_ID,
+      disposition: 'pending',
+      source: 'runtime',
+      deletedAt: null,
+    })
+  })
+
+  test('resolves agent registry labels strictly for hydrated page proposals and never for skipped prefixes or null prepare', async () => {
+    const ensureSpy = jest.spyOn(defineAgentModule, 'ensureAgentsLoaded').mockResolvedValue(undefined)
+    const entrySpy = jest.spyOn(defineAgentModule, 'getAgentEntry').mockImplementation((agentId) =>
+      agentId === 'page-agent'
+        ? ({ id: 'page-agent', label: 'Page Agent Label' } as ReturnType<typeof defineAgentModule.getAgentEntry>)
+        : undefined,
+    )
+
+    try {
+      // 1. Constant-filter rejection triggers zero label lookups.
+      const filteredOut = await agentDispositionWorkInboxSource.bounded!.prepare(
+        makeQuery({ overdueOnly: true }),
+        { scope: makeScope(), resolve: <T,>() => ({}) as T },
+      )
+      expect(filteredOut).toBeNull()
+      expect(ensureSpy).not.toHaveBeenCalled()
+      expect(entrySpy).not.toHaveBeenCalled()
+
+      // 2. Hydration at deep offset only touches the selected page proposal's agentId.
+      const pageProposal = makeProposal({
+        id: '11111111-2222-4333-8444-000000000099',
+        agentId: 'page-agent',
+      })
+      const find = jest.fn(async () => [pageProposal])
+      const context = {
+        scope: makeScope(),
+        resolve: <T,>(name: string): T => {
+          if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+          return { find } as T
+        },
+      }
+
+      const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
+        makeQuery({ offset: 100000, limit: 1 }),
+        context,
+      )
+      // Empty id list triggers zero label lookups.
+      await preparation!.hydrate([], context)
+      expect(ensureSpy).not.toHaveBeenCalled()
+      expect(entrySpy).not.toHaveBeenCalled()
+
+      const hydrated = await preparation!.hydrate([pageProposal.id], context)
+      expect(ensureSpy).toHaveBeenCalledTimes(1)
+      expect(entrySpy).toHaveBeenCalledTimes(1)
+      expect(entrySpy).toHaveBeenCalledWith('page-agent')
+      expect(hydrated.rows[0]?.title).toContain('Page Agent Label')
+    } finally {
+      ensureSpy.mockRestore()
+      entrySpy.mockRestore()
+    }
   })
 })

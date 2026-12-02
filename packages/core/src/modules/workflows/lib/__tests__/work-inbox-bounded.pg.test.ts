@@ -109,7 +109,7 @@ maybe('bounded Work Inbox pagination against PostgreSQL (#8165)', () => {
         statements.push(message)
       },
     })
-    await orm.schema.create()
+    await orm.schema.refresh()
 
     const em = orm.em.fork()
     const workflowInstanceId = randomUUID()
@@ -217,8 +217,24 @@ maybe('bounded Work Inbox pagination against PostgreSQL (#8165)', () => {
       .sort(compareWorkInboxRows)
       .map((row) => row.id)
 
-    statements.length = 0
-    const result = await listWorkInbox(makeQuery({ limit: 5, offset: 52 }), context)
+    const executedQueries: Array<{ sql: string; params: unknown[] }> = []
+    const connection = em.getConnection()
+    const originalExecute = connection.execute.bind(connection)
+    const executeSpy = jest.spyOn(connection, 'execute')
+    executeSpy.mockImplementation(((queryOrKnex: unknown, params?: unknown[], ...rest: unknown[]) => {
+      if (typeof queryOrKnex === 'string') {
+        executedQueries.push({ sql: queryOrKnex, params: Array.isArray(params) ? params : [] })
+      }
+      return (originalExecute as (...args: unknown[]) => Promise<unknown>)(queryOrKnex, params, ...rest)
+    }) as typeof connection.execute)
+
+    let result
+    try {
+      statements.length = 0
+      result = await listWorkInbox(makeQuery({ limit: 5, offset: 52 }), context)
+    } finally {
+      executeSpy.mockRestore()
+    }
 
     expect(result.rows.map((row) => row.id)).toEqual(reference.slice(52, 57))
     expect(result.total).toBe(60)
@@ -229,19 +245,139 @@ maybe('bounded Work Inbox pagination against PostgreSQL (#8165)', () => {
     expect(hydration).toHaveLength(1)
     expect((hydration[0].match(/'[0-9a-f-]{36}'|\$\d+|\?/gi) ?? []).length).toBeLessThan(20)
     expect(statements.some((statement) => /repeatable read/i.test(statement))).toBe(true)
+    expect(statements.some((statement) => /read only/i.test(statement))).toBe(true)
+
+    // EXPLAIN against the exact parameterized key-page SQL confirms outer Limit/Offset.
+    const keyPageCall = executedQueries.find((q) => /order by k\.priority_rank/i.test(q.sql))
+    expect(keyPageCall).toBeDefined()
+    const explainRows = (await em.getConnection().execute(
+      `explain ${keyPageCall!.sql}`,
+      keyPageCall!.params,
+    )) as Array<{ 'QUERY PLAN': string }>
+    expect(explainRows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(/Limit/i)
 
     // Offset beyond total skips hydration completely while returning exact count.
     statements.length = 0
     const past = await listWorkInbox(makeQuery({ limit: 5, offset: 100000 }), context)
     expect(past).toMatchObject({ rows: [], total: 60, candidateCount: 0 })
     expect(statements.filter((statement) => /select "u0"\.\*/i.test(statement))).toHaveLength(0)
+  })
 
-    // EXPLAIN confirms outer LIMIT is applied to the key projection query.
-    const explainRows = (await em.getConnection().execute(
-      `explain select k.id from (select wi.id::text as id, 2::int as priority_rank from user_tasks wi where wi.tenant_id = ?) k order by k.priority_rank asc, k.id collate "C" asc limit 5 offset 52`,
-      [tenantId],
-    )) as Array<{ 'QUERY PLAN': string }>
-    expect(explainRows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(/Limit/i)
+  test('executes §6.4 visibility predicates, empty org scope, and page-scoped entity-hidden diagnostics in SQL', async () => {
+    clearWorkInboxSources()
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [userTaskWorkInboxSource] }])
+
+    const scopedTenantId = randomUUID()
+    const scopedOrgId = randomUUID()
+    const scopedUserId = randomUUID()
+    const wfId = randomUUID()
+    const stepId = randomUUID()
+    const visibleTaskId = randomUUID()
+    const hiddenTaskId = randomUUID()
+
+    const seedEm = orm.em.fork()
+    const visibleTask = new UserTask()
+    visibleTask.id = visibleTaskId
+    visibleTask.workflowInstanceId = wfId
+    visibleTask.stepInstanceId = stepId
+    visibleTask.taskName = 'Allowed entity task'
+    visibleTask.status = 'PENDING'
+    visibleTask.priority = 'low'
+    visibleTask.assignedTo = scopedUserId
+    visibleTask.assignedToRoles = ['reviewer']
+    visibleTask.entityBindings = [{ entityType: 'sales:order', entityId: 'ord-1' }]
+    visibleTask.entityTypes = ['sales:order']
+    visibleTask.tenantId = scopedTenantId
+    visibleTask.organizationId = scopedOrgId
+    visibleTask.createdAt = new Date('2026-07-02T00:00:00.000Z')
+    visibleTask.updatedAt = new Date('2026-07-02T00:00:00.000Z')
+
+    const hiddenTask = new UserTask()
+    hiddenTask.id = hiddenTaskId
+    hiddenTask.workflowInstanceId = wfId
+    hiddenTask.stepInstanceId = stepId
+    hiddenTask.taskName = 'Restricted entity task'
+    hiddenTask.status = 'PENDING'
+    hiddenTask.priority = 'extreme'
+    hiddenTask.assignedTo = scopedUserId
+    hiddenTask.assignedToRoles = ['reviewer']
+    hiddenTask.entityBindings = [{ entityType: 'customers:person', entityId: 'per-1' }]
+    hiddenTask.entityTypes = ['customers:person']
+    hiddenTask.tenantId = scopedTenantId
+    hiddenTask.organizationId = scopedOrgId
+    hiddenTask.createdAt = new Date('2026-07-01T00:00:00.000Z')
+    hiddenTask.updatedAt = new Date('2026-07-01T00:00:00.000Z')
+
+    seedEm.persist([visibleTask, hiddenTask])
+    await seedEm.flush()
+
+    try {
+      const entityAccess = {
+        'sales:order': { kind: 'requires' as const, features: ['sales.orders.view'] },
+        'customers:person': { kind: 'requires' as const, features: ['customers.people.view'] },
+      }
+
+      // 1. Non-admin caller: entity gate filters `customers:person` in SQL (`$contained`),
+      //    combining with `$contains` and `$overlap` predicates cleanly in PostgreSQL.
+      const employeeScope: WorkInboxScope = {
+        tenantId: scopedTenantId,
+        organizationIds: [scopedOrgId],
+        userId: scopedUserId,
+        roles: ['reviewer'],
+        visibility: makeTaskVisibilityContext({
+          userId: scopedUserId,
+          tenantId: scopedTenantId,
+          organizationIds: [scopedOrgId],
+          roleNames: ['reviewer'],
+          grantedFeatures: ['workflows.tasks.view', 'sales.orders.view'],
+          entityAccess,
+        }),
+      }
+      const em = orm.em.fork()
+      const employeeRes = await listWorkInbox(
+        makeQuery({ entityTypes: ['sales:order'], roles: ['reviewer'], limit: 10 }),
+        { scope: employeeScope, resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)) },
+      )
+      expect(employeeRes.rows.map((r) => r.id)).toEqual([visibleTaskId])
+      expect(employeeRes.total).toBe(1)
+      expect(employeeRes.entityHidden).toEqual([])
+
+      // 2. Empty `organizationIds: []` returns zero rows/count and never leaks tenant rows.
+      const emptyOrgRes = await listWorkInbox(makeQuery({ limit: 10 }), {
+        scope: { ...employeeScope, organizationIds: [] },
+        resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)),
+      })
+      expect(emptyOrgRes.rows).toEqual([])
+      expect(emptyOrgRes.total).toBe(0)
+      expect(emptyOrgRes.candidateCount).toBe(0)
+
+      // 3. Diagnosable `view_all` admin: page 1 (limit=1) returns only the hidden marker
+      //    while keeping candidate total=2 and candidateCount=1.
+      const adminScope: WorkInboxScope = {
+        ...employeeScope,
+        visibility: makeTaskVisibilityContext({
+          userId: scopedUserId,
+          tenantId: scopedTenantId,
+          organizationIds: [scopedOrgId],
+          roleNames: ['reviewer'],
+          grantedFeatures: ['workflows.tasks.view', 'workflows.tasks.view_all', 'sales.orders.view'],
+          entityAccess,
+        }),
+      }
+      const adminPage1 = await listWorkInbox(makeQuery({ limit: 1, offset: 0 }), {
+        scope: adminScope,
+        resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)),
+      })
+      expect(adminPage1.rows).toEqual([])
+      expect(adminPage1.total).toBe(2)
+      expect(adminPage1.candidateCount).toBe(1)
+      expect(adminPage1.entityHidden).toEqual([
+        { id: hiddenTaskId, reason: 'denied:entity-access', entityType: 'customers:person' },
+      ])
+    } finally {
+      const cleanupEm = orm.em.fork()
+      await cleanupEm.nativeDelete(UserTask, { id: { $in: [visibleTaskId, hiddenTaskId] } })
+    }
   })
 
   test('repeatable-read snapshot isolates totals and keys from a concurrent writer', async () => {

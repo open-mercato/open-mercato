@@ -256,6 +256,19 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       const bodyText = await page.locator('tbody').innerText()
       expect(bodyText.indexOf(extremeTitle)).toBeGreaterThanOrEqual(0)
       expect(bodyText.indexOf(lowTitle)).toBeGreaterThan(bodyText.indexOf(extremeTitle))
+
+      // Verify the Claim next affordance is rendered and row claim action works.
+      await expect(page.getByRole('button', { name: /claim next/i })).toBeVisible()
+      const extremeRow = page.locator('tbody tr', { hasText: extremeTitle })
+      const actionsTrigger = extremeRow.getByRole('button').last()
+      await actionsTrigger.click()
+      const claimMenuItem = page.getByRole('menuitem', { name: /^claim$/i })
+      await expect(claimMenuItem).toBeVisible({ timeout: 5_000 })
+      await claimMenuItem.click()
+      const confirmButton = page.getByRole('button', { name: /confirm|claim/i }).last()
+      await expect(confirmButton).toBeVisible({ timeout: 5_000 })
+      await confirmButton.click()
+      await expect(extremeRow).toContainText(/in progress/i, { timeout: 10_000 })
     } finally {
       for (const instanceId of instanceIds) {
         await cancelWorkflowInstanceIfExists(request, adminToken, instanceId)

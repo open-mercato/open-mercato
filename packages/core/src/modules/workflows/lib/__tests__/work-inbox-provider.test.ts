@@ -522,7 +522,12 @@ describe('work inbox merge service', () => {
         moduleId: 'agent_orchestrator',
         sources: [
           makeStubSource('agent_disposition', 'agent_orchestrator', [
-            makeRow({ id: 'disposition', kind: 'agent_disposition', priority: 'extreme' }),
+            makeRow({
+              id: 'disposition',
+              kind: 'agent_disposition',
+              moduleId: 'agent_orchestrator',
+              priority: 'extreme',
+            }),
           ]),
         ],
       },

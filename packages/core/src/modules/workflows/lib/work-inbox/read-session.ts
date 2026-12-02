@@ -70,7 +70,8 @@ function quoteIdentifier(name: string): string {
 
 function columnReference(em: EntityManager, relation: WorkInboxKeyRelation, property: string): string {
   const meta = em.getMetadata().get(relation.entity as never)
-  const prop = meta.properties[property as never] as { fieldNames?: string[] } | undefined
+  const props = meta.properties as Record<string, { fieldNames?: string[] } | undefined>
+  const prop = Object.prototype.hasOwnProperty.call(props, property) ? props[property] : undefined
   const fieldName = prop?.fieldNames?.[0]
   if (!fieldName) {
     throw new Error(`[internal] work inbox key column "${property}" is not mapped on ${meta.className}`)
