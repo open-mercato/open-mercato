@@ -16,8 +16,8 @@
 | 1 | 1.2 | Generator collects data-exit.ts into Module.dataExit + collector | inline | done | 7b0ff242f1 |
 | 1 | 1.3 | Decoupling test: modules boot without data_exit | inline | done | 6561d1e11a |
 | 2 | 2.1 | Scaffold data_exit module, ACL, setup, enable flag + template sync | inline | done | 265e3c6a74 |
-| 2 | 2.2 | Entities, migration and record-access helper | inline | done | pending |
-| 2 | 2.3 | Scope resolution with parent rules | inline | todo | — |
+| 2 | 2.2 | Entities, migration and record-access helper | inline | done | 6bc66a91ae |
+| 2 | 2.3 | Scope resolution with parent rules | inline | done | pending |
 | 2 | 2.4 | Secrets denylist with guard test | inline | todo | — |
 | 2 | 2.5 | Default table-json exporter (encrypted and plain) | inline | todo | — |
 | 2 | 2.6 | Streaming ZIP part writer with cap and oversize parts | inline | todo | — |
