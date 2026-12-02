@@ -3,6 +3,7 @@ import RecordLockingWidget, {
   RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
   resolveLockAfterValidate,
   resolveValidationUnavailableMessage,
+  translateRecordLockMessage,
   validateBeforeSave,
 } from './widget.client'
 import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
@@ -75,7 +76,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         if (currentState?.recordDeleted) {
           return {
             ok: false,
-            message: 'Record was deleted by another user',
+            message: translateRecordLockMessage('record_locks.conflict.record_deleted_title', 'Record was deleted by another user'),
             details: {
               code: 'record_deleted',
               resourceKind: currentState.resourceKind ?? null,
@@ -91,7 +92,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         if (currentState?.conflict && !hasSelectedConflictResolution) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: currentState.lock ?? null,
@@ -113,7 +114,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         if (!validation.ok) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: validation.lock ?? null,
@@ -147,7 +148,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         })
         return {
           ok: false,
-          message: 'Record conflict detected',
+          message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
           details: {
             code: 'record_lock_conflict',
             lock: validation.lock ?? null,

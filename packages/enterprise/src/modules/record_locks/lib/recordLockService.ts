@@ -1003,7 +1003,7 @@ export class RecordLockService {
 
     if (!(await this.canUserOverrideIncoming(input, settings))) return false
 
-    const latest = await this.findLatestActionLogWithScopeFallback(input)
+    const latest = await this.findLatestActionLog(input)
     if (!latest || latest.id !== conflict.incomingActionLogId) return false
     const latestWriteMs = readAuditTimestampMs(latest.createdAt)
     if (!Number.isFinite(latestWriteMs)) return false

@@ -15,11 +15,9 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { handleSectionMutationError } from './optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { E } from '#generated/entities.ids.generated'
-import { emitSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatMoney, roundAutoFilledAmount, toExactAmount, type CurrencyPrecision } from './lineItemUtils'
 import { loadCurrencyDecimalPlaces } from './currencyDecimalPlaces'
@@ -1138,27 +1136,14 @@ export function ShipmentDialog({
       }
 
       const action = shipment?.id ? updateCrud : createCrud
-      let result
-      try {
-        result = await withScopedApiRequestHeaders(
-          // The server guards the PARENT order's aggregate version (Gap B) for
-          // both create and update, so send the order's `updated_at`.
-          buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
-          () =>
-            action(
-              'sales/shipments',
-              shipment?.id ? { id: shipment.id, ...payload } : payload,
-              {
-                errorMessage: t('sales.documents.shipments.errorSave', 'Failed to save shipment.'),
-              },
-            ),
-        )
-      } catch (err) {
-        if (handleSectionMutationError(err, t, () => void onSaved())) {
-          return
-        }
-        throw err
-      }
+      const result = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
+        () => action(
+          'sales/shipments',
+          shipment?.id ? { id: shipment.id, ...payload } : payload,
+          { errorMessage: t('sales.documents.shipments.errorSave', 'Failed to save shipment.') },
+        ),
+      )
       if (result.ok) {
         const shipmentId = ((result.result as any)?.id as string | undefined) ?? shipment?.id ?? null
         const shouldAddShippingAdjustment =
@@ -1218,7 +1203,6 @@ export function ShipmentDialog({
                   ),
                 },
               )
-              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
             } catch (err) {
               logger.warn('sales.shipments.adjustment.create', { err })
               flash(
@@ -1266,7 +1250,6 @@ export function ShipmentDialog({
             logger.warn('sales.shipments.comment', { err })
           }
         }
-        await onSaved()
       }
     },
     [
@@ -1275,7 +1258,6 @@ export function ShipmentDialog({
       lines,
       mode,
       onAddComment,
-      onSaved,
       orderId,
       organizationId,
       shipment?.id,
@@ -1716,6 +1698,9 @@ export function ShipmentDialog({
         </DialogHeader>
         <CrudForm
           key={formResetKey}
+          formId={`record-lock:sales.order:${orderId}`}
+          resourceKind="sales.order"
+          resourceId={orderId}
           embedded
           entityId={E.sales.sales_shipment}
           fields={fields}
@@ -1723,6 +1708,7 @@ export function ShipmentDialog({
           initialValues={initialValues}
           submitLabel={t('sales.documents.shipments.saveShortcut', 'Save (⌘/Ctrl+Enter)')}
           onSubmit={handleSubmit}
+          onSubmitSuccess={onSaved}
           loadingMessage={t('sales.documents.shipments.loading', 'Loading shipments…')}
           customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
           isLoading={shippingMethodLoading || addressLoading}

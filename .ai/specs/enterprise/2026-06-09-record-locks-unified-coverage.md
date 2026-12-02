@@ -642,6 +642,13 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 - **Scope note — command-layer enrichment is floor-parity today (intentional, per S5/H5).** The enterprise `commandOptimisticLockGuardService` is registered and the async seam (`enforceCommandOptimisticLockWithGuards`) is wired at every migrated command site, but `recordLockService.resolveExpectedVersion` currently returns the client-supplied `updated_at` token — i.e. the command layer runs the **OSS `updated_at` floor** (the authoritative write-time gate, H5) and is fully covered by it, but does **not** yet add pessimistic-lock / action-log conflict *enrichment* at the command layer the way the CRUD layer does via `validateMutation`. This is **not** a regression (every command site is at least as protected as OSS; H6 holds) and is consistent with H5 (the pessimistic lock is advisory; the optimistic write-time check is authoritative). Richer command-layer (action-log–based) detection is a deliberate **future extension** — the DI seam exists precisely so it can be added without touching call sites. Flagged by the cross-model jury (Codex) and confirmed acceptable by the Claude fresh-reviewer.
 
 ## Changelog
+### 2026-12-02 (Record Locks retry, shipment, and presentation regressions)
+
+- Sales line saves keep an unsaved draft through a conflict. An authorized keep-mine retry checks the current document version before submitting the preserved draft. Sales shipment saves share the parent order session so the shipping adjustment and parent refresh finish before the next line edit.
+- The active conflict remains actionable across a widget remount on the current screen. Sales conflict rows use the document-history labels and show named line items, quantities, and amounts. The conflict toast uses the active locale.
+- The Record Locks settings page now submits through the backend mutation guard, with its retry callback in the injection context.
+- Coverage includes `TC-LOCK-CRM-keep-mine-floor`, `TC-LOCK-SALES-line-retry`, `TC-LOCK-SALES-shipment`, and `TC-LOCK-SALES-quote-session`, plus unit coverage for the settings guard and the conflict dialog.
+
 ### 2026-11-27 (deal stage conflict retry, #10242)
 
 - The merge dialog retries the guarded action that reported the conflict through the active record-lock session. A conflict from a form still resubmits that form. After a successful stage retry, the deal header reloads the saved stage.
