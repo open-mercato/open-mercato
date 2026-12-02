@@ -1,6 +1,7 @@
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import type { ModuleWorker } from '@open-mercato/shared/modules/registry'
-import { createModuleQueue, resolveQueueStrategy, type Queue } from '@open-mercato/queue'
+import { createModuleQueue, QueueIntrospectionUnavailableError, resolveQueueStrategy, type Queue } from '@open-mercato/queue'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 
 /**
  * Enumerate registered queues by grouping every module's declared workers by
@@ -69,6 +70,7 @@ export function listRegisteredQueues(): RegisteredQueueInfo[] {
 const statusQueues = new Map<string, Queue>()
 
 export function resolveStatusQueue(queueName: string): Queue {
+  if (isExternalQueueSelected(queueName)) throw new QueueIntrospectionUnavailableError()
   const existing = statusQueues.get(queueName)
   if (existing) return existing
   const created = createModuleQueue(queueName)
