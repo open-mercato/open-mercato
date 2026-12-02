@@ -276,6 +276,7 @@ const createCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeCreateInput, C
     await runTypeWrite(em, 'customers.company_link_types.create.undo', async () => {
       const row = await lockSnapshotType(em, ctx, after)
       if (!row || row.deletedAt) return
+      await assertUnchangedSince(row, after)
       await assertTypeUnused(em, row)
       row.deletedAt = new Date()
       removed = row

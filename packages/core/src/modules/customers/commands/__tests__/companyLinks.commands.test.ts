@@ -253,6 +253,18 @@ describe('customers.company_link_types.create', () => {
     expect(store.types.get(result.linkTypeId)?.deletedAt).toBeNull()
   })
 
+  it('refuses to undo the create after the type was changed later', async () => {
+    const store = makeStore()
+    const ctx = makeCtx(store)
+    const { result, logEntry } = await runWithLog(createType, { ...scope, name: 'Partner', dependencyType: 'equal' }, ctx)
+    const type = store.types.get(result.linkTypeId)!
+    await updateType.execute({ id: type.id, name: 'Alliance' }, ctx)
+    type.updatedAt = new Date(type.updatedAt.getTime() + 1000)
+    const error = await captureError(createType.undo!({ logEntry, ctx } as never))
+    expect(error).toMatchObject({ status: 409, body: { code: 'company_link_replay_conflict' } })
+    expect(type.deletedAt).toBeNull()
+  })
+
   it('refuses to undo the create while relationships use the type', async () => {
     const store = makeStore()
     const ctx = makeCtx(store)
