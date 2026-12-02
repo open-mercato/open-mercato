@@ -184,7 +184,7 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       const envelopeMatch = `record::text ~ '${ENVELOPE_PATTERN}'`
       const candidatePredicate = prefilter ? `CASE WHEN possible_envelope THEN ${envelopeMatch} ELSE false END` : envelopeMatch
       await client.query(`DECLARE encryption_preflight NO SCROLL CURSOR FOR
-        WITH projected AS (SELECT to_jsonb(source) AS record${prefilter ? `, ${prefilter} AS possible_envelope` : ''} FROM (${projection}) source),
+        WITH projected AS (SELECT to_jsonb(source.*) AS record${prefilter ? `, ${prefilter} AS possible_envelope` : ''} FROM (${projection}) source),
         candidates AS (SELECT record, row_number() OVER (PARTITION BY ${partition} ORDER BY record->>'id') AS sample
           FROM projected WHERE ${candidatePredicate} ${binaryPredicate ? `OR ${binaryPredicate}` : ''})
         SELECT record FROM candidates WHERE sample <= ${SAMPLE_ROWS_PER_SCOPE}`)
