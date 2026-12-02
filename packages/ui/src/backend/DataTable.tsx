@@ -948,7 +948,7 @@ function hasExplicitCellRenderer(columnDef: unknown): boolean {
   return Boolean((columnDef as { cell?: unknown } | undefined)?.cell)
 }
 
-export function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
+function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
   const key = accessorKey || columnId
   const rawMaxWidth = columnMeta?.maxWidth
   const metaMaxWidth =
