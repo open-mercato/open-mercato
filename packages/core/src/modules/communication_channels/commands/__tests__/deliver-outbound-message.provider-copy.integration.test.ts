@@ -87,6 +87,7 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
     await postgres?.stop()
   })
 
+
   it('records the delivery on the stored provider copy, never sends twice, and routes reactions to the sent message', async () => {
     // A channel adapter whose inbound feed also returns the messages it sent,
     // under the same provider id (chat platforms whose event stream includes the

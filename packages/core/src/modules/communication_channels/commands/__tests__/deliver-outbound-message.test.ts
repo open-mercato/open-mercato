@@ -41,6 +41,7 @@ import deliverOutboundMessageCommand, {
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { ExternalMessage } from '../../data/entities'
+import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
 import { buildBodyFooter } from '../../lib/thread-token'
 import {
   registerTelemetryRuntime,
@@ -174,6 +175,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       flush: jest.fn(async () => undefined),
     }
     em.fork = () => em
+    em.transactional = jest.fn((callback: (tx: unknown) => Promise<unknown>) => callback(em))
     const channel = {
       id: 'ch-1',
       isActive: true,
@@ -380,7 +382,28 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       return mockFindOne.mock.calls.filter((call) => call[1] === ExternalMessage)
     }
 
-    it('records the delivery on the stored copy instead of failing into a re-send', async () => {
+    async function runDelivery(ctx: unknown) {
+      return deliverOutboundMessageCommand.execute(
+        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+        ctx as never,
+      )
+    }
+
+    function expectReported(violation: unknown, reason: string) {
+      expect(reportError).toHaveBeenCalledWith(violation, {
+        module: 'communication_channels',
+        code: 'communication_channels.outbound_success_persist_conflict',
+        attributes: { reason, messageId: 'msg-1', channelId: 'ch-1', channelLinkId: 'link-1' },
+      })
+    }
+
+    async function expectPersistenceError(run: Promise<unknown>, transient: boolean) {
+      const error = await run.then(() => null, (thrown: unknown) => thrown)
+      expect(error).toBeInstanceOf(AcceptedOutboundPersistenceError)
+      expect((error as AcceptedOutboundPersistenceError).transient).toBe(transient)
+    }
+
+    it('records the delivery on the stored copy instead of leaving the link pending', async () => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel, adapter } = makeCtx({
         sendResult: { status: 'sent', externalMessageId: 'ext-1' },
@@ -396,10 +419,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce(null as never)
       em.flush = jest.fn().mockRejectedValueOnce(uniqueViolation()).mockResolvedValue(undefined)
 
-      const result = await deliverOutboundMessageCommand.execute(
-        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
-        ctx,
-      )
+      const result = await runDelivery(ctx)
 
       expect(result).toEqual({
         status: 'delivered',
@@ -409,6 +429,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         providerKey: 'gmail',
       })
       expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+      expect(em.transactional).toHaveBeenCalledTimes(1)
       expect(storedCopyLookups()).toHaveLength(1)
       expect(storedCopyLookups()[0][2]).toEqual({ channelId: 'ch-1', externalMessageId: 'ext-1', tenantId: TENANT })
       expect(freshLink).toMatchObject({
@@ -427,26 +448,58 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expect(reportError).not.toHaveBeenCalled()
     })
 
-    async function runDelivery(ctx: unknown) {
-      return deliverOutboundMessageCommand.execute(
-        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
-        ctx as never,
+    it('records the delivery on the stored copy when a receipt retry hits it', async () => {
+      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const { ctx, em, channel, adapter } = makeCtx({})
+      const channelLinkId = '22222222-2222-4222-8222-222222222222'
+      const channelId = '33333333-3333-4333-8333-333333333333'
+      link.id = channelLinkId
+      channel.id = channelId
+      primeFinds(channel, link)
+      const freshLink: Record<string, any> = { id: channelLinkId, deliveryStatus: 'pending', channelMetadata: null }
+      mockFindOne.mockReset()
+      mockFindOne
+        .mockResolvedValueOnce({ id: MSG, threadId: 'thread-1', body: 'hello', bodyFormat: 'text' } as never)
+        .mockResolvedValueOnce(link as never)
+        .mockResolvedValueOnce({
+          messageThreadId: 'thread-1',
+          channelId,
+          externalConversationId: 'conv-1',
+          externalThreadRef: 'ext-ref-1',
+        } as never)
+        .mockResolvedValueOnce(channel as never)
+        .mockResolvedValueOnce({ id: 'stored-ext', direction: 'inbound' } as never)
+        .mockResolvedValueOnce(freshLink as never)
+        .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
+        .mockResolvedValueOnce(null as never)
+      em.flush = jest.fn().mockRejectedValueOnce(uniqueViolation()).mockResolvedValue(undefined)
+
+      const result = await deliverOutboundMessageCommand.execute(
+        {
+          messageId: MSG,
+          scope: { tenantId: TENANT, organizationId: ORG },
+          acceptedDelivery: {
+            messageId: MSG,
+            channelLinkId,
+            channelId,
+            status: 'sent',
+            externalMessageId: 'ext-1',
+            messageIdHeader: 'ext-1',
+            providerTimestamp: '2026-12-01T10:00:00.000Z',
+          },
+        } as never,
+        { ...ctx, auth: null, systemActor: true } as never,
       )
-    }
 
-    function expectReported(violation: unknown, reason: string) {
-      expect(reportError).toHaveBeenCalledWith(violation, {
-        module: 'communication_channels',
-        code: 'communication_channels.outbound_success_persist_conflict',
-        attributes: { reason, messageId: 'msg-1', channelId: 'ch-1', channelLinkId: 'link-1' },
-      })
-    }
-
-    // The failed insert stays in the caller's unit of work, so the failure-path
-    // flush retries it and fails the same way (as before this change).
-    function rejectEveryFlush(em: { flush: jest.Mock }, violation: unknown) {
-      em.flush = jest.fn().mockRejectedValue(violation)
-    }
+      expect(result).toMatchObject({ status: 'delivered', externalMessageId: 'stored-ext' })
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+      expect(freshLink).toMatchObject({ deliveryStatus: 'sent', externalMessageId: 'stored-ext' })
+      expect(mockEmit).toHaveBeenCalledWith(
+        'communication_channels.message.sent',
+        expect.objectContaining({ externalMessageId: 'stored-ext', providerTimestamp: '2026-12-01T10:00:00.000Z' }),
+        expect.anything(),
+      )
+    })
 
     it('defers to an overlapping delivery of the same message that committed first', async () => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
@@ -502,7 +555,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       primeFinds(channel, link)
       const freshLink: Record<string, any> = {
         id: 'link-1',
-        deliveryStatus: 'failed',
+        deliveryStatus: 'pending',
         externalMessageId: 'earlier-ext',
         channelMetadata: { lastError: 'connection reset' },
       }
@@ -510,7 +563,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce({ id: 'earlier-ext', direction: 'outbound' } as never)
         .mockResolvedValueOnce(freshLink as never)
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
-      em.flush = jest.fn().mockRejectedValueOnce(uniqueViolation()).mockResolvedValue(undefined)
+      em.flush = jest.fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(uniqueViolation())
+        .mockResolvedValue(undefined)
 
       const result = await runDelivery(ctx)
 
@@ -553,9 +609,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
         .mockResolvedValueOnce({ id: 'link-other', direction: 'outbound', externalMessageId: 'stored-ext' } as never)
       const violation = uniqueViolation()
-      rejectEveryFlush(em, violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expectPersistenceError(runDelivery(ctx), false)
 
       expect(mockFindOne.mock.calls.at(-1)?.[2]).toEqual({
         externalMessageId: 'stored-ext',
@@ -564,10 +620,11 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         tenantId: TENANT,
       })
       expect(freshLink.deliveryStatus).toBe('pending')
+      expect(mockEmit).not.toHaveBeenCalledWith('communication_channels.message.sent', expect.anything(), expect.anything())
       expectReported(violation, 'stored_row_of_other_message')
     })
 
-    it('reports a failure of the recovery itself and keeps the original error', async () => {
+    it('reports a failure of the recovery itself and keeps failing', async () => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
@@ -575,11 +632,12 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce({ id: 'stored-ext', direction: 'inbound' } as never)
         .mockResolvedValueOnce({ id: 'link-1', deliveryStatus: 'pending', channelMetadata: null } as never)
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
+        .mockResolvedValueOnce(null as never)
       const violation = uniqueViolation()
       const recoveryErr = new Error('connection reset')
-      em.flush = jest.fn().mockRejectedValueOnce(violation).mockRejectedValueOnce(recoveryErr).mockRejectedValue(violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation).mockRejectedValueOnce(recoveryErr)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expectPersistenceError(runDelivery(ctx), false)
 
       expect(reportError).toHaveBeenCalledWith(recoveryErr, {
         module: 'communication_channels',
@@ -598,9 +656,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce(freshLink as never)
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
       const violation = uniqueViolation()
-      rejectEveryFlush(em, violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expectPersistenceError(runDelivery(ctx), false)
 
       expect(freshLink.deliveryStatus).toBe('pending')
       expect(freshLink.externalMessageId).toBeNull()
@@ -612,9 +670,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: '' } })
       primeFinds(channel, link)
       const violation = uniqueViolation()
-      rejectEveryFlush(em, violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expect(runDelivery(ctx)).rejects.toBeInstanceOf(AcceptedOutboundPersistenceError)
 
       expect(storedCopyLookups()).toHaveLength(0)
       expectReported(violation, 'empty_provider_message_id')
@@ -626,9 +684,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       primeFinds(channel, link)
       mockFindOne.mockResolvedValueOnce(null as never)
       const violation = uniqueViolation()
-      rejectEveryFlush(em, violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expectPersistenceError(runDelivery(ctx), false)
 
       expectReported(violation, 'no_stored_copy')
     })
@@ -642,9 +700,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce(null as never)
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
       const violation = uniqueViolation()
-      rejectEveryFlush(em, violation)
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
 
-      await expect(runDelivery(ctx)).rejects.toBe(violation)
+      await expectPersistenceError(runDelivery(ctx), false)
 
       expectReported(violation, 'delivery_rows_missing')
       expect(mockFindOne.mock.calls.at(-1)?.[2]).toEqual({ id: 'ch-1', tenantId: TENANT, deletedAt: null })
@@ -656,13 +714,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       primeFinds(channel, link)
       em.flush = jest.fn().mockRejectedValueOnce(new Error('connection reset')).mockResolvedValue(undefined)
 
-      const result = await deliverOutboundMessageCommand.execute(
-        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
-        ctx,
-      )
+      await expect(runDelivery(ctx)).rejects.toBeInstanceOf(AcceptedOutboundPersistenceError)
 
-      expect((result as any).status).toBe('failed')
       expect(storedCopyLookups()).toHaveLength(0)
+      expect(em.transactional).not.toHaveBeenCalled()
       expect(reportError).not.toHaveBeenCalled()
     })
   })
