@@ -4,6 +4,7 @@ import {
   createCommandOptimisticLockGuardService,
   enforceCommandOptimisticLock,
   enforceRecordGoneIsConflict,
+  isCommandOptimisticLockEnabled,
   readOptimisticLockExpected,
 } from '../optimistic-lock-command'
 import { CrudHttpError, isCrudHttpError } from '../errors'
@@ -421,5 +422,39 @@ describe('createCommandOptimisticLockGuardService', () => {
         envValue: 'all',
       }),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe('isCommandOptimisticLockEnabled', () => {
+  const originalEnv = process.env.OM_OPTIMISTIC_LOCK
+
+  afterEach(() => {
+    if (originalEnv === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+    else process.env.OM_OPTIMISTIC_LOCK = originalEnv
+  })
+
+  it('is enabled by default for every resource kind', () => {
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains', null)).toBe(true)
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains', '')).toBe(true)
+    expect(isCommandOptimisticLockEnabled('sales.order', 'all')).toBe(true)
+  })
+
+  it('is disabled when the env opts out', () => {
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains', 'off')).toBe(false)
+  })
+
+  it('honours an allow-list, case-insensitively', () => {
+    expect(isCommandOptimisticLockEnabled('Sales.Order', 'sales.order')).toBe(true)
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains', 'sales.order')).toBe(false)
+  })
+
+  it('reads OM_OPTIMISTIC_LOCK when no override is given', () => {
+    process.env.OM_OPTIMISTIC_LOCK = 'off'
+    expect(isCommandOptimisticLockEnabled('sales.order')).toBe(false)
+    process.env.OM_OPTIMISTIC_LOCK = 'sales.order'
+    expect(isCommandOptimisticLockEnabled('sales.order')).toBe(true)
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains')).toBe(false)
+    delete process.env.OM_OPTIMISTIC_LOCK
+    expect(isCommandOptimisticLockEnabled('customers.settings.free_mail_domains')).toBe(true)
   })
 })

@@ -14,8 +14,32 @@ const WARNING_INTERVAL_MS = 60_000
 const WARNING_CACHE_LIMIT = 5_000
 const lastWarnings = new Map<string, number>()
 
-type LookupScope = { tenantId: string; organizationId: string }
-type LookupField = { entityId: string; column: string }
+export type LookupScope = { tenantId: string; organizationId: string }
+export type LookupField = { entityId: string; column: string }
+
+export type BlindIndexMatchOptions = {
+  /**
+   * `'skip'` disables the bounded recent scan (arm 4). Callers that run their own fallback
+   * scan report its outcome through `reportFallbackScanOutcome`.
+   */
+  fallback?: 'scan' | 'skip'
+  /**
+   * Keeps every verified match per value instead of the first one, in the order each arm
+   * returns its rows, capped by `limitPerValue`. A value counts as resolved by the first arm
+   * that yields at least one match; later arms are not consulted for it.
+   */
+  allMatches?: boolean
+  limitPerValue?: number
+}
+
+export type FallbackScanOutcome = {
+  fallbackMatches: number
+  exhausted: boolean
+  unresolved: number
+  undecryptable?: number
+}
+
+const DEFAULT_MATCHES_PER_VALUE = 5
 
 type Candidates<Row> = {
   byHash: (hashes: string[]) => Promise<Row[]>
@@ -73,21 +97,39 @@ export function normalizedPlaintextFilter(column: 'primary_email' | 'domain', va
   return { [normalizedColumn]: { $in: values } }
 }
 
+export async function reportFallbackScanOutcome(
+  em: EntityManager,
+  scope: LookupScope,
+  field: LookupField,
+  outcome: FallbackScanOutcome,
+): Promise<void> {
+  const { fallbackMatches, exhausted, unresolved } = outcome
+  if ((fallbackMatches > 0 || exhausted) && await isEncryptedField(em, field, scope)) {
+    if (fallbackMatches > 0) warn('fallbackMatch', field, scope, fallbackMatches)
+    if (exhausted) warn('fallbackLimit', field, scope, unresolved)
+  }
+  if (outcome.undecryptable && outcome.undecryptable > 0) warn('undecryptable', field, scope, outcome.undecryptable)
+}
+
 export async function findBlindIndexMatches<Row>(
   em: EntityManager,
   scope: LookupScope,
   field: LookupField,
   values: string[],
   candidates: Candidates<Row>,
+  options?: BlindIndexMatchOptions,
 ): Promise<Array<{ id: string; value: string }>> {
+  const allMatches = options?.allMatches === true
+  const limitPerValue = Math.max(1, options?.limitPerValue ?? DEFAULT_MATCHES_PER_VALUE)
   const unresolved = new Set(values)
-  const matches = new Map<string, string>()
+  const matches = new Map<string, string[]>()
   const undecryptable = new Set<string>()
   const variants = (input: Iterable<string>) => Array.from(new Set(
     Array.from(input).flatMap((value) => candidates.variants?.(value) ?? [value]),
   ))
 
   function verify(rows: Row[]): void {
+    const pending = new Set(unresolved)
     for (const row of rows) {
       const value = candidates.value(row)
       if (value == null) continue
@@ -96,9 +138,17 @@ export async function findBlindIndexMatches<Row>(
         continue
       }
       const normalized = candidates.normalize(value)
-      if (normalized !== null && unresolved.delete(normalized)) {
-        matches.set(normalized, candidates.id(row))
+      if (normalized === null) continue
+      if (!allMatches) {
+        if (unresolved.delete(normalized)) matches.set(normalized, [candidates.id(row)])
+        continue
       }
+      if (!pending.has(normalized)) continue
+      const ids = matches.get(normalized) ?? []
+      const id = candidates.id(row)
+      if (ids.length < limitPerValue && !ids.includes(id)) ids.push(id)
+      matches.set(normalized, ids)
+      unresolved.delete(normalized)
     }
   }
 
@@ -106,26 +156,26 @@ export async function findBlindIndexMatches<Row>(
   verify(await candidates.byHash(hashes))
   if (unresolved.size > 0) verify(await candidates.byPlaintext(variants(unresolved)))
 
-  if (unresolved.size > 0) {
+  if (unresolved.size > 0 && options?.fallback !== 'skip') {
     const beforeScan = unresolved.size
     const rows = await candidates.recent()
     verify(rows)
-    const fallbackMatches = beforeScan - unresolved.size
-    const exhausted = rows.length === MATCH_CANDIDATE_LIMIT && unresolved.size > 0
-    if ((fallbackMatches > 0 || exhausted) && await isEncryptedField(em, field, scope)) {
-      if (fallbackMatches > 0) warn('fallbackMatch', field, scope, fallbackMatches)
-      if (exhausted) warn('fallbackLimit', field, scope, unresolved.size)
-    }
+    await reportFallbackScanOutcome(em, scope, field, {
+      fallbackMatches: beforeScan - unresolved.size,
+      exhausted: rows.length === MATCH_CANDIDATE_LIMIT && unresolved.size > 0,
+      unresolved: unresolved.size,
+    })
   }
   if (undecryptable.size > 0) warn('undecryptable', field, scope, undecryptable.size)
 
   const seen = new Set<string>()
   const results: Array<{ id: string; value: string }> = []
   for (const value of values) {
-    const id = matches.get(value)
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    results.push({ id, value })
+    for (const id of matches.get(value) ?? []) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      results.push({ id, value })
+    }
   }
   return results
 }

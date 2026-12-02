@@ -12,6 +12,7 @@ import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/ent
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
+import { createCustomerContactMatchService } from './lib/contactMatch'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -83,6 +84,9 @@ export function register(container: AppContainer) {
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),
+    customerContactMatchService: asScopedService((container) => createCustomerContactMatchService({
+      resolveEm: () => container.resolve('em') as EntityManager,
+    })),
     calendarEventTypeCatalogService: asScopedService((container) => ({
       async resolveBehavior(input: { tenantId: string; organizationId: string; key: string }) {
         const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService

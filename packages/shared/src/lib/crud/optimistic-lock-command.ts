@@ -66,6 +66,17 @@ function isResourceLockEnabled(config: OptimisticLockConfig, resourceKind: strin
 }
 
 /**
+ * True when the `OM_OPTIMISTIC_LOCK` contract enables version checks for
+ * `resourceKind` (default ON; `off` disables; an allow-list enables only the
+ * kinds it names). Lets a command decide whether to add an atomic
+ * compare-and-set predicate to its own write, so that write honours the same
+ * opt-out as {@link enforceCommandOptimisticLock}.
+ */
+export function isCommandOptimisticLockEnabled(resourceKind: string, envValue?: string | null): boolean {
+  return isResourceLockEnabled(resolveConfig(envValue), resourceKind)
+}
+
+/**
  * Extract the expected `updated_at` token from a request's headers (or a bare
  * `Headers` object). Returns the trimmed header value, or `null` when absent /
  * empty. Does NOT normalize — `assertOptimisticLock` normalizes both sides.

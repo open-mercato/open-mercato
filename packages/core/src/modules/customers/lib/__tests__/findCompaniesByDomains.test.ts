@@ -190,3 +190,148 @@ describe('findCompaniesByDomains', () => {
     })
   })
 })
+
+describe('findCompaniesByDomains options', () => {
+  type StoredCompany = {
+    id: string
+    domain: string | null
+    hashed: boolean
+    createdAt: number
+    organizationId?: string
+    deleted?: boolean
+  }
+
+  function useStore(stored: StoredCompany[], encrypted: boolean) {
+    find.mockImplementation(async (_em, _entity, filter, options) => {
+      const where = filter as {
+        organizationId: string
+        domainHash?: { $in: string[] }
+        [fragment: symbol]: { $in: string[] }
+      }
+      const findOptions = options as {
+        limit?: number
+        orderBy?: { createdAt?: string; entity?: { createdAt: string } }
+      } | undefined
+      let rows = stored.filter((row) => (row.organizationId ?? scope.organizationId) === where.organizationId && !row.deleted)
+      const plaintextKey = Object.getOwnPropertySymbols(where)[0]
+      if (where.domainHash) {
+        const hashes = where.domainHash.$in
+        rows = rows.filter((row) => row.hashed && row.domain && hashes.includes(hashForLookup(row.domain.trim().toLowerCase())))
+      } else if (plaintextKey !== undefined) {
+        const values = where[plaintextKey].$in
+        rows = encrypted ? [] : rows.filter((row) => row.domain && values.includes(row.domain.trim().toLowerCase()))
+      }
+      const direction = findOptions?.orderBy?.entity?.createdAt ?? findOptions?.orderBy?.createdAt
+      if (direction === 'ASC') rows = [...rows].sort((left, right) => left.createdAt - right.createdAt)
+      if (direction === 'DESC') rows = [...rows].sort((left, right) => right.createdAt - left.createdAt)
+      if (findOptions?.limit) rows = rows.slice(0, findOptions.limit)
+      return rows.map((row) => company(row.id, row.domain))
+    })
+  }
+
+  const oldestFirst = { orderBy: { entity: { createdAt: 'ASC', id: 'ASC' } } }
+
+  it('finds a hashed www. company for the bare domain with the fallback skipped (encrypted tenant)', async () => {
+    useStore([{ id: 'acme', domain: 'www.acme.com', hashed: true, createdAt: 1 }], true)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, { fallback: 'skip' }))
+      .resolves.toEqual([{ id: 'acme', domain: 'acme.com' }])
+    expect(find).toHaveBeenCalledTimes(1)
+  })
+
+  it('finds a plaintext www. company for the bare domain with the fallback skipped', async () => {
+    useStore([{ id: 'acme', domain: 'WWW.Acme.com', hashed: false, createdAt: 1 }], false)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, {
+      fallback: 'skip', allMatches: true,
+    })).resolves.toEqual([{ id: 'acme', domain: 'acme.com' }])
+    expect(find).toHaveBeenCalledTimes(2)
+    expect(find.mock.calls[1]?.[3]).toEqual(oldestFirst)
+  })
+
+  it('never runs the bounded scan when the fallback is skipped', async () => {
+    useStore([{ id: 'unhashed', domain: 'acme.com', hashed: false, createdAt: 1 }], true)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, { fallback: 'skip' }))
+      .resolves.toEqual([])
+    expect(find).toHaveBeenCalledTimes(2)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId))
+      .resolves.toEqual([{ id: 'unhashed', domain: 'acme.com' }])
+  })
+
+  it('returns every company on a domain oldest first, capped per domain, through the hash arm', async () => {
+    useStore([
+      ...Array.from({ length: 7 }, (_, index) => ({
+        id: `acme-${index}`,
+        domain: index % 2 === 0 ? 'www.acme.com' : 'acme.com',
+        hashed: true,
+        createdAt: 100 - index,
+      })),
+      { id: 'other', domain: 'other.com', hashed: true, createdAt: 1 },
+      { id: 'deleted', domain: 'acme.com', hashed: true, createdAt: 0, deleted: true },
+      { id: 'foreign', domain: 'acme.com', hashed: true, createdAt: 0, organizationId: 'other-org' },
+    ], true)
+    const result = await findCompaniesByDomains(em, ['acme.com', 'other.com'], scope.tenantId, scope.organizationId, {
+      allMatches: true, fallback: 'skip',
+    })
+    expect(result).toEqual([
+      { id: 'acme-6', domain: 'acme.com' },
+      { id: 'acme-5', domain: 'acme.com' },
+      { id: 'acme-4', domain: 'acme.com' },
+      { id: 'acme-3', domain: 'acme.com' },
+      { id: 'acme-2', domain: 'acme.com' },
+      { id: 'other', domain: 'other.com' },
+    ])
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find.mock.calls[0]?.[3]).toEqual(oldestFirst)
+  })
+
+  it('honours limitPerDomain', async () => {
+    useStore(Array.from({ length: 4 }, (_, index) => ({
+      id: `acme-${index}`, domain: 'acme.com', hashed: false, createdAt: index,
+    })), false)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, {
+      allMatches: true, limitPerDomain: 2,
+    })).resolves.toEqual([{ id: 'acme-0', domain: 'acme.com' }, { id: 'acme-1', domain: 'acme.com' }])
+  })
+
+  it('keeps all fallback matches oldest first within the newest window', async () => {
+    useStore([
+      { id: 'newest', domain: 'acme.com', hashed: false, createdAt: 3 },
+      { id: 'oldest', domain: ' @www.acme.com ', hashed: false, createdAt: 1 },
+      { id: 'middle', domain: 'ACME.COM', hashed: false, createdAt: 2 },
+    ], true)
+    await expect(findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, { allMatches: true }))
+      .resolves.toEqual([
+        { id: 'oldest', domain: 'acme.com' },
+        { id: 'middle', domain: 'acme.com' },
+        { id: 'newest', domain: 'acme.com' },
+      ])
+    expect(find).toHaveBeenCalledTimes(3)
+    expect(find.mock.calls[2]?.[3]).toEqual({
+      limit: MATCH_CANDIDATE_LIMIT,
+      orderBy: { entity: { createdAt: 'DESC', id: 'DESC' } },
+    })
+  })
+
+  it('compiles the oldest-first order onto the existing parent join without another statement', async () => {
+    const orm = await MikroORM.init({ entities: [CustomerCompanyProfile, CustomerEntity], dbName: 'test' })
+    try {
+      const queries: string[] = []
+      find.mockImplementation(async (_em, _entity, where, options) => {
+        const query = orm.em.fork().createQueryBuilder(CustomerCompanyProfile).select('*')
+          .where(where as { tenantId: string })
+          .orderBy((options as { orderBy: { entity: { createdAt: 'ASC'; id: 'ASC' } } }).orderBy)
+        queries.push(query.getQuery())
+        return []
+      })
+      await findCompaniesByDomains(em, ['acme.com'], scope.tenantId, scope.organizationId, {
+        allMatches: true, fallback: 'skip',
+      })
+      expect(queries).toHaveLength(2)
+      for (const query of queries) {
+        expect(query.match(/join "customer_entities"/g)).toHaveLength(1)
+        expect(query).toContain('order by "c1"."created_at" asc, "c1"."id" asc')
+      }
+    } finally {
+      await orm.close(true)
+    }
+  })
+})
