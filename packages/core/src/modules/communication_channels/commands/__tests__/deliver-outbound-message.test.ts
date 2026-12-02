@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/core'
+
 jest.mock('../../lib/outbound-routing', () => ({
   resolveOutboundRouting: jest.fn(async (em, input) => {
     const { findOneWithDecryption } = jest.requireMock('@open-mercato/shared/lib/encryption/find')
@@ -368,6 +370,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         constraint: 'external_messages_channel_external_uq',
       })
     const reportError = jest.fn()
+    const rowLock = { lockMode: LockMode.PESSIMISTIC_WRITE }
 
     beforeEach(() => {
       reportError.mockReset()
@@ -403,7 +406,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expect((error as AcceptedOutboundPersistenceError).transient).toBe(transient)
     }
 
-    it('records the delivery on the stored copy instead of leaving the link pending', async () => {
+    it('records the delivery on the stored copy under row locks instead of leaving the link pending', async () => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel, adapter } = makeCtx({
         sendResult: { status: 'sent', externalMessageId: 'ext-1' },
@@ -432,6 +435,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expect(em.transactional).toHaveBeenCalledTimes(1)
       expect(storedCopyLookups()).toHaveLength(1)
       expect(storedCopyLookups()[0][2]).toEqual({ channelId: 'ch-1', externalMessageId: 'ext-1', tenantId: TENANT })
+      expect(storedCopyLookups()[0][3]).toEqual(rowLock)
+      const linkLookup = mockFindOne.mock.calls.find((call) => call[2] && (call[2] as Record<string, unknown>).id === 'link-1')
+      expect(linkLookup?.[3]).toEqual(rowLock)
       expect(freshLink).toMatchObject({
         deliveryStatus: 'sent',
         externalMessageId: 'stored-ext',

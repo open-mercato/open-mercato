@@ -9,6 +9,10 @@ import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../../messages/lib/
 import deliverOutboundMessageCommand from '../deliver-outbound-message'
 import ingestInboundMessageCommand from '../ingest-inbound-message'
 import processInboundReactionCommand from '../process-inbound-reaction'
+import { emitCommunicationChannelsEvent } from '../../events'
+import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
+
+const mockLockedRead: { afterLockedRead: ((entity: unknown) => Promise<void>) | null } = { afterLockedRead: null }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(
@@ -16,8 +20,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
       em.find(entity as never, where as never, options as never),
   ),
   findOneWithDecryption: jest.fn(
-    async (em: EntityManager, entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) =>
-      em.findOne(entity as never, where as never, options as never),
+    async (em: EntityManager, entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
+      const row = await em.findOne(entity as never, where as never, options as never)
+      if (options && 'lockMode' in options && mockLockedRead.afterLockedRead) await mockLockedRead.afterLockedRead(entity)
+      return row
+    },
   ),
 }))
 
@@ -87,6 +94,170 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
     await postgres?.stop()
   })
 
+  afterEach(() => {
+    mockLockedRead.afterLockedRead = null
+    jest.mocked(emitCommunicationChannelsEvent).mockClear()
+  })
+
+  // Holds each recovery after its locked read of the stored copy until both
+  // recoveries arrive or the wait times out. Without the row locks both reach it
+  // and continue together on the same unclaimed state; with them the second one
+  // is still blocked in PostgreSQL, so the first one times out and commits alone.
+  function holdLockedReadsTogether(entity: unknown, timeoutMs = 750) {
+    let arrived = 0
+    let releaseAll: () => void = () => undefined
+    const allArrived = new Promise<void>((resolve) => {
+      releaseAll = resolve
+    })
+    mockLockedRead.afterLockedRead = async (readEntity) => {
+      if (readEntity !== entity) return
+      arrived += 1
+      if (arrived >= 2) releaseAll()
+      await Promise.race([allArrived, new Promise((resolve) => setTimeout(resolve, timeoutMs))])
+    }
+  }
+
+  async function seedStoredProviderCopy(messageCount: number) {
+    const em = rootEm()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const channel = em.create(CommunicationChannel, {
+      providerKey: 'echo_chat',
+      channelType: 'chat',
+      displayName: 'Team chat',
+      userId: null,
+      isActive: true,
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const conversation = em.create(ExternalConversation, {
+      channelId: channel.id,
+      externalConversationId: 'room-1',
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const threadId = randomUUID()
+    em.create(ChannelThreadMapping, {
+      externalConversationId: conversation.id,
+      messageThreadId: threadId,
+      channelId: channel.id,
+      providerKey: 'echo_chat',
+      externalThreadRef: 'room-1',
+      tenantId,
+      organizationId,
+    } as never)
+    const storedCopy = em.create(ExternalMessage, {
+      channelId: channel.id,
+      conversationId: conversation.id,
+      externalMessageId: PROVIDER_MESSAGE_ID,
+      direction: 'inbound',
+      senderIdentifier: 'bot',
+      providerTimestamp: new Date(),
+      tenantId,
+      organizationId,
+    } as never)
+    const deliveries = Array.from({ length: messageCount }, (_, index) => {
+      const message = em.create(Message, {
+        id: randomUUID(),
+        senderUserId: randomUUID(),
+        subject: 'Status',
+        body: `Deploy ${index} is done`,
+        threadId,
+        sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+        sourceEntityId: conversation.id,
+        tenantId,
+        organizationId,
+      } as never)
+      const link = em.create(MessageChannelLink, {
+        messageId: message.id,
+        externalConversationId: conversation.id,
+        providerKey: 'echo_chat',
+        channelType: 'chat',
+        direction: 'outbound',
+        deliveryStatus: 'pending',
+        tenantId,
+        organizationId,
+      } as never)
+      return { message, link }
+    })
+    await em.flush()
+    const scope = { tenantId, organizationId }
+    const retryPersistence = ({ message, link }: (typeof deliveries)[number]) => {
+      const root = rootEm()
+      return deliverOutboundMessageCommand.execute(
+        {
+          messageId: message.id,
+          scope,
+          acceptedDelivery: {
+            messageId: message.id,
+            channelLinkId: link.id,
+            channelId: channel.id,
+            status: 'sent',
+            externalMessageId: PROVIDER_MESSAGE_ID,
+            messageIdHeader: PROVIDER_MESSAGE_ID,
+            providerTimestamp: new Date().toISOString(),
+          },
+        } as never,
+        {
+          auth: null,
+          systemActor: true,
+          organizationScope: null,
+          selectedOrganizationId: organizationId,
+          organizationIds: [organizationId],
+          container: {
+            resolve: (name: string) => {
+              if (name === 'em') return root
+              throw new Error(`[internal] unexpected resolve ${name}`)
+            },
+          },
+        } as never,
+      )
+    }
+    return { channel, storedCopy, deliveries, retryPersistence, tenantId }
+  }
+
+  function sentEvents() {
+    return jest
+      .mocked(emitCommunicationChannelsEvent)
+      .mock.calls.filter(([eventId]) => eventId === 'communication_channels.message.sent')
+  }
+
+  it('lets only one of two overlapping recoveries of the same message record the delivery and emit it', async () => {
+    const { storedCopy, deliveries, retryPersistence } = await seedStoredProviderCopy(1)
+    holdLockedReadsTogether(ExternalMessage)
+
+    const results = await Promise.all([retryPersistence(deliveries[0]), retryPersistence(deliveries[0])])
+
+    const [delivery] = deliveries
+    expect(results.map((result) => result.status).sort()).toEqual(['already_delivered', 'delivered'])
+    expect(results.find((result) => result.status === 'delivered')).toMatchObject({ externalMessageId: storedCopy.id })
+    expect(sentEvents()).toHaveLength(1)
+    const link = await rootEm().findOneOrFail(MessageChannelLink, { id: delivery.link.id })
+    expect(link.deliveryStatus).toBe('sent')
+    expect(link.externalMessageId).toBe(storedCopy.id)
+  }, 60_000)
+
+  it('lets only one of two messages that received the same provider id claim the stored copy', async () => {
+    const { storedCopy, deliveries, retryPersistence, tenantId } = await seedStoredProviderCopy(2)
+    holdLockedReadsTogether(ExternalMessage)
+
+    const settled = await Promise.allSettled(deliveries.map((delivery) => retryPersistence(delivery)))
+
+    const delivered = settled.filter((outcome) => outcome.status === 'fulfilled')
+    const refused = settled.filter((outcome) => outcome.status === 'rejected')
+    expect(delivered).toHaveLength(1)
+    expect(refused).toHaveLength(1)
+    expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(AcceptedOutboundPersistenceError)
+    expect(sentEvents()).toHaveLength(1)
+    const claims = await rootEm().find(MessageChannelLink, {
+      externalMessageId: storedCopy.id,
+      direction: 'outbound',
+      tenantId,
+    })
+    expect(claims).toHaveLength(1)
+  }, 60_000)
 
   it('records the delivery on the stored provider copy, never sends twice, and routes reactions to the sent message', async () => {
     // A channel adapter whose inbound feed also returns the messages it sent,

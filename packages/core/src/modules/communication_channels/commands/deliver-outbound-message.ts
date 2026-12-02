@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -700,8 +701,10 @@ type StoredCopyOutcome = { outcome: 'recorded'; externalRowId: string } | { outc
  * transaction on a fresh fork (the failed flush poisoned the caller's unit of work).
  * Returns `null` when the violation cannot be attributed to this message.
  *
- * A link that is already delivered means an overlapping delivery of the same
- * message committed and announced it first (`already_delivered`). The row qualifies when it already
+ * The stored row and the link are locked before they are read, so overlapping
+ * recoveries of the same provider copy run one after another: a later one sees the
+ * link already delivered (`already_delivered`, no second `sent` event) or the row
+ * already claimed by another outbound link. The row qualifies when it already
  * belongs to this link, or is the provider's inbound copy that no other outbound
  * link claimed. An empty provider id, an outbound row of another message, or an
  * inbound row another delivery claimed means the adapter reused an id, so
@@ -717,6 +720,7 @@ async function recordDeliveryOnStoredProviderCopy(
     reportStoredCopyMiss('empty_provider_message_id', attributes, persistErr)
     return null
   }
+  const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const
   try {
     return await em.fork().transactional(async (tx) => {
       // No organizationId filter: the unique key is per channel, and a tenant-wide
@@ -725,18 +729,18 @@ async function recordDeliveryOnStoredProviderCopy(
         tx,
         ExternalMessage,
         { channelId: channel.id, externalMessageId: receipt.externalMessageId, tenantId: scope.tenantId },
-        undefined,
+        lock,
         scope,
       )
       if (!storedCopy) {
         reportStoredCopyMiss('no_stored_copy', attributes, persistErr)
         return null
       }
-      const freshLink = await findOneWithDecryption(
+      const lockedLink = await findOneWithDecryption(
         tx,
         MessageChannelLink,
         { id: link.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-        undefined,
+        lock,
         scope,
       )
       const freshChannel = await findOneWithDecryption(
@@ -746,12 +750,12 @@ async function recordDeliveryOnStoredProviderCopy(
         undefined,
         scope,
       )
-      if (!freshLink || !freshChannel) {
+      if (!lockedLink || !freshChannel) {
         reportStoredCopyMiss('delivery_rows_missing', attributes, persistErr)
         return null
       }
-      if (DELIVERED_LINK_STATUSES.includes(freshLink.deliveryStatus)) return { outcome: 'already_delivered' } as const
-      if (freshLink.externalMessageId !== storedCopy.id) {
+      if (DELIVERED_LINK_STATUSES.includes(lockedLink.deliveryStatus)) return { outcome: 'already_delivered' } as const
+      if (lockedLink.externalMessageId !== storedCopy.id) {
         const otherDelivery =
           storedCopy.direction === 'inbound'
             ? await findOneWithDecryption(
@@ -772,7 +776,7 @@ async function recordDeliveryOnStoredProviderCopy(
           return null
         }
       }
-      applyAcceptedDelivery(freshLink, freshChannel, receipt, storedCopy.id, convertedMetadata)
+      applyAcceptedDelivery(lockedLink, freshChannel, receipt, storedCopy.id, convertedMetadata)
       await tx.flush()
       moduleLogger.info('provider copy of an outbound message was stored before its delivery, recorded the delivery on it', {
         ...attributes,

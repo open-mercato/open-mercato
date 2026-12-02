@@ -33,9 +33,10 @@ id as `externalMessageId`.
   `communication_channels.outbound_success_persist_conflict`, with `reason` set to
   `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing`,
   `stored_row_of_other_message` or `stored_copy_write_failed`, and then follows the #8589
-  receipt path. When an overlapping delivery of the same message already marked the link
-  delivered, the late worker returns `already_delivered` and emits nothing. A provider copy that
-  another outbound delivery already claimed is refused as `stored_row_of_other_message`.
+  receipt path. The stored row and the link are locked while the delivery is recorded, so when an
+  overlapping delivery of the same message already marked the link delivered, the late worker
+  returns `already_delivered` and emits nothing. A provider copy that another outbound delivery
+  already claimed is refused as `stored_row_of_other_message`.
 
 ## Opt-in enterprise tenant RLS (#9424)
 
