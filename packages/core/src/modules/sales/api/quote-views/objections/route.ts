@@ -100,7 +100,8 @@ export async function DELETE(req: Request) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewObjectionsDeleteQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
-    const ctx = await resolveQuoteViewStaffContext(req, translate)
+    const container = await createRequestContainer()
+    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
     await requireQuoteViewFeatures(ctx, ['sales.quote_views.manage', 'sales.quotes.manage'])
     const document = await loadQuoteViewScopedDocument(ctx, 'quote', query.documentId)
 

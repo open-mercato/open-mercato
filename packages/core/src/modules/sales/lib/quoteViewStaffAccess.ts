@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -36,8 +35,11 @@ export type QuoteViewStaffContext = {
   selectedOrganizationId: string | null
 }
 
-export async function resolveQuoteViewStaffContext(req: Request, translate: Translate): Promise<QuoteViewStaffContext> {
-  const container = await createRequestContainer()
+export async function resolveQuoteViewStaffContext(
+  req: Request,
+  translate: Translate,
+  container: AwilixContainer,
+): Promise<QuoteViewStaffContext> {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('sales.quote_views.errors.unauthorized', 'Unauthorized') })

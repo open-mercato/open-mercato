@@ -24,21 +24,37 @@ async function countRetentionSchedules(): Promise<number> {
   })
 }
 
+async function deleteRetentionSchedules(): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      `delete from scheduled_job_runs
+        where scheduled_job_id in (select id from scheduled_jobs where target_queue = $1)`,
+      [RETENTION_QUEUE],
+    )
+    await client.query('delete from scheduled_jobs where target_queue = $1', [RETENTION_QUEUE])
+  })
+}
+
 test.describe('TC-SALES-QV-007c: retention schedule registration', () => {
   test('saving the settings registers the system schedule once', async ({ request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    await withQuoteCustomerSettings(request, adminToken, { trackingMode: 'notice' }, async (settings) => {
-      expect(await countRetentionSchedules(), 'one system schedule after the first save').toBe(1)
-      await saveQuoteCustomerSettings(request, adminToken, { retentionDays: settings.retentionDays === 180 ? 181 : 180 })
-      expect(await countRetentionSchedules(), 'a second save does not register another schedule').toBe(1)
-      const schedule = await withClient(async (client) => {
-        const result = await client.query<{ scope_type: string; is_enabled: boolean; source_module: string | null }>(
-          'select scope_type, is_enabled, source_module from scheduled_jobs where target_queue = $1 and deleted_at is null',
-          [RETENTION_QUEUE],
-        )
-        return result.rows[0]
+    const scheduleExistedBefore = (await countRetentionSchedules()) > 0
+    try {
+      const adminToken = await getAuthToken(request, 'admin')
+      await withQuoteCustomerSettings(request, adminToken, { trackingMode: 'notice' }, async (settings) => {
+        expect(await countRetentionSchedules(), 'one system schedule after the first save').toBe(1)
+        await saveQuoteCustomerSettings(request, adminToken, { retentionDays: settings.retentionDays === 180 ? 181 : 180 })
+        expect(await countRetentionSchedules(), 'a second save does not register another schedule').toBe(1)
+        const schedule = await withClient(async (client) => {
+          const result = await client.query<{ scope_type: string; is_enabled: boolean; source_module: string | null }>(
+            'select scope_type, is_enabled, source_module from scheduled_jobs where target_queue = $1 and deleted_at is null',
+            [RETENTION_QUEUE],
+          )
+          return result.rows[0]
+        })
+        expect(schedule).toMatchObject({ scope_type: 'system', is_enabled: true })
       })
-      expect(schedule).toMatchObject({ scope_type: 'system', is_enabled: true })
-    })
+    } finally {
+      if (!scheduleExistedBefore) await deleteRetentionSchedules()
+    }
   })
 })

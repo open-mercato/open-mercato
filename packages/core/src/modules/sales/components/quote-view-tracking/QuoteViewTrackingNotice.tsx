@@ -69,7 +69,7 @@ export function QuoteViewTrackingNotice({ tracker, channel = 'public_link' }: Qu
   if (stage === 'hidden') return null
 
   const choiceNotSavedMessage = tracker.choiceNotSaved ? (
-    <p className="text-xs text-destructive" role="alert">
+    <p className="text-xs text-status-error-text" role="alert">
       {t('sales.quotes.public.tracking.choiceNotSaved', 'Your choice may not have been saved, please try again')}
     </p>
   ) : null

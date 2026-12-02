@@ -183,7 +183,8 @@ export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewListQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
-    const ctx = await resolveQuoteViewStaffContext(req, translate)
+    const container = await createRequestContainer()
+    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
 
     if ('customerUserId' in query) {
       const accessQuery = quoteViewAccessQuerySchema.parse(query)
@@ -261,7 +262,8 @@ export async function DELETE(req: Request) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewEraseQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
-    const ctx = await resolveQuoteViewStaffContext(req, translate)
+    const container = await createRequestContainer()
+    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
     await requireQuoteViewFeatures(ctx, ['sales.quote_views.manage', quoteViewDocumentFeature(query.documentKind, 'manage')])
     const document = await loadQuoteViewScopedDocument(ctx, query.documentKind, query.documentId)
 

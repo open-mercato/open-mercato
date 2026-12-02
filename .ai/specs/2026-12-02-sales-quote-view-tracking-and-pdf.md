@@ -1379,7 +1379,7 @@ None.
     - Ledger rows for the notice and `AcceptQuoteDialog`.
 - PR 1 implementation (Phases 1 + 2). Deviations and clarifications found while coding:
   - **Settings `PUT`:** the `sales.quote_views.manage` check for changes to `trackingMode`, `retentionDays` or `privacyPolicyUrl` runs inside `sales.settings.quote_customer.save`, against the row read under `FOR UPDATE`, instead of in the handler. The same check serves `authorizeReplay`, so undo/redo and the route share one rule.
-  - **`loadPublicViewTracking`** (`sales/lib/quoteViewTracking.ts`) is the helper `GET public/[token]` uses for the `viewTracking` block; it takes an optional `container`.
+  - **`loadPublicViewTracking`** (`sales/lib/quoteViewTracking.ts`) is the helper `GET public/[token]` uses for the `viewTracking` block; it takes the route's request container, so no lib helper creates its own.
   - **Indexes:** `sales_quote_view_objections` also has `(tenant_id, organization_id)` for the per-organization retention batches.
   - **Portal-user sweep:** the ≤ 200 `customer_user_id`s per run are picked in random order, so one long-lived user cannot starve the others.
   - **Retention schedule:** daily cron `17 3 * * *`; re-registration does not force `isEnabled`, so an admin who disabled the schedule keeps it disabled.

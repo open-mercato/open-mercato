@@ -3,7 +3,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { sql, type Kysely, type RawBuilder } from 'kysely'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { hashAuthToken } from '../../auth/lib/tokenHash'
 import {
@@ -279,9 +278,9 @@ export async function loadPublicViewTracking(params: {
   auth: AuthContext
   quote: { id: string; tenantId: string; organizationId: string }
   controllerName: string
-  container?: AwilixContainer
+  container: AwilixContainer
 }): Promise<PublicViewTrackingBlock> {
-  const { em, request, auth, quote, controllerName } = params
+  const { em, request, auth, quote, controllerName, container } = params
   const result = await sql<PublicTrackingRow>`
     select
       s.tracking_mode,
@@ -303,7 +302,6 @@ export async function loadPublicViewTracking(params: {
   const row = result.rows[0]
   let mode = normalizeTrackingMode(row?.tracking_mode ?? null)
   if (mode !== 'off' && auth) {
-    const container = params.container ?? (await createRequestContainer())
     const own = await isOwnStaffViewer({ auth, container, request, quote })
     if (own) mode = 'off'
   }

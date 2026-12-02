@@ -80,6 +80,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         auth,
         quote: { id: quote.id, tenantId: quote.tenantId, organizationId: quote.organizationId },
         controllerName: sellerName,
+        container,
       }),
       organization
         ? resolveDocumentLogoUrl(em, quote.organizationId, { tenantId: quote.tenantId, organization })

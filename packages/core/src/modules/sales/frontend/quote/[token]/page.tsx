@@ -160,7 +160,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
                 {accepting ? <Spinner className="mr-2 size-4 animate-spin" /> : null}
                 {t('sales.quotes.public.acceptButton')}
               </Button>
-              {acceptError ? <p className="text-sm text-destructive">{acceptError}</p> : null}
+              {acceptError ? <p className="text-sm text-status-error-text">{acceptError}</p> : null}
             </div>
           ) : null}
         />
