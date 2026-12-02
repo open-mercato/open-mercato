@@ -12,7 +12,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Shared data-exit declaration contract (types + zod) | inline | todo | — |
+| 1 | 1.1 | Shared data-exit declaration contract (types + zod) | inline | done | pending |
 | 1 | 1.2 | Generator collects data-exit.ts into Module.dataExit + collector | inline | todo | — |
 | 1 | 1.3 | Decoupling test: modules boot without data_exit | inline | todo | — |
 | 2 | 2.1 | Scaffold data_exit module, ACL, setup, enable flag + template sync | inline | todo | — |
