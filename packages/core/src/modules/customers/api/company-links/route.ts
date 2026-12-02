@@ -187,6 +187,11 @@ const linkListItemSchema = z.object({
 })
 
 const linkCreateBodySchema = z.object({
+  organizationId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe('Organization to create the relationship in; defaults to the selected organization. Both companies and the type must belong to it.'),
   linkTypeId: z.string().uuid(),
   sourceCompanyId: z.string().uuid(),
   targetCompanyId: z.string().uuid(),
