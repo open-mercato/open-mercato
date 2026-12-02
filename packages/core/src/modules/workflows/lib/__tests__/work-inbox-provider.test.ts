@@ -220,6 +220,13 @@ describe('work inbox ordering', () => {
 
     expect(rows.map((row) => row.id)).toEqual(['b', 'a'])
   })
+
+  test('characterization: two undated rows of equal priority currently return NaN before tie-breaks run', () => {
+    const newer = makeRow({ id: 'b', priority: 'medium', dueDate: null, createdAt: '2026-07-28T10:00:00.000Z' })
+    const older = makeRow({ id: 'a', priority: 'medium', dueDate: null, createdAt: '2026-07-28T08:00:00.000Z' })
+
+    expect(Number.isNaN(compareWorkInboxRows(newer, older))).toBe(true)
+  })
 })
 
 describe('overdue derivation', () => {

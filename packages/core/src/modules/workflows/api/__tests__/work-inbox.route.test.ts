@@ -434,6 +434,34 @@ describe('GET /api/workflows/work-inbox — the §6.4 read gate', () => {
     expect(visibilityStubs.rbacService.loadAcl).toHaveBeenCalledTimes(1)
     expect(visibilityStubs.execute).toHaveBeenCalledTimes(1)
   })
+
+  test('characterization: entity-hidden diagnostics omit page scope and hasMore uses visible row count', async () => {
+    withVisibility({
+      acl: { features: ['workflows.tasks.view', 'workflows.tasks.view_all'] },
+      scopedEntityTypes: ['customers:person'],
+    })
+    const hiddenTask = makeTask({
+      id: '11111111-2222-4333-8444-999999999999',
+      entityBindings: [{ entityType: 'customers:person', entityId: 'person-1' }],
+      entityTypes: ['customers:person'],
+    })
+    mockEm.findAndCount.mockResolvedValue([[hiddenTask], 1])
+
+    const body = await (await runList('?limit=10&offset=0')).json()
+
+    expect(body.data).toEqual([])
+    expect(body.pagination).toMatchObject({ total: 1, hasMore: true })
+    expect(body.diagnostics).toEqual({
+      entityHidden: [
+        {
+          id: '11111111-2222-4333-8444-999999999999',
+          reason: 'denied:entity-access',
+          entityType: 'customers:person',
+        },
+      ],
+      entityHiddenCount: 1,
+    })
+  })
 })
 
 describe('POST /api/workflows/work-inbox/next — claim-next atomicity', () => {
