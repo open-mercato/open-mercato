@@ -589,8 +589,8 @@ export function SalesShipmentsSection({
         computeAvailable={computeAvailable}
         shippingAddressSnapshot={shippingAddressSnapshot}
         onClose={() => setDialogState(null)}
+        onDocumentChanged={onDocumentChanged}
         onSaved={async () => {
-          await onDocumentChanged?.()
           setDialogState(null)
           await loadShipments()
           emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })

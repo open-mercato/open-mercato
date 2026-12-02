@@ -64,6 +64,7 @@ type ShipmentDialogProps = {
   shippingAddressSnapshot?: NormalizedAddressSnapshot | Record<string, unknown> | null
   onClose: () => void
   onSaved: () => Promise<void>
+  onDocumentChanged?: () => Promise<void>
   onAddComment?: (body: string) => Promise<void>
 }
 
@@ -305,6 +306,7 @@ export function ShipmentDialog({
   shippingAddressSnapshot,
   onClose,
   onSaved,
+  onDocumentChanged,
   onAddComment,
 }: ShipmentDialogProps) {
   const t = useT()
@@ -1709,7 +1711,10 @@ export function ShipmentDialog({
           initialValues={initialValues}
           submitLabel={t('sales.documents.shipments.saveShortcut', 'Save (⌘/Ctrl+Enter)')}
           onSubmit={handleSubmit}
-          onSubmitSuccess={onSaved}
+          onSubmitSuccess={async () => {
+            if (onDocumentChanged) await onDocumentChanged()
+            await onSaved()
+          }}
           loadingMessage={t('sales.documents.shipments.loading', 'Loading shipments…')}
           customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
           isLoading={shippingMethodLoading || addressLoading}
