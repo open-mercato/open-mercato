@@ -25,10 +25,9 @@ import {
 } from './quoteViewTrackerRuntime'
 import {
   refetchQuoteViewTracking,
-  requestQuoteViewDiscard,
-  requestQuoteViewObjection,
   requestQuoteViewPulse,
   requestQuoteViewStart,
+  submitQuoteViewObjection,
 } from './quoteViewTrackerRequests'
 
 export {
@@ -246,19 +245,20 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
     stopRuntime(runtime)
     try {
       if (runtime.startPromise) await runtime.startPromise
-      const visitId = runtime.visitId
-      const secret = runtime.secret
-      const baseUrl = current.pulseBaseUrl ?? QUOTE_VIEW_DEFAULT_PULSE_BASE_URL
-      const status = visitId && secret
-        ? await requestQuoteViewDiscard(baseUrl, visitId, secret)
-        : await requestQuoteViewObjection(current.objectionUrl, current.objectionBody ?? {})
+      const { status, viaObjectionRoute } = await submitQuoteViewObjection({
+        baseUrl: current.pulseBaseUrl ?? QUOTE_VIEW_DEFAULT_PULSE_BASE_URL,
+        visitId: runtime.visitId,
+        secret: runtime.secret,
+        objectionUrl: current.objectionUrl,
+        objectionBody: current.objectionBody ?? {},
+      })
       if (status === 204 || status === 200) {
         clearVisit()
         setDecision('objected')
         setViewTracking((previous) => (previous ? { ...previous, objected: true } : previous))
         return true
       }
-      if (status === 404 && !visitId) {
+      if (status === 404 && viaObjectionRoute) {
         setLinkInvalid(true)
         return false
       }

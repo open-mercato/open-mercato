@@ -37,6 +37,7 @@ export const HEADLESS_USER_AGENT =
  */
 export const QUOTE_VIEW_UI = {
   documentSelector: '[data-quote-document]',
+  noticeBarSelector: '[data-quote-view-tracking-notice="bar"]',
   barText: /collects view statistics for this quote/i,
   purposeText: /to follow up on it/i,
   allowButton: /^Allow$/,

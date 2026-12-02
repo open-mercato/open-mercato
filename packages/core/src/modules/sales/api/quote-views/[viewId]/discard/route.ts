@@ -15,6 +15,7 @@ import {
 import {
   quoteViewChoiceNotSaved,
   quoteViewNoContent,
+  quoteViewNotFound,
   readQuoteViewBody,
   rejectCrossSiteQuoteViewRequest,
 } from '../../../../lib/quoteViewRoutes'
@@ -54,7 +55,8 @@ export async function POST(req: Request, ctx: { params: { viewId: string } }) {
       translate,
     )
     if (limited) return limited
-    if (!view || !quoteViewSecretMatches(body.value.secret, view.secretHash)) return quoteViewNoContent()
+    if (!view) return quoteViewNotFound(translate)
+    if (!quoteViewSecretMatches(body.value.secret, view.secretHash)) return quoteViewNoContent()
 
     try {
       await withAdvisoryXactLock(
@@ -95,12 +97,13 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Object to recording from an open quote visit',
       description:
-        'Anonymous. Authenticated by the visit secret. Stores an objection and deletes the open visits of that quote and channel. A wrong id or secret also answers 204.',
+        'Anonymous. Authenticated by the visit secret. Stores an objection and deletes the open visits of that quote and channel. A known visit with a wrong secret answers 204 without writing. An unknown visit (for example already erased) answers 404; the client then stores the objection through the objection route.',
       requestBody: { contentType: 'application/json', schema: quoteViewDiscardSchema },
-      responses: [{ status: 204, description: 'Objection stored, or nothing matched' }],
+      responses: [{ status: 204, description: 'Objection stored, or wrong secret for a known visit' }],
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 403, description: 'Cross-site request', schema: errorSchema },
+        { status: 404, description: 'Unknown visit', schema: errorSchema },
         { status: 413, description: 'Payload too large', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
         { status: 503, description: 'The choice may not have been saved; retry', schema: errorSchema },

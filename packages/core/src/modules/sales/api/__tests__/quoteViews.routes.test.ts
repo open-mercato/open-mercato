@@ -72,7 +72,8 @@ jest.mock('@open-mercato/core/modules/sales/lib/quoteViewTracking', () => {
   }
 })
 
-import { POST as startVisit } from '@open-mercato/core/modules/sales/api/quote-views/route'
+import { z } from 'zod'
+import { POST as startVisit, openApi as quoteViewsOpenApi } from '@open-mercato/core/modules/sales/api/quote-views/route'
 import { POST as objectToTracking } from '@open-mercato/core/modules/sales/api/quote-views/objections/route'
 import { POST as discardVisit } from '@open-mercato/core/modules/sales/api/quote-views/[viewId]/discard/route'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -263,10 +264,26 @@ describe('POST /api/sales/quote-views/[viewId]/discard', () => {
     })
   })
 
-  test('a wrong secret or unknown visit answers 204 without writing', async () => {
+  test('a wrong secret for a known visit answers 204 without writing', async () => {
     ;(findQuoteViewForDiscard as jest.Mock).mockResolvedValueOnce(visit)
     expect((await discard('b'.repeat(43))).status).toBe(204)
-    expect((await discard(SECRET)).status).toBe(204)
+    expect(storeObjectionAndDiscardOpenVisits).not.toHaveBeenCalled()
+  })
+
+  test('an unknown visit answers 404 without writing', async () => {
+    const response = await discard(SECRET)
+    expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(storeObjectionAndDiscardOpenVisits).not.toHaveBeenCalled()
+  })
+
+  test('a malformed visit id answers 404 without a lookup', async () => {
+    const response = await discardVisit(
+      request('http://localhost/api/sales/quote-views/not-a-uuid/discard', { secret: SECRET }),
+      { params: { viewId: 'not-a-uuid' } },
+    )
+    expect(response.status).toBe(404)
+    expect(findQuoteViewForDiscard).not.toHaveBeenCalled()
     expect(storeObjectionAndDiscardOpenVisits).not.toHaveBeenCalled()
   })
 
@@ -276,5 +293,18 @@ describe('POST /api/sales/quote-views/[viewId]/discard', () => {
       throw new AdvisoryLockUnavailableError('transient_db', `sales_quote_view:${QUOTE_ID}`)
     }
     expect((await discard(SECRET)).status).toBe(503)
+  })
+})
+
+describe('GET /api/sales/quote-views OpenAPI doc', () => {
+  test('documents the query as a flat object listing both forms', () => {
+    const query = quoteViewsOpenApi.methods.GET?.query
+    expect(query).toBeInstanceOf(z.ZodObject)
+    const shape = (query as z.ZodObject).shape as Record<string, z.ZodType>
+    expect(Object.keys(shape).sort()).toEqual(['customerUserId', 'documentId', 'documentKind', 'page', 'pageSize'])
+    Object.values(shape).forEach((field) => {
+      expect(field.isOptional()).toBe(true)
+      expect(field.description).toEqual(expect.any(String))
+    })
   })
 })

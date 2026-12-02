@@ -26,6 +26,8 @@ import {
   objectToQuote,
   pulseAccepted,
   pulseVisit,
+  QUOTE_VIEW_UI,
+  QUOTE_VIEWS_PATH,
   readBody,
   readObjectionRows,
   readVisitRows,
@@ -281,12 +283,19 @@ test.describe('TC-SALES-QV-004: tracking security', () => {
       await withQuoteCustomerSettings(request, adminToken, { trackingMode: 'notice' }, async () => {
         const tracked = await createTrackedQuote(request, adminToken)
         quoteId = tracked.quoteId
+        const startPosts: string[] = []
+        page.on('request', (sent) => {
+          if (sent.method() === 'POST' && new URL(sent.url()).pathname === QUOTE_VIEWS_PATH) startPosts.push(sent.url())
+        })
         await page.goto(`/quote/${encodeURIComponent(tracked.publicToken)}`, { waitUntil: 'domcontentloaded' })
+        await expect(page.locator(QUOTE_VIEW_UI.documentSelector)).toBeVisible()
+        await expect(page.locator(QUOTE_VIEW_UI.noticeBarSelector), 'the tracker is mounted in notice mode').toBeVisible()
         for (let second = 0; second < 8; second += 1) {
           await page.mouse.move(120 + second * 10, 240)
           await page.mouse.wheel(0, 30)
           await page.waitForTimeout(1_000)
         }
+        expect(startPosts, 'the client sends no start request with navigator.webdriver').toHaveLength(0)
         expect(await readVisitRows(tracked.quoteId), 'HeadlessChrome with navigator.webdriver is not a human visit').toHaveLength(0)
       })
     } finally {

@@ -15,6 +15,7 @@ import { NextResponse } from 'next/server'
 import { SalesQuoteView } from '../../data/entities'
 import {
   quoteViewAccessQuerySchema,
+  quoteViewDocumentKindSchema,
   quoteViewDocumentQuerySchema,
   quoteViewEraseQuerySchema,
   quoteViewListQuerySchema,
@@ -324,6 +325,26 @@ const viewItemSchema = z.object({
   viewerLabel: z.string().nullable(),
 })
 
+const quoteViewListQueryDocSchema = z.object({
+  documentKind: quoteViewDocumentKindSchema
+    .optional()
+    .describe('Document form: the kind of document whose visits are listed. Send together with documentId; omit when customerUserId is sent.'),
+  documentId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe('Document form: the quote or order id. Send together with documentKind; omit when customerUserId is sent.'),
+  customerUserId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      'Access-request form (GDPR Art. 15): the portal user whose visits in the selected organization are listed. Send instead of documentKind and documentId.',
+    ),
+  page: z.coerce.number().int().min(1).optional().describe('Page number, starting at 1. Defaults to 1.'),
+  pageSize: z.coerce.number().int().min(1).max(100).optional().describe('Items per page, 1 to 100. Defaults to 20.'),
+})
+
 const listResponseSchema = z.object({
   trackingMode: z.enum(['off', 'notice', 'consent']).optional(),
   summary: z
@@ -376,7 +397,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'List quote visits for a document or a portal user',
       description:
         'Document form: documentKind + documentId (requires sales.quotes.view or sales.orders.view). Access-request form: customerUserId (requires sales.quote_views.manage, sales.quotes.view and sales.orders.view; omits aggregates).',
-      query: quoteViewListQuerySchema,
+      query: quoteViewListQueryDocSchema,
       responses: [{ status: 200, description: 'Visits', schema: listResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },

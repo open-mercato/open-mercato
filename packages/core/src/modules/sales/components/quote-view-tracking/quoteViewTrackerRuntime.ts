@@ -94,9 +94,8 @@ export function beginCounting(runtime: TrackerRuntime, resetScroll: boolean): vo
   if (resetScroll) {
     runtime.maxScrollPercent = 0
     runtime.printedPending = false
-  } else {
-    measureScroll(runtime)
   }
+  measureScroll(runtime)
 }
 
 export function stopRuntime(runtime: TrackerRuntime): void {

@@ -182,6 +182,19 @@ describe('useQuoteViewTracker', () => {
     expect(bodyOf(startCalls()[0])).toEqual({ token: TOKEN, activeSeconds: 3, tabSeconds: 3, maxScrollPercent: 0, consent: true })
   })
 
+  it('measures the viewport visible at Allow so a one-screen quote records its scroll depth', async () => {
+    Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, get: () => 500 })
+    try {
+      const { result } = renderTracker(block({ mode: 'consent' }))
+      act(() => result.current.allow())
+      await advance(3)
+      expect(startCalls()).toHaveLength(1)
+      expect(bodyOf(startCalls()[0])).toMatchObject({ maxScrollPercent: 100, consent: true })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'scrollHeight')
+    }
+  })
+
   it('buffers a print before the start and sends it in the start body in notice mode', async () => {
     renderTracker(block())
     await act(async () => {
@@ -258,6 +271,52 @@ describe('useQuoteViewTracker', () => {
     expect(bodyOf(apiCallMock.mock.calls[0])).toEqual({ token: TOKEN })
     await advance(10)
     expect(apiCallMock.mock.calls).toHaveLength(1)
+  })
+
+  it('falls back to the objection route when discard answers 404 for an erased visit', async () => {
+    useResponder((url) => (url.endsWith('/discard') ? reply(404, { error: 'x' }) : defaultResponder(url, {})))
+    const { result } = renderTracker(block())
+    await advance(4)
+    let saved = false
+    await act(async () => {
+      saved = await result.current.object()
+    })
+    expect(callsTo('/view-1/discard')).toHaveLength(1)
+    const objections = apiCallMock.mock.calls.filter(([url]) => url === OBJECTION_URL)
+    expect(objections).toHaveLength(1)
+    expect(bodyOf(objections[0])).toEqual({ token: TOKEN })
+    expect(saved).toBe(true)
+    expect(result.current.decision).toBe('objected')
+    expect(result.current.viewTracking?.objected).toBe(true)
+  })
+
+  it('reports the fallback objection result when discard answers 404', async () => {
+    let objectionStatus = 404
+    useResponder((url) => {
+      if (url.endsWith('/discard')) return reply(404, { error: 'x' })
+      if (url === OBJECTION_URL) return reply(objectionStatus, { error: 'x' })
+      return defaultResponder(url, {})
+    })
+    const invalid = renderTracker(block())
+    await advance(4)
+    await act(async () => {
+      await invalid.result.current.object()
+    })
+    expect(invalid.result.current.linkInvalid).toBe(true)
+    expect(invalid.result.current.choiceNotSaved).toBe(false)
+    invalid.unmount()
+
+    objectionStatus = 503
+    const unsaved = renderTracker(block())
+    await advance(4)
+    let saved = true
+    await act(async () => {
+      saved = await unsaved.result.current.object()
+    })
+    expect(saved).toBe(false)
+    expect(unsaved.result.current.choiceNotSaved).toBe(true)
+    expect(unsaved.result.current.linkInvalid).toBe(false)
+    expect(unsaved.result.current.decision).toBe('none')
   })
 
   it('keeps the buttons and reports choiceNotSaved when the objection answers 503', async () => {

@@ -14,6 +14,16 @@ export type QuoteViewStartOutcome =
 
 export type QuoteViewPulseOutcome = 'accepted' | 'rejected' | 'ignored'
 
+export type QuoteViewObjectionOutcome = { status: number; viaObjectionRoute: boolean }
+
+export type QuoteViewObjectionInput = {
+  baseUrl: string
+  visitId: string | null
+  secret: string | null
+  objectionUrl: string
+  objectionBody: Record<string, unknown>
+}
+
 async function postTracking<TResult>(
   url: string,
   body: Record<string, unknown>,
@@ -73,6 +83,15 @@ export async function requestQuoteViewDiscard(baseUrl: string, visitId: string, 
 export async function requestQuoteViewObjection(url: string, body: Record<string, unknown>): Promise<number> {
   const response = await postTracking<null>(url, body)
   return response?.status ?? 0
+}
+
+export async function submitQuoteViewObjection(input: QuoteViewObjectionInput): Promise<QuoteViewObjectionOutcome> {
+  if (input.visitId && input.secret) {
+    const discardStatus = await requestQuoteViewDiscard(input.baseUrl, input.visitId, input.secret)
+    if (discardStatus !== 404) return { status: discardStatus, viaObjectionRoute: false }
+  }
+  const status = await requestQuoteViewObjection(input.objectionUrl, input.objectionBody)
+  return { status, viaObjectionRoute: true }
 }
 
 export async function refetchQuoteViewTracking(
