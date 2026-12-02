@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
@@ -235,6 +236,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // KMS + tenant encryption
+  await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
@@ -337,6 +339,24 @@ export async function finalizeProcessRoot(root: AwilixContainer): Promise<void> 
   await runProcessEventSetups(root, definitions)
 }
 
+const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdown')
+
+/**
+ * Start the driver selected with OM_KMS_DRIVER once per process before any KMS consumer is built.
+ * A no-op for the legacy selection; a failure propagates so protected work never starts on a
+ * substitute key.
+ */
+async function prepareSelectedKmsDriver(): Promise<void> {
+  const prepared = await prepareKmsDriver()
+  if (prepared.kind !== 'driver') return
+  const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
+  if (state[KMS_DRIVER_SHUTDOWN_KEY]) return
+  state[KMS_DRIVER_SHUTDOWN_KEY] = true
+  const shutdown = () => { void closeKmsDriver() }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
+}
+
 function getProcessKmsService(): KmsService {
   const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
   if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
@@ -348,6 +368,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  await prepareSelectedKmsDriver()
   const kmsService = getProcessKmsService()
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()

@@ -14,6 +14,14 @@ import {
   type CacheProviderRegistration,
 } from '../cache/providers'
 import {
+  KmsDriverError,
+  prepareKmsDriver,
+  readKmsDriverManifest,
+  readSelectedKmsDriverId,
+  setKmsDriverRegistrations,
+  type PreparedKmsDriver,
+} from '../encryption/kms-driver'
+import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
 } from '../../modules/overrides'
@@ -831,6 +839,61 @@ export async function loadCacheProviderManifestFromAppRoot(
   return registrations
 }
 
+const KMS_DRIVERS_GENERATED_FILE = 'kms-drivers.generated.ts'
+
+/**
+ * Load the app's generated KMS driver registrations (`src/providers/kms.ts`) in plain Node
+ * processes. A missing generated file is the supported "no registrations" case.
+ */
+export async function loadKmsDriverManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: {
+    generatedDir?: string
+    format?: 'esm' | 'cjs'
+  } = {},
+): Promise<unknown[]> {
+  const manifestPath = path.join(generatedDir, KMS_DRIVERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    setKmsDriverRegistrations([])
+    return []
+  }
+
+  const outFile = path.join(generatedDir, `kms-drivers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  let loaded: Record<string, unknown>
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile)
+    } else {
+      loaded = await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    }
+  } catch (error) {
+    throw new KmsDriverError(
+      'load_failed',
+      '[internal] The KMS driver manifest could not be loaded. Check src/providers/kms.ts.',
+      { cause: error },
+    )
+  }
+
+  const registrations = readKmsDriverManifest(loaded)
+  setKmsDriverRegistrations(registrations)
+  return registrations
+}
+
+/**
+ * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
+ * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
+ * registrations only when `OM_KMS_DRIVER` is set, then starts the selected driver.
+ */
+export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<PreparedKmsDriver> {
+  if (!readSelectedKmsDriverId(process.env)) return { kind: 'legacy' }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  await withEsbuildLifecycle(() => loadKmsDriverManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir }))
+  return prepareKmsDriver()
+}
+
 /**
  * Dynamically load bootstrap data from a resolved app directory.
  *
@@ -954,6 +1017,9 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     if (readSelectedCacheProviderId(process.env)) {
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
+    if (readSelectedKmsDriverId(process.env)) {
+      await loadKmsDriverManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    }
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),
@@ -971,6 +1037,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     }
   })
   runBootstrapRegistrations()
+  await prepareKmsDriver()
   const bootstrap = createBootstrap(data, appDiRegistrar ? { appDiRegistrar } : {})
   bootstrap()
   // In CLI context, wait for async registrations (UI widgets, search configs, etc.)

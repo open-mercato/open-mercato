@@ -237,6 +237,10 @@ async function probe(projectDir) {
   try {
     try { await client.connect() }
     catch (error) { if (error.code === '3D000') return 'empty'; throw error }
+    if (process.env.OM_KMS_DRIVER !== undefined) {
+      const { prepareKmsDriverFromAppRoot } = await importFrom(projectDir, '@open-mercato/shared/lib/bootstrap/dynamicLoader')
+      await prepareKmsDriverFromAppRoot(projectDir)
+    }
     const { createKmsService } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/kms')
     const { decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
     const { resolveEncryptionKeyId } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
