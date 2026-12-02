@@ -32,6 +32,8 @@ export interface WarrantyClaimsToolContext {
   userFeatures: string[]
   isSuperAdmin: boolean
   apiKeySecret?: string
+  principalApiKeyId?: string | null
+  apiKeyUserId?: string | null
   sessionId?: string
   approvedPendingActionId?: string
 }
