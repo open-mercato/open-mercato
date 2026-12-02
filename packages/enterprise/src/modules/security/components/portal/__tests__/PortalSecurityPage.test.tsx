@@ -136,6 +136,21 @@ describe('PortalSecurityPage', () => {
     expect(JSON.parse(String(init.body))).toEqual({ reauth: { currentPassword: 'secret-password' } })
   })
 
+  it('tells a passwordless customer to set a password when the first-method re-auth answers password_required', async () => {
+    mockSecurityData({ methods: [] })
+    mockReadApiResultOrThrow.mockRejectedValueOnce(Object.assign(httpError(403), { code: 'password_required' }))
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add authenticator app' }))
+
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: 'anything' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+    expect(await within(dialog).findByText('Set a password for your account before adding a sign-in method.')).toBeInTheDocument()
+    expect(within(dialog).queryByText('We could not verify it is you. Please try again.')).not.toBeInTheDocument()
+  })
+
   it('shows the organization requirement message when removal answers 409', async () => {
     mockSecurityData({ methods: [totpMethod, { ...totpMethod, id: '22222222-2222-4222-8222-222222222222', label: 'Tablet' }], enforced: true })
     mockReadApiResultOrThrow.mockRejectedValueOnce(httpError(409))

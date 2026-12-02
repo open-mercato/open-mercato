@@ -73,6 +73,7 @@ type HarnessOptions = {
   methods?: MethodRecord[]
   policy?: PolicyRecord | null
   authenticated?: boolean
+  passwordless?: boolean
 }
 
 function buildMethod(id: string, overrides: Partial<MethodRecord> = {}): MethodRecord {
@@ -90,7 +91,13 @@ function buildMethod(id: string, overrides: Partial<MethodRecord> = {}): MethodR
 function createHarness(options: HarnessOptions = {}) {
   const methods = options.methods ?? []
   const policy = options.policy ?? null
-  const customerUser = { id: CUSTOMER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true }
+  const customerUser = {
+    id: CUSTOMER_ID,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    isActive: true,
+    passwordHash: options.passwordless ? null : 'synthetic-hash',
+  }
 
   const rbacService = { userHasAllFeatures: jest.fn(async () => options.hasManageFeature ?? true) }
   const userService = { verifyPassword: jest.fn(async (_user: unknown, password: string) => password === 'correct-password') }
@@ -583,6 +590,71 @@ describe('POST /portal/mfa/provider/[providername]', () => {
     expect(harness.userService.verifyPassword).not.toHaveBeenCalled()
   })
 
+  test('tells a passwordless customer without methods to set a password instead of failing re-authentication', async () => {
+    const harness = createHarness({ passwordless: true })
+
+    const response = await setupProvider(
+      buildRequest('/provider/totp', 'POST', { reauth: { currentPassword: 'anything' } }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({
+      error: 'Set a password for your account before adding a sign-in method.',
+      code: 'password_required',
+    })
+    expect(harness.userService.verifyPassword).not.toHaveBeenCalled()
+    expect(mockFailureLimiter.recordFailure).not.toHaveBeenCalled()
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('treats a password re-authentication of a passwordless customer with methods as a failure', async () => {
+    const harness = createHarness({ passwordless: true, methods: [buildMethod(METHOD_ID)] })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'anything' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'Re-authentication failed.' })
+    expect(mockFailureLimiter.recordFailure).toHaveBeenCalled()
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('rejects a provider outside an enforced portal policy before re-authentication', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID)],
+      policy: { isEnforced: true, allowedMethods: ['totp'], enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'This MFA method is not allowed by the portal policy.' })
+    expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.userService.verifyPassword).not.toHaveBeenCalled()
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('allows any provider when the portal policy is not enforced', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID)],
+      policy: { isEnforced: false, allowedMethods: ['totp'], enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalled()
+  })
+
   test('returns 404 when customer_accounts is unavailable', async () => {
     createHarness({ customerAccountsAvailable: false })
 
@@ -626,6 +698,22 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
     expect(await readBody(response)).toEqual({ ok: true })
     expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
     expect(harness.sessionService.revokeOtherUserSessions).not.toHaveBeenCalled()
+  })
+
+  test('rejects confirming a provider outside an enforced portal policy', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID)],
+      policy: { isEnforced: true, allowedMethods: ['totp'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { setupId: 'setup-2', payload: { credential: {} } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'This MFA method is not allowed by the portal policy.' })
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
   })
 
   test('rejects cross-site confirmation', async () => {

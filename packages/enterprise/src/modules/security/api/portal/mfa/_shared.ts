@@ -35,6 +35,8 @@ export const PORTAL_MFA_MANAGE_FEATURE = 'portal.security.mfa.manage'
 export const PORTAL_MFA_UNAVAILABLE_MESSAGE = 'Portal MFA is not available.'
 export const PORTAL_MFA_REAUTH_REQUIRED_MESSAGE = 'Re-authentication is required.'
 export const PORTAL_MFA_REAUTH_FAILED_MESSAGE = 'Re-authentication failed.'
+export const PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_MESSAGE = 'Set a password for your account before adding a sign-in method.'
+export const PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_CODE = 'password_required'
 export const PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE = 'Too many failed attempts. Try again later.'
 export const PORTAL_MFA_LAST_METHOD_ENFORCED_MESSAGE = 'Cannot remove the last MFA method while MFA is enforced.'
 
@@ -220,12 +222,21 @@ async function verifyReauthFactor(
   }
 }
 
-async function verifyReauthPassword(context: PortalMfaCustomerContext, currentPassword: string): Promise<boolean> {
+type PasswordReauthOutcome = 'verified' | 'failed' | 'password_required'
+
+async function verifyReauthPassword(
+  context: PortalMfaCustomerContext,
+  currentPassword: string,
+): Promise<PasswordReauthOutcome> {
   const userService = context.resolver.getUserService()
-  if (!userService) return false
+  if (!userService) return 'failed'
   const user = await context.resolver.loadActiveUser(context.auth.sub, context.tenantId)
-  if (!user) return false
-  return userService.verifyPassword(user, currentPassword)
+  if (!user) return 'failed'
+  if (!user.passwordHash) {
+    const methods = await listPortalActiveMethods(context)
+    return methods.length === 0 ? 'password_required' : 'failed'
+  }
+  return (await userService.verifyPassword(user, currentPassword)) ? 'verified' : 'failed'
 }
 
 export async function enforcePortalReauth(
@@ -239,9 +250,19 @@ export async function enforcePortalReauth(
     return securityApiError(429, PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE)
   }
 
-  const verified = 'currentPassword' in reauth
-    ? await verifyReauthPassword(context, reauth.currentPassword)
-    : await verifyReauthFactor(context, reauth, req)
+  if ('currentPassword' in reauth) {
+    const outcome = await verifyReauthPassword(context, reauth.currentPassword)
+    if (outcome === 'verified') return null
+    if (outcome === 'password_required') {
+      return securityApiError(403, PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_MESSAGE, {
+        code: PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_CODE,
+      })
+    }
+    await context.failureLimiter.recordFailure(failurePrincipal(context))
+    return securityApiError(403, PORTAL_MFA_REAUTH_FAILED_MESSAGE)
+  }
+
+  const verified = await verifyReauthFactor(context, reauth, req)
   if (verified) return null
 
   await context.failureLimiter.recordFailure(failurePrincipal(context))

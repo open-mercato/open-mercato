@@ -49,6 +49,7 @@
 | 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | 9eafbe98f4 |
 | 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | pending |
 | 6 | 6.1-review-fix-2 | Harden portal recovery, enrolment confirm and reset scoping | inline | done | pending |
+| 6 | 6.1-review-fix-3 | Re-review follow-ups (passwordless first factor, recovery codes on partial confirm, gate DI, customer-mode policy) | inline | done | pending |
 
 ## Goal
 

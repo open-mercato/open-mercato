@@ -20,11 +20,13 @@ import PortalReauthDialog from './PortalReauthDialog'
 import PortalRecoveryCodes from './PortalRecoveryCodes'
 import PortalTotpSetupForm from './PortalTotpSetupForm'
 import {
+  PORTAL_MFA_PASSWORD_REQUIRED_CODE,
   PORTAL_PASSKEY_PROVIDER,
   PORTAL_TOTP_PROVIDER,
   confirmPortalMfaSetup,
   isPortalMfaGraceActive,
   portalMfaPath,
+  readErrorCode,
   readErrorMessage,
   readErrorStatus,
   readTotpSetup,
@@ -127,6 +129,9 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
   }, [reload, t])
 
   const actionFailure = React.useCallback((failure: unknown, fallback: string): string => {
+    if (readErrorCode(failure) === PORTAL_MFA_PASSWORD_REQUIRED_CODE) {
+      return t('security.portal.reauth.passwordRequired', 'Set a password for your account before adding a sign-in method.')
+    }
     const status = readErrorStatus(failure)
     if (status === 403) return t('security.portal.reauth.failed', 'We could not verify it is you. Please try again.')
     if (status === 429) return t('security.portal.challenge.tooManyAttempts', 'Too many failed attempts. Try again later.')

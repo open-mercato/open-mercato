@@ -11,6 +11,7 @@ import {
   type PortalMfaPendingClaims,
 } from '../../../../lib/portal-mfa-pending'
 import { readSecurityModuleConfig } from '../../../../lib/security-config'
+import { PortalMfaGate } from '../../../../services/PortalMfaGate'
 import { GET as getChallenge, metadata as challengeMetadata } from '../challenge/route'
 import { POST as prepareChallenge, metadata as prepareMetadata } from '../prepare/route'
 import { POST as verifyChallenge, metadata as verifyMetadata } from '../verify/route'
@@ -90,6 +91,7 @@ type HarnessOptions = {
   recoveryOutcome?: 'verified' | 'invalid' | 'exhausted' | 'gone'
   markResult?: boolean
   policy?: { isEnforced: boolean; allowedMethods: string[] | null; enforcementDeadline: Date | null }
+  secondFactorGate?: unknown
 }
 
 class FakeMfaVerificationServiceError extends Error {
@@ -202,10 +204,12 @@ function createHarness(options: HarnessOptions = {}) {
     mfaVerificationService,
     mfaEnforcementService,
     mfaProviderRegistry,
+    ...(options.secondFactorGate ? { customerAuthSecondFactorGate: options.secondFactorGate } : {}),
   }
   const container = {
-    resolve: jest.fn((key: string) => {
+    resolve: jest.fn((key: string, resolveOptions?: { allowUnregistered?: boolean }) => {
       if (key in services) return services[key]
+      if (resolveOptions?.allowUnregistered) return undefined
       throw new Error(`Unexpected dependency: ${key}`)
     }),
   }
@@ -1031,7 +1035,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
   })
 
   test('PUT confirm completes sign-in with recovery codes and consumes the enrolment challenge', async () => {
-    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [] })
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [], recoveryCodesRemaining: 0 })
 
     const response = await confirmProvider(
       buildRequest('/provider/totp', 'PUT', {
@@ -1104,6 +1108,60 @@ describe('forced enrolment under a step=enroll pending token', () => {
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 
+  test('PUT confirm keeps the enrolment claim when recovery-code generation fails after a confirmed method', async () => {
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [] })
+    harness.mfaService.generateRecoveryCodes.mockRejectedValueOnce(new Error('[internal] recovery code storage failed'))
+
+    const response = await confirmProvider(
+      buildRequest('/provider/totp', 'PUT', { body: { setupId: 'setup-1', payload: { code: '123456' } }, cookie: enrollCookie() }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(500)
+    expect(harness.mfaService.confirmMethod).toHaveBeenCalledTimes(1)
+    expect(harness.mfaVerificationService.releaseChallengeClaim).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+  })
+
+  test('PUT confirm issues recovery codes when an existing-method user has none left', async () => {
+    const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: totpOnly,
+      recoveryCodesRemaining: 0,
+      policy: { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { body: { setupId: 'setup-1', payload: { credential: {} } }, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect((await readBody(response)).recoveryCodes).toEqual(['AAAAA11111', 'BBBBB22222'])
+    expect(harness.mfaService.countRemainingRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID }, TENANT_ID)
+    expect(harness.sessionService.revokeOtherUserSessions).not.toHaveBeenCalled()
+  })
+
+  test('PUT confirm does not regenerate recovery codes for an existing-method user who still has some', async () => {
+    const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: totpOnly,
+      recoveryCodesRemaining: 3,
+      policy: { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { body: { setupId: 'setup-1', payload: { credential: {} } }, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect((await readBody(response)).recoveryCodes).toBeUndefined()
+    expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
+  })
+
   test('PUT confirm returns 410 for a spent enrolment challenge before confirming the method', async () => {
     const harness = createHarness({ challenge: { step: 'enroll', expiresAt: new Date(Date.now() - 1000) }, methods: [] })
 
@@ -1126,6 +1184,40 @@ describe('forced enrolment under a step=enroll pending token', () => {
 
     expect(response.status).toBe(401)
     expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('post-factor continuation gate resolution', () => {
+  const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
+  const passkeyPolicy = { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null }
+
+  test('uses the DI-registered portal gate with factorVerified', async () => {
+    const registeredGate = Object.create(PortalMfaGate.prototype) as PortalMfaGate
+    const evaluate = jest.fn(async () => ({ action: 'pass' as const }))
+    Object.assign(registeredGate, { evaluate })
+    const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy, secondFactorGate: registeredGate })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, flow: 'password', orgSlug: 'acme' }),
+      { factorVerified: true },
+    )
+    expect(harness.mfaVerificationService.createChallenge).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
+  })
+
+  test('falls back to a local portal gate when the registered gate is not a PortalMfaGate', async () => {
+    const foreignGate = { evaluate: jest.fn(async () => ({ action: 'pass' as const })) }
+    const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy, secondFactorGate: foreignGate })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect(foreignGate.evaluate).not.toHaveBeenCalled()
+    expect(await readBody(response)).toMatchObject({ mfa_required: true, mfa_step: 'enroll' })
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 })

@@ -74,6 +74,14 @@ export function readErrorStatus(error: unknown): number | null {
   return typeof status === 'number' ? status : null
 }
 
+export const PORTAL_MFA_PASSWORD_REQUIRED_CODE = 'password_required'
+
+export function readErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object' || !('code' in error)) return null
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : null
+}
+
 export function readErrorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === 'object' && 'message' in error) {
     const message = (error as { message?: unknown }).message

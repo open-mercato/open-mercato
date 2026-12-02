@@ -88,6 +88,7 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Portal MFA is not available.', { key: 'security.api.errors.portalMfaUnavailable', fallback: 'Portal MFA is not available.' }],
   ['Re-authentication is required.', { key: 'security.api.errors.reauthRequired', fallback: 'Re-authentication is required.' }],
   ['Re-authentication failed.', { key: 'security.api.errors.reauthFailed', fallback: 'Re-authentication failed.' }],
+  ['Set a password for your account before adding a sign-in method.', { key: 'security.api.errors.reauthPasswordRequired', fallback: 'Set a password for your account before adding a sign-in method.' }],
   ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
   ['Your sign-in has expired. Please sign in again.', { key: 'security.api.errors.portalMfaSignInExpired', fallback: 'Your sign-in has expired. Please sign in again.' }],
   ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],

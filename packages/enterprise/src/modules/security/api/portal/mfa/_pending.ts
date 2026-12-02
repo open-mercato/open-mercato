@@ -3,7 +3,10 @@ import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimi
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { buildPortalRootUrl } from '@open-mercato/core/modules/customer_accounts/lib/portalUrl'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { applySecondFactorGateDecision } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
+import {
+  applySecondFactorGateDecision,
+  resolveCustomerSecondFactorGate,
+} from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
@@ -218,18 +221,28 @@ type PortalMfaSignInServices = {
 
 export const PORTAL_MFA_SIGN_IN_OPERATION = 'customer-portal-mfa-sign-in'
 
-async function continueToRequiredEnrollment(
-  context: PortalMfaPendingContext,
+export function resolvePortalMfaGate(
+  container: Pick<RequestContainer, 'resolve'>,
   services: PortalMfaSignInServices,
-  user: CustomerUser,
-  req: Request,
-): Promise<NextResponse | null> {
-  const gate = new PortalMfaGate(
+): PortalMfaGate {
+  const registered = resolveCustomerSecondFactorGate(container)
+  if (registered instanceof PortalMfaGate) return registered
+  return new PortalMfaGate(
     services.mfaService,
     services.mfaVerificationService,
     services.mfaEnforcementService,
     services.resolver,
   )
+}
+
+async function continueToRequiredEnrollment(
+  context: PortalMfaPendingContext,
+  container: Pick<RequestContainer, 'resolve'>,
+  services: PortalMfaSignInServices,
+  user: CustomerUser,
+  req: Request,
+): Promise<NextResponse | null> {
+  const gate = resolvePortalMfaGate(container, services)
   const decision = await gate.evaluate({
     user,
     tenantId: context.tenantId,
@@ -255,7 +268,7 @@ async function issuePortalMfaSession(
   if (!customerSessionService || !customerRbacService) return portalMfaSignInExpired()
 
   if (context.claims.step === 'challenge') {
-    const continuation = await continueToRequiredEnrollment(context, {
+    const continuation = await continueToRequiredEnrollment(context, container, {
       resolver,
       mfaService: container.resolve<MfaService>('mfaService'),
       mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
