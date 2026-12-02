@@ -526,14 +526,14 @@ App Spec § 4.5 "Test seam", made concrete.
 - The fakes of an organization live on `globalThis.__omSyncXeroTestFakes__`, a `Map` from organization id to both fakes.
 - **The seam mark:** `start` generates the Client Configuration with the Client ID `om_test_seam_<random hex>` and passes the same `clientId` to `startFakeAuthorizationServer`. The prefix survives the credentials form's saves, and real Xero Client IDs never carry it.
 - **Resolution:** `resolveXeroEndpoints({ scope, credentialsService })` is async and reads the Client Configuration.
-  - With `OM_ENABLE_TEST_OAUTH_GRANTS` on and the organization in the Map, it returns the fakes' endpoints.
+  - With `OM_ENABLE_TEST_OAUTH_GRANTS` on, the organization in the Map and the organization belonging to the seam (below), it returns the fakes' endpoints.
   - With the flag on, a marked Client ID and no running fakes (a queue worker, a restarted server), it throws `xero.test_fakes_unavailable`, so no descriptor or client is built.
   - Everything else gets Xero's endpoints.
 
 **Test-only route** `POST /api/sync_xero/test-fakes`:
 - Gating and access: the flag off → 404 before any fake is imported; `integrations.credentials.manage`; the rule 1 checks; guards with `custom`.
 - Actions, validated as a zod discriminated union on `action`:
-  - `start`: both fakes, plus a generated Client Configuration with the mark. It answers `{ started, clientId, authorizationEndpoint }`, never the secret. On fakes that are already running it clears their data and keeps the client. An organization *belongs to the seam* when its Client ID carries the mark or it is in the in-process Map. `start` answers 409 `real_xero_state` for an organization that does not belong to the seam yet holds `sync_xero` state: a grant, a mapping, a cursor or a non-blank Client ID. A blank Client ID counts as not configured.
+  - `start`: both fakes, plus a generated Client Configuration with the mark. It answers `{ started, clientId, authorizationEndpoint }`, never the secret. On fakes that are already running it clears their data and keeps the client. An organization *belongs to the seam* when its saved Client ID carries the mark, or when no Client ID is saved and the organization is in the in-process Map. A saved real Client ID wins over running fakes: an admin who replaced the seam's Client ID with a real app's no longer gets the fakes, the "test mode" badge or a reset, and `start` and `reset` stop those stale fakes. `start` answers 409 `real_xero_state` for an organization that does not belong to the seam yet holds `sync_xero` state: a grant, a mapping, a cursor or a non-blank Client ID. A blank Client ID counts as not configured.
   - `seed`: fake Xero data, plus `customers.company` mappings in an organization `start` prepared.
   - `inject`, `authorize` (calls `issueAuthorizationCode`), `counters`. These and `seed` answer 409 `not_started` while the organization has no running fakes.
   - `reset`: refused with 409 `not_seam_organization` for an organization that does not belong to the seam. It erases only the seam's rows, through public service calls except where noted, and works whether or not the fakes are still running:

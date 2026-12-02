@@ -6,8 +6,16 @@ import {
   resolveDefinitionsCache,
   XERO_COMPANY_FIELD_DEFINITIONS,
   XERO_COMPANY_FIELDS_ENTITY_ID,
+  xeroFieldDefinitionsLockKey,
 } from '../lib/field-definitions'
 import { createFakeContainer } from './support/fakeContainer'
+import { memoryAdvisoryLock } from './support/memoryAdvisoryLock'
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/db/advisoryLock'),
+  withAdvisoryXactLock: (...args: [unknown, string, (lockEm: unknown) => Promise<unknown>]) =>
+    jest.requireActual('./support/memoryAdvisoryLock').memoryAdvisoryLock.run(...args),
+}))
 
 const mockReportError = jest.fn()
 
@@ -62,6 +70,7 @@ function createCache() {
 
 beforeEach(() => {
   mockReportError.mockReset()
+  memoryAdvisoryLock.reset()
 })
 
 describe('XERO_COMPANY_FIELD_DEFINITIONS', () => {
@@ -111,6 +120,23 @@ describe('ensureXeroFieldDefinitions', () => {
     expect(deleteByTags).toHaveBeenCalledTimes(2)
   })
 
+  it('serializes overlapping ensures of one organization under its lock, so no field is inserted twice', async () => {
+    const store = createDefinitionStore()
+
+    const results = await Promise.all([
+      ensureXeroFieldDefinitions({ em: store.em, cache: undefined, scope }),
+      ensureXeroFieldDefinitions({ em: store.em, cache: undefined, scope }),
+    ])
+
+    expect(results).toEqual([
+      { created: 2, updated: 0, unchanged: 0 },
+      { created: 0, updated: 0, unchanged: 2 },
+    ])
+    expect(store.rows).toHaveLength(2)
+    expect(memoryAdvisoryLock.keys).toEqual(Array(2).fill(`sync_xero_field_definitions:${scope.tenantId}:${scope.organizationId}`))
+    expect(xeroFieldDefinitionsLockKey(scope)).toBe(memoryAdvisoryLock.keys[0])
+  })
+
   it('works without a cache service', async () => {
     const store = createDefinitionStore()
     await expect(ensureXeroFieldDefinitions({ em: store.em, cache: undefined, scope })).resolves.toEqual({ created: 2, updated: 0, unchanged: 0 })
@@ -136,6 +162,17 @@ describe('ensureXeroFieldDefinitionsAfterSave', () => {
 
     await expect(ensureXeroFieldDefinitionsAfterSave(container, scope)).resolves.toBe(false)
 
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), { module: 'sync_xero', code: 'sync_xero.field_definitions_failed' })
+  })
+
+  it('reports a lock that could not be taken and never throws', async () => {
+    const store = createDefinitionStore()
+    memoryAdvisoryLock.failNext('deadline')
+    const container = createFakeContainer({ em: store.em })
+
+    await expect(ensureXeroFieldDefinitionsAfterSave(container, scope)).resolves.toBe(false)
+
+    expect(store.rows).toHaveLength(0)
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), { module: 'sync_xero', code: 'sync_xero.field_definitions_failed' })
   })
 })

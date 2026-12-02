@@ -130,6 +130,18 @@ describe('startSeam', () => {
     expect(second.clientId).toBe(first.clientId)
     expect(credentials).toMatchObject({ clientId: first.clientId, clientSecret: savedSecret })
   })
+
+  it('stops running fakes and refuses when an admin saved a real Client ID meanwhile', async () => {
+    await startSeam(context())
+    credentials = { clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' }
+    saveCredentials.mockClear()
+
+    await expect(startSeam(context())).rejects.toEqual(new SeamConflictError('real_xero_state'))
+
+    expect(seamRegistry().has(scope.organizationId)).toBe(false)
+    expect(saveCredentials).not.toHaveBeenCalled()
+    expect(credentials).toEqual({ clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' })
+  })
 })
 
 describe('resetSeam', () => {
@@ -140,6 +152,29 @@ describe('resetSeam', () => {
     expect(disconnectSpy).not.toHaveBeenCalled()
     expect(grants.state.status).toBe('active')
     expect(saveCredentials).not.toHaveBeenCalled()
+  })
+
+  it('refuses an organization whose running fakes were replaced by a real Client ID, stops them and erases nothing', async () => {
+    await startSeam(context())
+    credentials = { clientId: 'A1B2C3D4E5F60718', clientSecret: 'real' }
+    grants.connect()
+    saveCredentials.mockClear()
+
+    await expect(resetSeam(context())).rejects.toEqual(new SeamConflictError('not_seam_organization'))
+
+    expect(disconnectSpy).not.toHaveBeenCalled()
+    expect(grants.state.status).toBe('active')
+    expect(saveCredentials).not.toHaveBeenCalled()
+    expect(deleteExternalIdMappings).not.toHaveBeenCalled()
+    expect(seamRegistry().has(scope.organizationId)).toBe(false)
+  })
+
+  it('still resets running fakes whose Client ID a Disconnect removed', async () => {
+    await startSeam(context())
+    credentials = { clientId: '', clientSecret: '' }
+
+    await expect(resetSeam(context())).resolves.toMatchObject({ reset: true })
+    expect(seamRegistry().has(scope.organizationId)).toBe(false)
   })
 
   it('erases the seam rows with the fakes gone, through a descriptor without a revocation endpoint', async () => {

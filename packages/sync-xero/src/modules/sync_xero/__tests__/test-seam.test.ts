@@ -4,7 +4,7 @@ import { XERO_ENDPOINTS } from '../lib/constants'
 import { resolveXeroEndpoints, XeroTestFakesUnavailableError } from '../lib/endpoints'
 import { seamFailureResponse } from '../lib/route-errors'
 import { startFakeXeroApi, toXeroDotNetDate, type FakeXeroApi, type FakeXeroContact } from '../lib/testing/fakeXeroApi'
-import { isSeamClientId, seamRegistry, type XeroSeamFakes } from '../lib/testing/seam'
+import { isSeamClientId, isSeamOrganization, seamRegistry, type XeroSeamFakes } from '../lib/testing/seam'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
@@ -160,6 +160,17 @@ describe('resolveXeroEndpoints and the seam mark', () => {
     })
   })
 
+  it.each([
+    ['a real Client ID', 'ABCDEF0123456789', false],
+    ['an empty Client ID', '', true],
+    ['no Client Configuration', null, true],
+  ])("with the organization's fakes running and %s, uses the fakes only when the seam owns it", async (_label, clientId, usesFakes) => {
+    process.env.OM_ENABLE_TEST_OAUTH_GRANTS = 'true'
+    seamRegistry().set(scope.organizationId, fakes)
+    const endpoints = await resolveXeroEndpoints({ scope, credentialsService: credentialsWith(clientId) })
+    expect(endpoints.authorize).toBe(usesFakes ? 'http://127.0.0.1:41000/authorize' : XERO_ENDPOINTS.authorize)
+  })
+
   it('refuses a marked organization whose fakes are not running, instead of falling back to Xero', async () => {
     process.env.OM_ENABLE_TEST_OAUTH_GRANTS = 'true'
     seamRegistry().set('another-org', fakes)
@@ -174,6 +185,18 @@ describe('resolveXeroEndpoints and the seam mark', () => {
   ])("returns Xero's endpoints with the flag on for %s", async (_label, clientId) => {
     process.env.OM_ENABLE_TEST_OAUTH_GRANTS = 'true'
     await expect(resolveXeroEndpoints({ scope, credentialsService: credentialsWith(clientId) })).resolves.toEqual({ ...XERO_ENDPOINTS })
+  })
+
+  it.each([
+    ['a seam Client ID', 'om_test_seam_abc', false, true],
+    ['a real Client ID with fakes running', 'ABCDEF0123456789', true, false],
+    ['an empty Client ID with fakes running', '', true, true],
+    ['an empty Client ID and no fakes', '', false, false],
+  ])('reports test mode for %s only when the seam owns the organization', async (_label, clientId, running, expected) => {
+    process.env.OM_ENABLE_TEST_OAUTH_GRANTS = 'true'
+    if (running) seamRegistry().set(scope.organizationId, fakes)
+    const credentialsService = { getRaw: jest.fn(async () => ({ clientId })) }
+    await expect(isSeamOrganization(scope, credentialsService)).resolves.toBe(expected)
   })
 
   it('recognizes only the seam prefix as the mark', () => {

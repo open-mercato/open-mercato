@@ -4,6 +4,7 @@ import {
   ensureCustomFieldDefinitions,
   type EnsureFieldDefinitionsResult,
 } from '@open-mercato/core/modules/entities/lib/field-definitions'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomFieldDefinition } from '@open-mercato/shared/modules/entities'
@@ -36,6 +37,14 @@ export const XERO_COMPANY_FIELD_DEFINITIONS: CustomFieldDefinition[] = [
   },
 ]
 
+const XERO_FIELD_DEFINITIONS_LOCK_NAMESPACE = 'sync_xero_field_definitions'
+const XERO_FIELD_DEFINITIONS_LOCK_WAIT_MS = 20_000
+const XERO_FIELD_DEFINITIONS_LOCK_MAX_HOLDERS = 4
+
+export function xeroFieldDefinitionsLockKey(scope: XeroScope): string {
+  return `${XERO_FIELD_DEFINITIONS_LOCK_NAMESPACE}:${scope.tenantId}:${scope.organizationId}`
+}
+
 type DefinitionsCache = Parameters<typeof invalidateDefinitionsCache>[0]
 
 export type EnsureXeroFieldDefinitionsInput = {
@@ -44,12 +53,22 @@ export type EnsureXeroFieldDefinitionsInput = {
   scope: XeroScope
 }
 
-/** Creates or repairs the two Company fields of an organization; the form cache drops only when one changed. */
+/**
+ * Creates or repairs the two Company fields of an organization; the form cache drops only when one
+ * changed. `custom_field_defs` has no unique key, so the read-then-insert runs under a per-organization
+ * advisory lock: a run and an Organisation save ensuring at the same time never insert a field twice.
+ */
 export async function ensureXeroFieldDefinitions(input: EnsureXeroFieldDefinitionsInput): Promise<EnsureFieldDefinitionsResult> {
-  const result = await ensureCustomFieldDefinitions(
+  const result = await withAdvisoryXactLock(
     input.em,
-    [{ entity: XERO_COMPANY_FIELDS_ENTITY_ID, fields: XERO_COMPANY_FIELD_DEFINITIONS, source: XERO_INTEGRATION_ID }],
-    { organizationId: input.scope.organizationId, tenantId: input.scope.tenantId },
+    xeroFieldDefinitionsLockKey(input.scope),
+    (txEm) =>
+      ensureCustomFieldDefinitions(
+        txEm,
+        [{ entity: XERO_COMPANY_FIELDS_ENTITY_ID, fields: XERO_COMPANY_FIELD_DEFINITIONS, source: XERO_INTEGRATION_ID }],
+        { organizationId: input.scope.organizationId, tenantId: input.scope.tenantId },
+      ),
+    { waitDeadlineMs: XERO_FIELD_DEFINITIONS_LOCK_WAIT_MS, maxConcurrentHolders: XERO_FIELD_DEFINITIONS_LOCK_MAX_HOLDERS },
   )
   if (result.created > 0 || result.updated > 0) {
     await invalidateDefinitionsCache(input.cache, {

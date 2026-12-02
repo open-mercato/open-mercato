@@ -407,7 +407,7 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
         return updateCompany(company, contact, externalId, candidate)
       }
 
-      indexes.markClaimed(candidate)
+      if (created || !claim.winnerEntityId) indexes.markClaimed(candidate)
       if (created && claim.winnerEntityId) await deleteCreatedCompany(candidate, externalId)
       if (claim.winnerEntityId) {
         deps.runIndex.add(externalId, claim.winnerEntityId)

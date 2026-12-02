@@ -40,8 +40,18 @@ export function seamEndpoints(fakes: XeroSeamFakes): XeroEndpoints {
   }
 }
 
+/**
+ * Whether the seam owns an organization. The saved Client ID decides: a seam one does, any other
+ * does not, even while this process still runs fakes for the organization (an admin replaced the
+ * Client ID with a real app's). Only an empty Client ID, which a Disconnect can leave, falls back to
+ * the fakes this process runs.
+ */
+export function seamOwnsOrganization(scope: XeroScope, clientId: unknown): boolean {
+  if (typeof clientId === 'string' && clientId.trim().length > 0) return isSeamClientId(clientId.trim())
+  return seamRegistry().has(scope.organizationId)
+}
+
 export async function isSeamOrganization(scope: XeroScope, credentialsService: Pick<CredentialsService, 'getRaw'>): Promise<boolean> {
   if (!isXeroSeamEnabled()) return false
-  if (seamRegistry().has(scope.organizationId)) return true
-  return isSeamClientId((await credentialsService.getRaw(XERO_INTEGRATION_ID, scope))?.clientId)
+  return seamOwnsOrganization(scope, (await credentialsService.getRaw(XERO_INTEGRATION_ID, scope))?.clientId)
 }

@@ -602,6 +602,25 @@ describe('createXeroContactWriter', () => {
     expect(item).toMatchObject({ action: 'create', data: { localId: 'e-2' } })
   })
 
+  it('keeps a matched Company free for a later Contact when the claim lost to a winner', async () => {
+    storeCompany({ entityId: 'e-tax', taxId: 'GB 123' })
+    storeCompany({ entityId: 'e-winner', displayName: 'Acme Ltd' })
+    mockClaim.mockImplementationOnce(async () => {
+      mappings.set(externalIdOf('c1'), 'e-winner')
+      return { outcome: 'lost', winnerEntityId: 'e-winner', winnerDeleted: false }
+    })
+
+    const [first, second] = await writePage(createWriter(), [
+      record('c1', { TaxNumber: 'GB123' }),
+      record('c2', { TaxNumber: 'GB123', Name: 'Acme Trading' }),
+    ])
+
+    expect(first).toMatchObject({ action: 'update', data: { localId: 'e-winner' } })
+    expect(second).toMatchObject({ action: 'update', data: { localId: 'e-tax' } })
+    expect(mappings.get(externalIdOf('c2'))).toBe('e-tax')
+    expect(commands.some((command) => command.id === 'customers.companies.create')).toBe(false)
+  })
+
   it('keeps a created Company that another Contact mapped meanwhile, and creates a new one', async () => {
     mockClaim.mockImplementationOnce(async () => ({ outcome: 'lost', winnerEntityId: null }))
 

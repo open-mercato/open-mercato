@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { UseConfirmDialogReturn } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCallOrThrow, withScopedApiRequestHeaders, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { asXeroHttpError } from './types'
@@ -103,7 +104,7 @@ export function useXeroDisconnect({ revisedAt, confirm, run, onDone }: UseXeroDi
         if (failure?.code === 'disconnect_tokens_unreadable') {
           unreadable = true
           setOpen(false)
-        } else if (failure?.code === 'optimistic_lock_conflict') {
+        } else if (surfaceRecordConflict(error, t, { onRefresh: onDone })) {
           setOpen(false)
           await onDone()
         } else {

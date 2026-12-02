@@ -4,12 +4,30 @@ import { postXeroFakesAction } from './helpers/xeroTestFakes'
 import {
   closeXeroSeamOrganization,
   openXeroSeamOrganization,
-  resetXeroSeam,
   startXeroSeam,
   type XeroSeamOrganization,
 } from './helpers/xeroSeamOrganization'
 
 const CREDENTIALS_PATH = '/api/integrations/sync_xero/credentials'
+const SEAM_SECRET_SHAPE = /^[A-Za-z0-9_-]{32}$/
+
+function collectKeysAndStrings(value: unknown, found: { keys: string[]; strings: string[] } = { keys: [], strings: [] }) {
+  if (typeof value === 'string') found.strings.push(value)
+  else if (Array.isArray(value)) value.forEach((entry) => collectKeysAndStrings(entry, found))
+  else if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      found.keys.push(key)
+      collectKeysAndStrings(entry, found)
+    }
+  }
+  return found
+}
+
+function expectNoSecret(label: string, body: unknown): void {
+  const { keys, strings } = collectKeysAndStrings(body)
+  expect(keys, label).not.toContain('clientSecret')
+  expect(strings.filter((value) => SEAM_SECRET_SHAPE.test(value)), label).toEqual([])
+}
 
 async function saveClientConfiguration(request: APIRequestContext, token: string, clientId: string, clientSecret: string): Promise<void> {
   const response = await apiRequest(request, 'PUT', CREDENTIALS_PATH, { token, data: { credentials: { clientId, clientSecret } } })
@@ -62,11 +80,23 @@ test.describe('TC-XERO-005: the Xero test seam refuses organizations with real X
     expect(JSON.stringify(await credentials.json())).toContain('A1B2C3D4E5F60718293A4B5C6D7E8F90')
   })
 
-  test('start succeeds once the organization holds no Xero state, and no response carries the secret', async ({ request }) => {
+  test('start succeeds once the organization holds no Xero state, and no seam response carries the Client Secret', async ({ request }) => {
     const started = await startXeroSeam(request, seamOrganization())
     expect(started.clientId).toMatch(/^om_test_seam_[0-9a-f]+$/)
     expect(Object.keys(started).sort()).toEqual(['authorizationEndpoint', 'clientId', 'started'])
+    expectNoSecret('start', started)
 
-    await resetXeroSeam(request, seamOrganization())
+    const restarted = await postXeroFakesAction(request, seamToken(), { action: 'start' })
+    expect(restarted.status).toBe(200)
+    expectNoSecret('start again', restarted.body)
+
+    const counters = await postXeroFakesAction(request, seamToken(), { action: 'counters' })
+    expect(counters.status).toBe(200)
+    expectNoSecret('counters', counters.body)
+
+    const reset = await postXeroFakesAction(request, seamToken(), { action: 'reset' })
+    expect(reset.status, JSON.stringify(reset.body)).toBe(200)
+    seamOrganization().seamStarted = false
+    expectNoSecret('reset', reset.body)
   })
 })

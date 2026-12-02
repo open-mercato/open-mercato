@@ -69,6 +69,7 @@ jest.mock('next/navigation', () => ({
 import { useSearchParams } from 'next/navigation'
 import { BACKEND_MUTATION_ERROR_EVENT, GLOBAL_MUTATION_INJECTION_SPOT_ID } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { resolveRequestedIntegrationDetailTab } from '@open-mercato/core/modules/integrations/backend/integrations/detail-page-widgets'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import XeroTabWidget from '../widgets/injection/xero-tab/widget.client'
 import { resolveXeroTabState, revocationUnconfirmed } from '../widgets/injection/xero-tab/ConnectionStatePanel'
 import { injectionTable, XERO_TAB_WIDGET_ID } from '../widgets/injection-table'
@@ -103,6 +104,17 @@ function connectionView(overrides: Partial<XeroConnectionView> = {}, grant: Part
       ...grant,
     },
   }
+}
+
+const CONFLICT_CURRENT_REVISION = '2026-05-02T10:00:00.000Z'
+
+function lockConflict() {
+  return Object.assign(new Error('Record changed'), {
+    status: 409,
+    code: 'optimistic_lock_conflict',
+    currentUpdatedAt: CONFLICT_CURRENT_REVISION,
+    expectedUpdatedAt: '2026-05-01T10:00:00.000Z',
+  })
 }
 
 const organisations: XeroOrganisationsView = {
@@ -161,6 +173,7 @@ beforeEach(() => {
   scopedHeaders = {}
   mockSpotWidgets.clear()
   mockConfirm.mockResolvedValue(true)
+  dismissRecordConflict()
 })
 
 describe('Xero tab placement', () => {
@@ -638,9 +651,9 @@ describe('Xero tab', () => {
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(enDict['sync_xero.disconnect.done'], 'success'))
   })
 
-  it('closes the picker and reloads the tab on an optimistic-lock conflict', async () => {
+  it('shows the conflict bar, closes the picker and reloads the tab on an optimistic-lock conflict', async () => {
     serve(connectionView({}, { organisation: null }))
-    mockApiCallOrThrow.mockRejectedValue(Object.assign(new Error('Record changed'), { status: 409, code: 'optimistic_lock_conflict' }))
+    mockApiCallOrThrow.mockRejectedValue(lockConflict())
     renderTab()
     fireEvent.click(await screen.findByRole('button', { name: enDict['sync_xero.tab.chooseOrganisation'] }))
     fireEvent.click(await screen.findByLabelText('Second Ltd'))
@@ -649,11 +662,12 @@ describe('Xero tab', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: enDict['sync_xero.picker.save'] })).toBeNull())
     await waitFor(() => expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/sync_xero/connection').length).toBeGreaterThan(fetchesBefore))
     expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'error')
+    expect(getRecordConflictForTest()).toMatchObject({ currentUpdatedAt: CONFLICT_CURRENT_REVISION })
   })
 
-  it('closes the disconnect dialog and reloads the tab on an optimistic-lock conflict', async () => {
+  it('shows the conflict bar, closes the disconnect dialog and reloads the tab on an optimistic-lock conflict', async () => {
     serve(connectionView(), { ...organisations, selected: XERO_ORG_A })
-    mockApiCallOrThrow.mockRejectedValue(Object.assign(new Error('Record changed'), { status: 409, code: 'optimistic_lock_conflict' }))
+    mockApiCallOrThrow.mockRejectedValue(lockConflict())
     renderTab()
     fireEvent.click(await screen.findByRole('button', { name: enDict['sync_xero.disconnect.open'] }))
     const dialog = await screen.findByTestId('sync-xero-disconnect-dialog')
@@ -662,6 +676,7 @@ describe('Xero tab', () => {
     await waitFor(() => expect(screen.queryByTestId('sync-xero-disconnect-dialog')).toBeNull())
     await waitFor(() => expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/sync_xero/connection').length).toBeGreaterThan(fetchesBefore))
     expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'error')
+    expect(getRecordConflictForTest()).toMatchObject({ currentUpdatedAt: CONFLICT_CURRENT_REVISION })
   })
 
   it('shows the callback result only once when the effect runs again for the same URL', async () => {

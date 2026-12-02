@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
@@ -90,7 +91,7 @@ export function OrganisationPicker({ open, scope, onOpenChange, save, onSaved }:
         setStep({ kind: 'confirm', nextName, previous: failure.previous ?? [] })
       } else if (failure?.code === 'xero.organisation_switch_blocked') {
         setStep({ kind: 'blocked', previous: failure.previous ?? [] })
-      } else if (failure?.code === 'optimistic_lock_conflict') {
+      } else if (surfaceRecordConflict(error, t, { onRefresh: onSaved })) {
         onOpenChange(false)
         await onSaved()
       } else {

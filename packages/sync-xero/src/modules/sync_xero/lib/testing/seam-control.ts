@@ -16,7 +16,7 @@ import { createXeroDescriptor } from '../descriptor'
 import { hasXeroSyncHistory } from '../organisation'
 import { buildXeroGrantOwner, type XeroScope } from '../owner'
 import { startFakeXeroApi } from './fakeXeroApi'
-import { isSeamClientId, seamRegistry, XERO_SEAM_CLIENT_ID_PREFIX, type XeroSeamFakes } from './seam'
+import { seamOwnsOrganization, seamRegistry, XERO_SEAM_CLIENT_ID_PREFIX, type XeroSeamFakes } from './seam'
 
 type SyncRunService = ReturnType<typeof createSyncRunService>
 
@@ -94,8 +94,7 @@ async function readClientId(container: AppContainer, scope: XeroScope): Promise<
 }
 
 export async function belongsToSeam(container: AppContainer, scope: XeroScope): Promise<boolean> {
-  if (seamRegistry().has(scope.organizationId)) return true
-  return isSeamClientId(await readClientId(container, scope))
+  return seamOwnsOrganization(scope, await readClientId(container, scope))
 }
 
 async function holdsXeroState(container: AppContainer, scope: XeroScope): Promise<boolean> {
@@ -113,6 +112,13 @@ function requireFakes(scope: XeroScope): XeroSeamFakes {
 
 async function closeFakes(fakes: XeroSeamFakes): Promise<void> {
   await Promise.allSettled([fakes.authorizationServer.close(), fakes.xeroApi.close()])
+}
+
+async function stopStaleFakes(scope: XeroScope): Promise<void> {
+  const fakes = seamRegistry().get(scope.organizationId)
+  if (!fakes) return
+  seamRegistry().delete(scope.organizationId)
+  await closeFakes(fakes)
 }
 
 const SEAM_ACTION_QUEUE_KEY = '__openMercatoSyncXeroSeamActions'
@@ -148,7 +154,7 @@ async function startSeamNow(
 ): Promise<{ started: true; clientId: string; authorizationEndpoint: string }> {
   const { container, scope } = context
   const running = seamRegistry().get(scope.organizationId)
-  if (running) {
+  if (running && (await belongsToSeam(container, scope))) {
     running.authorizationServer.reset()
     running.xeroApi.reset()
     const { clientId, clientSecret, authorizationEndpoint } = running.authorizationServer
@@ -159,6 +165,7 @@ async function startSeamNow(
     }
     return { started: true, clientId, authorizationEndpoint }
   }
+  if (running) await stopStaleFakes(scope)
   if (!(await belongsToSeam(container, scope)) && (await holdsXeroState(container, scope))) {
     throw new SeamConflictError('real_xero_state')
   }
@@ -269,7 +276,9 @@ async function eraseSeamSchedulesAndCursors(container: AppContainer, scope: Xero
 /**
  * Erases only the seam's rows: the grant (forced, through a descriptor without a revocation
  * endpoint, so the seam's secrets reach no endpoint), the schedules, the mappings, the cursors and
- * the Client Configuration. It works whether or not the fakes still run, then stops them.
+ * the Client Configuration. It works whether or not the fakes still run, then stops them. An
+ * organization whose saved Client ID is a real one is refused, and fakes still registered for it
+ * are stopped, so a real grant and its mappings are never erased.
  */
 export async function resetSeam(context: SeamControlContext): Promise<{ reset: true; mappings: number }> {
   return serializeSeamAction(context.scope.organizationId, () => resetSeamNow(context))
@@ -277,7 +286,10 @@ export async function resetSeam(context: SeamControlContext): Promise<{ reset: t
 
 async function resetSeamNow(context: SeamControlContext): Promise<{ reset: true; mappings: number }> {
   const { container, scope, userId } = context
-  if (!(await belongsToSeam(container, scope))) throw new SeamConflictError('not_seam_organization')
+  if (!(await belongsToSeam(container, scope))) {
+    await stopStaleFakes(scope)
+    throw new SeamConflictError('not_seam_organization')
+  }
   const fakes = seamRegistry().get(scope.organizationId)
   const descriptor = createXeroDescriptor({
     authorize: fakes?.authorizationServer.authorizationEndpoint ?? PLACEHOLDER_AUTHORIZE,
