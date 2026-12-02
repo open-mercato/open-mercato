@@ -70,3 +70,41 @@ describe('AgentWorkspaceManager sandbox naming (#10624)', () => {
     expect(await readdir(path.join(workspaceRoot, `t-${TENANT_A}`))).toEqual([])
   })
 })
+
+describe('AgentWorkspaceManager lease exclusivity (#10624)', () => {
+  let workspaceRoot: string
+  const originalPoolSize = process.env.OM_OPENCODE_POOL_SIZE
+
+  beforeEach(async () => {
+    workspaceRoot = await mkdtemp(path.join(tmpdir(), 'om-agent-workspace-'))
+  })
+
+  afterEach(async () => {
+    if (originalPoolSize === undefined) delete process.env.OM_OPENCODE_POOL_SIZE
+    else process.env.OM_OPENCODE_POOL_SIZE = originalPoolSize
+    await rm(workspaceRoot, { recursive: true, force: true })
+  })
+
+  it('never lets a second tenant run directory exist beside a live one, even with OM_OPENCODE_POOL_SIZE above 1', async () => {
+    process.env.OM_OPENCODE_POOL_SIZE = '4'
+    const manager = new AgentWorkspaceManager({ workspaceRoot, containerRoot: '/container/work' })
+    const first = await manager.acquire({ tenantId: TENANT_A })
+    let second: Awaited<ReturnType<AgentWorkspaceManager['acquire']>> | null = null
+    const pending = manager.acquire({ tenantId: TENANT_B }).then((lease) => {
+      second = lease
+      return lease
+    })
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(second).toBeNull()
+      expect(await readdir(workspaceRoot)).toEqual([`t-${TENANT_A}`])
+      await first.release()
+      const lease = await pending
+      expect(await readdir(path.join(workspaceRoot, `t-${TENANT_A}`))).toEqual([])
+      expect(lease.root.startsWith(path.join(workspaceRoot, `t-${TENANT_B}`))).toBe(true)
+    } finally {
+      await first.release()
+      await (await pending).release()
+    }
+  })
+})

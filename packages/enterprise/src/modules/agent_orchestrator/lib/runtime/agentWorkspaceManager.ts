@@ -12,9 +12,9 @@ const logger = createLogger('agent_orchestrator').child({ component: 'agent-work
  * agent (in the OpenCode container) and the OM runtime (this process) both see
  * over a shared-volume mount at `OM_OPENCODE_WORKSPACE_ROOT`. This manager:
  *
- *  - gates concurrent tool-enabled runs behind an in-process semaphore sized by
- *    `OM_OPENCODE_POOL_SIZE` (default 1 → serialized), the Phase-0 "exclusive
- *    lease" model over the single shared `opencode serve` container;
+ *  - gates tool-enabled runs behind an exclusive in-process lease, the Phase-0
+ *    "exclusive lease" model over the single shared `opencode serve` container.
+ *    `OM_OPENCODE_POOL_SIZE` above 1 is clamped to 1 (see MAX_ISOLATED_POOL_SIZE);
  *  - creates `<root>/<tenantSegment>/<runSegment>/{in,out}` on acquire, where the
  *    run segment is a fresh random id that is NOT derived from the run's session
  *    token: that token is the run's MCP bearer key, so it must never become a
@@ -22,9 +22,9 @@ const logger = createLogger('agent_orchestrator').child({ component: 'agent-work
  *  - WIPES that subdir on release (before the slot is reused) so no bytes survive
  *    into a later lease.
  *
- * Isolation between concurrent runs is by an unguessable per-run subdir grouped
- * under the run's tenant, plus the wipe; the semaphore adds
- * capacity control + defense-in-depth serialization. Register as a DI SINGLETON
+ * Isolation between runs is by the exclusive lease plus the wipe: the frontmatter
+ * glob spans the whole shared root, so at most one run directory may exist per
+ * process at a time. The unguessable per-run subdir is defense in depth. Register as a DI SINGLETON
  * so the semaphore is process-wide. Cross-PROCESS serialization on the shared
  * container (a distributed lock) is deferred to the Phase-4 hardening.
  */
@@ -53,9 +53,27 @@ function resolveContainerRoot(): string {
   return raw && raw.trim().length > 0 ? raw.trim() : resolveWorkspaceRoot()
 }
 
+/**
+ * The OpenCode permission frontmatter is rendered once per agent and its path glob
+ * covers the whole shared workspace root, so it cannot confine a run to its own
+ * subdir. Two leases alive at once on the shared container would let one agent read
+ * and write the other's `in/`/`out/` (#10624). Until per-run containers or per-run
+ * permission scopes exist, the in-process lease stays exclusive whatever
+ * `OM_OPENCODE_POOL_SIZE` asks for.
+ */
+const MAX_ISOLATED_POOL_SIZE = 1
+
 function resolvePoolSize(): number {
   const raw = Number.parseInt(process.env.OM_OPENCODE_POOL_SIZE ?? '', 10)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_POOL_SIZE
+  const requested = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_POOL_SIZE
+  if (requested > MAX_ISOLATED_POOL_SIZE) {
+    logger.warn('OM_OPENCODE_POOL_SIZE above 1 is not supported on the shared OpenCode container; serializing file-plane runs', {
+      requested,
+      effective: MAX_ISOLATED_POOL_SIZE,
+    })
+    return MAX_ISOLATED_POOL_SIZE
+  }
+  return requested
 }
 
 function resolveLeaseTimeoutMs(): number {
