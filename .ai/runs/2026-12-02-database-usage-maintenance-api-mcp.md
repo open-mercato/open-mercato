@@ -46,16 +46,16 @@ Let API keys bound to a live installation superadmin (with the new `database_usa
 
 ### Phase 1: Machine access over HTTP
 
-- [ ] 1.1 Characterize current authorization
-- [ ] 1.2 Add database_usage.automation feature
-- [ ] 1.3 Extend authorization with bound API-key branch
-- [ ] 1.4 Update route OpenAPI descriptions and route tests
-- [ ] 1.5 Integration spec TC-DBUSAGE-003
-- [ ] 1.6 Docs maintenance API section and AGENTS.md pointer
+- [x] 1.1 Characterize current authorization — ad954f0264
+- [x] 1.2 Add database_usage.automation feature — ad954f0264
+- [x] 1.3 Extend authorization with bound API-key branch — ad954f0264
+- [x] 1.4 Update route OpenAPI descriptions and route tests — ad954f0264
+- [x] 1.5 Integration spec TC-DBUSAGE-003 — 5b774f9f8f
+- [x] 1.6 Docs maintenance API section and AGENTS.md pointer — 7326279d79
 
 ### Phase 2: MCP tools
 
-- [ ] 2.1 Tool-context authorization adapter and projections
-- [ ] 2.2 ai-tools.ts with three read-only tools
-- [ ] 2.3 Tool unit tests
-- [ ] 2.4 Docs MCP section and mcp.mdx listing
+- [x] 2.1 Tool-context authorization adapter and projections — a0ce90ff39
+- [x] 2.2 ai-tools.ts with three read-only tools — a0ce90ff39
+- [x] 2.3 Tool unit tests — a0ce90ff39
+- [x] 2.4 Docs MCP section and mcp.mdx listing — cd3ece5de5
