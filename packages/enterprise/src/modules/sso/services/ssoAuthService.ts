@@ -1,11 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User, type Session } from '@open-mercato/core/modules/auth/data/entities'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-<<<<<<< HEAD
-import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-=======
-import { AuthSessionRejectedError, isAuthSessionRejectedError, matchesPasswordSessionProof, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
+import { AuthSessionRejectedError, matchesPasswordSessionProof, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isSsoUserDeactivated } from '../lib/deactivation'

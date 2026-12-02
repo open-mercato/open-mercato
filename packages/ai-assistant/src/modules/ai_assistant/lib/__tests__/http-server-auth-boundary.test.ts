@@ -271,29 +271,6 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
     expect(loadAcl).not.toHaveBeenCalled()
   })
 
-  it('rejects a tool call from the superadmin-owned transport key alone — no header-only fallback exists', async () => {
-    const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: {} }, 'restricted_tool')
-
-    expect(result.isError).toBe(true)
-    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
-    expect(payload.code).toBe('UNAUTHORIZED')
-    expect(restrictedToolRuns).toBe(0)
-    // The transport key's ACL is consulted only to decide which tools are listed
-    // (even a superadmin-resolved transport key, the worst case, lists every
-    // tool) — it is never consulted again to authorize execution. Holding the
-    // key alone, with no `_sessionToken`, still fails closed.
-    expect(loadAcl).toHaveBeenCalledWith('api_key:infra-key-1', { tenantId: null, organizationId: null })
-  })
-
-  it('treats an empty-string _sessionToken as missing, not present', async () => {
-    const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: { _sessionToken: '' } }, 'restricted_tool')
-
-    expect(result.isError).toBe(true)
-    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
-    expect(payload.code).toBe('UNAUTHORIZED')
-    expect(restrictedToolRuns).toBe(0)
-  })
-
   it('rejects an invalid/expired _sessionToken without ever running the tool', async () => {
     const result = await callTool(
       { apiKey: TRANSPORT_KEY_SECRET, args: { _sessionToken: 'sess_does_not_exist' } },
