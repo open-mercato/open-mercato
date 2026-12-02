@@ -7,6 +7,7 @@
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
 // `run` is imported dynamically inside `main()` so telemetry can initialize
@@ -27,7 +28,7 @@ function assertNode24Runtime(): void {
   )
 }
 
-async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'full'>): Promise<boolean> {
+async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'server-start' | 'full'>): Promise<boolean> {
   try {
     // Use the CLI resolver to find the app directory (handles monorepo detection)
     const { createResolver } = await import('./lib/resolver.js')
@@ -35,6 +36,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const appDir = resolver.getAppDir()
     const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
     await bootstrapQueueProviders(appDir)
+
+    if (mode === 'server-start') return true
 
     if (mode === 'dev-supervisor') {
       const {
@@ -82,6 +85,9 @@ async function main(): Promise<void> {
   installNextSubpathResolveHook()
   const requestedBootstrapMode = resolveCliBootstrapMode(process.argv)
 
+  const discoveryChild = requestedBootstrapMode === 'server-start' && takeServerStartDiscoveryRequest()
+  if (discoveryChild) process.once('disconnect', () => process.exit(1))
+
   if (requestedBootstrapMode !== 'none') {
     // Load the app's `.env` BEFORE initTelemetry(): `run()` only dotenv-loads it
     // later (ensureEnvLoaded), which is too late — TELEMETRY_BACKEND set only in
@@ -92,9 +98,24 @@ async function main(): Promise<void> {
     await loadAppEnv()
   }
 
-  const bootstrapMode = requestedBootstrapMode === 'database-migrate'
+  let bootstrapMode = requestedBootstrapMode === 'database-migrate'
     ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
     : requestedBootstrapMode
+
+  let serverStartServices: ServerStartServices | undefined
+  if (bootstrapMode === 'server-start') {
+    if (discoveryChild || requiresDatabaseRuntimeForMigration()) {
+      bootstrapMode = 'full'
+    } else {
+      const result = await discoverServerStartServices(new URL(import.meta.url), process.argv.slice(2))
+      if (result === 'SIGTERM' || result === 'SIGINT') {
+        process.exitCode = result === 'SIGINT' ? 130 : 143
+        return
+      }
+      if (result === 'full') bootstrapMode = 'full'
+      else serverStartServices = result
+    }
+  }
 
   if (bootstrapMode !== 'none') {
     // Initialize telemetry BEFORE bootstrapping the app graph. Bootstrap and the
@@ -126,8 +147,10 @@ async function main(): Promise<void> {
 
   // Dynamic import (not a top-level static import) so the mercato entry — and the
   // Postgres driver it pulls in — loads only after initTelemetry() above.
-  const { run } = await import('./mercato.js')
-  const code = await run(process.argv)
+  const { run, getServerStartDiscovery } = await import('./mercato.js')
+  let code: number | undefined
+  if (discoveryChild) await sendServerStartDiscovery(getServerStartDiscovery())
+  else code = await run(process.argv, serverStartServices)
   if (bootstrapMode !== 'none') {
     const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
     await closeQueueProviders()
