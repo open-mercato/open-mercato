@@ -299,3 +299,92 @@ describe('the row projection', () => {
     expect(row.title).toBe(`${AGENT_DISPOSITION_TITLE_KEY}:invoice-triage`)
   })
 })
+
+describe('the bounded capability (#8165)', () => {
+  test('returns null without reading proposals when a constant-projection filter cannot match', async () => {
+    const find = jest.fn(async () => [makeProposal()])
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
+      makeQuery({ statuses: ['COMPLETED'] }),
+      {
+        scope: makeScope(),
+        resolve: <T,>(name: string): T => {
+          if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+          return { find } as T
+        },
+      },
+    )
+
+    expect(preparation).toBeNull()
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  test('prepares a scoped key relation with constant medium/undated columns and hydrates only selected ids', async () => {
+    const selectedProposal = makeProposal({ id: '11111111-2222-4333-8444-000000000001' })
+    const find = jest.fn(async () => [selectedProposal])
+    const context = {
+      scope: makeScope(),
+      resolve: <T,>(name: string): T => {
+        if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+        return { find } as T
+      },
+    }
+
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
+      makeQuery({ offset: 100000, limit: 10, myWork: true }),
+      context,
+    )
+
+    expect(preparation).not.toBeNull()
+    expect(preparation!.keys).toEqual({
+      entity: AgentProposal,
+      where: {
+        tenantId: TENANT_ID,
+        organizationId: { $in: [ORG_ID] },
+        disposition: 'pending',
+        source: 'runtime',
+        deletedAt: null,
+      },
+      columns: { id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' },
+    })
+
+    // Empty page skips hydration completely.
+    const emptyHydrated = await preparation!.hydrate([], context)
+    expect(emptyHydrated).toEqual({ rows: [], total: 0 })
+    expect(find).not.toHaveBeenCalled()
+
+    // Non-empty page re-applies the scoped WHERE plus `id IN selectedIds` only.
+    const hydrated = await preparation!.hydrate([selectedProposal.id], context)
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledWith(
+      AgentProposal,
+      {
+        $and: [
+          {
+            tenantId: TENANT_ID,
+            organizationId: { $in: [ORG_ID] },
+            disposition: 'pending',
+            source: 'runtime',
+            deletedAt: null,
+          },
+          { id: { $in: [selectedProposal.id] } },
+        ],
+      },
+      undefined,
+    )
+    expect(hydrated.rows).toHaveLength(1)
+    expect(hydrated.rows[0]?.id).toBe(selectedProposal.id)
+    expect(hydrated.rows[0]?.details.proposalId).toBe(selectedProposal.id)
+  })
+
+  test('preserves empty organizationIds array without widening scope', async () => {
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(makeQuery(), {
+      scope: makeScope([]),
+      resolve: <T,>() => ({}) as T,
+    })
+
+    expect(preparation?.keys.where).toMatchObject({
+      tenantId: TENANT_ID,
+      organizationId: { $in: [] },
+    })
+  })
+})

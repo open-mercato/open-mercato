@@ -40,6 +40,11 @@ import {
   clearTaskEntityRegistrationsForTests,
   registerTaskEntityLinkBuilders,
 } from '../task-entity-registry'
+import {
+  createMemoryWorkInboxReadSession,
+  extractMemoryStubRecords,
+  makeBoundedMemorySource,
+} from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -115,19 +120,17 @@ function makeStubSource(
   moduleId: string,
   rows: WorkInboxRow[],
 ): WorkInboxSourceProvider {
-  return {
-    kind,
-    moduleId,
-    list: async () => ({ rows, total: rows.length }),
-  }
+  return makeBoundedMemorySource(kind, moduleId, rows)
 }
 
 function makeContext(em: unknown): WorkInboxSourceContext {
+  const session = createMemoryWorkInboxReadSession(extractMemoryStubRecords)
   return {
     scope,
     resolve: <T,>(name: string): T => {
-      if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
-      return em as T
+      if (name === 'em') return em as T
+      if (name === 'workInboxReadSession') return session as T
+      throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
 }
@@ -562,8 +565,13 @@ describe('work inbox merge service', () => {
           {
             kind: 'agent_disposition',
             moduleId: 'agent_orchestrator',
+            bounded: {
+              prepare: async () => {
+                throw new Error('[internal] disposition service unavailable')
+              },
+            },
             list: async () => {
-              throw new Error('[internal] disposition service unavailable')
+              throw new Error('[internal] legacy list must not be invoked')
             },
           },
         ],
@@ -574,6 +582,9 @@ describe('work inbox merge service', () => {
 
     expect(result.rows.map((row) => row.id)).toEqual(['task-1'])
     expect(result.degradedKinds).toEqual(['agent_disposition'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'agent_orchestrator', kind: 'agent_disposition', code: 'source-failed' },
+    ])
   })
 
   test('claim-next candidates are the unassigned role-queued items, in inbox order', async () => {
