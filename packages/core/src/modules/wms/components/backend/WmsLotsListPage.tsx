@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Layers } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -102,6 +102,7 @@ export default function WmsLotsListPage() {
 
   const lotsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({

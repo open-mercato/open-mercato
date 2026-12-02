@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ClipboardList, PackagePlus } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -65,7 +65,7 @@ export default function WmsAsnsListPage() {
 
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
-  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl || (queueOpen ? '' : ''))
+  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl)
   const [warehouseId, setWarehouseId] = React.useState('')
   const [warehouseOptions, setWarehouseOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [warehouseLabels, setWarehouseLabels] = React.useState<Record<string, string>>({})
@@ -103,6 +103,7 @@ export default function WmsAsnsListPage() {
 
   const asnsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({
@@ -298,7 +299,7 @@ export default function WmsAsnsListPage() {
                     if (value === 'queue-open') params.set('queue', 'open')
                     if (nextStatus) params.set('status', nextStatus)
                     setStatusFilter(nextStatus)
-                    router.replace(buildUrlWithSearch('/backend/wms/asns', params.toString(), search))
+                    router.replace(buildUrlWithSearch('/backend/wms/asns', params.toString(), search), { scroll: false })
                   }}
                 >
                   <SelectTrigger className="w-[180px]" data-testid="asn-status-filter">

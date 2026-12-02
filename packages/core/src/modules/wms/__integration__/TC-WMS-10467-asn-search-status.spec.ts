@@ -100,6 +100,20 @@ test('TC-WMS-10467: ASN status and receiving queue filters preserve search', asy
     expect(urlParam('search')).toBe(searchTerm)
     await expect(searchBox).toHaveValue(searchTerm)
     await expect(decoyRow).toHaveCount(0)
+
+    // Regression (#11465): changing an uncached filter within FilterBar's 1000ms search debounce
+    // must keep DataTable mounted so the typed search is not wiped before debounce commits.
+    await page.goto('/backend/wms/asns')
+    await expect(searchBox).toBeVisible()
+    await searchBox.fill(searchTerm)
+    await statusFilter.click()
+    await page.getByRole('option', { name: 'Draft', exact: true }).click()
+    await expect.poll(() => urlParam('status')).toBe('draft')
+    await expect.poll(() => urlParam('search')).toBe(searchTerm)
+    await expect(searchBox).toHaveValue(searchTerm)
+    await expect(draftRow).toBeVisible()
+    await expect(transitRow).toHaveCount(0)
+    await expect(decoyRow).toHaveCount(0)
   } finally {
     for (const id of asnIds) {
       await deleteGeneralEntityIfExists(request, adminToken, asnPath, id)

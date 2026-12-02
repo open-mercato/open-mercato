@@ -6,7 +6,7 @@ import { extensionPoints } from '@open-mercato/core/modules/wms/extension-points
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { RowData, SortingState } from '@tanstack/react-table'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
@@ -331,6 +331,7 @@ function InventoryDataTableSection<T extends RowData>({
 
   const query = useQuery({
     queryKey: ['wms-inventory-console', sectionQueryKey, params],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const call = await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
       if (!call.ok) {
