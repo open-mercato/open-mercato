@@ -24,8 +24,10 @@ None of the four is a dependency of `@open-mercato/app`, so the production `yarn
 
 ## Progress
 
+PR: #11544
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dockerfile
 
-- [ ] 1.1 Add the four manifest COPY lines to the builder, dev-build and runner stages
+- [x] 1.1 Add the four manifest COPY lines to the builder, dev-build and runner stages — ab223f6022
