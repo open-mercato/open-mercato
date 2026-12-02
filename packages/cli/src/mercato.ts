@@ -917,6 +917,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -926,6 +927,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -971,6 +973,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1306,7 +1309,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1315,6 +1318,7 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
