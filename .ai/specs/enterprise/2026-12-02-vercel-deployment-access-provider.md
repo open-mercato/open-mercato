@@ -37,15 +37,13 @@ No database changes. Deployment settings bind the expected project and environme
 
 ## UI walkthrough
 
-[Clickable Vercel staff flow](../../prototypes/discovery/deployment-access/revision-001/index.html#vercel) shows the hosted project challenge followed by Open Mercato staff sign-in. [Mockup gallery and browser evidence](../../prototypes/discovery/deployment-access/revision-001/README.md).
+[Interactive Vercel staff flow](../../prototypes/deployment-access/index.html#s3) (proposal — `Acceptance: pending`) uses Open Mercato’s design system and actual staff login, MFA, backend, and Enterprise SSO layouts to show the hosted Vercel project challenge, Auth0 OIDC staff sign-in, and Enterprise SSO configuration. [Prototype overview and screen map](../../prototypes/deployment-access/README.md).
 
-![Vercel project challenge wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/vercel.png)
+![Vercel Deployment Protection hosted project challenge](assets/deployment-access/04-vercel-challenge.png)
 
-![Open Mercato staff sign-in wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/staff-login.png)
+![Open Mercato staff login with Auth0 OIDC home-realm discovery](assets/deployment-access/05-staff-login-sso.png)
 
-[Enterprise SSO settings mockup](../../prototypes/discovery/deployment-access-settings/revision-001/index.html) shows the existing settings used by this flow.
-
-![Staff OIDC settings wireframe](../../prototypes/discovery/deployment-access-settings/revision-001/evidence/auth0-settings.png)
+![Enterprise SSO settings — Auth0 Staff OIDC](assets/deployment-access/11-sso-settings-auth0.png)
 
 ## Risks and impact
 
@@ -83,3 +81,4 @@ The adapter uses the shared infrastructure contract, follows the Enterprise pack
 ## Changelog
 
 - 2026-12-02 — Initial Vercel implementation design.
+- 2026-12-02 — Replace low-fidelity discovery wireframes with the interactive Open Mercato design-system prototype and refreshed visual evidence.
