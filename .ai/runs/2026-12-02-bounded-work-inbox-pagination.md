@@ -81,13 +81,13 @@ PR: #11550
 
 ### Phase 3: Bounded coordinator, API route/OpenAPI & unit/PostgreSQL suites
 
-- [ ] 3.1 Switch listWorkInbox to bounded coordinator and update API route and OpenAPI schema
-- [ ] 3.2 Update existing tests and add unit plus PostgreSQL suites covering A1-A8
+- [x] 3.1 Switch listWorkInbox to bounded coordinator and update API route and OpenAPI schema — 4b424bed85
+- [x] 3.2 Update existing tests and add unit plus PostgreSQL suites covering A1-A8 — 0972bebcb0
 
 ### Phase 4: Integration tests, docs/Delta archive, full validation, review & UI QA
 
-- [ ] 4.1 Extend TC-WF-039/TC-WF-040 and add TC-WF-8165 API and UI Playwright integration tests
-- [ ] 4.2 Update compatibility docs, upgrade notes, module AGENTS.md, and archive Delta capability spec
+- [x] 4.1 Extend TC-WF-039/TC-WF-040 and add TC-WF-8165 API and UI Playwright integration tests — 20b90ba570
+- [x] 4.2 Update compatibility docs, upgrade notes, module AGENTS.md, and archive Delta capability spec — b53880ead8, a266ca74cc
 - [ ] 4.3 Run full configured validation gate, PostgreSQL tests, and repo guards
 - [ ] 4.4 Run live-app Playwright integration tests and attach Work Inbox UI screenshots to PR
 - [ ] 4.5 Run code review, apply fixes, finalize PR labels/summary, and mark ready
