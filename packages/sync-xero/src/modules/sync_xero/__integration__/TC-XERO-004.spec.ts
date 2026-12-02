@@ -4,9 +4,10 @@ import {
   closeXeroSeamOrganization,
   openXeroSeamOrganization,
   signInToXeroSeamOrganization,
+  startXeroSeam,
   type XeroSeamOrganization,
 } from './helpers/xeroSeamOrganization'
-import { authorizeXero, isXeroTestFakesAvailable, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
+import { authorizeXero, isXeroTestFakesAvailable, seedXeroFakes } from './helpers/xeroTestFakes'
 
 const TAB_PATH = '/backend/integrations/sync_xero?tab=xero'
 const DEMO = { tenantId: 'a1b2c3d4-0000-4000-8000-0000000000a1', connectionId: 'c1c1c1c1-0000-4000-8000-0000000000c1', name: 'Demo Company (Global)' }
@@ -52,7 +53,7 @@ test.describe('TC-XERO-004: default schedule recovery and Disconnect with creden
     if (!opened) throw new Error('[internal] TC-XERO-004 runs without its throwaway organization')
     organization = opened
     const token = opened.token
-    const fakes = await startXeroFakes(request, token)
+    const fakes = await startXeroSeam(request, opened)
     await seedXeroFakes(request, token, { organisations: [DEMO] })
     await authorizeXero(page, request, token, fakes.authorizationEndpoint)
     await signInToXeroSeamOrganization(page, opened)

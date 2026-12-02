@@ -13,7 +13,7 @@ import {
   withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { isXeroTestFakesAvailable, resetXeroFakes } from './xeroTestFakes'
+import { isXeroTestFakesAvailable, resetXeroFakes, startXeroFakes, type XeroFakesStarted } from './xeroTestFakes'
 
 const SEAM_USER_PASSWORD = 'StrongSecret123!'
 const XERO_COMPANY_FIELDS_ENTITY_ID = 'customers:customer_company_profile'
@@ -28,6 +28,7 @@ export type XeroSeamOrganization = {
   roleId: string | null
   userId: string | null
   token: string | null
+  seamStarted: boolean
 }
 
 /**
@@ -53,6 +54,7 @@ export async function openXeroSeamOrganization(
     roleId: null,
     userId: null,
     token: null,
+    seamStarted: false,
   }
   try {
     organization.roleId = await createRoleFixture(request, adminToken, { name: `${label} ${stamp}` })
@@ -96,6 +98,28 @@ export async function runCleanupSteps(label: string, steps: Array<() => Promise<
   if (failures.length > 0) {
     throw new AggregateError(failures, `[internal] ${label}: ${failures.length} of ${steps.length} cleanup steps failed`)
   }
+}
+
+/**
+ * Starts the seam for the organization and records it, so {@link closeXeroSeamOrganization} then
+ * requires the reset to succeed instead of accepting a 409.
+ */
+export async function startXeroSeam(
+  request: APIRequestContext,
+  organization: XeroSeamOrganization & { token: string },
+): Promise<XeroFakesStarted> {
+  const started = await startXeroFakes(request, organization.token)
+  organization.seamStarted = true
+  return started
+}
+
+/** Resets a started seam before teardown; throws unless the reset answers 200. */
+export async function resetXeroSeam(
+  request: APIRequestContext,
+  organization: XeroSeamOrganization & { token: string },
+): Promise<void> {
+  await resetXeroFakes(request, organization.token, { requireReset: true })
+  organization.seamStarted = false
 }
 
 /** Signs the page in as a user and selects the given organization, so the backend renders it. */
@@ -148,7 +172,7 @@ async function deleteXeroFieldDefinitionsInDb(organizationId: string): Promise<v
 
 /**
  * Cleans up what {@link openXeroSeamOrganization} and the Organisation save created: resets the
- * seam's rows, deletes the user and the role through their routes (soft deletes), and hard-deletes
+ * seam's rows (and fails on a refused reset once {@link startXeroSeam} started the seam), deletes the user and the role through their routes (soft deletes), and hard-deletes
  * the two Xero Company field definitions, the credential rows and the throwaway organization. Every
  * step runs even when an earlier one fails; unexpected failures are thrown together afterwards.
  * Does nothing for `null`.
@@ -161,7 +185,7 @@ export async function closeXeroSeamOrganization(
   if (!organization) return
   const { token, userId, roleId, organizationId } = organization
   await runCleanupSteps(`closing Xero seam organization ${organizationId}`, [
-    async () => { if (token) await resetXeroFakes(request, token) },
+    async () => { if (token) await resetXeroFakes(request, token, { requireReset: organization.seamStarted }) },
     () => deleteByIdOrThrow(request, adminToken, '/api/auth/users', userId),
     async () => { if (userId) await deleteUserAclInDb(userId) },
     () => deleteByIdOrThrow(request, adminToken, '/api/auth/roles', roleId),

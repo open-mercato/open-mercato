@@ -10,11 +10,12 @@ import {
   closeXeroSeamOrganization,
   deleteByIdOrThrow,
   openXeroSeamOrganization,
+  startXeroSeam,
   runCleanupSteps,
   signInToOrganization,
   type XeroSeamOrganization,
 } from './helpers/xeroSeamOrganization'
-import { isXeroTestFakesAvailable, seedXeroFakes, startXeroFakes } from './helpers/xeroTestFakes'
+import { isXeroTestFakesAvailable, seedXeroFakes } from './helpers/xeroTestFakes'
 
 const XERO_ORGANISATION = { tenantId: 'a1b2c3d4-0000-4000-8000-0000000000a1', connectionId: 'c1c1c1c1-0000-4000-8000-0000000000c1', name: 'Demo Company (Global)' }
 const CONTACT_ID = 'c0ffee00-0000-4000-8000-000000000003'
@@ -85,7 +86,7 @@ test.describe('TC-XERO-003: the Xero badge on the Company page', () => {
     const plainId = await createCompanyFixture(request, token, plainName)
     companyIds.push(plainId)
 
-    await startXeroFakes(request, token)
+    await startXeroSeam(request, organization)
     await seedXeroFakes(request, token, {
       organisations: [XERO_ORGANISATION],
       mappings: [{ localId: mappedId, externalId: `${XERO_ORGANISATION.tenantId}:${CONTACT_ID}` }],
@@ -118,10 +119,11 @@ test.describe('TC-XERO-003: the Xero badge on the Company page', () => {
   })
 
   test('answers 404 for a mapped Company of another organization', async ({ request }) => {
-    const { token } = await openHome(request)
+    const organization = await openHome(request)
+    const token = organization.token
     const mappedId = await createCompanyFixture(request, token, `QA Xero scope ${Date.now()}`)
     companyIds.push(mappedId)
-    await startXeroFakes(request, token)
+    await startXeroSeam(request, organization)
     await seedXeroFakes(request, token, {
       organisations: [XERO_ORGANISATION],
       mappings: [{ localId: mappedId, externalId: `${XERO_ORGANISATION.tenantId}:${CONTACT_ID}` }],

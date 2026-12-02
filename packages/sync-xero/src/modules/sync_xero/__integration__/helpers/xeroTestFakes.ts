@@ -62,10 +62,18 @@ export async function seedXeroFakes(
   await postOk(request, token, { action: 'seed', ...input })
 }
 
-/** Resets the caller's organization when it belongs to the seam; a 409 (not a seam organization) is fine. */
-export async function resetXeroFakes(request: APIRequestContext, token: string): Promise<void> {
+/**
+ * Resets the caller's organization when it belongs to the seam. A 409 (not a seam organization) is
+ * accepted unless `requireReset` is set, which a fixture that started the seam must pass: there a 409
+ * means the server lost the seam's markers and left its rows in place.
+ */
+export async function resetXeroFakes(
+  request: APIRequestContext,
+  token: string,
+  options: { requireReset?: boolean } = {},
+): Promise<void> {
   const { status, body } = await postAction(request, token, { action: 'reset' })
-  if (status !== 200 && status !== 409) {
+  if (status !== 200 && (options.requireReset || status !== 409)) {
     throw new Error(`[internal] POST ${XERO_TEST_FAKES_PATH} (reset) answered ${status}: ${JSON.stringify(body)}`)
   }
 }

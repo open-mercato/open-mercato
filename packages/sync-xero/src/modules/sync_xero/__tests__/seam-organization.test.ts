@@ -17,7 +17,9 @@ import {
   closeXeroSeamOrganization,
   deleteByIdOrThrow,
   openXeroSeamOrganization,
+  resetXeroSeam,
   runCleanupSteps,
+  startXeroSeam,
   XERO_SEAM_ORGANIZATION_FEATURES,
 } from '../__integration__/helpers/xeroSeamOrganization'
 
@@ -46,13 +48,18 @@ const sqlCalls: Array<{ text: string; values?: readonly unknown[] }> = []
 
 type FetchCall = { path: string; method: string; data?: unknown; authorization?: string }
 
-function fakeRequest(calls: FetchCall[], probeStatus: number, deleteStatus = 200) {
+function fakeRequest(calls: FetchCall[], probeStatus: number, deleteStatus = 200, resetStatuses: number[] = []) {
   return {
     fetch: async (path: string, options: { method: string; data?: unknown; headers?: Record<string, string> }) => {
       calls.push({ path, method: options.method, data: options.data, authorization: options.headers?.Authorization })
-      const isProbe = (options.data as { action?: string } | undefined)?.action === '__probe__'
-      const status = isProbe ? probeStatus : options.method === 'DELETE' ? deleteStatus : 200
-      const body = isProbe && status === 404 ? { error: 'Not found' } : { reset: true, mappings: 0 }
+      const action = (options.data as { action?: string } | undefined)?.action
+      const isProbe = action === '__probe__'
+      const status = isProbe ? probeStatus : options.method === 'DELETE' ? deleteStatus : action === 'reset' ? (resetStatuses.shift() ?? 200) : 200
+      const body = isProbe && status === 404
+        ? { error: 'Not found' }
+        : action === 'start'
+          ? { started: true, clientId: 'om_test_seam_0', authorizationEndpoint: 'http://127.0.0.1/authorize' }
+          : status === 409 ? { code: 'not_seam_organization' } : { reset: true, mappings: 0 }
       return {
         ok: () => status >= 200 && status < 300,
         status: () => status,
@@ -125,6 +132,7 @@ describe('the throwaway organization behind TC-XERO-005', () => {
       roleId: 'fixture-role',
       userId: 'fixture-user',
       token: 'fixture-token',
+      seamStarted: false,
     })
     expect(createOrganizationInDb).toHaveBeenCalledWith({ name: expect.stringMatching(/^TC-XERO-005 /), tenantId: 'tenant-1' })
     expect(createUserFixture).toHaveBeenCalledWith(request, 'admin-token', expect.objectContaining({ organizationId: 'fixture-org', roles: ['fixture-role'] }))
@@ -197,6 +205,47 @@ describe('the throwaway organization behind TC-XERO-005', () => {
       message: expect.stringContaining('2 of 7 cleanup steps failed'),
     })
     expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
+  it('accepts a refused reset for an organization that never started the seam', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400, 200, [409])
+    const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-003 outsider')
+
+    await expect(closeXeroSeamOrganization(request, 'admin-token', organization)).resolves.toBeUndefined()
+    expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
+  it('fails the cleanup on a refused reset once the seam was started, after the later steps ran', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400, 200, [409])
+    const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-001')
+    if (!organization) throw new Error('[internal] the fixture organization was not created')
+    await startXeroSeam(request, organization)
+    expect(organization.seamStarted).toBe(true)
+
+    const closing = closeXeroSeamOrganization(request, 'admin-token', organization)
+
+    await expect(closing).rejects.toBeInstanceOf(AggregateError)
+    await closing.catch((error: AggregateError) => {
+      expect(error.message).toContain('1 of 7 cleanup steps failed')
+      expect(String((error.errors[0] as Error).message)).toContain('(reset) answered 409')
+    })
+    expect(deleteUserAclInDb).toHaveBeenCalledWith('fixture-user')
+    expect(deleteIntegrationCredentialsInDb).toHaveBeenCalledWith('fixture-org')
+    expect(deleteOrganizationInDb).toHaveBeenCalledWith('fixture-org')
+  })
+
+  it('accepts a refused teardown reset after the spec already reset the started seam', async () => {
+    const calls: FetchCall[] = []
+    const request = fakeRequest(calls, 400, 200, [200, 409])
+    const organization = await openXeroSeamOrganization(request, 'admin-token', 'TC-XERO-005')
+    if (!organization) throw new Error('[internal] the fixture organization was not created')
+    await startXeroSeam(request, organization)
+    await resetXeroSeam(request, organization)
+
+    expect(organization.seamStarted).toBe(false)
+    await expect(closeXeroSeamOrganization(request, 'admin-token', organization)).resolves.toBeUndefined()
   })
 
   it('keeps the setup error and reports a cleanup failure next to it', async () => {

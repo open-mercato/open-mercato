@@ -1,7 +1,13 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { postXeroFakesAction, startXeroFakes } from './helpers/xeroTestFakes'
-import { closeXeroSeamOrganization, openXeroSeamOrganization, type XeroSeamOrganization } from './helpers/xeroSeamOrganization'
+import { postXeroFakesAction } from './helpers/xeroTestFakes'
+import {
+  closeXeroSeamOrganization,
+  openXeroSeamOrganization,
+  resetXeroSeam,
+  startXeroSeam,
+  type XeroSeamOrganization,
+} from './helpers/xeroSeamOrganization'
 
 const CREDENTIALS_PATH = '/api/integrations/sync_xero/credentials'
 
@@ -31,9 +37,13 @@ test.describe('TC-XERO-005: the Xero test seam refuses organizations with real X
     organization = null
   })
 
-  function seamToken(): string {
+  function seamOrganization(): XeroSeamOrganization & { token: string } {
     if (!organization) throw new Error('[internal] TC-XERO-005 runs without its throwaway organization')
-    return organization.token
+    return organization
+  }
+
+  function seamToken(): string {
+    return seamOrganization().token
   }
 
   test('start answers 409 and reset refuses an organization with a real Client ID', async ({ request }) => {
@@ -53,12 +63,10 @@ test.describe('TC-XERO-005: the Xero test seam refuses organizations with real X
   })
 
   test('start succeeds once the organization holds no Xero state, and no response carries the secret', async ({ request }) => {
-    const token = seamToken()
-    const started = await startXeroFakes(request, token)
+    const started = await startXeroSeam(request, seamOrganization())
     expect(started.clientId).toMatch(/^om_test_seam_[0-9a-f]+$/)
     expect(Object.keys(started).sort()).toEqual(['authorizationEndpoint', 'clientId', 'started'])
 
-    const reset = await postXeroFakesAction(request, token, { action: 'reset' })
-    expect(reset.status).toBe(200)
+    await resetXeroSeam(request, seamOrganization())
   })
 })
