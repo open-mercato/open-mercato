@@ -32,7 +32,7 @@ import { Migration20261202152555_customers } from '../../migrations/Migration202
 const databaseUrl = process.env.OM_CUSTOMERS_HIERARCHY_PG_URL
 const postgres = databaseUrl ? describe : describe.skip
 
-const WRITE_DELAY_SECONDS = 0.2
+const WRITE_DELAY_SECONDS = 0.5
 
 function toPositionalSql(sql: string): string {
   let index = 0

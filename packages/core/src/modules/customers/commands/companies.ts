@@ -640,7 +640,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     const primaryPhone = normalizeOptionalString(parsed.primaryPhone)
     const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const scope: CompanyHierarchyScope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    const parentCompanyId = parsed.parentCompanyId ?? null
+    const parentCompanyId = parsed.parentCompanyId ? parsed.parentCompanyId.toLowerCase() : null
     const writeCompany = async (writeEm: EntityManager) => {
       if (parentCompanyId) await assertCompanyParentAssignable(writeEm, scope, null, parentCompanyId)
       const entity = writeEm.create(CustomerEntity, {
@@ -949,7 +949,7 @@ const updateCompanyCommand = {
     const parsed = withExactAmounts(parsedInput, rawInput, ['annualRevenue'] as const)
     const baseEm = (ctx.container.resolve('em') as EntityManager).fork()
     const parentKeyPresent = parsed.parentCompanyId !== undefined
-    const nextParentId = parsed.parentCompanyId ?? null
+    const nextParentId = parsed.parentCompanyId ? parsed.parentCompanyId.toLowerCase() : null
     let changesParent = false
     const writeCompany = async (em: EntityManager) => {
       const entity = await findScopedCustomerCommandTarget(

@@ -96,7 +96,11 @@ export function CompanyHierarchySection({ companyId, companyName, refreshKey }: 
       cell: (info) => {
         const row = info.row.original
         return (
-          <Link href={companyDetailHref(row.id)} className="font-medium text-foreground hover:underline">
+          <Link
+            href={companyDetailHref(row.id)}
+            className="font-medium text-foreground hover:underline"
+            onClick={(event) => event.stopPropagation()}
+          >
             {row.displayName}
           </Link>
         )
