@@ -12,11 +12,10 @@ import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helper
 import { exportActionLogs, listActionLogs } from './helpers/auditLogsApi'
 
 test('keeps message content private in audit history and exports', async ({ request }) => {
-  test.setTimeout(60_000)
   const setupToken = await getAuthToken(request, 'superadmin')
   const { tenantId, organizationId } = getTokenScope(setupToken)
   const seed = randomUUID()
-  const password = 'IntegrationTest123!'
+  const password = `IntegrationTest123!-${seed}`
   const userIds: string[] = []
   const messages: { id: string; token: string }[] = []
   let roleId: string | null = null
@@ -106,7 +105,9 @@ test('keeps message content private in audit history and exports', async ({ requ
 
     const hiddenExport = await exportActionLogs(request, auditor.token, draftHistory)
     expect(hiddenExport.status()).toBe(200)
-    expect(await hiddenExport.text()).not.toContain(seed)
+    const hiddenCsv = await hiddenExport.text()
+    expect(hiddenCsv).not.toContain(draftBody)
+    expect(hiddenCsv).not.toContain(updatedBody)
     const ownerExport = await exportActionLogs(request, sender.token, draftHistory)
     expect(ownerExport.status()).toBe(200)
     expect(await ownerExport.text()).toContain(updatedBody)

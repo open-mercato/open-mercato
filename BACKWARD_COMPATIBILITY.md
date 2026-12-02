@@ -805,7 +805,3 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
-
-## Message audit visibility (2026-12-02)
-
-Existing audit snapshot and change fields remain nullable. Message history may return null payloads when the viewer cannot read the saved versions. The CRM provider key and persisted undo data retain their existing contract. [Messages spec](.ai/specs/implemented/SPEC-002-2026-01-23-messages-module.md#migration--backward-compatibility--message-audit-visibility).
