@@ -88,6 +88,6 @@ PR: #11550
 
 - [x] 4.1 Extend TC-WF-039/TC-WF-040 and add TC-WF-8165 API and UI Playwright integration tests — 20b90ba570
 - [x] 4.2 Update compatibility docs, upgrade notes, module AGENTS.md, and archive Delta capability spec — b53880ead8, a266ca74cc
-- [ ] 4.3 Run full configured validation gate, PostgreSQL tests, and repo guards
-- [ ] 4.4 Run live-app Playwright integration tests and attach Work Inbox UI screenshots to PR
-- [ ] 4.5 Run code review, apply fixes, finalize PR labels/summary, and mark ready
+- [x] 4.3 Run full configured validation gate, PostgreSQL tests, and repo guards — 4215a39a6b
+- [x] 4.4 Run live-app Playwright integration tests and attach Work Inbox UI screenshots to PR — 0284ced75a
+- [x] 4.5 Run code review, apply fixes, finalize PR labels/summary, and mark ready — 4215a39a6b, 0284ced75a
