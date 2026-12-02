@@ -6,9 +6,9 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 |---|---|---|
 | Cache | `src/providers/cache.ts` exports `cacheProviders`. Select an npm provider with `CACHE_PROVIDER`. | [Cache registry](../../src/providers/cache.ts) |
 | Queue | The planned `src/providers/queue.ts` exports `queueProviders`. The design uses `QUEUE_STRATEGY`. | [Queue registration preview](../../src/providers/queue.example.ts) |
-| KMS | The planned `src/providers/kms.ts` exports `kmsDrivers`. The design uses `OM_KMS_DRIVER`. | [KMS registration preview](../../src/providers/kms.example.ts) |
+| KMS | `src/providers/kms.ts` exports `kmsDrivers` with the default Vault registration. Select a driver with `OM_KMS_DRIVER`; unset keeps the legacy Vault/derived-key selection. | [KMS registry](../../src/providers/kms.ts) |
 
-The `.example.ts` files show the convention while the queue and KMS host contracts are in development. Check the installed host before activating a preview.
+The `.example.ts` files show the convention while the queue host contract is in development. Check the installed host before activating a preview.
 
 ## Registration and bootstrap
 

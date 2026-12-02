@@ -56,6 +56,7 @@
     "@open-mercato/gateway-stripe": "workspace:*",
     "@open-mercato/gateway-tpay": "workspace:*",
     "@open-mercato/gus-regon": "workspace:*",
+    "@open-mercato/kms-driver-vault": "workspace:*",
     "@open-mercato/onboarding": "workspace:*",
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
