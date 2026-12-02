@@ -25,6 +25,8 @@ Branch: feat/managed-cloud-cache-providers
 | 1 | 1.10-review-fix | Drop broken kit testing exports and unused ioredis dependencies | inline | done | f13b00b52a |
 | 1 | 1.11-review-fix | SigV4 known-answer test vector | inline | done | 4d5e59b7e9 |
 | 1 | 1.12-review-fix | Memorystore TLS hostname risk in runbook and spec changelog | inline | done | cb7c0eb2ad |
+| 1 | 1.13-review-fix | Remove endpoint identifiers from managed provider diagnostics | inline | done | 9aea7ba12b |
+| 3 | 3.1 | Document implemented adapters in the official cache guide and Enterprise README and roadmap | inline | done | a657cf5201 |
 
 ## Goal
 
@@ -34,6 +36,8 @@ Ship separate commercial providers for Azure Managed Redis, Amazon ElastiCache a
 
 - Unit (Docker-free) and container preflight (TLS + ACL Redis/Valkey, 3-primary TLS Valkey cluster with rotating credentials) pass for every package.
 - **Live cloud qualification is blocked**: no approved non-production sandbox or credentials were available. Every advertised profile is recorded `unverified (blocked)` in each package's EVIDENCE.md and excluded from supported claims, per the spec's live-verification gate.
+
+- Documentation follow-up: Docusaurus production build and managed provider unit suites passed locally (255 tests in 18 suites).
 
 ## Non-goals
 
