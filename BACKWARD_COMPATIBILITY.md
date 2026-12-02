@@ -789,6 +789,10 @@ STABLE `execute`: set direct or use typed tools. A bridge preserves implicit wri
 
 STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
 
+## #8165 (2026-12-02)
+
+STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped diagnostics; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported, not queried; `list` is `@deprecated`. Approval pending. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).
+
 ## #10609 (2026-12-02)
 
 STABLE signal routes refuse reserved keys, internal names and engine-owned waits. A bridge retains forgery. Waiver due. [Guide](UPGRADE_NOTES.md#signal-payloads-10609).
