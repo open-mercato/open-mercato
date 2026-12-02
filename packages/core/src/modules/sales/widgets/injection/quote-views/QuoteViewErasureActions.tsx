@@ -26,7 +26,8 @@ export type QuoteViewErasureActionsProps = {
   documentId: string
   objectionCount: number
   hasVisits: boolean
-  canManage: boolean
+  canErase: boolean
+  canAllowAgain: boolean
   onChanged: () => void
 }
 
@@ -35,7 +36,8 @@ export function QuoteViewErasureActions({
   documentId,
   objectionCount,
   hasVisits,
-  canManage,
+  canErase,
+  canAllowAgain,
   onChanged,
 }: QuoteViewErasureActionsProps) {
   const t = useT()
@@ -122,7 +124,7 @@ export function QuoteViewErasureActions({
       {showObjections ? (
         <Alert
           status="information"
-          action={canManage ? (
+          action={canAllowAgain ? (
             <Button type="button" variant="outline" size="sm" onClick={() => void handleAllowAgain()} disabled={pending !== null}>
               {t('sales.quotes.views.allowAgain.button', 'Allow recording again')}
             </Button>
@@ -131,7 +133,7 @@ export function QuoteViewErasureActions({
           {t('sales.quotes.views.objectionsStored', 'The customer objected to recording visits of this quote. New visits are not recorded.')}
         </Alert>
       ) : null}
-      {canManage && hasVisits ? (
+      {canErase && hasVisits ? (
         <div className="flex justify-end">
           <Button type="button" variant="destructive-outline" size="sm" onClick={() => void handleErase()} disabled={pending !== null}>
             <Trash2 className="size-4" aria-hidden />

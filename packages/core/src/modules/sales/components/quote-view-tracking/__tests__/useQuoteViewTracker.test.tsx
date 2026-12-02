@@ -48,6 +48,20 @@ const defaultResponder: Responder = (url) => {
   return reply(204)
 }
 
+function stallUntilAborted(init: RequestInit): Promise<MockResponse> {
+  return new Promise<MockResponse>((_resolve, reject) => {
+    init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  })
+}
+
+function useStalledResponder(isStalled: (url: string) => boolean) {
+  apiCallMock.mockImplementation(async (url: string, init: RequestInit) => {
+    if (isStalled(url)) return stallUntilAborted(init)
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}
+    return defaultResponder(url, body)
+  })
+}
+
 function callsTo(suffix: string) {
   return apiCallMock.mock.calls.filter(([url]) => typeof url === 'string' && url.endsWith(suffix))
 }
@@ -263,6 +277,7 @@ describe('useQuoteViewTracker', () => {
     const pulses = callsTo('/pulse')
     expect(pulses).toHaveLength(1)
     expect((pulses[0][1] as RequestInit).keepalive).toBe(true)
+    expect((pulses[0][1] as RequestInit).signal).toBeUndefined()
     expect(bodyOf(pulses[0])).toMatchObject({ secret: 'secret-1', activeSeconds: 7, tabSeconds: 7 })
   })
 
@@ -391,6 +406,59 @@ describe('useQuoteViewTracker', () => {
     expect(result.current.decision).toBe('none')
     await advance(10)
     expect(startCalls()).toHaveLength(0)
+  })
+
+  it('aborts a stalled pulse after 10 s so the next pulse is not blocked', async () => {
+    let stallPulses = false
+    useStalledResponder((url) => stallPulses && url.endsWith('/pulse'))
+    renderTracker(block())
+    await advance(3)
+    stallPulses = true
+    await advance(10)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    const firstSignal = (callsTo('/pulse')[0][1] as RequestInit).signal
+    expect(firstSignal?.aborted).toBe(false)
+    stallPulses = false
+    await advance(9)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    await advance(2)
+    expect(firstSignal?.aborted).toBe(true)
+    expect(callsTo('/pulse')).toHaveLength(2)
+  })
+
+  it('aborts a stalled start after 10 s and retries it later', async () => {
+    let stallStart = true
+    useStalledResponder((url) => stallStart && url === START_URL)
+    const { result } = renderTracker(block())
+    await advance(3)
+    expect(startCalls()).toHaveLength(1)
+    stallStart = false
+    await advance(10)
+    expect((startCalls()[0][1] as RequestInit).signal?.aborted).toBe(true)
+    expect(startCalls()).toHaveLength(1)
+    await advance(11)
+    expect(startCalls()).toHaveLength(2)
+    expect(result.current.hasVisit).toBe(true)
+  })
+
+  it('reports choiceNotSaved when the objection request times out', async () => {
+    useStalledResponder((url) => url === OBJECTION_URL)
+    const { result } = renderTracker(block())
+    let pending: Promise<boolean> = Promise.resolve(true)
+    await act(async () => {
+      pending = result.current.object()
+      await flush()
+    })
+    expect(result.current.busy).toBe(true)
+    await advance(10)
+    let saved = true
+    await act(async () => {
+      saved = await pending
+    })
+    expect(saved).toBe(false)
+    expect(result.current.choiceNotSaved).toBe(true)
+    expect(result.current.busy).toBe(false)
+    expect(result.current.decision).toBe('none')
   })
 
   it('stops for the page load on a 204 start and re-fetches the block once', async () => {

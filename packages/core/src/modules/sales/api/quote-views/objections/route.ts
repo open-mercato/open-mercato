@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -23,11 +22,14 @@ import {
   quoteViewChoiceNotSaved,
   quoteViewNoContent,
   quoteViewNotFound,
+  quoteViewRouteAuth,
+  type QuoteViewRouteContext,
   readQuoteViewBody,
   rejectCrossSiteQuoteViewRequest,
 } from '../../../lib/quoteViewRoutes'
 import {
   loadQuoteViewScopedDocument,
+  QUOTE_VIEW_ALLOW_AGAIN_FEATURES,
   quoteViewStaffErrorResponse,
   reportQuoteViewFailure,
   requireQuoteViewFeatures,
@@ -47,7 +49,7 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['sales.quote_views.manage'] },
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, routeContext?: QuoteViewRouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const crossSite = rejectCrossSiteQuoteViewRequest(req, translate)
@@ -69,7 +71,7 @@ export async function POST(req: Request) {
     if (limited) return limited
     if (!quote) return quoteViewNotFound(translate)
 
-    const auth = await getAuthFromRequest(req)
+    const auth = quoteViewRouteAuth(routeContext)
     if (isForeignTenantActor(auth, quote.tenantId)) return quoteViewNotFound(translate)
 
     try {
@@ -101,14 +103,14 @@ export async function POST(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export async function DELETE(req: Request, routeContext?: QuoteViewRouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewObjectionsDeleteQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const container = await createRequestContainer()
-    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
-    await requireQuoteViewFeatures(ctx, ['sales.quote_views.manage', 'sales.quotes.manage'])
+    const ctx = await resolveQuoteViewStaffContext(req, quoteViewRouteAuth(routeContext), translate, container)
     const document = await loadQuoteViewScopedDocument(ctx, 'quote', query.documentId)
+    await requireQuoteViewFeatures(ctx, QUOTE_VIEW_ALLOW_AGAIN_FEATURES, document.organizationId)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
@@ -174,7 +176,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Allow quote view recording again',
-      description: 'Deletes the stored objections of a quote. Requires sales.quote_views.manage and sales.quotes.manage.',
+      description: 'Deletes the stored objections of a quote. Requires sales.quote_views.manage and sales.quotes.manage in the quote organization.',
       query: quoteViewObjectionsDeleteQuerySchema,
       responses: [
         { status: 200, description: 'Objections deleted', schema: z.object({ deletedObjections: z.number().int() }) },

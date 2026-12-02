@@ -14,10 +14,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => null),
-}))
-
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers'),
   checkRateLimit: jest.fn(async () => null),

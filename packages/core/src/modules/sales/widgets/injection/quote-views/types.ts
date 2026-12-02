@@ -28,9 +28,15 @@ export type QuoteViewsSummary = {
   objectionCount: number
 }
 
+export type QuoteViewsCapabilities = {
+  canErase: boolean
+  canAllowAgain: boolean
+}
+
 export type QuoteViewsResponse = {
   trackingMode: QuoteViewTrackingMode
   summary: QuoteViewsSummary
+  capabilities?: QuoteViewsCapabilities
   items: QuoteViewItem[]
   total: number
   page: number

@@ -24,11 +24,21 @@ export type QuoteViewObjectionInput = {
   objectionBody: Record<string, unknown>
 }
 
+export const QUOTE_VIEW_REQUEST_TIMEOUT_MS = 10_000
+
+function createRequestTimeout(keepalive: boolean): { signal?: AbortSignal; clear: () => void } {
+  if (keepalive || typeof AbortController === 'undefined') return { clear: () => undefined }
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), QUOTE_VIEW_REQUEST_TIMEOUT_MS)
+  return { signal: controller.signal, clear: () => clearTimeout(timeoutId) }
+}
+
 async function postTracking<TResult>(
   url: string,
   body: Record<string, unknown>,
   keepalive = false,
 ): Promise<ApiCallResult<TResult> | null> {
+  const timeout = createRequestTimeout(keepalive)
   try {
     return await apiCall<TResult>(url, {
       method: 'POST',
@@ -37,9 +47,12 @@ async function postTracking<TResult>(
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       keepalive,
+      ...(timeout.signal ? { signal: timeout.signal } : {}),
     })
   } catch {
     return null
+  } finally {
+    timeout.clear()
   }
 }
 

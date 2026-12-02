@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveDocumentLogoUrl } from '@open-mercato/core/modules/directory/lib/documentLogo'
@@ -43,9 +43,11 @@ type QuoteCustomerSettingsResponse = {
   documentLogo: { qualifies: boolean }
 }
 
-async function resolveContext(req: Request) {
+type QuoteCustomerSettingsRouteContext = { auth?: AuthContext | null }
+
+async function resolveContext(req: Request, routeContext: QuoteCustomerSettingsRouteContext | undefined) {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
+  const auth = routeContext?.auth ?? null
   const { translate } = await resolveTranslations()
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('sales.settings.errors.unauthorized', 'Unauthorized') })
@@ -102,9 +104,9 @@ function translateValidationError(
   })
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeContext?: QuoteCustomerSettingsRouteContext) {
   try {
-    const { em, tenantId, organizationId } = await resolveContext(req)
+    const { em, tenantId, organizationId } = await resolveContext(req, routeContext)
     const settings = toResponseValues(await loadQuoteCustomerSettings(em, { tenantId, organizationId }))
     const body: QuoteCustomerSettingsResponse = {
       ...settings,
@@ -123,9 +125,9 @@ export async function GET(req: Request) {
   }
 }
 
-export async function PUT(req: Request) {
+export async function PUT(req: Request, routeContext?: QuoteCustomerSettingsRouteContext) {
   try {
-    const { ctx, em, translate, tenantId, organizationId } = await resolveContext(req)
+    const { ctx, em, translate, tenantId, organizationId } = await resolveContext(req, routeContext)
     const payload = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
     const initial = quoteCustomerSettingsUpdateSchema.safeParse(payload)
     if (!initial.success) throw translateValidationError(initial.error, translate)

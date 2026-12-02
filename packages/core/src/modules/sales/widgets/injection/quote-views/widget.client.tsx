@@ -19,6 +19,8 @@ import type { QuoteViewsDocumentKind, QuoteViewsResponse } from './types'
 
 export const QUOTE_VIEWS_POLL_MS = 20_000
 
+const CONFIGURE_FEATURES = ['sales.settings.manage'] as const
+
 type QuoteViewsContext = {
   kind: QuoteViewsDocumentKind
   record: { id: string; status?: string | null }
@@ -42,12 +44,7 @@ export function QuoteViewsWidget({ context }: InjectionWidgetComponentProps<unkn
   const kind = documentContext?.kind ?? 'quote'
   const documentId = documentContext?.record.id ?? null
   const documentStatus = documentContext?.record.status ?? null
-  const features = useGrantedFeatures([
-    'sales.quote_views.manage',
-    'sales.settings.manage',
-    kind === 'quote' ? 'sales.quotes.manage' : 'sales.orders.manage',
-  ])
-  const canManage = features.has('sales.quote_views.manage') && features.has(kind === 'quote' ? 'sales.quotes.manage' : 'sales.orders.manage')
+  const features = useGrantedFeatures(CONFIGURE_FEATURES)
   const canConfigure = features.has('sales.settings.manage')
 
   const [page, setPage] = React.useState(1)
@@ -155,7 +152,8 @@ export function QuoteViewsWidget({ context }: InjectionWidgetComponentProps<unkn
         documentId={documentId}
         objectionCount={data.summary.objectionCount}
         hasVisits={hasVisits}
-        canManage={canManage}
+        canErase={data.capabilities?.canErase === true}
+        canAllowAgain={data.capabilities?.canAllowAgain === true}
         onChanged={reload}
       />
       {!hasVisits ? (

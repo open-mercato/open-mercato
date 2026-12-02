@@ -58,8 +58,8 @@ An empty tab reads "No recorded views yet", never "not opened": many readers are
 
 ### Objections and erasure
 
-- If the customer objected, the tab says so. A user with `sales.quote_views.manage` can click **Allow recording again**, which removes the objection. Do this only when the customer asks for it.
-- To answer a data-subject request, a user with `sales.quote_views.manage` and `sales.quotes.manage` (or `sales.orders.manage` on an order) can click **Delete view data**. All visits of that document are deleted permanently and the action is written to the audit log. Stored objections are kept so that recording does not resume.
+- If the customer objected, the tab says so. A user with `sales.quote_views.manage` and `sales.quotes.manage` can click **Allow recording again**, which removes the objection. Do this only when the customer asks for it.
+- To answer a data-subject request, a user with `sales.quote_views.manage` and `sales.quotes.manage` (or `sales.orders.manage` on an order) can click **Delete view data**. All visits of that document are deleted permanently and the action is written to the audit log. Deleting view data does not by itself stop recording: if the customer still has the quote open, or opens it again later, a new visit can be recorded. Recording stops only when the customer objected (**Don't record visits of this quote** or **Stop recording**). Erasure keeps stored objections, so a customer who objected stays excluded.
 - Deleting the customer (person or company) also deletes the visits of their quotes and orders. Restoring the customer with undo does not bring the visits back.
 
 ## Accuracy limits

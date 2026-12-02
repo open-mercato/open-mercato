@@ -149,6 +149,20 @@ export function advanceTick(runtime: TrackerRuntime, current: number): TrackerTi
   return current - runtime.lastPulseAt >= intervalSeconds * 1000 ? 'pulse' : 'none'
 }
 
+export async function runPulseRequest<TResult>(
+  runtime: TrackerRuntime,
+  final: boolean,
+  request: () => Promise<TResult>,
+): Promise<TResult> {
+  if (final) return request()
+  runtime.pulseInFlight = true
+  try {
+    return await request()
+  } finally {
+    runtime.pulseInFlight = false
+  }
+}
+
 export function readCounters(runtime: TrackerRuntime): TrackerCounters {
   return {
     activeSeconds: Math.floor(runtime.activeSeconds),

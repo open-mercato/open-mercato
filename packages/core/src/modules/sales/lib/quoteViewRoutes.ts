@@ -3,11 +3,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { hashAuthToken } from '../../auth/lib/tokenHash'
 import { SalesQuote } from '../data/entities'
 import { readBoundedJsonBody } from './quoteViewBody'
 
 export type QuoteViewTranslate = (key: string, fallback?: string) => string
+
+export type QuoteViewRouteContext = { auth?: AuthContext | null }
+
+export function quoteViewRouteAuth(ctx: QuoteViewRouteContext | undefined): AuthContext {
+  return ctx?.auth ?? null
+}
 
 export const QUOTE_VIEW_NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const
 

@@ -20,6 +20,7 @@ import {
   readCounters,
   resetRuntimeCounters,
   resolvePulseSeconds,
+  runPulseRequest,
   scheduleStartRetry,
   stopRuntime,
   type TrackerRuntime,
@@ -121,10 +122,8 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
     const body: Record<string, unknown> = { secret, ...readCounters(runtime) }
     if (printed) body.printed = true
     runtime.lastPulseAt = readClock()
-    if (!final) runtime.pulseInFlight = true
     const baseUrl = optionsRef.current.pulseBaseUrl ?? QUOTE_VIEW_DEFAULT_PULSE_BASE_URL
-    const outcome = await requestQuoteViewPulse(baseUrl, visitId, body, final)
-    if (!final) runtime.pulseInFlight = false
+    const outcome = await runPulseRequest(runtime, final, () => requestQuoteViewPulse(baseUrl, visitId, body, final))
     if (outcome === 'accepted') {
       if (printed && runtime.visitId === visitId) runtime.printedPending = false
       return

@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
@@ -35,6 +34,8 @@ import {
   quoteViewJson,
   quoteViewNoContent,
   quoteViewNotFound,
+  quoteViewRouteAuth,
+  type QuoteViewRouteContext,
   readQuoteViewBody,
   rejectCrossSiteQuoteViewRequest,
 } from '../../lib/quoteViewRoutes'
@@ -45,6 +46,8 @@ import {
   quoteViewStaffErrorResponse,
   reportQuoteViewFailure,
   requireQuoteViewFeatures,
+  quoteViewEraseFeatures,
+  resolveQuoteViewDocumentCapabilities,
   resolveQuoteViewStaffContext,
   writeQuoteViewAudit,
 } from '../../lib/quoteViewStaffAccess'
@@ -66,7 +69,7 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['sales.quote_views.manage'] },
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, routeContext?: QuoteViewRouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const crossSite = rejectCrossSiteQuoteViewRequest(req, translate)
@@ -89,7 +92,7 @@ export async function POST(req: Request) {
     if (limited) return limited
     if (!quote) return quoteViewNotFound(translate)
 
-    const auth = await getAuthFromRequest(req)
+    const auth = quoteViewRouteAuth(routeContext)
     if (isForeignTenantActor(auth, quote.tenantId)) return quoteViewNotFound(translate)
 
     const scope = { tenantId: quote.tenantId, organizationId: quote.organizationId }
@@ -180,12 +183,12 @@ export async function POST(req: Request) {
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeContext?: QuoteViewRouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewListQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const container = await createRequestContainer()
-    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
+    const ctx = await resolveQuoteViewStaffContext(req, quoteViewRouteAuth(routeContext), translate, container)
 
     if ('customerUserId' in query) {
       const accessQuery = quoteViewAccessQuerySchema.parse(query)
@@ -226,7 +229,7 @@ export async function GET(req: Request) {
     const document = await loadQuoteViewScopedDocument(ctx, documentQuery.documentKind, documentQuery.documentId)
     const scope = { tenantId: document.tenantId, organizationId: document.organizationId }
     const where = quoteViewDocumentVisitsWhere(document, documentQuery.documentKind)
-    const [settings, summary, rows] = await Promise.all([
+    const [settings, summary, rows, capabilities] = await Promise.all([
       loadQuoteCustomerSettings(ctx.em, scope),
       loadQuoteViewSummary(ctx.em, {
         ...scope,
@@ -244,11 +247,13 @@ export async function GET(req: Request) {
         },
         scope,
       ),
+      resolveQuoteViewDocumentCapabilities(ctx, documentQuery.documentKind, document),
     ])
     await maybeEnqueueQuoteViewPurge(ctx.em, scope)
     return NextResponse.json({
       trackingMode: settings.trackingMode,
       summary,
+      capabilities,
       items: rows.map(serializeQuoteViewItem),
       total: summary.visitCount,
       page: documentQuery.page,
@@ -259,14 +264,14 @@ export async function GET(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export async function DELETE(req: Request, routeContext?: QuoteViewRouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const query = quoteViewEraseQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const container = await createRequestContainer()
-    const ctx = await resolveQuoteViewStaffContext(req, translate, container)
-    await requireQuoteViewFeatures(ctx, ['sales.quote_views.manage', quoteViewDocumentFeature(query.documentKind, 'manage')])
+    const ctx = await resolveQuoteViewStaffContext(req, quoteViewRouteAuth(routeContext), translate, container)
     const document = await loadQuoteViewScopedDocument(ctx, query.documentKind, query.documentId)
+    await requireQuoteViewFeatures(ctx, quoteViewEraseFeatures(query.documentKind), document.organizationId)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
@@ -360,6 +365,17 @@ const listResponseSchema = z.object({
       objectionCount: z.number().int(),
     })
     .optional(),
+  capabilities: z
+    .object({
+      canErase: z
+        .boolean()
+        .describe('Whether the caller may erase the visits of this document (DELETE /api/sales/quote-views), checked in the document organization.'),
+      canAllowAgain: z
+        .boolean()
+        .describe('Whether the caller may delete the stored objections of this quote (DELETE /api/sales/quote-views/objections). Always false for orders.'),
+    })
+    .optional()
+    .describe('Document form only.'),
   items: z.array(
     viewItemSchema.extend({
       quoteId: z.string().uuid().optional(),
@@ -396,7 +412,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List quote visits for a document or a portal user',
       description:
-        'Document form: documentKind + documentId (requires sales.quotes.view or sales.orders.view). Access-request form: customerUserId (requires sales.quote_views.manage, sales.quotes.view and sales.orders.view; omits aggregates).',
+        'Document form: documentKind + documentId (requires sales.quotes.view or sales.orders.view); also returns the caller capabilities for the erase and allow-again actions. Access-request form: customerUserId (requires sales.quote_views.manage, sales.quotes.view and sales.orders.view; omits aggregates).',
       query: quoteViewListQueryDocSchema,
       responses: [{ status: 200, description: 'Visits', schema: listResponseSchema }],
       errors: [
@@ -407,7 +423,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Erase all visits of a document',
-      description: 'Requires sales.quote_views.manage plus sales.quotes.manage or sales.orders.manage. Not undoable.',
+      description: 'Requires sales.quote_views.manage plus sales.quotes.manage or sales.orders.manage in the document organization. Not undoable.',
       query: quoteViewEraseQuerySchema,
       responses: [{ status: 200, description: 'Visits erased', schema: z.object({ deletedVisits: z.number().int() }) }],
       errors: [

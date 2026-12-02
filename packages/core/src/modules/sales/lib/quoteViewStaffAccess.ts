@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -37,10 +37,10 @@ export type QuoteViewStaffContext = {
 
 export async function resolveQuoteViewStaffContext(
   req: Request,
+  auth: AuthContext,
   translate: Translate,
   container: AwilixContainer,
 ): Promise<QuoteViewStaffContext> {
-  const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('sales.quote_views.errors.unauthorized', 'Unauthorized') })
   }
@@ -61,13 +61,21 @@ export async function resolveQuoteViewStaffContext(
   }
 }
 
-export async function requireQuoteViewFeatures(ctx: QuoteViewStaffContext, features: string[]): Promise<void> {
+export async function hasQuoteViewFeatures(
+  ctx: QuoteViewStaffContext,
+  features: string[],
+  organizationId: string | null = ctx.rbacOrganizationId,
+): Promise<boolean> {
   const rbac = ctx.container.resolve('rbacService') as RbacService
-  const allowed = await rbac.userHasAllFeatures(ctx.auth.sub, features, {
-    tenantId: ctx.tenantId,
-    organizationId: ctx.rbacOrganizationId,
-  })
-  if (!allowed) {
+  return rbac.userHasAllFeatures(ctx.auth.sub, features, { tenantId: ctx.tenantId, organizationId })
+}
+
+export async function requireQuoteViewFeatures(
+  ctx: QuoteViewStaffContext,
+  features: string[],
+  organizationId: string | null = ctx.rbacOrganizationId,
+): Promise<void> {
+  if (!(await hasQuoteViewFeatures(ctx, features, organizationId))) {
     throw forbidden(ctx.translate('api.errors.forbidden', 'Forbidden'))
   }
 }
@@ -93,6 +101,28 @@ export async function loadQuoteViewScopedDocument(
 
 export function quoteViewDocumentFeature(documentKind: QuoteViewDocumentKind, action: 'view' | 'manage'): string {
   return documentKind === 'order' ? `sales.orders.${action}` : `sales.quotes.${action}`
+}
+
+export function quoteViewEraseFeatures(documentKind: QuoteViewDocumentKind): string[] {
+  return ['sales.quote_views.manage', quoteViewDocumentFeature(documentKind, 'manage')]
+}
+
+export const QUOTE_VIEW_ALLOW_AGAIN_FEATURES = ['sales.quote_views.manage', 'sales.quotes.manage']
+
+export type QuoteViewDocumentCapabilities = { canErase: boolean; canAllowAgain: boolean }
+
+export async function resolveQuoteViewDocumentCapabilities(
+  ctx: QuoteViewStaffContext,
+  documentKind: QuoteViewDocumentKind,
+  document: QuoteViewScopedDocument,
+): Promise<QuoteViewDocumentCapabilities> {
+  const [canErase, canAllowAgain] = await Promise.all([
+    hasQuoteViewFeatures(ctx, quoteViewEraseFeatures(documentKind), document.organizationId),
+    documentKind === 'quote'
+      ? hasQuoteViewFeatures(ctx, QUOTE_VIEW_ALLOW_AGAIN_FEATURES, document.organizationId)
+      : Promise.resolve(false),
+  ])
+  return { canErase, canAllowAgain }
 }
 
 export function quoteViewDocumentVisitsWhere(
