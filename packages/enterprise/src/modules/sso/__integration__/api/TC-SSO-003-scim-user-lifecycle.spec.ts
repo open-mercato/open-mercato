@@ -3,7 +3,7 @@ import {
   apiRequest,
   createSsoConfigFixture,
   createScimTokenFixture,
-  addDomainFixture,
+  addVerifiedDomainFixture,
   activateConfigFixture,
   getAuthToken,
   scimRequest,
@@ -22,8 +22,8 @@ test.describe('TC-SSO-003: SCIM User Lifecycle', () => {
     // Create SCIM token (before activation — token creation only requires JIT off)
     const { rawToken, cleanup: cleanupToken } = await createScimTokenFixture(request, token, configId)
 
-    // SCIM context resolver requires config to be active — add domain + activate
-    await addDomainFixture(request, token, configId, `scim-test-${stamp}.example.com`)
+    // SCIM context resolver requires config to be active — add verified domain + activate
+    await addVerifiedDomainFixture(request, token, configId, `scim-test-${stamp}.example.com`)
     await activateConfigFixture(request, token, configId)
 
     let scimUserId: string | null = null

@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect } from '@playwright/test'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 
@@ -110,6 +111,55 @@ export async function addDomainFixture(
     data: { domain },
   })
   expect(response.ok(), `Domain ${domain} should be added`).toBeTruthy()
+}
+
+export async function verifyDomainProofFixture(
+  configId: string,
+  domain: string,
+) {
+  const normalizedDomain = domain.trim().toLowerCase()
+  await withClient(async (client) => {
+    const updated = await client.query(
+      `update sso_domain_proofs
+       set verified_at = now(),
+           released_at = null,
+           released_by_user_id = null,
+           release_reason = null,
+           last_check_at = now(),
+           last_check_status = 'verified',
+           updated_at = now()
+       where sso_config_id = $1 and normalized_domain = $2`,
+      [configId, normalizedDomain],
+    )
+    if ((updated.rowCount ?? 0) === 0) {
+      const configRes = await client.query<{ tenant_id: string; organization_id: string }>(
+        `select tenant_id, organization_id from sso_configs where id = $1`,
+        [configId],
+      )
+      const scope = configRes.rows[0]
+      if (!scope) {
+        throw new Error(`SSO config ${configId} not found when verifying domain proof fixture`)
+      }
+      await client.query(
+        `insert into sso_domain_proofs (
+           sso_config_id, tenant_id, organization_id, normalized_domain,
+           challenge_version, verified_at, last_check_at, last_check_status,
+           created_at, updated_at
+         ) values ($1, $2, $3, $4, 1, now(), now(), 'verified', now(), now())`,
+        [configId, scope.tenant_id, scope.organization_id, normalizedDomain],
+      )
+    }
+  })
+}
+
+export async function addVerifiedDomainFixture(
+  request: APIRequestContext,
+  token: string,
+  configId: string,
+  domain: string,
+) {
+  await addDomainFixture(request, token, configId, domain)
+  await verifyDomainProofFixture(configId, domain)
 }
 
 export async function activateConfigFixture(

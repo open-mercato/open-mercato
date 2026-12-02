@@ -119,7 +119,7 @@ async function withAuthorityFixture(
           [userIds, cleanupOrganizationId, tenantId, roleIds],
         )
         expect(active.rows[0]).toEqual({ users: 0, roles: 0, organizations: 0 })
-        for (const table of ['sso_role_grants', 'sso_user_deactivations', 'scim_provisioning_log', 'sso_identities', 'scim_tokens']) {
+        for (const table of ['sso_domain_proofs', 'sso_role_grants', 'sso_user_deactivations', 'scim_provisioning_log', 'sso_identities', 'scim_tokens']) {
           await client.query(
             `delete from ${table} where sso_config_id = any($1::uuid[]) and organization_id = $2 and tenant_id = $3`,
             [configIds, cleanupOrganizationId, tenantId],

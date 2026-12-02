@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, createSsoConfigFixture, getAuthToken, addDomainFixture, activateConfigFixture } from '../helpers/ssoFixtures'
+import { apiRequest, createSsoConfigFixture, getAuthToken, addVerifiedDomainFixture, activateConfigFixture } from '../helpers/ssoFixtures'
 
 test.describe('TC-SSO-001: SSO Config CRUD', () => {
   test('should create, read, update, and delete an SSO config', async ({ request }) => {
@@ -74,8 +74,8 @@ test.describe('TC-SSO-001: SSO Config CRUD', () => {
     })
 
     try {
-      // Add domain and activate
-      await addDomainFixture(request, token, configId, `test-${Date.now()}.example.com`)
+      // Add verified domain and activate
+      await addVerifiedDomainFixture(request, token, configId, `test-${Date.now()}.example.com`)
       await activateConfigFixture(request, token, configId)
 
       // Should not be able to delete active config

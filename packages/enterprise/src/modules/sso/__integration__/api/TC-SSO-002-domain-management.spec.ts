@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, createSsoConfigFixture, getAuthToken, addDomainFixture, activateConfigFixture } from '../helpers/ssoFixtures'
+import { apiRequest, createSsoConfigFixture, getAuthToken, addDomainFixture, verifyDomainProofFixture, activateConfigFixture } from '../helpers/ssoFixtures'
 
 test.describe('TC-SSO-002: Domain Management & HRD', () => {
   test('should add and remove domains', async ({ request }) => {
@@ -83,17 +83,27 @@ test.describe('TC-SSO-002: Domain Management & HRD', () => {
     try {
       await addDomainFixture(request, token, configId, domain)
 
-      // Activate the config (requires working OIDC discovery)
+      // Unverified domain cannot activate under default enforcement
+      const blockedActivation = await apiRequest(request, 'POST', `/api/sso/config/${configId}/activate`, {
+        token,
+        data: { active: true },
+      })
+      expect(blockedActivation.status()).toBe(400)
+
+      // Verify domain ownership proof, then activate
+      await verifyDomainProofFixture(configId, domain)
       await activateConfigFixture(request, token, configId)
 
-      // HRD lookup should find SSO
+      // HRD lookup should find SSO and return an initiation token
       const hrdResponse = await apiRequest(request, 'POST', '/api/sso/hrd', {
         token,
         data: { email: `user@${domain}` },
       })
       expect(hrdResponse.ok()).toBeTruthy()
-      const hrd = (await hrdResponse.json()) as { hasSso: boolean }
+      const hrd = (await hrdResponse.json()) as { hasSso: boolean; initiationToken?: string }
       expect(hrd.hasSso).toBe(true)
+      expect(typeof hrd.initiationToken).toBe('string')
+      expect(hrd.initiationToken!.length).toBeGreaterThan(10)
     } finally {
       await cleanup()
     }

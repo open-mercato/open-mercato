@@ -5,7 +5,7 @@ import {
   apiRequest,
   createSsoConfigFixture,
   createScimTokenFixture,
-  addDomainFixture,
+  addVerifiedDomainFixture,
   activateConfigFixture,
   getAuthToken,
   scimRequest,
@@ -38,7 +38,7 @@ test('TC-SSO-007: fingerprints persist, legacy credentials enroll, and revoked c
     for (const privateField of ['tokenLookupHash', 'token_lookup_hash', 'tokenHash', 'token_hash', 'token']) {
       expect(publicToken).not.toHaveProperty(privateField)
     }
-    await addDomainFixture(request, adminToken, configId, `fingerprint-${issued.tokenId}.example.com`)
+    await addVerifiedDomainFixture(request, adminToken, configId, `fingerprint-${issued.tokenId}.example.com`)
     await activateConfigFixture(request, adminToken, configId)
     expect((await scimRequest(request, 'GET', '/api/sso/scim/v2/Users?count=1', issued.rawToken)).status()).toBe(200)
     await withClient(async (client) => {

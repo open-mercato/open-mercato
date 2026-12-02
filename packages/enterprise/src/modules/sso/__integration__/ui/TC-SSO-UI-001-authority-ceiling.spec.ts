@@ -119,6 +119,7 @@ async function withCeilingFixture(
       await apiRequest(request, 'DELETE', `/api/sso/config/${configId}`, { token: adminToken }).catch(() => undefined)
       const cleanupConfigId = configId
       await withClient(async (client) => {
+        await client.query('delete from sso_domain_proofs where sso_config_id = $1', [cleanupConfigId])
         await client.query('delete from scim_tokens where sso_config_id = $1', [cleanupConfigId])
         await client.query('delete from sso_configs where id = $1', [cleanupConfigId])
       })
