@@ -25,7 +25,7 @@
 | 1 | 1.2 | Make MFA services principal-aware with MfaPrincipal overloads | dispatch:capable | done | bdf3e8127a |
 | 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | done | 4c98cccd18 |
 | 1 | 1.4 | Subscriber principal guards and customer-user deletion cleanup | dispatch | done | 6d4d98ea71 |
-| 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | todo | — |
+| 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | done | pending |
 | 2 | 2.2 | Add the portal MFA pending token library | dispatch | todo | — |
 | 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | todo | — |
 | 2 | 2.4 | Portal enrolment API routes (customer mode) | dispatch:capable | todo | — |

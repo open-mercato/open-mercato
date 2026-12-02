@@ -13,6 +13,7 @@ import { MfaVerificationService } from './services/MfaVerificationService'
 import { MfaEnforcementService } from './services/MfaEnforcementService'
 import { MfaAdminService } from './services/MfaAdminService'
 import { SudoChallengeService } from './services/SudoChallengeService'
+import { CustomerMfaPrincipalResolver } from './services/CustomerMfaPrincipalResolver'
 import { mfaProviders as defaultMfaProviders } from './security.mfa-providers'
 
 export function register(container: AppContainer) {
@@ -31,6 +32,7 @@ export function register(container: AppContainer) {
 
     return mfaProviderRegistry
     }),
+    customerMfaPrincipalResolver: asScopedService((scope) => new CustomerMfaPrincipalResolver(scope)),
     passwordService: asClass(PasswordService).scoped(),
     mfaService: asClass(MfaService).scoped(),
     mfaVerificationService: asClass(MfaVerificationService).scoped(),
