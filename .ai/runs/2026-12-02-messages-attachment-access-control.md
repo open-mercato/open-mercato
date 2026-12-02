@@ -69,3 +69,4 @@ PR: #11545
 
 - [x] 3.1 Add unit tests for messages attachment access, em forwarding, and link/forward helpers — 0bbeee6159
 - [x] 3.2 Add integration test and update security/compatibility documentation — 79ac24d14c
+- [x] Post-review fix: use findOneWithDecryption for recipient lookup in attachment access resolver — 50ae492d71
