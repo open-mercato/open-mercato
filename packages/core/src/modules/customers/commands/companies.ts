@@ -332,6 +332,13 @@ function snapshotCarriesParent(profile: CompanySnapshot['profile'] | undefined):
   return profile?.parentCompanyId !== undefined
 }
 
+function withoutParent(snapshot: CompanySnapshot): CompanySnapshot {
+  if (!snapshotCarriesParent(snapshot.profile)) return snapshot
+  const profile = { ...snapshot.profile }
+  delete profile.parentCompanyId
+  return { ...snapshot, profile }
+}
+
 async function assertReplayParentAssignable(
   em: EntityManager,
   scope: CompanyHierarchyScope,
@@ -1089,9 +1096,11 @@ const updateCompanyCommand = {
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
     const locked = readLockedCompanySnapshots(result)
-    const before = (locked?.before ?? snapshots.before) as CompanySnapshot | undefined
-    if (!before) return null
-    const afterSnapshot = (locked?.after ?? snapshots.after) as CompanySnapshot | undefined
+    const loggedBefore = (locked?.before ?? snapshots.before) as CompanySnapshot | undefined
+    if (!loggedBefore) return null
+    const loggedAfter = (locked?.after ?? snapshots.after) as CompanySnapshot | undefined
+    const before = locked ? loggedBefore : withoutParent(loggedBefore)
+    const afterSnapshot = loggedAfter && !locked ? withoutParent(loggedAfter) : loggedAfter
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }

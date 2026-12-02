@@ -282,6 +282,27 @@ describe('customers.companies.update — parent company', () => {
     expect((profile as unknown as { legalName?: string }).legalName).toBe('Old')
   })
 
+  it('keeps a reparent that landed between an unrelated edit and its audit snapshot', async () => {
+    const THIRD_PARENT_ID = '66666666-6666-4666-8666-666666666666'
+    const company = makeCompany()
+    const command = handler('customers.companies.update')
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'New', parentCompanyId: THIRD_PARENT_ID }, tagIds: [], custom: {} }
+    const log = await command.buildLog!({
+      input: { id: COMPANY_ID, legalName: 'New' },
+      result: { entityId: COMPANY_ID, updatedAt: LOADED_VERSION },
+      snapshots: { before, after },
+      ctx: makeCtx(makeEm(company, makeProfile(THIRD_PARENT_ID))),
+    } as never) as { payload: { undo: { before: { profile: Record<string, unknown> }; after: { profile: Record<string, unknown> } } } }
+    expect(log.payload.undo.before.profile).not.toHaveProperty('parentCompanyId')
+    expect(log.payload.undo.after.profile).not.toHaveProperty('parentCompanyId')
+
+    const profile = makeProfile(THIRD_PARENT_ID)
+    await command.undo!({ logEntry: { commandPayload: log.payload }, ctx: makeCtx(makeEm(company, profile)) } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
+  })
+
   it('leaves the parent alone when an older undo payload predates the hierarchy', async () => {
     const company = makeCompany()
     const profile = makeProfile(PARENT_ID)
