@@ -135,9 +135,6 @@ async function resolveCatalogProductIdForVariant(catalogVariantId: string): Prom
   return typeof productId === 'string' && productId.trim() ? productId.trim() : null
 }
 
-// Mirrors the server-side fallback (`loadEffectiveProfileForVariant` in
-// commands/inventory-actions.ts): a variant without its own profile inherits
-// tracking from its product-level profile.
 export async function loadInventoryProfileForVariant(
   catalogVariantId: string,
 ): Promise<InventoryProfileListRow | null> {
@@ -1026,10 +1023,6 @@ export async function fetchBalanceOnHand(input: {
     if (normalizedLotId) {
       row = items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizedLotId) ?? null
     } else {
-      // The serial is already present in a lot: the caller must select that
-      // lot before posting, or the count would write to a no-lot bucket that
-      // does not exist. Reuse the LOT_REQUIRED flow so the single candidate
-      // lot is offered the same way an ambiguous location would be.
       const lotIds = [
         ...new Set(
           items
