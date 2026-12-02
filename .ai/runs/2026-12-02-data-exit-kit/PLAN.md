@@ -14,8 +14,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Shared data-exit declaration contract (types + zod) | inline | done | 534afb1da1 |
 | 1 | 1.2 | Generator collects data-exit.ts into Module.dataExit + collector | inline | done | 7b0ff242f1 |
-| 1 | 1.3 | Decoupling test: modules boot without data_exit | inline | done | pending |
-| 2 | 2.1 | Scaffold data_exit module, ACL, setup, enable flag + template sync | inline | todo | — |
+| 1 | 1.3 | Decoupling test: modules boot without data_exit | inline | done | 6561d1e11a |
+| 2 | 2.1 | Scaffold data_exit module, ACL, setup, enable flag + template sync | inline | done | pending |
 | 2 | 2.2 | Entities, migration and record-access helper | inline | todo | — |
 | 2 | 2.3 | Scope resolution with parent rules | inline | todo | — |
 | 2 | 2.4 | Secrets denylist with guard test | inline | todo | — |
