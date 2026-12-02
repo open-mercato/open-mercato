@@ -41,6 +41,7 @@ Check the Playwright report for `skipped`. Each spec states its skip reason, for
 | OTel content export | OTel export + `OM_AGENT_OTEL_EXPORT_CONTENT=allow`. No key: runs are seeded through signed ingest | TC-AGENT-OTEL-003 | The OTel export paths, plus content redaction |
 | OTel tenant endpoints | OTel export + `OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS=allow`, `OM_AGENT_OTEL_EXPORT_PRIVATE_HOSTS=127.0.0.1` | TC-AGENT-OTEL-004 | The OTel export paths, plus endpoint validation |
 | Decision-model fixture | `OM_DECISION_PROVIDER=fixture`, `OM_DECISION_MODEL=fixture`, `OM_DECISION_FIXTURE_ENABLED=1` (discovery skips the folder otherwise). The fixture adapter is refused in production | `catalog/__integration__/ai-categorization/` TC-CAT-043, -048, -049, -050 | `ai_assistant/lib/decision-model-*.ts`, catalog AI categorization |
+| OSS portal sign-in | App generated and started **without** `OM_ENABLE_ENTERPRISE_MODULES_SECURITY` (CI enables it, so CI skips). No key | `customer_accounts` TC-PORTAL-MFA-OSS-001 | `customer_accounts/api/{login,magic-link/verify,invitations/accept}.ts`, `customer_accounts/lib/{sessionIssuance,secondFactorGate,secondFactorGateConsult}.ts` |
 
 The exact variables for each spec are in its header comment. Read it when this table and the spec
 disagree, then fix the table.
