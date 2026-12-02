@@ -31,3 +31,7 @@
 ## 2026-12-02T17:00:31Z — final gate
 - Full validation.commands passed after fixing five repo-wide guard tests the new module tripped; TC-DATAEXIT-001..005 pass.
 - Note: an external process keeps intent-to-add staging the untracked spec file; one commit (df415ae239) picked it up and the next removed it.
+
+## 2026-12-02T17:53:42Z — run end
+- Review pass done (om-auto-review-pr --autofix): main merged, 4 majors + minors fixed in 71b3db1e58; full gate and TC-DATAEXIT re-run green.
+- PR stays draft under the assumptions guard (Q2/Q3/Q4). https://github.com/open-mercato/open-mercato/pull/11515

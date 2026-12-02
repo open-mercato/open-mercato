@@ -35,7 +35,10 @@
 | 4 | 4.6 | Playwright integration tests TC-DATAEXIT-001..005 | inline | done | 1114ad3ff6 |
 | 5 | 5.1 | Module declarations: query_index + attachments exclusions (entities, sales, audit_logs keep defaults) | inline | done | 1613225aa9 |
 | 5 | 5.2 | Docs page for the Data Exit Kit | inline | done | c8380e7341 |
-| 5 | 5.3 | Archive Delta into capability spec data-exit-run | inline | done | pending |
+| 5 | 5.3 | Archive Delta into capability spec data-exit-run | inline | done | 13af8a738d |
+| 5 | 5.3-ds-fix | Label the part size cap as max part size | inline | done | df415ae239 |
+| 5 | 5.3-gate-fix | Icon registry, ACL titles, notification category/docs rows, sort comparator, TC-003 combobox | inline | done | d7cf64494d |
+| 5 | 5.3-review-fix | Merge main; lease fencing, plain RBAC, runtime secret columns, strategy readRows, estimator/attachment scope | inline | done | 71b3db1e58 |
 
 ## Goal
 

@@ -17,3 +17,16 @@
 | Design-system pass (data_exit UI) | ✅ no hardcoded status colors, arbitrary values or dark: overrides; `bg-muted/50` is a documented token |
 
 Full-suite integration run: scoped to the data_exit suite (TC-DATAEXIT-*); the whole repository suite was not run on this overloaded machine (load average 30–70) — CI runs it.
+
+## Re-run after merging main and the review fixes (2026-12-02T17:53:42Z, head 71b3db1e58)
+
+| Command | Result |
+|---|---|
+| `yarn install` (main added @open-mercato/queue-provider-kit) | ✅ |
+| `yarn build:packages`, `yarn generate` | ✅ pass |
+| `yarn db:migrate` on the throwaway container only (new lease_id migration) | ✅ 1 migration applied |
+| `yarn i18n:check-sync`, `yarn i18n:check-usage` | ✅ pass |
+| `yarn typecheck` | ✅ pass |
+| `yarn test --continue` | ✅ exit 0 (TEMP/TMP set to /tmp) |
+| `yarn build:app` | ✅ pass |
+| Playwright TC-DATAEXIT-001..005 | ✅ 5 passed |
