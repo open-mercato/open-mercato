@@ -304,7 +304,7 @@ export async function enrollPortalTotp(fixture: PortalMfaUserFixture): Promise<P
       'POST',
       `${PORTAL_MFA_BASE_PATH}/provider/totp`,
       session,
-      { label: 'QA portal authenticator' },
+      { label: 'QA portal authenticator', reauth: { currentPassword: fixture.user.password } },
     )
     expect(setupResponse.status(), 'portal TOTP setup').toBe(200)
     const setup = await readJsonSafe<SetupResponse>(setupResponse)

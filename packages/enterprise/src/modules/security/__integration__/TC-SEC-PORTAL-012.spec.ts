@@ -98,6 +98,11 @@ async function enrolPasskeyThroughSecurityPage(
     )
     .toBe(true)
   await addPasskey.click()
+  const reauthDialog = page.getByRole('dialog')
+  await expect(reauthDialog).toBeVisible()
+  await reauthDialog.getByLabel('Current password', { exact: true }).fill(fixture.user.password)
+  await reauthDialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(reauthDialog).toBeHidden({ timeout: 15_000 })
   await expect(page.getByText('Verification method added.')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText(`${fixture.user.email} (${baseUrl.hostname})`)).toBeVisible({ timeout: 15_000 })
 }

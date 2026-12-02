@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { buildPortalRootUrl } from '@open-mercato/core/modules/customer_accounts/lib/portalUrl'
+import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { applySecondFactorGateDecision } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { PrincipalType } from '../../../data/constants'
@@ -29,6 +31,7 @@ import { readSecurityModuleConfig } from '../../../lib/security-config'
 import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
 import type { MfaService } from '../../../services/MfaService'
 import type { MfaVerificationService } from '../../../services/MfaVerificationService'
+import { PortalMfaGate } from '../../../services/PortalMfaGate'
 import { securityApiError } from '../../i18n'
 import { mapMfaError } from '../../mfa/_shared'
 import {
@@ -45,6 +48,7 @@ export const PORTAL_MFA_SIGN_IN_EXPIRED_MESSAGE = 'Your sign-in has expired. Ple
 export const PORTAL_MFA_CHALLENGE_GONE_MESSAGE = 'This sign-in attempt is no longer valid. Please sign in again.'
 export const PORTAL_MFA_INVALID_CODE_MESSAGE = 'Invalid MFA verification code.'
 export const PORTAL_MFA_INVALID_RECOVERY_CODE_MESSAGE = 'Invalid recovery code.'
+export const PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE = 'This MFA method is not allowed by the portal policy.'
 
 const SPENT_CHALLENGE_SERVICE_MESSAGES = new Set([
   'MFA challenge not found',
@@ -200,6 +204,29 @@ export function buildPortalDashboardRedirect(orgSlug: string | null): string {
   return `${buildPortalRootUrl('', orgSlug)}/dashboard`
 }
 
+async function continueToRequiredEnrollment(
+  context: PortalMfaPendingContext,
+  user: CustomerUser,
+  req: Request,
+): Promise<NextResponse | null> {
+  const gate = new PortalMfaGate(
+    context.mfaService,
+    context.mfaVerificationService,
+    context.mfaEnforcementService,
+    context.resolver,
+  )
+  const decision = await gate.evaluate({
+    user,
+    tenantId: context.tenantId,
+    organizationId: context.organizationId,
+    flow: context.claims.flow,
+    orgSlug: context.claims.orgSlug,
+    request: req,
+  }, { factorVerified: true })
+  if (decision.action !== 'intercept') return null
+  return applySecondFactorGateDecision(decision, NextResponse.json(decision.body, { status: decision.status }))
+}
+
 export async function completePortalMfaSignIn(
   context: PortalMfaPendingContext,
   challenge: Pick<MfaChallenge, 'organizationId'>,
@@ -215,6 +242,11 @@ export async function completePortalMfaSignIn(
   if (!customerSessionService) return portalMfaSignInExpired()
 
   await context.failureLimiter.reset(portalMfaFailurePrincipal(context))
+
+  if (context.claims.step === 'challenge') {
+    const continuation = await continueToRequiredEnrollment(context, user, req)
+    if (continuation) return continuation
+  }
 
   const response = await issueCustomerSessionResponse({
     request: req,

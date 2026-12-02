@@ -683,7 +683,6 @@ describe('MfaVerificationService', () => {
       }))
       expect(challenges[0]).toMatchObject({ principalType: 'customer_user', step: 'challenge', flow: 'magic_link' })
       expect(mfaEnforcementService.getEffectivePolicyForUser).not.toHaveBeenCalled()
-      expect(mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith('tenant-1', 'org-1', 'portal')
     })
 
     test('createChallenge ignores backoffice methods of the same id', async () => {
@@ -695,7 +694,7 @@ describe('MfaVerificationService', () => {
       })
     })
 
-    test('createChallenge applies the portal policy allowed methods', async () => {
+    test('createChallenge and verifyChallenge keep an enrolled method the portal policy no longer allows', async () => {
       const { service, methods, mfaEnforcementService } = createServiceContext()
       addCustomerMethod(methods)
       mfaEnforcementService.resolveEffectivePolicy.mockResolvedValue({
@@ -704,7 +703,16 @@ describe('MfaVerificationService', () => {
         allowedMethods: ['passkey'],
       })
 
-      await expect(service.createChallenge(customerPrincipal)).rejects.toMatchObject({ statusCode: 400 })
+      const created = await service.createChallenge(customerPrincipal, { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(created.availableMethods.map((method) => method.type)).toEqual(['totp'])
+
+      await expect(service.verifyChallenge(
+        created.challengeId,
+        'totp',
+        { code: '123456' },
+        undefined,
+        { userId: 'customer-1', principalType: 'customer_user' },
+      )).resolves.toBe(true)
     })
 
     test('createChallenge in the enroll step needs no methods and lists policy-allowed providers', async () => {

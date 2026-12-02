@@ -30,7 +30,7 @@ async function readDisplayedRecoveryCodes(page: Page): Promise<string[]> {
 }
 
 test.describe('TC-SEC-PORTAL-014: portal security page manages the second factor', () => {
-  test('add an authenticator, see recovery codes, regenerate with password re-auth and remove with code re-auth', async ({ page, request }) => {
+  test('add an authenticator after password re-auth, see recovery codes, regenerate with password re-auth and remove with code re-auth', async ({ page, request }) => {
     test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     let fixture: PortalMfaUserFixture | null = null
@@ -53,6 +53,12 @@ test.describe('TC-SEC-PORTAL-014: portal security page manages the second factor
       await expect(page.getByTestId('portal-mfa-method-row')).toHaveCount(0)
 
       await page.getByRole('button', { name: 'Add authenticator app' }).click()
+      const addDialog = page.getByRole('dialog')
+      await expect(addDialog).toBeVisible()
+      await expect(addDialog.getByText('Enter your current password to add your first verification method.')).toBeVisible()
+      await addDialog.getByLabel('Current password', { exact: true }).fill(signedInFixture.user.password)
+      await addDialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+      await expect(addDialog).toBeHidden({ timeout: 15_000 })
       const secretField = page.getByTestId('portal-mfa-totp-secret')
       await expect(secretField).toBeVisible({ timeout: 15_000 })
       const secret = await secretField.inputValue()

@@ -233,8 +233,6 @@ export async function enforcePortalReauth(
   reauth: PortalMfaReauthInput | undefined,
   req: Request,
 ): Promise<NextResponse | null> {
-  const methods = await listPortalActiveMethods(context)
-  if (methods.length === 0) return null
   if (!reauth) return securityApiError(403, PORTAL_MFA_REAUTH_REQUIRED_MESSAGE)
 
   if (await context.failureLimiter.isExhausted(failurePrincipal(context))) {

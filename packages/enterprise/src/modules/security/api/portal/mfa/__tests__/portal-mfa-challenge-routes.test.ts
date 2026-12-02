@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   PORTAL_MFA_PENDING_COOKIE,
   signPortalMfaPendingToken,
+  verifyPortalMfaPendingToken,
   type PortalMfaPendingClaims,
 } from '../../../../lib/portal-mfa-pending'
 import { readSecurityModuleConfig } from '../../../../lib/security-config'
@@ -58,6 +59,7 @@ const ORG_ID = '33333333-3333-4333-8333-333333333333'
 const OTHER_ORG_ID = '99999999-9999-4999-8999-999999999999'
 const CUSTOMER_ID = '44444444-4444-4444-8444-444444444444'
 const CHALLENGE_ID = '55555555-5555-4555-8555-555555555555'
+const ENROLL_CHALLENGE_ID = '66666666-6666-4666-8666-666666666667'
 const MAX_ATTEMPTS = readSecurityModuleConfig().mfa.maxAttempts
 
 type ChallengeRecord = {
@@ -82,6 +84,7 @@ type HarnessOptions = {
   attemptsAfterFailure?: number
   recoveryResult?: boolean
   markResult?: boolean
+  policy?: { isEnforced: boolean; allowedMethods: string[] | null; enforcementDeadline: Date | null }
 }
 
 class FakeMfaVerificationServiceError extends Error {
@@ -167,9 +170,19 @@ function createHarness(options: HarnessOptions = {}) {
     }),
     verifyRecoveryCode: jest.fn(async () => options.recoveryResult ?? true),
     markChallengeVerified: jest.fn(async () => options.markResult ?? true),
+    createChallenge: jest.fn(async () => ({
+      challengeId: ENROLL_CHALLENGE_ID,
+      availableMethods: [{ type: 'passkey', label: 'Passkey', icon: 'key' }],
+    })),
   }
   const mfaEnforcementService = {
-    resolveEffectivePolicy: jest.fn(async () => ({ isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null })),
+    resolveEffectivePolicy: jest.fn(async () => options.policy ?? { isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null }),
+  }
+  const mfaProviderRegistry = {
+    listForAudience: jest.fn(() => [
+      { type: 'totp', label: 'Authenticator app', icon: 'smartphone' },
+      { type: 'passkey', label: 'Passkey', icon: 'key' },
+    ]),
   }
 
   const services: Record<string, unknown> = {
@@ -177,6 +190,7 @@ function createHarness(options: HarnessOptions = {}) {
     mfaService,
     mfaVerificationService,
     mfaEnforcementService,
+    mfaProviderRegistry,
   }
   const container = {
     resolve: jest.fn((key: string) => {
@@ -187,7 +201,7 @@ function createHarness(options: HarnessOptions = {}) {
   jest.mocked(createRequestContainer).mockResolvedValue(container as never)
   jest.mocked(getCustomerAuthFromRequest).mockResolvedValue(null)
 
-  return { resolver, sessionService, rbacService, mfaService, mfaVerificationService, mfaEnforcementService, loadActiveUser }
+  return { resolver, sessionService, rbacService, mfaService, mfaVerificationService, mfaEnforcementService, mfaProviderRegistry, loadActiveUser }
 }
 
 function pendingClaims(overrides: Partial<PortalMfaPendingClaims> = {}): PortalMfaPendingClaims {
@@ -345,7 +359,7 @@ describe('pending token authentication', () => {
 })
 
 describe('GET /portal/mfa/challenge', () => {
-  test('returns enrolled policy-allowed methods (last used first) and the recovery-code flag', async () => {
+  test('returns every enrolled portal method (last used first) and the recovery-code flag', async () => {
     const harness = createHarness({ recoveryCodesRemaining: 3 })
 
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
@@ -365,7 +379,21 @@ describe('GET /portal/mfa/challenge', () => {
       CHALLENGE_ID,
       { type: 'customer_user', id: CUSTOMER_ID },
     )
-    expect(harness.mfaService.getAvailableProviders).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaProviderRegistry.listForAudience).toHaveBeenCalledWith('portal')
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+  })
+
+  test('keeps an enrolled method the portal policy no longer allows in the challenge', async () => {
+    createHarness({
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null },
+    })
+
+    const response = await getChallenge(buildRequest('/challenge', 'GET'))
+
+    expect((await readBody(response)).availableMethods).toEqual([
+      { type: 'totp', label: 'Authenticator app', icon: 'smartphone' },
+    ])
   })
 
   test('hides the recovery-code option when no codes remain', async () => {
@@ -761,6 +789,78 @@ describe('POST /portal/mfa/recovery', () => {
   })
 })
 
+describe('challenge completion when the portal policy requires another method', () => {
+  const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
+  const passkeyPolicy = (enforcementDeadline: Date | null) => ({ isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline })
+
+  function pendingCookieValue(response: Response): string | null {
+    const match = setCookieHeader(response).match(/customer_mfa_pending=([^;]+);/)
+    return match ? match[1] : null
+  }
+
+  test('verify continues to the enrolment step instead of issuing a session after the deadline', async () => {
+    const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy(null) })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect(await readBody(response)).toEqual({
+      ok: true,
+      mfa_required: true,
+      mfa_step: 'enroll',
+      challenge_id: ENROLL_CHALLENGE_ID,
+      available_methods: [{ type: 'passkey', label: 'Passkey', icon: 'key' }],
+      redirect: '/acme/portal/mfa/setup',
+    })
+    expect(harness.mfaVerificationService.createChallenge).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      expect.objectContaining({ step: 'enroll', tenantId: TENANT_ID, organizationId: ORG_ID, audience: 'portal' }),
+    )
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+    const token = pendingCookieValue(response)
+    expect(token).not.toBeNull()
+    expect(verifyPortalMfaPendingToken(token ?? '')).toMatchObject({
+      sub: CUSTOMER_ID,
+      challengeId: ENROLL_CHALLENGE_ID,
+      step: 'enroll',
+      flow: 'password',
+      orgSlug: 'acme',
+    })
+    expect(setCookieHeader(response)).not.toContain('customer_auth_token=customer-jwt')
+  })
+
+  test('recovery continues to the enrolment step instead of issuing a session after the deadline', async () => {
+    const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy(new Date(Date.now() - 60_000)) })
+
+    const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: { code: 'AAAAA11111' } }))
+
+    expect(response.status).toBe(200)
+    expect(await readBody(response)).toMatchObject({ mfa_required: true, mfa_step: 'enroll' })
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+  })
+
+  test('issues the session during the grace period even though only a disallowed method is enrolled', async () => {
+    const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy(new Date(Date.now() + 60_000)) })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect((await readBody(response)).redirect).toBe('/acme/portal/dashboard')
+    expect(harness.mfaVerificationService.createChallenge).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
+  })
+
+  test('issues the session when an enrolled method satisfies the policy', async () => {
+    const harness = createHarness({ policy: passkeyPolicy(null) })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaVerificationService.createChallenge).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('forced enrolment under a step=enroll pending token', () => {
   const enrollCookie = () => pendingCookie({ step: 'enroll', flow: 'invitation' })
 
@@ -808,6 +908,58 @@ describe('forced enrolment under a step=enroll pending token', () => {
       { label: 'Phone' },
       expect.objectContaining({ request: expect.any(Request) }),
     )
+  })
+
+  test('POST setup rejects a provider outside the portal policy allowed methods', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [],
+      policy: { isEnforced: true, allowedMethods: ['totp'], enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { body: {}, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'This MFA method is not allowed by the portal policy.' })
+    expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('POST setup allows any portal provider when the policy has no allowed-method list', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [],
+      policy: { isEnforced: true, allowedMethods: null, enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { body: {}, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalled()
+  })
+
+  test('PUT confirm rejects a provider outside the portal policy without consuming the challenge', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [],
+      policy: { isEnforced: true, allowedMethods: ['totp'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { body: { setupId: 'setup-1', payload: { credential: {} } }, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+    expect(harness.mfaVerificationService.markChallengeVerified).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 
   test('POST setup rejects a challenge-step pending token', async () => {

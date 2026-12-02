@@ -98,14 +98,23 @@ test.describe('TC-SEC-PORTAL-001: portal MFA enrolment', () => {
       const initialMethods = await readJsonSafe<MethodsResponse>(initialMethodsResponse)
       expect(initialMethods?.methods ?? []).toHaveLength(0)
 
-      const setupResponse = await portalJson(
+      const firstSetupWithoutReauth = await portalJson(
         request,
         'POST',
         `${PORTAL_MFA_BASE_PATH}/provider/totp`,
         enrollingSession,
         { label: 'QA portal authenticator' },
       )
-      expect(setupResponse.status(), 'first TOTP setup needs no re-auth').toBe(200)
+      expect(firstSetupWithoutReauth.status(), 'first TOTP setup without the current password is rejected').toBe(403)
+
+      const setupResponse = await portalJson(
+        request,
+        'POST',
+        `${PORTAL_MFA_BASE_PATH}/provider/totp`,
+        enrollingSession,
+        { label: 'QA portal authenticator', reauth: { currentPassword: user.password } },
+      )
+      expect(setupResponse.status(), 'first TOTP setup with the current password').toBe(200)
       const setup = await readJsonSafe<SetupResponse>(setupResponse)
       expect(setup?.providerType).toBe('totp')
       expect(typeof setup?.setupId).toBe('string')

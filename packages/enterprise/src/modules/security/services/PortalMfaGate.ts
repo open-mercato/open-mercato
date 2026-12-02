@@ -49,13 +49,16 @@ export function buildPortalMfaRedirect(orgSlug: string | null, step: PortalMfaPe
   return `${buildPortalRootUrl('', orgSlug)}/mfa/${REDIRECT_SEGMENT_BY_STEP[step]}`
 }
 
+export function isMethodAllowedByPolicy(methodType: string, policy: MfaEnforcementPolicy | null): boolean {
+  if (!policy?.isEnforced || !policy.allowedMethods?.length) return true
+  return policy.allowedMethods.includes(methodType)
+}
+
 export function filterMethodsByPolicy(
   methods: UserMfaMethod[],
   policy: MfaEnforcementPolicy | null,
 ): UserMfaMethod[] {
-  if (!policy?.isEnforced || !policy.allowedMethods?.length) return methods
-  const allowed = policy.allowedMethods
-  return methods.filter((method) => allowed.includes(method.type))
+  return methods.filter((method) => isMethodAllowedByPolicy(method.type, policy))
 }
 
 function isEnrollmentRequired(policy: MfaEnforcementPolicy | null, now: Date): boolean {
@@ -63,6 +66,24 @@ function isEnrollmentRequired(policy: MfaEnforcementPolicy | null, now: Date): b
   const deadline = policy.enforcementDeadline ?? null
   if (!deadline) return true
   return new Date(deadline).getTime() <= now.getTime()
+}
+
+export type PortalMfaGateStep = PortalMfaPendingStep | 'pass'
+
+export type PortalMfaGateEvaluationOptions = {
+  factorVerified?: boolean
+}
+
+export function decidePortalMfaStep(
+  methods: UserMfaMethod[],
+  policy: MfaEnforcementPolicy | null,
+  now: Date,
+  options: PortalMfaGateEvaluationOptions = {},
+): PortalMfaGateStep {
+  if (!options.factorVerified && methods.length > 0) return 'challenge'
+  if (!isEnrollmentRequired(policy, now)) return 'pass'
+  if (filterMethodsByPolicy(methods, policy).length > 0) return 'pass'
+  return 'enroll'
 }
 
 export class PortalMfaGate implements CustomerAuthSecondFactorGate {
@@ -74,9 +95,13 @@ export class PortalMfaGate implements CustomerAuthSecondFactorGate {
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
   ) {}
 
-  async evaluate(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision> {
+  async evaluate(
+    input: CustomerSecondFactorGateInput,
+    options: PortalMfaGateEvaluationOptions = {},
+  ): Promise<CustomerSecondFactorGateDecision> {
     const { user, tenantId, organizationId } = input
     if (this.securityConfig.mfa.emergencyBypass) {
+      if (options.factorVerified) return { action: 'pass' }
       emitMfaEmergencyBypassActiveWarning('portal login MFA challenge bypassed', {
         customerUserId: user.id,
         principalType: PrincipalType.CUSTOMER_USER,
@@ -98,15 +123,9 @@ export class PortalMfaGate implements CustomerAuthSecondFactorGate {
     )
     const methods = (await this.mfaService.getUserMethods(principal))
       .filter((method) => method.tenantId === tenantId)
-    const enrolledMethods = filterMethodsByPolicy(methods, policy)
-
-    if (enrolledMethods.length > 0) {
-      return this.intercept(input, principal, 'challenge')
-    }
-    if (isEnrollmentRequired(policy, new Date())) {
-      return this.intercept(input, principal, 'enroll')
-    }
-    return { action: 'pass' }
+    const step = decidePortalMfaStep(methods, policy, new Date(), options)
+    if (step === 'pass') return { action: 'pass' }
+    return this.intercept(input, principal, step)
   }
 
   private async intercept(

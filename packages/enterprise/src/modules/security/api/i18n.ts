@@ -91,6 +91,7 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
   ['Your sign-in has expired. Please sign in again.', { key: 'security.api.errors.portalMfaSignInExpired', fallback: 'Your sign-in has expired. Please sign in again.' }],
   ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],
+  ['This MFA method is not allowed by the portal policy.', { key: 'security.api.errors.portalMfaMethodNotAllowed', fallback: 'This MFA method is not allowed by the portal policy.' }],
   ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
 ])
 

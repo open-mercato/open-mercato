@@ -391,12 +391,41 @@ describe('POST /portal/mfa/provider/[providername]', () => {
     expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
   })
 
-  test('allows the first enrolment without re-authentication', async () => {
+  test('requires the current password for the first enrolment', async () => {
     const harness = createHarness()
 
     const response = await setupProvider(buildRequest('/provider/totp', 'POST', { label: 'Phone' }), providerParams())
 
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'Re-authentication is required.' })
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('rejects a factor re-authentication for the first enrolment', async () => {
+    const harness = createHarness()
+    harness.mfaVerificationService.createChallenge.mockRejectedValue(
+      Object.assign(new Error('No MFA methods configured'), { name: 'MfaVerificationServiceError', statusCode: 400 }),
+    )
+
+    const response = await setupProvider(
+      buildRequest('/provider/totp', 'POST', { reauth: { methodType: 'totp', payload: { code: '123456' } } }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(403)
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('allows the first enrolment after password re-authentication', async () => {
+    const harness = createHarness()
+
+    const response = await setupProvider(
+      buildRequest('/provider/totp', 'POST', { label: 'Phone', reauth: { currentPassword: 'correct-password' } }),
+      providerParams(),
+    )
+
     expect(response.status).toBe(200)
+    expect(harness.userService.verifyPassword).toHaveBeenCalled()
     expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
       'totp',
@@ -419,7 +448,7 @@ describe('POST /portal/mfa/provider/[providername]', () => {
       }
       : baseResolve?.(key))
 
-    const response = await setupProvider(buildRequest('/provider/passkey', 'POST', { label: 'Laptop' }), providerParams('passkey'))
+    const response = await setupProvider(buildRequest('/provider/passkey', 'POST', { label: 'Laptop', reauth: { currentPassword: 'correct-password' } }), providerParams('passkey'))
 
     expect(response.status).toBe(200)
     expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
@@ -440,7 +469,7 @@ describe('POST /portal/mfa/provider/[providername]', () => {
       ? { resolveByHostname: async () => ({ tenantId: 'other-tenant' }) }
       : baseResolve?.(key))
 
-    await setupProvider(buildRequest('/provider/passkey', 'POST', {}), providerParams('passkey'))
+    await setupProvider(buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'correct-password' } }), providerParams('passkey'))
 
     const runtimeContext = harness.mfaService.setupMethod.mock.calls[0]?.[3] as Record<string, unknown> | undefined
     expect(runtimeContext).toMatchObject({ audience: 'portal' })
@@ -453,7 +482,10 @@ describe('POST /portal/mfa/provider/[providername]', () => {
       new MfaServiceError("MFA provider 'otp_email' is not available for this account", 400),
     )
 
-    const response = await setupProvider(buildRequest('/provider/otp_email', 'POST', {}), providerParams('otp_email'))
+    const response = await setupProvider(
+      buildRequest('/provider/otp_email', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+      providerParams('otp_email'),
+    )
 
     expect(response.status).toBe(400)
   })

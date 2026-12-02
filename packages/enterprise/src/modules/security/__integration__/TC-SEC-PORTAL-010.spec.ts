@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { generateTotpCode } from './helpers/securityFixtures'
 import {
+  PORTAL_MFA_BASE_PATH,
   createDedicatedPortalOrganization,
   createEnforcementPolicyInOrganization,
   createPortalMfaUserInOrganization,
@@ -9,7 +10,10 @@ import {
   deleteEnforcementPolicy,
   deletePortalMfaUserInOrganization,
   enrollPortalTotp,
+  expectNoSessionCookies,
+  expectPortalMfaChallenge,
   expectPortalMfaEnrollment,
+  portalCookieFetch,
   postPortalLogin,
   readPendingPortalProviders,
   readSessionFromResponse,
@@ -21,8 +25,10 @@ import {
 
 /**
  * TC-SEC-PORTAL-010: an organization portal policy takes precedence over the tenant portal policy.
- * Restricting the organization to `passkey` makes a TOTP-only customer user count as not enrolled,
- * so sign-in switches from the TOTP challenge to forced enrolment.
+ * Restricting the organization to `passkey` does not let a TOTP-only customer user skip the factor it
+ * already has: sign-in still challenges TOTP first, and only after the TOTP code is verified (the
+ * policy has no deadline, so it is overdue) does the flow continue to forced enrolment of a passkey
+ * instead of issuing a session. The enrolment step refuses to set up the disallowed TOTP provider.
  *
  * Shared-state note: precedence can only be shown with a tenant-scoped portal policy present. To keep
  * it harmless for the shared admin and for concurrently running portal specs, the tenant policy is NOT
@@ -30,10 +36,12 @@ import {
  * enrolment, `enforced: false` in status), and it is deleted as soon as the precedence assertion is done.
  * Only the organization policy — on a dedicated organization — is enforced.
  * Covers: POST/DELETE /api/security/enforcement, POST /api/customer_accounts/login,
- * GET /api/security/portal/mfa/providers (enrolment-step pending cookie).
+ * POST /api/security/portal/mfa/verify (challenge → enrolment continuation),
+ * GET /api/security/portal/mfa/providers and POST /api/security/portal/mfa/provider/totp
+ * (enrolment-step pending cookie).
  */
 test.describe('TC-SEC-PORTAL-010: organization portal policy overrides the tenant portal policy', () => {
-  test('a passkey-only organization policy turns a TOTP-only user into an enrolment case', async ({ request }) => {
+  test('a passkey-only organization policy challenges the existing TOTP first, then requires a passkey', async ({ request }) => {
     test.slow()
     let organization: DedicatedPortalOrganization | null = null
     let fixture: PortalMfaUserFixture | null = null
@@ -69,11 +77,26 @@ test.describe('TC-SEC-PORTAL-010: organization portal policy overrides the tenan
       })
       await withCredentialIsolatedRequest(async (portal) => {
         const login = await postPortalLogin(portal, credentials)
-        const pending = await expectPortalMfaEnrollment(login, 'organization policy restricted to passkey')
+        const challenge = await expectPortalMfaChallenge(login, 'organization policy restricted to passkey')
+        const challengeTypes = (challenge.body.available_methods ?? []).map((method) => method.type)
+        expect(challengeTypes, 'the existing TOTP factor is still challenged').toContain('totp')
+
+        const verify = await verifyPortalChallenge(portal, challenge, generateTotpCode(enrollment.secret))
+        const pending = await expectPortalMfaEnrollment(verify, 'TOTP verified under the overdue passkey-only policy')
         const providers = await readPendingPortalProviders(portal, pending)
         expect(providers.policy?.enforced, 'the organization policy is the effective one').toBe(true)
         expect(providers.policy?.allowedMethods, 'the organization restriction wins over the tenant policy').toEqual(['passkey'])
         expect((providers.providers ?? []).map((provider) => provider.type)).not.toContain('totp')
+
+        const disallowedSetup = await portalCookieFetch(
+          portal,
+          'POST',
+          `${PORTAL_MFA_BASE_PATH}/provider/totp`,
+          pending.pendingCookieHeader,
+          { label: 'QA disallowed authenticator' },
+        )
+        expect(disallowedSetup.status(), 'the enrolment step refuses a provider outside the policy').toBe(403)
+        expectNoSessionCookies(disallowedSetup, 'disallowed provider setup during forced enrolment')
       })
 
       await deleteEnforcementPolicy(request, organization.superadminToken, tenantPolicyId)

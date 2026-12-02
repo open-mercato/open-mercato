@@ -144,9 +144,15 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
     await handleEnrolled(await registerPortalPasskey(reauth))
   }, [handleEnrolled])
 
+  const hasActiveMethods = (data?.methods.length ?? 0) > 0
+
   const startAdd = React.useCallback(async (providerType: string) => {
     setNotice(null)
     setRecoveryCodes([])
+    if (!hasActiveMethods) {
+      setReauthAction({ kind: 'add', providerType })
+      return
+    }
     setWorking(true)
     try {
       await beginAdd(providerType)
@@ -159,7 +165,7 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
     } finally {
       setWorking(false)
     }
-  }, [actionFailure, beginAdd, t])
+  }, [actionFailure, beginAdd, hasActiveMethods, t])
 
   const confirmTotp = React.useCallback(async (code: string) => {
     if (!totpSetup) return
@@ -220,8 +226,11 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
     if (reauthAction.kind === 'regenerate') {
       return t('security.portal.reauth.regenerateDescription', 'Confirm it is you to regenerate your recovery codes. Your old codes will stop working.')
     }
+    if (!hasActiveMethods) {
+      return t('security.portal.reauth.addFirstDescription', 'Enter your current password to add your first verification method.')
+    }
     return t('security.portal.reauth.addDescription', 'Confirm it is you to add another verification method.')
-  }, [methodLabel, reauthAction, t])
+  }, [hasActiveMethods, methodLabel, reauthAction, t])
 
   if (authLoading || (user && !data && !loadFailed)) {
     return <div className="flex items-center justify-center py-20"><Spinner /></div>

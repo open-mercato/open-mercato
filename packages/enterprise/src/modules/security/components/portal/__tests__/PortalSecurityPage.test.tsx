@@ -116,6 +116,26 @@ describe('PortalSecurityPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('asks for the current password before adding the first method', async () => {
+    mockSecurityData({ methods: [] })
+    mockReadApiResultOrThrow.mockResolvedValueOnce({ providerType: 'totp', setupId: 'setup-1', clientData: { secret: 'FIRSTSECRET' } })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add authenticator app' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+    expect(within(dialog).getByText('Enter your current password to add your first verification method.')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Use a code from my authenticator app instead' })).not.toBeInTheDocument()
+    fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: 'secret-password' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+    expect(await screen.findByTestId('portal-mfa-totp-secret')).toHaveValue('FIRSTSECRET')
+    const [url, init] = mockReadApiResultOrThrow.mock.calls[0]
+    expect(url).toBe('/api/security/portal/mfa/provider/totp')
+    expect(JSON.parse(String(init.body))).toEqual({ reauth: { currentPassword: 'secret-password' } })
+  })
+
   it('shows the organization requirement message when removal answers 409', async () => {
     mockSecurityData({ methods: [totpMethod, { ...totpMethod, id: '22222222-2222-4222-8222-222222222222', label: 'Tablet' }], enforced: true })
     mockReadApiResultOrThrow.mockRejectedValueOnce(httpError(409))

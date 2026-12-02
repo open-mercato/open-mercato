@@ -30,6 +30,15 @@ const sessionResponseSchema = z.object({
   redirect: z.string(),
 })
 
+const enrollContinuationSchema = z.object({
+  ok: z.literal(true),
+  mfa_required: z.literal(true),
+  mfa_step: z.literal('enroll'),
+  challenge_id: z.string(),
+  available_methods: z.array(z.object({ type: z.string(), label: z.string(), icon: z.string() })),
+  redirect: z.string(),
+})
+
 const pendingErrorSchema = securityErrorSchema.extend({
   ok: z.literal(false),
   attemptsRemaining: z.number().int().optional(),
@@ -82,12 +91,12 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Complete the portal MFA sign-in with a recovery code',
-      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). `challengeId` is optional (the pending cookie binds the challenge); when sent it must match. The recovery code is consumed, the challenge is marked used, the pending cookie is cleared and the customer session cookies are issued. Failures count against the per-principal failure limiter.',
+      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). `challengeId` is optional (the pending cookie binds the challenge); when sent it must match. The recovery code is consumed, the challenge is marked used, the pending cookie is cleared and the customer session cookies are issued — unless the effective portal policy is overdue and none of the enrolled methods is in its `allowedMethods`, in which case a `step: "enroll"` pending cookie and challenge replace the spent one and the body carries `mfa_step: "enroll"` with the setup-page `redirect`. Failures count against the per-principal failure limiter.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaRecoveryRequestSchema,
       },
-      responses: [{ status: 200, description: 'Recovery code accepted; customer session issued', schema: sessionResponseSchema }],
+      responses: [{ status: 200, description: 'Recovery code accepted; customer session issued, or the forced-enrolment continuation when only methods outside an overdue portal policy are enrolled', schema: z.union([sessionResponseSchema, enrollContinuationSchema]) }],
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Invalid recovery code, or pending sign-in missing, expired, tampered, or no longer valid for this user', schema: pendingErrorSchema },

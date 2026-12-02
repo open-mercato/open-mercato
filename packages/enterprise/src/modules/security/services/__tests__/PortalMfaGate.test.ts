@@ -12,7 +12,7 @@ import { defaultSecurityModuleConfig, type SecurityModuleConfig } from '../../li
 import * as securityConfig from '../../lib/security-config'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { createPortalMfaFailureLimiter } from '../../lib/portal-mfa-failure-limiter'
-import { PortalMfaGate, buildPortalMfaRedirect } from '../PortalMfaGate'
+import { PortalMfaGate, buildPortalMfaRedirect, decidePortalMfaStep } from '../PortalMfaGate'
 
 jest.mock('@open-mercato/core/bootstrap', () => ({ getCachedRateLimiterService: jest.fn(() => null) }))
 
@@ -222,25 +222,30 @@ describe('PortalMfaGate', () => {
       })
     })
 
-    it('treats a method excluded by policy allowedMethods as not enrolled and requires enrolment', async () => {
-      const { gate } = setup({
+    it('challenges an enrolled method the policy no longer allows instead of skipping to enrolment', async () => {
+      const { gate, mfaVerificationService } = setup({
         methods: [buildMethod('otp_email')],
         policy: buildPolicy({ allowedMethods: ['totp'] }),
       })
 
       const decision = await gate.evaluate(buildInput())
 
-      expect(decision).toMatchObject({ action: 'intercept', body: { mfa_step: 'enroll' } })
+      expect(decision).toMatchObject({ action: 'intercept', body: { mfa_step: 'challenge' } })
+      expect(mfaVerificationService.createChallenge).toHaveBeenCalledWith(
+        { type: 'customer_user', id: USER_ID },
+        expect.objectContaining({ step: MfaChallengeStep.CHALLENGE }),
+      )
     })
 
-    it('treats a method excluded by policy allowedMethods as not enrolled and passes within the grace period', async () => {
-      const { gate, mfaVerificationService } = setup({
+    it('challenges an enrolled method the policy no longer allows within the grace period', async () => {
+      const { gate } = setup({
         methods: [buildMethod('otp_email')],
         policy: buildPolicy({ allowedMethods: ['totp'], enforcementDeadline: new Date(Date.now() + DAY_MS) }),
       })
 
-      await expect(gate.evaluate(buildInput())).resolves.toEqual({ action: 'pass' })
-      expect(mfaVerificationService.createChallenge).not.toHaveBeenCalled()
+      const decision = await gate.evaluate(buildInput())
+
+      expect(decision).toMatchObject({ action: 'intercept', body: { mfa_step: 'challenge' } })
     })
 
     it('ignores methods recorded under another tenant', async () => {
@@ -277,6 +282,89 @@ describe('PortalMfaGate', () => {
       const { gate } = setup({ resolved: false, methods: [buildMethod('totp')] })
 
       await expect(gate.evaluate(buildInput())).rejects.toThrow()
+    })
+  })
+
+  describe('after a verified factor', () => {
+    it('requires enrolment when only disallowed methods are enrolled and the deadline has passed', async () => {
+      const { gate, mfaVerificationService } = setup({
+        methods: [buildMethod('totp')],
+        policy: buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: new Date(Date.now() - DAY_MS) }),
+      })
+
+      const decision = await gate.evaluate(buildInput(), { factorVerified: true })
+
+      expect(decision).toMatchObject({ action: 'intercept', body: { mfa_step: 'enroll', redirect: '/acme/portal/mfa/setup' } })
+      expect(mfaVerificationService.createChallenge).toHaveBeenCalledWith(
+        { type: 'customer_user', id: USER_ID },
+        expect.objectContaining({ step: MfaChallengeStep.ENROLL }),
+      )
+    })
+
+    it('requires enrolment when only disallowed methods are enrolled and the policy has no deadline', async () => {
+      const { gate } = setup({
+        methods: [buildMethod('totp')],
+        policy: buildPolicy({ allowedMethods: ['passkey'] }),
+      })
+
+      await expect(gate.evaluate(buildInput(), { factorVerified: true })).resolves.toMatchObject({
+        action: 'intercept',
+        body: { mfa_step: 'enroll' },
+      })
+    })
+
+    it('passes during the grace period even when only disallowed methods are enrolled', async () => {
+      const { gate, mfaVerificationService } = setup({
+        methods: [buildMethod('totp')],
+        policy: buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: new Date(Date.now() + DAY_MS) }),
+      })
+
+      await expect(gate.evaluate(buildInput(), { factorVerified: true })).resolves.toEqual({ action: 'pass' })
+      expect(mfaVerificationService.createChallenge).not.toHaveBeenCalled()
+    })
+
+    it('passes when an enrolled method is allowed by the policy', async () => {
+      const { gate } = setup({
+        methods: [buildMethod('totp'), buildMethod('passkey')],
+        policy: buildPolicy({ allowedMethods: ['passkey'] }),
+      })
+
+      await expect(gate.evaluate(buildInput(), { factorVerified: true })).resolves.toEqual({ action: 'pass' })
+    })
+
+    it('passes when the policy is not enforced or lists no allowed methods', async () => {
+      const notEnforced = setup({ methods: [buildMethod('totp')], policy: buildPolicy({ isEnforced: false, allowedMethods: ['passkey'] }) })
+      const anyMethod = setup({ methods: [buildMethod('totp')], policy: buildPolicy({ allowedMethods: [] }) })
+
+      await expect(notEnforced.gate.evaluate(buildInput(), { factorVerified: true })).resolves.toEqual({ action: 'pass' })
+      await expect(anyMethod.gate.evaluate(buildInput(), { factorVerified: true })).resolves.toEqual({ action: 'pass' })
+    })
+
+    it('passes under emergency bypass without repeating the bypass notification', async () => {
+      const { gate } = setup({ emergencyBypass: true, methods: [buildMethod('totp')], policy: buildPolicy({ allowedMethods: ['passkey'] }) })
+
+      await expect(gate.evaluate(buildInput(), { factorVerified: true })).resolves.toEqual({ action: 'pass' })
+      expect(mockRequestBypassNotification).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('decidePortalMfaStep', () => {
+    const now = new Date('2026-12-02T12:00:00.000Z')
+    const past = new Date(now.getTime() - DAY_MS)
+    const future = new Date(now.getTime() + DAY_MS)
+
+    it.each([
+      ['no methods, no policy', [], null, false, 'pass'],
+      ['no methods, enforced without deadline', [], buildPolicy(), false, 'enroll'],
+      ['no methods, enforced in grace', [], buildPolicy({ enforcementDeadline: future }), false, 'pass'],
+      ['allowed method', ['totp'], buildPolicy({ allowedMethods: ['totp'] }), false, 'challenge'],
+      ['disallowed method, overdue', ['totp'], buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: past }), false, 'challenge'],
+      ['disallowed method verified, overdue', ['totp'], buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: past }), true, 'enroll'],
+      ['disallowed method verified, grace', ['totp'], buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: future }), true, 'pass'],
+      ['allowed method verified, overdue', ['passkey'], buildPolicy({ allowedMethods: ['passkey'], enforcementDeadline: past }), true, 'pass'],
+    ])('%s -> %s', (_label, types, policy, factorVerified, expected) => {
+      const methods = (types as string[]).map((type) => buildMethod(type))
+      expect(decidePortalMfaStep(methods, policy as MfaEnforcementPolicy | null, now, { factorVerified: factorVerified as boolean })).toBe(expected)
     })
   })
 

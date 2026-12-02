@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { EnforcementAudience } from '../../../../../data/constants'
 import { portalMfaConfirmRequestSchema, portalMfaSetupRequestSchema } from '../../../../../data/validators'
+import { isMethodAllowedByPolicy } from '../../../../../services/PortalMfaGate'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../../openapi'
 import { securityApiError } from '../../../../i18n'
 import { mapMfaError, readJsonRecord, readString } from '../../../../mfa/_shared'
@@ -12,6 +14,7 @@ import {
   type PortalMfaCustomerContext,
 } from '../../_shared'
 import {
+  PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE,
   completePortalMfaSignIn,
   loadPortalPendingChallenge,
   mapPortalChallengeError,
@@ -51,6 +54,19 @@ export const metadata = {
 
 type ProviderRouteContext = { params: Promise<{ providername: string }> }
 
+async function rejectMethodOutsidePortalPolicy(
+  context: PortalMfaPendingContext,
+  providerType: string,
+): Promise<NextResponse | null> {
+  const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+    context.tenantId,
+    context.organizationId ?? undefined,
+    EnforcementAudience.PORTAL,
+  )
+  if (isMethodAllowedByPolicy(providerType, policy)) return null
+  return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
+}
+
 async function mapProviderRouteError(enrollment: PortalMfaEnrollmentContext, error: unknown): Promise<NextResponse> {
   return enrollment.mode === 'pending' ? await mapPortalChallengeError(error) : await mapMfaError(error)
 }
@@ -75,6 +91,8 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
     } else {
       const challenge = await loadPortalPendingChallenge(enrollment.context)
       if (challenge instanceof NextResponse) return challenge
+      const policyError = await rejectMethodOutsidePortalPolicy(enrollment.context, providerType)
+      if (policyError) return policyError
     }
 
     const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, await buildPortalMfaRuntimeContext(context, req))
@@ -115,6 +133,8 @@ async function confirmForPendingEnrollment(
 ): Promise<NextResponse> {
   const challenge = await loadPortalPendingChallenge(context)
   if (challenge instanceof NextResponse) return challenge
+  const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
+  if (policyError) return policyError
 
   const existingMethods = await listPortalActiveMethods(context)
   await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
@@ -158,7 +178,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Begin portal MFA provider setup',
-      description: 'Customer-authenticated with portal.security.mfa.manage; when the customer user already has an active MFA method the body must carry `reauth` (`{ currentPassword }` or `{ methodType: "totp", payload: { code } }`). During forced enrolment the route is pending-authenticated instead (`step: "enroll"` customer_mfa_pending cookie) and requires neither the feature nor `reauth`.',
+      description: 'Customer-authenticated with portal.security.mfa.manage; the body must carry `reauth` — `{ currentPassword }` for the first method, or `{ currentPassword }` / `{ methodType: "totp", payload: { code } }` once the customer user has an active MFA method. During forced enrolment the route is pending-authenticated instead (`step: "enroll"` customer_mfa_pending cookie) and requires neither the feature nor `reauth`, but the provider must be allowed by the effective portal enforcement policy (403 otherwise).',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',
@@ -168,7 +188,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid provider type or payload', schema: securityErrorSchema },
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
-        { status: 403, description: 'Cross-site request, missing feature, or re-authentication required/failed', schema: securityErrorSchema },
+        { status: 403, description: 'Cross-site request, missing feature, re-authentication required/failed, or (forced enrolment) provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
         { status: 409, description: 'Provider already configured', schema: securityErrorSchema },
         { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
@@ -187,7 +207,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid provider type or payload', schema: securityErrorSchema },
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
-        { status: 403, description: 'Cross-site request or missing feature', schema: securityErrorSchema },
+        { status: 403, description: 'Cross-site request, missing feature, or (forced enrolment) provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Setup session not found or customer accounts module unavailable', schema: securityErrorSchema },
         { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
         { status: 429, description: 'Too many requests', schema: securityErrorSchema },

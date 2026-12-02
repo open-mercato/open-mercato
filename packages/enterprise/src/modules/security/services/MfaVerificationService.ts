@@ -372,6 +372,7 @@ export class MfaVerificationService {
   }
 
   private async assertMethodAllowedByPolicy(context: PolicyContext, methodType: string): Promise<void> {
+    if (isCustomerPrincipal(context.principal)) return
     const policy = await this.resolvePolicy(context)
     if (!policy?.isEnforced || !policy.allowedMethods?.length) {
       return
@@ -436,6 +437,7 @@ export class MfaVerificationService {
         orderBy: { createdAt: 'asc' },
       },
     )
+    if (isCustomerPrincipal(principal)) return methods
 
     const policy = await this.resolvePolicy({
       principal,

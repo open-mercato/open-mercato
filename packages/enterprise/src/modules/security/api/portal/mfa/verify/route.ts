@@ -30,6 +30,15 @@ const sessionResponseSchema = z.object({
   redirect: z.string(),
 })
 
+const enrollContinuationSchema = z.object({
+  ok: z.literal(true),
+  mfa_required: z.literal(true),
+  mfa_step: z.literal('enroll'),
+  challenge_id: z.string(),
+  available_methods: z.array(z.object({ type: z.string(), label: z.string(), icon: z.string() })),
+  redirect: z.string(),
+})
+
 const pendingErrorSchema = securityErrorSchema.extend({
   ok: z.literal(false),
   attemptsRemaining: z.number().int().optional(),
@@ -81,12 +90,12 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Verify the portal MFA sign-in challenge and start the customer session',
-      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). On success the challenge is consumed (single use), the pending cookie is cleared and the customer session cookies are issued. Failures count against the challenge attempt cap and the per-principal failure limiter.',
+      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). On success the challenge is consumed (single use), the pending cookie is cleared and the customer session cookies are issued — unless the effective portal policy is overdue and none of the enrolled methods is in its `allowedMethods`, in which case a `step: "enroll"` pending cookie and challenge replace the spent one and the body carries `mfa_step: "enroll"` with the setup-page `redirect`. Failures count against the challenge attempt cap and the per-principal failure limiter.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaVerifyRequestSchema,
       },
-      responses: [{ status: 200, description: 'Second factor verified; customer session issued', schema: sessionResponseSchema }],
+      responses: [{ status: 200, description: 'Second factor verified; customer session issued, or the forced-enrolment continuation when only methods outside an overdue portal policy are enrolled', schema: z.union([sessionResponseSchema, enrollContinuationSchema]) }],
       errors: [
         { status: 400, description: 'Invalid payload or unknown provider', schema: securityErrorSchema },
         { status: 401, description: 'Invalid code (with attemptsRemaining), or pending sign-in missing, expired, tampered, or no longer valid for this user', schema: pendingErrorSchema },

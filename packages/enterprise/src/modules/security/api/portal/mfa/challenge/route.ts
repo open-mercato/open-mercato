@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { EnforcementAudience } from '../../../../data/constants'
+import type { MfaProviderRegistry } from '../../../../lib/mfa-provider-registry'
+import type { MfaProviderSetup } from '../../../../lib/mfa-provider-interface'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { listPortalActiveMethods } from '../_shared'
 import {
@@ -36,6 +38,17 @@ export const metadata = {
   GET: { requireAuth: false },
 }
 
+type ProviderDisplaySource = Pick<MfaProviderSetup, 'type' | 'label' | 'icon' | 'components'>
+
+function toProviderDisplay({ type, label, icon, components }: ProviderDisplaySource) {
+  return {
+    type,
+    label,
+    icon,
+    ...(components ? { components } : {}),
+  }
+}
+
 function lastUsedTimestamp(value: Date | null | undefined): number {
   return value ? new Date(value).getTime() : 0
 }
@@ -48,27 +61,25 @@ export async function GET(req: Request) {
     const challenge = await loadPortalPendingChallenge(context)
     if (challenge instanceof NextResponse) return challenge
 
-    const providers = await context.mfaService.getAvailableProviders(
-      context.tenantId,
-      context.organizationId ?? undefined,
-      EnforcementAudience.PORTAL,
-    )
-    const providerDisplays = providers.map(({ type, label, icon, components }) => ({
-      type,
-      label,
-      icon,
-      ...(components ? { components } : {}),
-    }))
-
     if (context.claims.step === 'enroll') {
+      const providers = await context.mfaService.getAvailableProviders(
+        context.tenantId,
+        context.organizationId ?? undefined,
+        EnforcementAudience.PORTAL,
+      )
       return NextResponse.json({
         challengeId: context.claims.challengeId,
         step: context.claims.step,
         flow: context.claims.flow,
-        availableMethods: providerDisplays,
+        availableMethods: providers.map(toProviderDisplay),
         allowRecoveryCode: false,
       })
     }
+
+    const providerDisplays = context.container
+      .resolve<MfaProviderRegistry>('mfaProviderRegistry')
+      .listForAudience(EnforcementAudience.PORTAL)
+      .map(toProviderDisplay)
 
     const methods = (await listPortalActiveMethods(context))
       .slice()
@@ -99,7 +110,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     GET: {
       summary: 'Describe the pending portal MFA sign-in challenge',
-      description: 'Pending-authenticated via the httpOnly customer_mfa_pending cookie issued by the portal sign-in routes. For `step: "challenge"` returns the enrolled methods allowed by the portal policy (most recently used first) and whether a recovery code can be used; for `step: "enroll"` returns the providers the portal policy allows.',
+      description: 'Pending-authenticated via the httpOnly customer_mfa_pending cookie issued by the portal sign-in routes. For `step: "challenge"` returns every enrolled portal method, including methods the portal policy no longer allows for enrolment (most recently used first) and whether a recovery code can be used; for `step: "enroll"` returns the providers the portal policy allows.',
       responses: [{ status: 200, description: 'Pending challenge details', schema: challengeResponseSchema }],
       errors: [
         { status: 401, description: 'Pending sign-in missing, expired, tampered, or no longer valid for this user', schema: pendingErrorSchema },

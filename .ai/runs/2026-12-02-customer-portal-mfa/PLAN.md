@@ -47,6 +47,7 @@
 | 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | done | 24e95b11dd |
 | 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | e8312d0217 |
 | 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | 9eafbe98f4 |
+| 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | pending |
 
 ## Goal
 
