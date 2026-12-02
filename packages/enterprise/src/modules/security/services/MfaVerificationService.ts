@@ -1,6 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaChallenge, UserMfaMethod } from '../data/entities'
+import {
+  EnforcementAudience,
+  MfaChallenge,
+  MfaChallengeFlow,
+  MfaChallengeStep,
+  type MfaEnforcementPolicy,
+  UserMfaMethod,
+} from '../data/entities'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
 import { emitSecurityEvent } from '../events'
 import type { MfaService } from './MfaService'
@@ -9,6 +16,15 @@ import type { MfaProviderRuntimeContext, MfaVerifyContext } from '../lib/mfa-pro
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
+import {
+  audienceForPrincipal,
+  isCustomerPrincipal,
+  normalizePrincipalType,
+  principalFilter,
+  toMfaPrincipal,
+  type MfaPrincipal,
+  type MfaPrincipalType,
+} from '../lib/mfa-principal'
 
 type AvailableMethod = {
   type: string
@@ -28,6 +44,22 @@ type ChallengeCreationResult = {
 
 export type MfaVerificationAuthScope = {
   userId: string
+  principalType?: MfaPrincipalType
+}
+
+export type MfaChallengeCreationOptions = {
+  flow?: MfaChallengeFlow | null
+  step?: MfaChallengeStep
+  tenantId?: string
+  organizationId?: string | null
+  audience?: EnforcementAudience
+}
+
+type PolicyContext = {
+  principal: MfaPrincipal
+  tenantId?: string | null
+  organizationId?: string | null
+  audience?: EnforcementAudience
 }
 
 export class MfaVerificationServiceError extends Error {
@@ -50,8 +82,22 @@ export class MfaVerificationService {
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
   ) {}
 
-  async createChallenge(userId: string): Promise<ChallengeCreationResult> {
-    const methods = await this.getActiveMethods(userId)
+  async createChallenge(userId: string): Promise<ChallengeCreationResult>
+  async createChallenge(
+    principal: MfaPrincipal,
+    options?: MfaChallengeCreationOptions,
+  ): Promise<ChallengeCreationResult>
+  async createChallenge(
+    principalInput: string | MfaPrincipal,
+    options: MfaChallengeCreationOptions = {},
+  ): Promise<ChallengeCreationResult> {
+    const principal = toMfaPrincipal(principalInput)
+    const step = options.step ?? MfaChallengeStep.CHALLENGE
+    if (step === MfaChallengeStep.ENROLL) {
+      return this.createEnrollmentChallenge(principal, options)
+    }
+
+    const methods = await this.getActiveMethods(principal, options)
     if (methods.length === 0) {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
@@ -72,20 +118,33 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
 
-    const challenge = this.em.create(MfaChallenge, {
-      userId,
+    const challengeId = await this.persistChallenge(principal, {
+      ...options,
+      step,
       tenantId: methods[0].tenantId,
-      expiresAt: new Date(Date.now() + this.securityConfig.mfa.challengeTtlMs),
-      attempts: 0,
-      createdAt: new Date(),
+      organizationId: options.organizationId !== undefined
+        ? options.organizationId
+        : methods[0].organizationId ?? null,
     })
-    this.em.persist(challenge)
-    await this.em.flush()
 
     return {
-      challengeId: challenge.id,
+      challengeId,
       availableMethods,
     }
+  }
+
+  async markChallengeVerified(
+    challengeId: string,
+    principalInput: string | MfaPrincipal,
+    methodType?: string | null,
+  ): Promise<boolean> {
+    const principal = toMfaPrincipal(principalInput)
+    const filter = principalFilter(principal)
+    const rows = await this.em.getConnection().execute<Array<{ id: string }>>(
+      'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL RETURNING id',
+      [new Date(), methodType ?? null, challengeId, filter.userId, filter.principalType],
+    )
+    return rows.length > 0
   }
 
   /**
@@ -115,13 +174,14 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('MFA challenge not found', 404)
     }
     const challenge = await this.getValidChallenge(challengeId, scope)
-    await this.assertMethodAllowedByPolicy(challenge.userId, methodType)
+    const principal = this.challengePrincipal(challenge)
+    await this.assertMethodAllowedByPolicy(this.challengePolicyContext(challenge), methodType)
     const provider = this.mfaProviderRegistry.get(methodType)
     if (!provider) {
       throw new MfaVerificationServiceError(`MFA provider '${methodType}' is not registered`, 400)
     }
 
-    const method = await this.findMethod(challenge.userId, methodType)
+    const method = await this.findMethod(principal, methodType)
     const result = await provider.prepareChallenge(challenge.userId, {
       id: method.id,
       type: method.type,
@@ -173,7 +233,8 @@ export class MfaVerificationService {
       return false
     }
 
-    await this.assertMethodAllowedByPolicy(challenge.userId, methodType)
+    const principal = this.challengePrincipal(challenge)
+    await this.assertMethodAllowedByPolicy(this.challengePolicyContext(challenge), methodType)
 
     if (challenge.methodType && challenge.methodType !== methodType) {
       await this.registerFailedAttempt(challenge)
@@ -186,8 +247,8 @@ export class MfaVerificationService {
     }
 
     const method = challenge.methodId
-      ? await this.findMethodById(challenge.userId, challenge.methodId)
-      : await this.findMethod(challenge.userId, methodType)
+      ? await this.findMethodById(principal, challenge.methodId)
+      : await this.findMethod(principal, methodType)
     const context: MfaVerifyContext | undefined = challenge.providerChallenge
       ? { challenge: challenge.providerChallenge }
       : undefined
@@ -202,12 +263,17 @@ export class MfaVerificationService {
     }, payload, context, runtimeContext)
 
     if (verified) {
+      const claimed = await this.markChallengeVerified(challenge.id, principal, methodType)
+      if (!claimed) {
+        throw new MfaVerificationServiceError('MFA challenge already verified', 400)
+      }
       challenge.verifiedAt = new Date()
       challenge.methodType = methodType
       method.lastUsedAt = new Date()
       await this.em.flush()
       await emitSecurityEvent('security.mfa.verified', {
         userId: challenge.userId,
+        principalType: principal.type,
         challengeId: challenge.id,
         methodType,
       })
@@ -218,17 +284,30 @@ export class MfaVerificationService {
     return false
   }
 
-  async verifyRecoveryCode(userId: string, code: string): Promise<boolean> {
-    return this.mfaService.verifyRecoveryCode(userId, code)
+  async verifyRecoveryCode(userId: string, code: string): Promise<boolean>
+  async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
+  async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
+    return this.mfaService.verifyRecoveryCode(toMfaPrincipal(principalInput), code)
+  }
+
+  async getChallengeForPrincipal(
+    challengeId: string,
+    principalInput: string | MfaPrincipal,
+  ): Promise<MfaChallenge | null> {
+    const principal = toMfaPrincipal(principalInput)
+    return this.em.findOne(MfaChallenge, {
+      id: challengeId,
+      ...principalFilter(principal),
+    })
   }
 
   private async getValidChallenge(
     challengeId: string,
     scope: MfaVerificationAuthScope,
   ): Promise<MfaChallenge> {
-    const challenge = await this.em.findOne(MfaChallenge, {
-      id: challengeId,
-      userId: scope.userId,
+    const challenge = await this.getChallengeForPrincipal(challengeId, {
+      type: normalizePrincipalType(scope.principalType),
+      id: scope.userId,
     })
     if (!challenge) {
       throw new MfaVerificationServiceError('MFA challenge not found', 404)
@@ -242,8 +321,8 @@ export class MfaVerificationService {
     return challenge
   }
 
-  private async assertMethodAllowedByPolicy(userId: string, methodType: string): Promise<void> {
-    const policy = await this.mfaEnforcementService.getEffectivePolicyForUser(userId)
+  private async assertMethodAllowedByPolicy(context: PolicyContext, methodType: string): Promise<void> {
+    const policy = await this.resolvePolicy(context)
     if (!policy?.isEnforced || !policy.allowedMethods?.length) {
       return
     }
@@ -254,27 +333,32 @@ export class MfaVerificationService {
 
   private async registerFailedAttempt(challenge: MfaChallenge): Promise<void> {
     const maxAttempts = this.securityConfig.mfa.maxAttempts
+    const principalType = normalizePrincipalType(challenge.principalType)
     const rows = await this.em.getConnection().execute<Array<{ attempts: number }>>(
-      'UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = ? AND verified_at IS NULL AND attempts < ? RETURNING attempts',
-      [challenge.id, maxAttempts],
+      'UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = ? AND principal_type = ? AND verified_at IS NULL AND attempts < ? RETURNING attempts',
+      [challenge.id, principalType, maxAttempts],
     )
     const updatedAttempts = rows.length > 0 ? Number(rows[0].attempts) : maxAttempts
     challenge.attempts = updatedAttempts
     if (updatedAttempts >= maxAttempts) {
       const now = new Date()
       await this.em.getConnection().execute(
-        'UPDATE mfa_challenges SET expires_at = ? WHERE id = ?',
-        [now, challenge.id],
+        'UPDATE mfa_challenges SET expires_at = ? WHERE id = ? AND principal_type = ?',
+        [now, challenge.id, principalType],
       )
       challenge.expiresAt = now
     }
   }
 
-  private async getActiveMethods(userId: string): Promise<UserMfaMethod[]> {
+  private async getActiveMethods(
+    principal: MfaPrincipal,
+    options: MfaChallengeCreationOptions = {},
+  ): Promise<UserMfaMethod[]> {
     const methods = await this.em.find(
       UserMfaMethod,
       {
-        userId,
+        ...principalFilter(principal),
+        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
         isActive: true,
         deletedAt: null,
       },
@@ -283,7 +367,12 @@ export class MfaVerificationService {
       },
     )
 
-    const policy = await this.mfaEnforcementService.getEffectivePolicyForUser(userId)
+    const policy = await this.resolvePolicy({
+      principal,
+      tenantId: options.tenantId ?? methods[0]?.tenantId ?? null,
+      organizationId: options.organizationId ?? methods[0]?.organizationId ?? null,
+      audience: options.audience,
+    })
     if (!policy?.isEnforced || !policy.allowedMethods?.length) {
       return methods
     }
@@ -291,9 +380,81 @@ export class MfaVerificationService {
     return methods.filter((method) => policy.allowedMethods?.includes(method.type))
   }
 
-  private async findMethod(userId: string, methodType: string): Promise<UserMfaMethod> {
+  private async createEnrollmentChallenge(
+    principal: MfaPrincipal,
+    options: MfaChallengeCreationOptions,
+  ): Promise<ChallengeCreationResult> {
+    if (!options.tenantId) {
+      throw new MfaVerificationServiceError('Tenant is required for an MFA enrolment challenge', 400)
+    }
+    const policy = await this.resolvePolicy({
+      principal,
+      tenantId: options.tenantId,
+      organizationId: options.organizationId ?? null,
+      audience: options.audience,
+    })
+    const allowedMethods = policy?.isEnforced ? policy.allowedMethods ?? null : null
+    const availableMethods = this.mfaProviderRegistry.listAvailable(allowedMethods).map((provider) => ({
+      type: provider.type,
+      label: provider.label,
+      icon: provider.icon,
+      ...(provider.components ? { components: provider.components } : {}),
+    }))
+    const challengeId = await this.persistChallenge(principal, {
+      ...options,
+      step: MfaChallengeStep.ENROLL,
+      tenantId: options.tenantId,
+    })
+    return { challengeId, availableMethods }
+  }
+
+  private async persistChallenge(
+    principal: MfaPrincipal,
+    options: MfaChallengeCreationOptions & { tenantId: string; step: MfaChallengeStep },
+  ): Promise<string> {
+    const challenge = this.em.create(MfaChallenge, {
+      ...principalFilter(principal),
+      tenantId: options.tenantId,
+      ...(options.organizationId !== undefined ? { organizationId: options.organizationId } : {}),
+      ...(options.flow ? { flow: options.flow } : {}),
+      step: options.step,
+      expiresAt: new Date(Date.now() + this.securityConfig.mfa.challengeTtlMs),
+      attempts: 0,
+      createdAt: new Date(),
+    })
+    this.em.persist(challenge)
+    await this.em.flush()
+    return challenge.id
+  }
+
+  private challengePrincipal(challenge: MfaChallenge): MfaPrincipal {
+    return { type: normalizePrincipalType(challenge.principalType), id: challenge.userId }
+  }
+
+  private challengePolicyContext(challenge: MfaChallenge): PolicyContext {
+    return {
+      principal: this.challengePrincipal(challenge),
+      tenantId: challenge.tenantId,
+      organizationId: challenge.organizationId ?? null,
+    }
+  }
+
+  private async resolvePolicy(context: PolicyContext): Promise<MfaEnforcementPolicy | null> {
+    const audience = context.audience ?? audienceForPrincipal(context.principal)
+    if (audience === EnforcementAudience.BACKOFFICE && !isCustomerPrincipal(context.principal)) {
+      return this.mfaEnforcementService.getEffectivePolicyForUser(context.principal.id)
+    }
+    if (!context.tenantId) return null
+    return this.mfaEnforcementService.resolveEffectivePolicy(
+      context.tenantId,
+      context.organizationId ?? undefined,
+      audience,
+    )
+  }
+
+  private async findMethod(principal: MfaPrincipal, methodType: string): Promise<UserMfaMethod> {
     const method = await findOneWithDecryption(this.em, UserMfaMethod, {
-      userId,
+      ...principalFilter(principal),
       type: methodType,
       isActive: true,
       deletedAt: null,
@@ -304,10 +465,10 @@ export class MfaVerificationService {
     return method
   }
 
-  private async findMethodById(userId: string, methodId: string): Promise<UserMfaMethod> {
+  private async findMethodById(principal: MfaPrincipal, methodId: string): Promise<UserMfaMethod> {
     const method = await findOneWithDecryption(this.em, UserMfaMethod, {
       id: methodId,
-      userId,
+      ...principalFilter(principal),
       isActive: true,
       deletedAt: null,
     })

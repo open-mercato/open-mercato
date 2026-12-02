@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { UserMfaMethod } from '../data/entities'
+import { PrincipalType, UserMfaMethod } from '../data/entities'
 import { removeMfaMethodSchema } from '../data/validators'
 import type { MfaService } from '../services/MfaService'
 
@@ -82,6 +82,7 @@ registerCommand({
     const method = await em.findOne(UserMfaMethod, {
       id: parsed.data.id,
       userId: ctx.auth.sub,
+      principalType: PrincipalType.USER,
       deletedAt: null,
     })
     return { before: method ? captureMethodSnapshot(method) : null }
@@ -111,7 +112,7 @@ registerCommand({
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const payload = removeMfaMethodSchema.parse(input)
-    const method = await em.findOne(UserMfaMethod, { id: payload.id })
+    const method = await em.findOne(UserMfaMethod, { id: payload.id, principalType: PrincipalType.USER })
     const before = (snapshots.before as RemoveMfaMethodUndoPayload['before']) ?? null
     const after = method ? captureMethodSnapshot(method) : null
     return {
@@ -138,10 +139,11 @@ registerCommand({
     if (!before) return
 
     const em = ctx.container.resolve<EntityManager>('em')
-    const method = await em.findOne(UserMfaMethod, { id: before.id })
+    const method = await em.findOne(UserMfaMethod, { id: before.id, principalType: PrincipalType.USER })
     if (!method) {
       const restored = em.create(UserMfaMethod, {
         id: before.id,
+        principalType: PrincipalType.USER,
         userId: before.userId,
         tenantId: before.tenantId,
         organizationId: before.organizationId,

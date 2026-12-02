@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  EnforcementAudience,
   EnforcementScope,
   MfaEnforcementPolicy,
   UserMfaMethod,
@@ -19,6 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 type PolicyRow = {
   id: string
+  audience?: EnforcementAudience
   scope: EnforcementScope
   tenantId: string | null
   organizationId: string | null
@@ -40,6 +42,8 @@ type UserRow = {
 
 type MethodRow = {
   id: string
+  principalType?: string
+  tenantId?: string
   userId: string
   type: string
   isActive: boolean
@@ -57,6 +61,7 @@ function createContext() {
       if (entity === MfaEnforcementPolicy) {
         return {
           id: `policy-${policies.length + 1}`,
+          audience: (data.audience as EnforcementAudience | undefined) ?? EnforcementAudience.BACKOFFICE,
           scope: data.scope as EnforcementScope,
           tenantId: (data.tenantId as string | null | undefined) ?? null,
           organizationId: (data.organizationId as string | null | undefined) ?? null,
@@ -80,12 +85,15 @@ function createContext() {
       if ('id' in query) {
         return (
           policies.find(
-            (item) => item.id === query.id && item.deletedAt === (query.deletedAt as Date | null),
+            (item) => item.id === query.id
+              && item.deletedAt === (query.deletedAt as Date | null)
+              && (query.audience === undefined || (item.audience ?? EnforcementAudience.BACKOFFICE) === query.audience),
           ) ?? null
         )
       }
       return (
         policies.find((item) => {
+          if (query.audience !== undefined && (item.audience ?? EnforcementAudience.BACKOFFICE) !== query.audience) return false
           if (item.scope !== query.scope) return false
           if (item.tenantId !== ((query.tenantId as string | null | undefined) ?? null)) return false
           if (item.organizationId !== ((query.organizationId as string | null | undefined) ?? null)) return false
@@ -106,6 +114,7 @@ function createContext() {
 
       if (entity === UserMfaMethod) {
         return methods.filter((row) => {
+          if (query.principalType !== undefined && (row.principalType ?? 'user') !== query.principalType) return false
           if (row.isActive !== query.isActive) return false
           if (row.deletedAt !== ((query.deletedAt as Date | null | undefined) ?? null)) return false
 
@@ -129,6 +138,8 @@ function createContext() {
       if (entity !== UserMfaMethod) return 0
       return methods.filter((row) => {
         if (row.userId !== query.userId) return false
+        if (query.principalType !== undefined && (row.principalType ?? 'user') !== query.principalType) return false
+        if (query.tenantId !== undefined && row.tenantId !== query.tenantId) return false
         if (row.isActive !== query.isActive) return false
         if (row.deletedAt !== ((query.deletedAt as Date | null | undefined) ?? null)) return false
         if (query.type) {
@@ -1049,5 +1060,176 @@ describe('MfaEnforcementService', () => {
     await expect(service.checkUserCompliance('user-1')).resolves.toEqual({ compliant: false, enforced: true, deadline })
     expect(em.execute).toHaveBeenCalledTimes(1)
     expect(mockedFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  describe('audience isolation', () => {
+    function policyRow(overrides: Partial<PolicyRow> & Pick<PolicyRow, 'id' | 'scope'>): PolicyRow {
+      return {
+        tenantId: null,
+        organizationId: null,
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+        ...overrides,
+      }
+    }
+
+    test('resolveEffectivePolicy ignores portal policies for the backoffice audience and vice versa', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }),
+        policyRow({ id: 'backoffice-platform', audience: EnforcementAudience.BACKOFFICE, scope: EnforcementScope.PLATFORM }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1')).resolves.toMatchObject({ id: 'backoffice-platform' })
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.BACKOFFICE))
+        .resolves.toMatchObject({ id: 'backoffice-platform' })
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-tenant' })
+      await expect(service.isEnforced('tenant-2')).resolves.toMatchObject({ enforced: true, policy: { id: 'backoffice-platform' } })
+    })
+
+    test('portal resolution returns null when only backoffice policies exist', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'backoffice-tenant', scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      await expect(service.resolveEffectivePolicy('tenant-1', null, EnforcementAudience.PORTAL)).resolves.toBeNull()
+    })
+
+    test('getEffectivePolicyForUser never sees a portal policy', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+      mockedFindOneWithDecryption.mockResolvedValueOnce({ id: 'user-1', tenantId: 'tenant-1', organizationId: null } as User)
+
+      await expect(service.getEffectivePolicyForUser('user-1')).resolves.toBeNull()
+    })
+
+    test('createPolicy uniqueness is per audience and defaults new rows to backoffice', async () => {
+      const { service, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      const created = await service.createPolicy(
+        { scope: EnforcementScope.TENANT, tenantId: 'tenant-1', isEnforced: true },
+        'admin-1',
+        { tenantId: 'tenant-1', isSuperAdmin: false },
+      )
+
+      expect(created.id).not.toBe('portal-tenant')
+      expect(created.audience).toBe(EnforcementAudience.BACKOFFICE)
+      expect(policies).toHaveLength(2)
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.enforcement.created', expect.objectContaining({
+        audience: EnforcementAudience.BACKOFFICE,
+      }))
+    })
+
+    test('listPolicies and by-id lookups stay on the backoffice audience', async () => {
+      const { service, em, policies } = createContext()
+      policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
+
+      await service.listPolicies(undefined, { tenantId: 'tenant-1', isSuperAdmin: true })
+      await expect(service.getPolicyById('portal-tenant')).resolves.toBeNull()
+      await expect(
+        service.deletePolicy('portal-tenant', { tenantId: 'tenant-1', isSuperAdmin: true }),
+      ).rejects.toMatchObject({ statusCode: 404 })
+
+      expect(em.find).toHaveBeenCalledWith(
+        MfaEnforcementPolicy,
+        expect.objectContaining({ audience: EnforcementAudience.BACKOFFICE }),
+        expect.anything(),
+      )
+      expect(policies[0].deletedAt).toBeNull()
+    })
+
+    test('checkUserCompliance restricts the statement to user principals and backoffice policies', async () => {
+      const { service, em } = createContext()
+      em.execute.mockResolvedValueOnce([{ compliant: true, enforced: false, deadline_ms: null }])
+
+      await service.checkUserCompliance('user-1')
+
+      const [sql, params] = em.execute.mock.calls[0] as [string, unknown[]]
+      expect(sql).toContain('method.principal_type = ?')
+      expect(sql).toContain('audience = ?')
+      expect(params.slice(0, 2)).toEqual(['user', EnforcementAudience.BACKOFFICE])
+    })
+
+    test('getComplianceReport only counts user-principal methods', async () => {
+      const { service, users, methods } = createContext()
+      users.push({ id: 'shared-id', tenantId: 'tenant-1', organizationId: null, deletedAt: null })
+      methods.push({ id: 'method-1', principalType: 'customer_user', userId: 'shared-id', type: 'totp', isActive: true, deletedAt: null })
+
+      const report = await service.getComplianceReport(EnforcementScope.TENANT, 'tenant-1')
+
+      expect(report).toMatchObject({ total: 1, enrolled: 0 })
+    })
+  })
+
+  describe('checkPrincipalCompliance', () => {
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+
+    test('delegates user principals to checkUserCompliance', async () => {
+      const { service, em } = createContext()
+      em.execute.mockResolvedValueOnce([{ compliant: true, enforced: false, deadline_ms: null }])
+
+      await expect(service.checkPrincipalCompliance('user-1')).resolves.toEqual({ compliant: true, enforced: false })
+      expect(em.execute).toHaveBeenCalledTimes(1)
+    })
+
+    test('reports a customer as compliant when no portal policy is enforced', async () => {
+      const { service, policies } = createContext()
+      policies.push({
+        id: 'backoffice-tenant',
+        scope: EnforcementScope.TENANT,
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      })
+
+      await expect(service.checkPrincipalCompliance(customerPrincipal, { tenantId: 'tenant-1' }))
+        .resolves.toEqual({ compliant: true, enforced: false })
+    })
+
+    test('counts only customer-principal methods allowed by the portal policy', async () => {
+      const { service, policies, methods } = createContext()
+      const deadline = new Date('2027-01-01T00:00:00Z')
+      policies.push({
+        id: 'portal-tenant',
+        audience: EnforcementAudience.PORTAL,
+        scope: EnforcementScope.TENANT,
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isEnforced: true,
+        allowedMethods: ['totp'],
+        enforcementDeadline: deadline,
+        enforcedBy: 'admin-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      })
+      methods.push({ id: 'user-method', principalType: 'user', tenantId: 'tenant-1', userId: 'customer-1', type: 'totp', isActive: true, deletedAt: null })
+
+      await expect(service.checkPrincipalCompliance(customerPrincipal, { tenantId: 'tenant-1', organizationId: 'org-1' }))
+        .resolves.toEqual({ compliant: false, enforced: true, deadline })
+
+      methods.push({ id: 'customer-method', principalType: 'customer_user', tenantId: 'tenant-1', userId: 'customer-1', type: 'totp', isActive: true, deletedAt: null })
+
+      await expect(service.checkPrincipalCompliance(customerPrincipal, { tenantId: 'tenant-1', organizationId: 'org-1' }))
+        .resolves.toEqual({ compliant: true, enforced: true, deadline })
+    })
+
+    test('requires a tenant for customer principals', async () => {
+      const { service } = createContext()
+
+      await expect(service.checkPrincipalCompliance(customerPrincipal)).rejects.toMatchObject({ statusCode: 400 })
+    })
   })
 })

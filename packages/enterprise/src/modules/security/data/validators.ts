@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
-import { ChallengeMethod, EnforcementScope } from './entities'
+import { ChallengeMethod, EnforcementAudience, EnforcementScope } from './entities'
 import { readSecurityModuleConfig } from '../lib/security-config'
 
 const passwordSchema = buildPasswordSchema()
@@ -29,7 +29,16 @@ export const removeMfaMethodSchema = z.object({
 
 export const regenerateRecoveryCodesSchema = z.object({})
 
+export const PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE = 'Portal enforcement policies are not supported yet'
+
+export const enforcementAudienceSchema = z
+  .nativeEnum(EnforcementAudience)
+  .refine((audience) => audience !== EnforcementAudience.PORTAL, {
+    message: PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE,
+  })
+
 export const enforcementPolicySchema = z.object({
+  audience: enforcementAudienceSchema.optional(),
   scope: z.nativeEnum(EnforcementScope),
   tenantId: z.string().uuid().nullable().optional(),
   organizationId: z.string().uuid().nullable().optional(),

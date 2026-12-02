@@ -7,6 +7,7 @@ import {
   type SecurityModuleConfig,
 } from '../../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../../lib/mfa-error-codes'
+import { MfaChallengeFlow, MfaChallengeStep } from '../../data/entities'
 import { MfaVerificationService } from '../MfaVerificationService'
 import type { MfaEnforcementService } from '../MfaEnforcementService'
 
@@ -37,7 +38,20 @@ function createProvider(overrides?: Partial<MfaProviderInterface>): MfaProviderI
 function createServiceContext(
   securityConfig: SecurityModuleConfig = defaultSecurityModuleConfig,
 ) {
-  const methods = [
+  const methods: Array<{
+    id: string
+    principalType?: string
+    userId: string
+    tenantId: string
+    organizationId?: string | null
+    type: string
+    isActive: boolean
+    secret?: string
+    providerMetadata: Record<string, unknown>
+    deletedAt: Date | null
+    createdAt: Date
+    lastUsedAt: Date | null
+  }> = [
     {
       id: 'method-1',
       userId: 'user-1',
@@ -54,8 +68,12 @@ function createServiceContext(
 
   const challenges: Array<{
     id: string
+    principalType: string
     userId: string
     tenantId: string
+    organizationId?: string | null
+    flow?: string | null
+    step?: string
     attempts: number
     expiresAt: Date
     methodType?: string | null
@@ -66,8 +84,8 @@ function createServiceContext(
 
   const execute = jest.fn(async (sql: string, params: unknown[]) => {
     if (sql.startsWith('UPDATE mfa_challenges SET attempts = attempts + 1')) {
-      const [id, maxAttempts] = params as [string, number]
-      const challenge = challenges.find((item) => item.id === id)
+      const [id, principalType, maxAttempts] = params as [string, string, number]
+      const challenge = challenges.find((item) => item.id === id && item.principalType === principalType)
       if (!challenge || challenge.verifiedAt || challenge.attempts >= maxAttempts) {
         return []
       }
@@ -75,12 +93,21 @@ function createServiceContext(
       return [{ attempts: challenge.attempts }]
     }
     if (sql.startsWith('UPDATE mfa_challenges SET expires_at')) {
-      const [expiresAt, id] = params as [Date, string]
-      const challenge = challenges.find((item) => item.id === id)
+      const [expiresAt, id, principalType] = params as [Date, string, string]
+      const challenge = challenges.find((item) => item.id === id && item.principalType === principalType)
       if (challenge) {
         challenge.expiresAt = expiresAt
       }
       return []
+    }
+    if (sql.startsWith('UPDATE mfa_challenges SET verified_at')) {
+      const [verifiedAt, methodType, id, userId, principalType] = params as [Date, string | null, string, string, string]
+      const challenge = challenges.find((item) =>
+        item.id === id && item.userId === userId && item.principalType === principalType && !item.verifiedAt)
+      if (!challenge) return []
+      challenge.verifiedAt = verifiedAt
+      if (methodType) challenge.methodType = methodType
+      return [{ id: challenge.id }]
     }
     return []
   })
@@ -88,8 +115,12 @@ function createServiceContext(
   const em = {
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
       id: `challenge-${challenges.length + 1}`,
+      principalType: String(data.principalType ?? 'user'),
       userId: String(data.userId),
       tenantId: String(data.tenantId),
+      organizationId: (data.organizationId as string | null | undefined) ?? null,
+      flow: (data.flow as string | null | undefined) ?? null,
+      step: String(data.step ?? 'challenge'),
       attempts: Number(data.attempts ?? 0),
       expiresAt: data.expiresAt as Date,
       methodType: null,
@@ -102,13 +133,15 @@ function createServiceContext(
     }),
     flush: jest.fn().mockResolvedValue(undefined),
     getConnection: jest.fn(() => ({ execute })),
-    find: jest.fn(async () => methods),
+    find: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => methods.filter((item) =>
+      item.userId === query.userId && (item.principalType ?? 'user') === query.principalType)),
     findOne: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => {
       if ('id' in query && 'userId' in query && 'isActive' in query) {
         return methods.find(
           (item) =>
             item.id === query.id &&
             item.userId === query.userId &&
+            (item.principalType ?? 'user') === query.principalType &&
             item.isActive === query.isActive &&
             item.deletedAt === query.deletedAt,
         ) ?? null
@@ -117,12 +150,14 @@ function createServiceContext(
         return challenges.find(
           (item) =>
             item.id === query.id &&
-            (!('userId' in query) || item.userId === query.userId),
+            (!('userId' in query) || item.userId === query.userId) &&
+            (!('principalType' in query) || item.principalType === query.principalType),
         ) ?? null
       }
       return methods.find(
         (item) =>
           item.userId === query.userId &&
+          (item.principalType ?? 'user') === query.principalType &&
           item.type === query.type &&
           item.isActive === query.isActive &&
           item.deletedAt === query.deletedAt,
@@ -139,7 +174,8 @@ function createServiceContext(
   }
 
   const mfaEnforcementService = {
-    getEffectivePolicyForUser: jest.fn(async () => null),
+    getEffectivePolicyForUser: jest.fn(async (): Promise<unknown> => null),
+    resolveEffectivePolicy: jest.fn(async (): Promise<unknown> => null),
   }
 
   const service = new MfaVerificationService(
@@ -274,6 +310,7 @@ describe('MfaVerificationService', () => {
     expect(methods[0].lastUsedAt).toBeInstanceOf(Date)
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.verified', {
       userId: 'user-1',
+      principalType: 'user',
       challengeId: 'challenge-1',
       methodType: 'totp',
     })
@@ -358,7 +395,7 @@ describe('MfaVerificationService', () => {
     const execute = em.getConnection().execute as jest.Mock
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE mfa_challenges SET attempts = attempts + 1'),
-      [created.challengeId, defaultSecurityModuleConfig.mfa.maxAttempts],
+      [created.challengeId, 'user', defaultSecurityModuleConfig.mfa.maxAttempts],
     )
   })
 
@@ -541,6 +578,150 @@ describe('MfaVerificationService', () => {
     const result = await service.verifyRecoveryCode('user-1', 'AABBCCDDEE')
 
     expect(result).toBe(true)
-    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith('user-1', 'AABBCCDDEE')
+    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'user', id: 'user-1' }, 'AABBCCDDEE')
+  })
+
+  test('verifyRecoveryCode forwards a customer principal to MfaService', async () => {
+    const { service, mfaService } = createServiceContext()
+
+    await service.verifyRecoveryCode({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
+
+    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
+  })
+
+  test('verifyChallenge rejects a replay when the atomic verified_at claim loses the race', async () => {
+    const { service, challenges, em } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+    const execute = em.getConnection().execute as jest.Mock
+    execute.mockImplementationOnce(async () => {
+      challenges[0].verifiedAt = new Date()
+      return []
+    })
+
+    await expect(
+      service.verifyChallenge(created.challengeId, 'totp', { code: '123456' }, undefined, { userId: 'user-1' }),
+    ).rejects.toMatchObject({ statusCode: 400, message: 'MFA challenge already verified' })
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL RETURNING id'),
+      [expect.any(Date), 'totp', created.challengeId, 'user-1', 'user'],
+    )
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
+  test('markChallengeVerified is single-use', async () => {
+    const { service } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+
+    await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(true)
+    await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+  })
+
+  describe('customer_user principal', () => {
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+
+    function addCustomerMethod(methods: ReturnType<typeof createServiceContext>['methods'], type = 'totp') {
+      methods.push({
+        id: `customer-method-${methods.length + 1}`,
+        principalType: 'customer_user',
+        userId: 'customer-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        type,
+        isActive: true,
+        secret: 'SECRET',
+        providerMetadata: {},
+        deletedAt: null,
+        createdAt: new Date(),
+        lastUsedAt: null,
+      })
+    }
+
+    test('createChallenge persists principal type, flow, step and organization', async () => {
+      const { service, em, methods, challenges, mfaEnforcementService } = createServiceContext()
+      addCustomerMethod(methods)
+
+      await service.createChallenge(customerPrincipal, {
+        flow: MfaChallengeFlow.MAGIC_LINK,
+        organizationId: 'org-1',
+      })
+
+      expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        principalType: 'customer_user',
+        userId: 'customer-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        flow: 'magic_link',
+        step: 'challenge',
+      }))
+      expect(challenges[0]).toMatchObject({ principalType: 'customer_user', step: 'challenge', flow: 'magic_link' })
+      expect(mfaEnforcementService.getEffectivePolicyForUser).not.toHaveBeenCalled()
+      expect(mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith('tenant-1', 'org-1', 'portal')
+    })
+
+    test('createChallenge ignores backoffice methods of the same id', async () => {
+      const { service } = createServiceContext()
+
+      await expect(service.createChallenge({ type: 'customer_user', id: 'user-1' })).rejects.toMatchObject({
+        statusCode: 400,
+        code: MFA_NO_METHODS_CONFIGURED_CODE,
+      })
+    })
+
+    test('createChallenge applies the portal policy allowed methods', async () => {
+      const { service, methods, mfaEnforcementService } = createServiceContext()
+      addCustomerMethod(methods)
+      mfaEnforcementService.resolveEffectivePolicy.mockResolvedValue({
+        id: 'policy-portal',
+        isEnforced: true,
+        allowedMethods: ['passkey'],
+      })
+
+      await expect(service.createChallenge(customerPrincipal)).rejects.toMatchObject({ statusCode: 400 })
+    })
+
+    test('createChallenge in the enroll step needs no methods and lists policy-allowed providers', async () => {
+      const { service, registry, challenges, mfaEnforcementService } = createServiceContext()
+      registry.register(createProvider({ type: 'passkey', label: 'Passkey', icon: 'Key' }))
+      mfaEnforcementService.resolveEffectivePolicy.mockResolvedValue({
+        id: 'policy-portal',
+        isEnforced: true,
+        allowedMethods: ['totp'],
+      })
+
+      const result = await service.createChallenge(customerPrincipal, {
+        step: MfaChallengeStep.ENROLL,
+        flow: MfaChallengeFlow.INVITATION,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+
+      expect(result.availableMethods.map((method) => method.type)).toEqual(['totp'])
+      expect(challenges[0]).toMatchObject({ principalType: 'customer_user', step: 'enroll', tenantId: 'tenant-1' })
+    })
+
+    test('a customer challenge is invisible to the backoffice scope and verifies with the customer scope', async () => {
+      const { service, methods, challenges } = createServiceContext()
+      addCustomerMethod(methods)
+      const created = await service.createChallenge(customerPrincipal)
+
+      await expect(
+        service.verifyChallenge(created.challengeId, 'totp', { code: '123456' }, undefined, { userId: 'customer-1' }),
+      ).rejects.toMatchObject({ statusCode: 404 })
+
+      const verified = await service.verifyChallenge(
+        created.challengeId,
+        'totp',
+        { code: '123456' },
+        undefined,
+        { userId: 'customer-1', principalType: 'customer_user' },
+      )
+
+      expect(verified).toBe(true)
+      expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.verified', expect.objectContaining({
+        userId: 'customer-1',
+        principalType: 'customer_user',
+      }))
+    })
   })
 })

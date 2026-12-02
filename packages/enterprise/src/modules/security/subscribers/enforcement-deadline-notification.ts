@@ -5,7 +5,7 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import EnforcementDeadlineEmail from '../emails/enforcement-deadline'
-import { MfaEnforcementPolicy, UserMfaMethod } from '../data/entities'
+import { EnforcementAudience, MfaEnforcementPolicy, PrincipalType, UserMfaMethod } from '../data/entities'
 import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
 import { notificationTypes } from '../notifications'
 
@@ -153,6 +153,7 @@ export async function notifyEnforcementPolicyChange(
   const notificationService = inAppNotificationsAvailable(ctx) ? resolveNotificationService(ctx) : null
   const policy = await em.findOne(MfaEnforcementPolicy, {
     id: payload.policyId,
+    audience: EnforcementAudience.BACKOFFICE,
     deletedAt: null,
   })
   if (!policy?.isEnforced) return
@@ -161,6 +162,7 @@ export async function notifyEnforcementPolicyChange(
   if (users.length === 0) return
 
   const methods = await em.find(UserMfaMethod, {
+    principalType: PrincipalType.USER,
     userId: { $in: users.map((user) => user.id) },
     isActive: true,
     deletedAt: null,

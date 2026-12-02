@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { EnforcementScope } from '../../../data/entities'
+import {
+  enforcementPolicySchema,
+  PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE,
+  updateEnforcementPolicySchema,
+} from '../../../data/validators'
 import { GET, POST } from '../route'
 import {
   assertActorOwnsEnforcementScope,
@@ -94,4 +99,51 @@ describe('security enforcement list/create route', () => {
     expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(expect.anything(), EnforcementScope.TENANT, tenantA)
     expect(commandExecute).toHaveBeenCalled()
   })
+
+  test('create rejects the portal audience with 400 until portal enforcement ships', async () => {
+    const commandExecute = jest.fn()
+    mockedResolveEnforcementContext.mockResolvedValue(buildContext({ commandExecute }))
+
+    const req = new Request('https://example.test/api/security/enforcement', {
+      method: 'POST',
+      body: JSON.stringify({ audience: 'portal', scope: 'tenant', tenantId: tenantA, isEnforced: true }),
+    })
+    const response = await POST(req)
+
+    expect(response.status).toBe(400)
+    expect(commandExecute).not.toHaveBeenCalled()
+  })
+
+  test('create accepts an explicit backoffice audience', async () => {
+    const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
+    mockedResolveEnforcementContext.mockResolvedValue(buildContext({ commandExecute }))
+
+    const req = new Request('https://example.test/api/security/enforcement', {
+      method: 'POST',
+      body: JSON.stringify({ audience: 'backoffice', scope: 'tenant', tenantId: tenantA, isEnforced: true }),
+    })
+    const response = await POST(req)
+
+    expect(response.status).toBe(201)
+    expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
+      input: expect.objectContaining({ audience: 'backoffice' }),
+    }))
+  })
 })
+
+describe('enforcement policy audience validation', () => {
+  test('create and update schemas reject the portal audience and accept backoffice or no audience', () => {
+    const base = { scope: EnforcementScope.TENANT, tenantId: tenantA }
+
+    const portalCreate = enforcementPolicySchema.safeParse({ ...base, audience: 'portal' })
+    expect(portalCreate.success).toBe(false)
+    expect(portalCreate.error?.issues[0]?.message).toBe(PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE)
+    expect(updateEnforcementPolicySchema.safeParse({ audience: 'portal' }).success).toBe(false)
+    expect(enforcementPolicySchema.safeParse({ ...base, audience: 'unknown' }).success).toBe(false)
+
+    expect(enforcementPolicySchema.safeParse({ ...base, audience: 'backoffice' }).success).toBe(true)
+    expect(enforcementPolicySchema.safeParse(base).success).toBe(true)
+    expect(updateEnforcementPolicySchema.safeParse({ audience: 'backoffice' }).success).toBe(true)
+  })
+})
+

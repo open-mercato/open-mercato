@@ -255,7 +255,7 @@ describe('login route with the registered MFA interceptor and verification servi
     expect(response.headers.get('set-cookie')).toContain(`auth_token=${body.token}`)
     expect(response.headers.get('set-cookie')).toMatch(/session_token=;[^,]*Max-Age=0/i)
     expect(mockEm.find).toHaveBeenCalledWith(expect.anything(), {
-      userId, isActive: true, deletedAt: null,
+      userId, principalType: 'user', isActive: true, deletedAt: null,
     }, expect.anything())
     expect(mockAuthService.deleteSessionById).not.toHaveBeenCalled()
     expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.login.success', expect.objectContaining({ id: userId }))
