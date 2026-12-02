@@ -45,7 +45,7 @@ This document outlines the data-encryption architecture so module owners can wir
 
 Vault is the current default when tenant encryption is enabled and the deployment provides `VAULT_ADDR` and `VAULT_TOKEN`. Continue to use the [Vault setup guide](../user-guide/encryption.mdx#vault-setup-kms) for existing deployments.
 
-The [KMS driver proposal](https://github.com/open-mercato/open-mercato/pull/10670) places app-owned registrations in `src/providers/kms.ts`, alongside cache and queue registrations. A shared early bootstrap will resolve the selected KMS driver for the web app, workers, scheduler, setup, and key-consuming CLI commands. The proposal also moves Vault into `@open-mercato/kms-driver-vault` and ships it as the default in both app templates.
+The [KMS driver proposal](https://github.com/open-mercato/open-mercato/pull/10670) places app-owned registrations in `src/providers/kms.ts`, alongside cache and queue registrations. A shared early bootstrap will resolve the selected KMS driver for the web app, workers, scheduler, setup, and key-consuming CLI commands. The initial release would ship `@open-mercato/kms-driver-vault` as the default in both app templates. The proposal also specifies an opt-in OpenBao package with a runnable Testcontainers QA suite and commented Compose examples. Enterprise cloud providers would install separately through the same OSS registry.
 
 The planned packaging change preserves existing `VAULT_*` settings, Vault key paths, and stored keys. Current installations can keep their configuration. When released, the package change itself will require no key rotation or database migration.
 
