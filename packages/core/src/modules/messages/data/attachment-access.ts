@@ -95,11 +95,17 @@ async function capabilitiesForMessage(
       return { canRead: true, canManage: true }
     }
 
-    const recipient = await em.findOne(MessageRecipient, {
-      messageId: message.id,
-      recipientUserId: actorUserId,
-      deletedAt: null,
-    })
+    const recipient = await findOneWithDecryption(
+      em,
+      MessageRecipient,
+      {
+        messageId: message.id,
+        recipientUserId: actorUserId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
     if (signal.aborted) return denied
     if (recipient) {
       return { canRead: true, canManage: false }

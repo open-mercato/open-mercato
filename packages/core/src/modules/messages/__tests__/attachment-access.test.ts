@@ -33,11 +33,7 @@ type MessageStub = {
 let messagesById: Record<string, MessageStub>
 let recipientsByKey: Record<string, { messageId: string; recipientUserId: string }>
 let channelThreadAccessMock: jest.Mock
-let emFindOne: jest.Mock
-
-const em = {
-  findOne: (...args: unknown[]) => emFindOne(...args),
-} as unknown as EntityManager
+const em = {} as unknown as EntityManager
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -99,10 +95,12 @@ beforeEach(() => {
     [`${messageId}:${recipientId}`]: { messageId, recipientUserId: recipientId },
   }
   channelThreadAccessMock = jest.fn(async () => null)
-  emFindOne = jest.fn(async (_entity: unknown, where: { messageId: string; recipientUserId: string; deletedAt: null }) => (
-    recipientsByKey[`${where.messageId}:${where.recipientUserId}`] ?? null
-  ))
-  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, _entity, raw) => {
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, raw) => {
+    if ((entity as { name?: string }).name === 'MessageRecipient') {
+      const where = raw as { messageId: string; recipientUserId: string; deletedAt: null }
+      expect(where.deletedAt).toBeNull()
+      return (recipientsByKey[`${where.messageId}:${where.recipientUserId}`] ?? null) as never
+    }
     const where = raw as { id: string; tenantId: string; deletedAt: null }
     expect(where.tenantId).toBe('tenant-1')
     expect(where.deletedAt).toBeNull()
@@ -129,7 +127,9 @@ describe('messages attachment access resolver', () => {
     for (const action of ['read', 'render', 'metadata', 'export', 'delete', 'reassign'] as const) {
       expect(await resolve(buildInput({ action }))).toEqual({ ok: true })
     }
-    expect(emFindOne).not.toHaveBeenCalled()
+    const recipientQueries = jest.mocked(findOneWithDecryption).mock.calls
+      .filter(([, entity]) => (entity as { name?: string }).name === 'MessageRecipient')
+    expect(recipientQueries).toHaveLength(0)
   })
 
   it('allows an active recipient for reads/metadata/export but denies delete and reassign', async () => {
@@ -303,7 +303,6 @@ describe('messages attachment access resolver', () => {
     })
     expect(await resolve(base)).toEqual({ ok: true })
     expect(await resolve({ ...base, action: 'delete' })).toEqual({ ok: false, status: 404, reason: 'message_not_found' })
-    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
-    expect(emFindOne).toHaveBeenCalledTimes(1)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
   })
 })
