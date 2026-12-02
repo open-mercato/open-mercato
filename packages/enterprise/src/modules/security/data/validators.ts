@@ -61,6 +61,22 @@ export const portalMfaRegenerateRecoveryCodesRequestSchema = z.object({
   reauth: portalMfaReauthSchema.optional(),
 })
 
+export const portalMfaPrepareRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  methodType: z.string().min(1).max(64),
+})
+
+export const portalMfaVerifyRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  methodType: z.string().min(1).max(64),
+  payload: z.record(z.string(), z.unknown()).default({}),
+})
+
+export const portalMfaRecoveryRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  code: z.string().trim().min(1).max(64),
+})
+
 export type PortalMfaReauthInput = z.infer<typeof portalMfaReauthSchema>
 
 export const PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE = 'Portal enforcement policies are not supported yet'

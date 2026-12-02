@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { EnforcementAudience } from '../../../../data/constants'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { mapMfaError } from '../../../mfa/_shared'
-import { resolvePortalMfaCustomerContext } from '../_shared'
+import { loadPortalPendingChallenge, mapPortalChallengeError, resolvePortalMfaEnrollmentContext } from '../_pending'
 
 const providersResponseSchema = z.object({
   providers: z.array(z.object({
@@ -30,15 +30,21 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const context = await resolvePortalMfaCustomerContext(req, { mutation: false, requireManageFeature: true })
-  if (context instanceof NextResponse) return context
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: false, requireManageFeature: true })
+  if (enrollment instanceof NextResponse) return enrollment
+  const { context } = enrollment
+  const organizationId = context.organizationId ?? undefined
 
   try {
+    if (enrollment.mode === 'pending') {
+      const challenge = await loadPortalPendingChallenge(enrollment.context)
+      if (challenge instanceof NextResponse) return challenge
+    }
     const [providers, policy] = await Promise.all([
-      context.mfaService.getAvailableProviders(context.tenantId, context.organizationId, EnforcementAudience.PORTAL),
+      context.mfaService.getAvailableProviders(context.tenantId, organizationId, EnforcementAudience.PORTAL),
       context.mfaEnforcementService.resolveEffectivePolicy(
         context.tenantId,
-        context.organizationId,
+        organizationId,
         EnforcementAudience.PORTAL,
       ),
     ])
@@ -52,7 +58,7 @@ export async function GET(req: Request) {
       },
     })
   } catch (error) {
-    return await mapMfaError(error)
+    return enrollment.mode === 'pending' ? await mapPortalChallengeError(error) : await mapMfaError(error)
   }
 }
 
@@ -61,12 +67,13 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     GET: {
       summary: 'List MFA providers available to the signed-in customer user',
-      description: 'Customer-authenticated. Requires the portal.security.mfa.manage customer feature. Returns the providers allowed for the portal audience and the effective portal enforcement policy.',
+      description: 'Customer-authenticated with the portal.security.mfa.manage customer feature, or pending-authenticated during forced enrolment (`step: "enroll"` customer_mfa_pending cookie, no feature required). Returns the providers allowed for the portal audience and the effective portal enforcement policy.',
       responses: [{ status: 200, description: 'Available portal MFA providers and policy', schema: providersResponseSchema }],
       errors: [
-        { status: 401, description: 'Customer authentication required', schema: securityErrorSchema },
+        { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Missing portal.security.mfa.manage', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
       ],
     },
   },

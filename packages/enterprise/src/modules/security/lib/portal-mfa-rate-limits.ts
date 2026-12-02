@@ -14,6 +14,20 @@ export const portalMfaEnrollmentPrincipalRateLimitConfig = readEndpointRateLimit
   keyPrefix: 'portal-mfa-enrollment',
 })
 
+export const portalMfaChallengeIpRateLimitConfig = readEndpointRateLimitConfig('PORTAL_MFA_CHALLENGE_IP', {
+  points: 30,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'portal-mfa-challenge-ip',
+})
+
+export const portalMfaChallengePrincipalRateLimitConfig = readEndpointRateLimitConfig('PORTAL_MFA_CHALLENGE', {
+  points: 20,
+  duration: 60,
+  blockDuration: 120,
+  keyPrefix: 'portal-mfa-challenge',
+})
+
 export function portalMfaRateLimitIdentifier(tenantId: string, customerUserId: string): string {
   return `${tenantId}:${customerUserId}`
 }

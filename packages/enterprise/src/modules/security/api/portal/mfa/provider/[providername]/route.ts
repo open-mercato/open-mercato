@@ -7,9 +7,18 @@ import { mapMfaError, readJsonRecord, readString } from '../../../../mfa/_shared
 import {
   enforcePortalReauth,
   listPortalActiveMethods,
-  resolvePortalMfaCustomerContext,
   revokeOtherPortalSessions,
+  type PortalMfaCustomerContext,
 } from '../../_shared'
+import {
+  completePortalMfaSignIn,
+  loadPortalPendingChallenge,
+  mapPortalChallengeError,
+  portalMfaChallengeGone,
+  resolvePortalMfaEnrollmentContext,
+  type PortalMfaEnrollmentContext,
+  type PortalMfaPendingContext,
+} from '../../_pending'
 
 const paramsSchema = z.object({
   providername: z.string().min(1),
@@ -24,6 +33,14 @@ const setupResponseSchema = z.object({
 const confirmResponseSchema = z.object({
   ok: z.literal(true),
   recoveryCodes: z.array(z.string()).optional(),
+  user: z.object({
+    id: z.string(),
+    email: z.string(),
+    displayName: z.string().nullable(),
+    emailVerified: z.boolean(),
+  }).optional(),
+  resolvedFeatures: z.array(z.string()).optional(),
+  redirect: z.string().optional(),
 })
 
 export const metadata = {
@@ -33,9 +50,14 @@ export const metadata = {
 
 type ProviderRouteContext = { params: Promise<{ providername: string }> }
 
+async function mapProviderRouteError(enrollment: PortalMfaEnrollmentContext, error: unknown): Promise<NextResponse> {
+  return enrollment.mode === 'pending' ? await mapPortalChallengeError(error) : await mapMfaError(error)
+}
+
 export async function POST(req: Request, routeContext: ProviderRouteContext) {
-  const context = await resolvePortalMfaCustomerContext(req, { mutation: true, requireManageFeature: true })
-  if (context instanceof NextResponse) return context
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: true, requireManageFeature: true })
+  if (enrollment instanceof NextResponse) return enrollment
+  const { context } = enrollment
 
   const params = await routeContext.params
   const providerType = readString(params.providername)
@@ -46,8 +68,13 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
   const { reauth, ...setupPayload } = parsed.data
 
   try {
-    const reauthError = await enforcePortalReauth(context, reauth, req)
-    if (reauthError) return reauthError
+    if (enrollment.mode === 'customer') {
+      const reauthError = await enforcePortalReauth(enrollment.context, reauth, req)
+      if (reauthError) return reauthError
+    } else {
+      const challenge = await loadPortalPendingChallenge(enrollment.context)
+      if (challenge instanceof NextResponse) return challenge
+    }
 
     const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, { request: req })
     return NextResponse.json({
@@ -56,13 +83,55 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
       clientData: setup.clientData,
     })
   } catch (error) {
-    return await mapMfaError(error)
+    return await mapProviderRouteError(enrollment, error)
   }
 }
 
+async function confirmForCustomer(
+  context: PortalMfaCustomerContext,
+  req: Request,
+  providerType: string,
+  setupId: string,
+  payload: Record<string, unknown>,
+): Promise<NextResponse> {
+  const existingMethods = await listPortalActiveMethods(context)
+  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, { request: req })
+  if (existingMethods.length > 0) {
+    return NextResponse.json({ ok: true })
+  }
+
+  const recoveryCodes = await context.mfaService.generateRecoveryCodes(context.principal)
+  await revokeOtherPortalSessions(context, req)
+  return NextResponse.json({ ok: true, recoveryCodes })
+}
+
+async function confirmForPendingEnrollment(
+  context: PortalMfaPendingContext,
+  req: Request,
+  providerType: string,
+  setupId: string,
+  payload: Record<string, unknown>,
+): Promise<NextResponse> {
+  const challenge = await loadPortalPendingChallenge(context)
+  if (challenge instanceof NextResponse) return challenge
+
+  const existingMethods = await listPortalActiveMethods(context)
+  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, { request: req })
+  const firstMethod = existingMethods.length === 0
+  const recoveryCodes = firstMethod ? await context.mfaService.generateRecoveryCodes(context.principal) : null
+
+  const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
+  if (!claimed) return portalMfaChallengeGone()
+
+  if (firstMethod) {
+    await context.resolver.getSessionService()?.revokeOtherUserSessions(context.claims.sub, null)
+  }
+  return completePortalMfaSignIn(context, challenge, req, recoveryCodes ? { recoveryCodes } : {})
+}
+
 export async function PUT(req: Request, routeContext: ProviderRouteContext) {
-  const context = await resolvePortalMfaCustomerContext(req, { mutation: true, requireManageFeature: true })
-  if (context instanceof NextResponse) return context
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: true, requireManageFeature: true })
+  if (enrollment instanceof NextResponse) return enrollment
 
   const params = await routeContext.params
   const providerType = readString(params.providername)
@@ -75,23 +144,11 @@ export async function PUT(req: Request, routeContext: ProviderRouteContext) {
     ?? Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'setupId'))
 
   try {
-    const existingMethods = await listPortalActiveMethods(context)
-    await context.mfaService.confirmMethod(
-      context.principal,
-      parsed.data.setupId,
-      payload,
-      providerType,
-      { request: req },
-    )
-    if (existingMethods.length > 0) {
-      return NextResponse.json({ ok: true })
-    }
-
-    const recoveryCodes = await context.mfaService.generateRecoveryCodes(context.principal)
-    await revokeOtherPortalSessions(context, req)
-    return NextResponse.json({ ok: true, recoveryCodes })
+    return enrollment.mode === 'customer'
+      ? await confirmForCustomer(enrollment.context, req, providerType, parsed.data.setupId, payload)
+      : await confirmForPendingEnrollment(enrollment.context, req, providerType, parsed.data.setupId, payload)
   } catch (error) {
-    return await mapMfaError(error)
+    return await mapProviderRouteError(enrollment, error)
   }
 }
 
@@ -100,7 +157,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Begin portal MFA provider setup',
-      description: 'Customer-authenticated. Requires portal.security.mfa.manage. When the customer user already has an active MFA method the body must carry `reauth` (`{ currentPassword }` or `{ methodType: "totp", payload: { code } }`).',
+      description: 'Customer-authenticated with portal.security.mfa.manage; when the customer user already has an active MFA method the body must carry `reauth` (`{ currentPassword }` or `{ methodType: "totp", payload: { code } }`). During forced enrolment the route is pending-authenticated instead (`step: "enroll"` customer_mfa_pending cookie) and requires neither the feature nor `reauth`.',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',
@@ -109,16 +166,17 @@ export const openApi = buildSecurityOpenApi({
       responses: [{ status: 200, description: 'Provider setup created', schema: setupResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid provider type or payload', schema: securityErrorSchema },
-        { status: 401, description: 'Customer authentication required', schema: securityErrorSchema },
+        { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request, missing feature, or re-authentication required/failed', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
         { status: 409, description: 'Provider already configured', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
         { status: 429, description: 'Too many requests or failed re-authentication attempts', schema: securityErrorSchema },
       ],
     },
     PUT: {
       summary: 'Confirm portal MFA provider setup',
-      description: 'Customer-authenticated. Recovery codes are generated and returned only for the first active method; confirming the first method also revokes every other portal session of the customer user.',
+      description: 'Customer-authenticated, or pending-authenticated during forced enrolment (`step: "enroll"`). Recovery codes are generated and returned only for the first active method; confirming the first method also revokes every other portal session of the customer user. In forced enrolment the enrolment challenge is consumed, the pending cookie is cleared and the customer session is issued (`user`, `resolvedFeatures`, `redirect`).',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',
@@ -127,9 +185,10 @@ export const openApi = buildSecurityOpenApi({
       responses: [{ status: 200, description: 'Provider setup confirmed', schema: confirmResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid provider type or payload', schema: securityErrorSchema },
-        { status: 401, description: 'Customer authentication required', schema: securityErrorSchema },
+        { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request or missing feature', schema: securityErrorSchema },
         { status: 404, description: 'Setup session not found or customer accounts module unavailable', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
         { status: 429, description: 'Too many requests', schema: securityErrorSchema },
       ],
     },

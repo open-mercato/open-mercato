@@ -273,6 +273,8 @@
   "security.api.errors.passkeySetupSessionNotFound": "Die Passkey-Einrichtungssitzung wurde nicht gefunden.",
   "security.api.errors.passwordAuthenticationUnavailable": "Die Passwortanmeldung ist für diesen Benutzer nicht verfügbar.",
   "security.api.errors.passwordRequired": "Ein Passwort ist erforderlich.",
+  "security.api.errors.portalMfaChallengeGone": "Dieser Anmeldeversuch ist nicht mehr gültig. Bitte melden Sie sich erneut an.",
+  "security.api.errors.portalMfaSignInExpired": "Ihre Anmeldung ist abgelaufen. Bitte melden Sie sich erneut an.",
   "security.api.errors.portalMfaTooManyFailures": "Zu viele fehlgeschlagene Versuche. Versuchen Sie es später erneut.",
   "security.api.errors.portalMfaUnavailable": "Portal-MFA ist nicht verfügbar.",
   "security.api.errors.reauthFailed": "Die erneute Authentifizierung ist fehlgeschlagen.",

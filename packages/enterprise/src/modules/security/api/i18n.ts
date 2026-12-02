@@ -88,6 +88,8 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Re-authentication is required.', { key: 'security.api.errors.reauthRequired', fallback: 'Re-authentication is required.' }],
   ['Re-authentication failed.', { key: 'security.api.errors.reauthFailed', fallback: 'Re-authentication failed.' }],
   ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
+  ['Your sign-in has expired. Please sign in again.', { key: 'security.api.errors.portalMfaSignInExpired', fallback: 'Your sign-in has expired. Please sign in again.' }],
+  ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],
   ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
 ])
 

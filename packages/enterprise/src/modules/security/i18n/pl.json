@@ -273,6 +273,8 @@
   "security.api.errors.passkeySetupSessionNotFound": "Nie znaleziono sesji konfiguracji passkey.",
   "security.api.errors.passwordAuthenticationUnavailable": "Uwierzytelnianie hasłem nie jest dostępne dla tego użytkownika.",
   "security.api.errors.passwordRequired": "Hasło jest wymagane.",
+  "security.api.errors.portalMfaChallengeGone": "Ta próba logowania jest już nieważna. Zaloguj się ponownie.",
+  "security.api.errors.portalMfaSignInExpired": "Twoje logowanie wygasło. Zaloguj się ponownie.",
   "security.api.errors.portalMfaTooManyFailures": "Zbyt wiele nieudanych prób. Spróbuj ponownie później.",
   "security.api.errors.portalMfaUnavailable": "MFA portalu jest niedostępne.",
   "security.api.errors.reauthFailed": "Ponowne uwierzytelnienie nie powiodło się.",

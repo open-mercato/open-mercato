@@ -64,11 +64,17 @@ function resolveOptional<T>(container: RequestContainer, key: string): T | null 
   }
 }
 
-export async function resolvePortalMfaCustomerContext(
+export type PortalMfaBaseContext = {
+  container: RequestContainer
+  resolver: CustomerMfaPrincipalResolver
+  rbacService: NonNullable<ReturnType<CustomerMfaPrincipalResolver['getRbacService']>>
+}
+
+export async function resolvePortalMfaBaseContext(
   req: Request,
-  options: PortalMfaCustomerContextOptions,
-): Promise<PortalMfaCustomerContext | NextResponse> {
-  if (options.mutation && isCrossSiteBrowserRequest(req)) {
+  mutation: boolean,
+): Promise<PortalMfaBaseContext | NextResponse> {
+  if (mutation && isCrossSiteBrowserRequest(req)) {
     return securityApiError(403, 'Forbidden')
   }
 
@@ -78,8 +84,16 @@ export async function resolvePortalMfaCustomerContext(
   if (!resolver || !resolver.isAvailable() || !rbacService) {
     return securityApiError(404, PORTAL_MFA_UNAVAILABLE_MESSAGE)
   }
+  return { container, resolver, rbacService }
+}
 
-  const auth = await getCustomerAuthFromRequest(req)
+export async function buildPortalMfaCustomerContext(
+  req: Request,
+  options: PortalMfaCustomerContextOptions,
+  base: PortalMfaBaseContext,
+  auth: CustomerAuthContext | null,
+): Promise<PortalMfaCustomerContext | NextResponse> {
+  const { container, resolver, rbacService } = base
   if (!auth?.sub || !auth.tenantId || !auth.orgId) {
     return securityApiError(401, 'Unauthorized')
   }
@@ -122,7 +136,23 @@ export async function resolvePortalMfaCustomerContext(
   }
 }
 
-export async function listPortalActiveMethods(context: PortalMfaCustomerContext): Promise<UserMfaMethod[]> {
+export async function resolvePortalMfaCustomerContext(
+  req: Request,
+  options: PortalMfaCustomerContextOptions,
+): Promise<PortalMfaCustomerContext | NextResponse> {
+  const base = await resolvePortalMfaBaseContext(req, options.mutation)
+  if (base instanceof NextResponse) return base
+  const auth = await getCustomerAuthFromRequest(req)
+  return buildPortalMfaCustomerContext(req, options, base, auth)
+}
+
+export type PortalMfaMethodOwner = {
+  mfaService: Pick<MfaService, 'getUserMethods'>
+  principal: MfaPrincipal
+  tenantId: string
+}
+
+export async function listPortalActiveMethods(context: PortalMfaMethodOwner): Promise<UserMfaMethod[]> {
   const methods = await context.mfaService.getUserMethods(context.principal)
   return methods.filter((method) => method.tenantId === context.tenantId)
 }

@@ -273,6 +273,8 @@
   "security.api.errors.passkeySetupSessionNotFound": "No se encontró la sesión de configuración de passkey.",
   "security.api.errors.passwordAuthenticationUnavailable": "La autenticación por contraseña no está disponible para este usuario.",
   "security.api.errors.passwordRequired": "La contraseña es obligatoria.",
+  "security.api.errors.portalMfaChallengeGone": "Este intento de inicio de sesión ya no es válido. Vuelve a iniciar sesión.",
+  "security.api.errors.portalMfaSignInExpired": "Tu inicio de sesión ha caducado. Vuelve a iniciar sesión.",
   "security.api.errors.portalMfaTooManyFailures": "Demasiados intentos fallidos. Inténtalo de nuevo más tarde.",
   "security.api.errors.portalMfaUnavailable": "La MFA del portal no está disponible.",
   "security.api.errors.reauthFailed": "La nueva autenticación ha fallado.",
