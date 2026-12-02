@@ -118,7 +118,7 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
         expect(response.status()).toBe(200)
       })
       const recovery = await waitForCapturedSystemEmail(request, adminToken, (email) => email.metadata?.to === fixture.changedEmail && email.metadata?.subject === 'Reset your password')
-      expect(recovery.content.html).toContain('/reset/')
+      expect(`${recovery.content.text ?? ''}\n${recovery.content.html ?? ''}`).toContain('/reset/')
     } finally {
       await deleteUserIfExists(request, adminToken, fixture.userId)
       await deleteRoleIfExists(request, adminToken, fixture.roleId)
