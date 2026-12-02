@@ -1271,7 +1271,7 @@ async function dispatchAgentOutcome(
 
 export type TransitionFailureInput = Pick<
   TransitionExecutionResult,
-  'error' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
+  'error' | 'errorCode' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
 >
 
 export type TransitionFailureOutcome =
@@ -1373,6 +1373,7 @@ export async function handleTransitionFailure(
 
   await completeWorkflow(em, container, instance.id, 'FAILED', {
     error: rejectionMessage,
+    ...(transitionResult.errorCode ? { details: { code: transitionResult.errorCode } } : {}),
   })
 
   return { kind: 'failed', error: rejectionMessage, notes }
@@ -2124,6 +2125,7 @@ export async function resumeWorkflowAfterActivities(
         failedStepId: pendingTransition.toStepId,
         fromStepId: resumedFromStepId,
         error: stepResult.error,
+        errorCode: stepResult.errorCode,
         userId: resumeUserId,
         definition,
       })
@@ -2155,6 +2157,7 @@ async function handleResumedStepFailure(
     failedStepId: string
     fromStepId: string | null
     error?: string
+    errorCode?: TransitionExecutionResult['errorCode']
     userId?: string
     definition: WorkflowDefinition
   }
@@ -2192,7 +2195,7 @@ async function handleResumedStepFailure(
     em,
     container,
     instance,
-    { error, ...buildFailureRouting(handling, failure.failedStepId) },
+    { error, errorCode: failure.errorCode, ...buildFailureRouting(handling, failure.failedStepId) },
     {
       evalContext: { workflowContext: instance.context || {}, userId: failure.userId },
       fromStepId: failure.fromStepId,

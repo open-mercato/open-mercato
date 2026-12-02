@@ -632,6 +632,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
           moduleId: 'warranty_claims',
           entityId: 'warranty_claims.claim',
           operation: action === 'submit' ? 'portal_submit' : 'portal_withdraw',
+          mutationSurface: 'customer_portal',
           claimId: claim.id,
           formId: DETAIL_MUTATION_CONTEXT_ID,
           resourceKind: 'warranty_claims.claim',
