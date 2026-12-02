@@ -1,3 +1,7 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const logger = createLogger('sales').child({ component: 'quote-view-body' })
+
 export const QUOTE_VIEW_BODY_LIMIT_BYTES = 8 * 1024
 
 export type BoundedJsonBodyResult =
@@ -36,7 +40,9 @@ export async function readBoundedJsonBody(
     if (!value) continue
     received += value.byteLength
     if (received > limitBytes) {
-      await reader.cancel().catch(() => undefined)
+      await reader.cancel().catch((error: unknown) => {
+        logger.debug('sales.quote_view.body_cancel_failed', { err: error })
+      })
       return { ok: false, reason: 'too_large' }
     }
     chunks.push(value)

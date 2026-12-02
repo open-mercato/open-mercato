@@ -83,10 +83,11 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
 
   const handleRejectedPulse = React.useCallback(async (rejectedVisitId: string) => {
     const runtime = runtimeRef.current
-    if (runtime.visitId !== rejectedVisitId) return
+    if (runtime.stopped || runtime.visitId !== rejectedVisitId) return
     clearVisit()
     resetRuntimeCounters(runtime)
     const result = await refetch()
+    if (runtime.stopped) return
     if (result.status === 'invalid') {
       applyRefetch(result)
       return
@@ -212,9 +213,10 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
   }, [enabled, mode, objected])
 
   React.useEffect(() => {
-    if (!enabled || typeof window === 'undefined' || typeof document === 'undefined') return
+    if (!enabled || mode === 'off' || objected) return
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
     return attachTrackerListeners(runtimeRef.current, { onTick: tick, onPrint: handlePrint, onFinalPulse: sendFinalPulse })
-  }, [enabled, handlePrint, sendFinalPulse, tick])
+  }, [enabled, mode, objected, handlePrint, sendFinalPulse, tick])
 
   const allow = React.useCallback(() => {
     const runtime = runtimeRef.current

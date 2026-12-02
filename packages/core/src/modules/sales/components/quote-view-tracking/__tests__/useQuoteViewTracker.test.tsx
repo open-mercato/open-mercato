@@ -338,6 +338,56 @@ describe('useQuoteViewTracker', () => {
     expect(apiCallMock.mock.calls.length).toBe(total)
   })
 
+  it('does not restart after a rejected pulse lands while a discard answering 503 is in flight', async () => {
+    let resolvePulse: (response: MockResponse) => void = () => undefined
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/pulse')) return new Promise<MockResponse>((resolve) => { resolvePulse = resolve })
+      if (url.endsWith('/discard')) return reply(503, { error: 'x' })
+      return defaultResponder(url, {})
+    })
+    const { result, refetchViewTracking } = renderTracker(block())
+    await advance(13)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    let saved = true
+    await act(async () => {
+      saved = await result.current.object()
+    })
+    expect(saved).toBe(false)
+    expect(callsTo('/view-1/discard')).toHaveLength(1)
+    await act(async () => {
+      resolvePulse(reply(200, { accepted: false }))
+      await flush()
+    })
+    await advance(30)
+    await setVisibility('hidden')
+    expect(startCalls()).toHaveLength(1)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    expect(refetchViewTracking).not.toHaveBeenCalled()
+    expect(result.current.choiceNotSaved).toBe(true)
+  })
+
+  it('does not restart when the re-fetch after a rejected pulse resolves after recording was stopped', async () => {
+    useResponder((url) => {
+      if (url.endsWith('/pulse')) return reply(200, { accepted: false })
+      if (url === OBJECTION_URL) return reply(503, { error: 'x' })
+      return defaultResponder(url, {})
+    })
+    let resolveRefetch: (value: QuoteViewTrackingRefetchResult) => void = () => undefined
+    const { result } = renderTracker(block(), () => new Promise((resolve) => { resolveRefetch = resolve }))
+    await advance(13)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    await act(async () => {
+      await result.current.object()
+    })
+    await act(async () => {
+      resolveRefetch({ status: 'ok', viewTracking: block() })
+      await flush()
+    })
+    await advance(30)
+    expect(startCalls()).toHaveLength(1)
+    expect(callsTo('/pulse')).toHaveLength(1)
+  })
+
   it('keeps its cumulative counters after a 429 pulse and sends them on the next one', async () => {
     let pulseCount = 0
     useResponder((url) => {
@@ -355,6 +405,19 @@ describe('useQuoteViewTracker', () => {
     const second = bodyOf(pulses[1])
     expect(first).toMatchObject({ activeSeconds: 13, tabSeconds: 13 })
     expect(second).toMatchObject({ activeSeconds: 23, tabSeconds: 23 })
+  })
+
+  it('attaches no interval and no listeners when the mode is off or the quote was objected', () => {
+    const addListener = jest.spyOn(window, 'addEventListener')
+    renderTracker(block({ mode: 'off' }))
+    renderTracker(block({ objected: true }))
+    expect(jest.getTimerCount()).toBe(0)
+    expect(addListener.mock.calls.map(([eventName]) => eventName)).not.toEqual(expect.arrayContaining(['beforeprint']))
+  })
+
+  it('attaches the interval in consent mode before Allow', () => {
+    renderTracker(block({ mode: 'consent' }))
+    expect(jest.getTimerCount()).toBe(1)
   })
 
   it('does nothing when the mode is off or the quote was objected', async () => {
