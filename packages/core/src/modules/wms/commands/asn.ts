@@ -1146,9 +1146,10 @@ const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lin
     const em = resolveEm(ctx)
     // Hold ASN row lock through mutable assert + insert so concurrent ASN delete
     // cannot soft-delete the header after an unlocked snapshot and leave an orphan line.
-    const line = await withLockedAsn(em, ctx, input.asnId, resolveScope(ctx, input), async (asn, trx) => {
+    const scope = resolveScope(ctx, input)
+    const line = await withLockedAsn(em, ctx, input.asnId, scope, async (asn, trx) => {
       assertAsnMutable(asn)
-      await requirePlannedStagingLocation(trx, ctx, input.targetStagingLocationId, asn.warehouse, resolveScope(ctx, input))
+      await requirePlannedStagingLocation(trx, ctx, input.targetStagingLocationId, asn.warehouse, scope)
       const created = trx.create(ReceivingLine, {
         organizationId: asn.organizationId,
         tenantId: asn.tenantId,
@@ -1278,6 +1279,12 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
       if (hasAsnDeleteBlockingLineActivity([locked])) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
+      if (
+        input.targetStagingLocationId !== undefined &&
+        !isSameUuid(input.targetStagingLocationId, locked.targetStagingLocationId)
+      ) {
+        await requirePlannedStagingLocation(trx, ctx, input.targetStagingLocationId, asn.warehouse, scope)
+      }
       if (input.catalogVariantId !== undefined) locked.catalogVariantId = input.catalogVariantId
       if (input.expectedQty !== undefined) locked.expectedQty = toNumericString(input.expectedQty)
       if (input.lotNumber !== undefined) {
@@ -1285,9 +1292,6 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
       }
       if (input.serialNumbers !== undefined) locked.serialNumbers = input.serialNumbers
       if (input.targetStagingLocationId !== undefined) {
-        if (!isSameUuid(input.targetStagingLocationId, locked.targetStagingLocationId)) {
-          await requirePlannedStagingLocation(trx, ctx, input.targetStagingLocationId, asn.warehouse, scope)
-        }
         locked.targetStagingLocationId = input.targetStagingLocationId
       }
       if (input.metadata !== undefined) locked.metadata = toJsonValue(input.metadata) ?? null
