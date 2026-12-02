@@ -56,6 +56,8 @@ Stop the product-create variant price inputs from losing characters while typing
 - The price field publishes each edit to CrudForm and keeps the browser draft while form state catches up. The form still validates and persists the raw edit through the existing flow, including decimal commas and clearing a price. Negative drafts are rejected immediately.
 - Local Node 24 validation passed package builds, generation, both translation checks, typecheck, all 55 Turbo test tasks, and the production app build. All six unchanged `TC-CAT-PRICES-002` cases passed locally. The first local test attempts hit a temporary socket path limit and timeouts in unrelated suites. The retries passed. [Browser evidence](https://github.com/open-mercato/open-mercato/pull/11445#issuecomment-7351886783)
 
+- A later hosted run passed decimal commas and exposed a related save race. The browser displayed both whole-number edits, but one was missing at save. The create page now accumulates edits by variant and price kind, projects them into the form, and applies them before existing submission validation. A page-level test reproduces the stale form snapshot and verifies both API writes, including zero. [Whole-number failure](https://github.com/open-mercato/open-mercato/actions/runs/46925789414/job/143623577561)
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
@@ -67,6 +69,8 @@ Stop the product-create variant price inputs from losing characters while typing
 
 - [x] Post-review fix: keep a cleared draft across a delayed non-empty commit — 24e236fb57
 
+- [x] Post-review fix: keep multiple price edits through form lag and submission — 69cd0c515d
+
 ### Phase 2: Verification
 
-- [x] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate — 33b2c485b7
+- [ ] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate
