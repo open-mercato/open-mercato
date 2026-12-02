@@ -177,11 +177,11 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
     }
   })
 
-  test('can convert a fresh quote while another session for the same user is idle', async ({ browser, page, request }) => {
+  test('can convert a fresh quote while another session for the same user is idle', async ({ baseURL, browser, page, request }) => {
     const token = await getAuthToken(request, 'admin')
     const settingsToken = await getAuthToken(request, 'superadmin')
     const previousSettings = await getRecordLockSettings(request, settingsToken)
-    const idleSession = await browser.newContext()
+    const idleSession = await browser.newContext({ baseURL })
     let quoteId: string | null = null
     let orderId: string | null = null
     try {

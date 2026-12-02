@@ -63,7 +63,7 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
         data: {
           currencyCode: 'USD',
           shippingAddressSnapshot: {
-            line1: '32 Test Street', city: 'Portland', region: 'OR', postalCode: '97201', country: 'US',
+            addressLine1: '32 Test Street', city: 'Portland', region: 'OR', postalCode: '97201', country: 'US',
           },
           lines: [{ currencyCode: 'USD', name: 'Original item', quantity: 2, unitPriceNet: 20, unitPriceGross: 20 }],
         },
