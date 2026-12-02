@@ -224,7 +224,10 @@ export default function AgentAuditPage() {
         ? (
           <button
             type="button"
-            onClick={() => router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)}
+            onClick={(event) => {
+              event.stopPropagation()
+              router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)
+            }}
             title={row.original.operator}
             aria-label={t('agent_orchestrator.audit.actions.chains', 'On-behalf-of chains')}
             className="text-sm text-brand-violet transition-opacity hover:opacity-80"
