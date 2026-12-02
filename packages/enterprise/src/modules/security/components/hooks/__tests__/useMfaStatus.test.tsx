@@ -1,11 +1,16 @@
 /** @jest-environment jsdom */
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useMfaStatus } from '../useMfaStatus'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
   readApiResultOrThrow: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
 }))
 
 const mockApiCall = jest.mocked(apiCall)
@@ -52,11 +57,16 @@ describe('useMfaStatus lookup failures', () => {
     expect(result.current.methods).toEqual([method])
   })
 
-  test('handles a rejected transport promise without leaving loading active', async () => {
+  test('reports a rejected transport promise without leaving loading active', async () => {
     mockLookup('/api/security/mfa/providers', true)
     const { result } = renderHook(() => useMfaStatus())
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.loadError).toBe(true)
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'security',
+      code: 'security.mfa_status_load_failed',
+    })
   })
 
   test('accepts successful empty arrays as a loaded empty state', async () => {

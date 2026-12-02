@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { MfaMethod, MfaProvider } from '../../types'
 
 type MfaMethodsResponse = {
@@ -55,7 +56,8 @@ export function useMfaStatus(): UseMfaStatusResult {
       setMethods(methodsResult.result.methods)
       setProviders(providersResult.result.providers)
       setLoadError(false)
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, { module: 'security', code: 'security.mfa_status_load_failed' })
       setLoadError(true)
     } finally {
       setLoading(false)
