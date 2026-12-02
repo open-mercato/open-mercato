@@ -45,7 +45,7 @@ const TIMELINE_PATH = '/api/customers/deals/timeline';
 const DEALS_PATH = '/api/customers/deals';
 const PIPELINES_PATH = '/api/customers/pipelines';
 const STAGES_PATH = '/api/customers/pipeline-stages';
-const PASSWORD = 'Secret123!';
+const PASSWORD = `Aa1!${crypto.randomUUID()}`;
 const BASE_URL = process.env.BASE_URL?.trim() || '';
 
 async function fetchTimeline(
