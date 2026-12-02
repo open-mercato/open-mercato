@@ -1,0 +1,99 @@
+{
+  "pr": 11506,
+  "head": "499a108286b068b9438fd3c28585bf58e323ffed",
+  "verdict": "PASS",
+  "environment": "Node 24.22.3, production Next.js, Chromium, isolated PostgreSQL with Enterprise enabled. Redis and PostgreSQL disposable containers for CLI integration.",
+  "testData": "Ephemeral administrator, newly created restricted role and staff account, controlled browser status responses, and isolated PostgreSQL migration/Redis worker fixtures.",
+  "scenarios": [
+    {
+      "issue": "#10113",
+      "id": "01",
+      "action": "Cold-load System status as an authorized administrator",
+      "expected": "Enterprise label, edition and version are visible. The info badge meets normal-text contrast.",
+      "result": "PASS",
+      "observed": "Card visible in 4091 ms; measured 10.26:1 text contrast.",
+      "screenshot": "step-01-light.png"
+    },
+    {
+      "issue": "#10113",
+      "id": "02",
+      "action": "Change the system color scheme to dark while System status is open",
+      "expected": "Badge has distinct dark theme colors and remains legible after refresh settles.",
+      "result": "PASS",
+      "observed": "Theme colors changed and remained visible after settling; measured 7.98:1 text contrast.",
+      "screenshot": "step-02-dark.png"
+    },
+    {
+      "issue": "#10113",
+      "id": "03",
+      "action": "Use the profile menu to switch to Polish and narrow the viewport to 375 px",
+      "expected": "Edition card stays within the viewport and its Polish text and translated labels are readable.",
+      "result": "PASS",
+      "observed": "At 375px the translated card fit its 341px container. An extended description also wrapped within it. Rendered copy: To srodowisko uruchamia edycje Enterprise.",
+      "screenshot": "step-03-polish-mobile.png"
+    },
+    {
+      "issue": "#10113",
+      "id": "04",
+      "action": "Hold the System status response, then return a controlled 500, then retry with an empty response",
+      "expected": "Loading, retry and empty panel states keep the separate edition badge visible.",
+      "result": "PASS",
+      "observed": "Observed the loading shell, readable failure and Retry button, then an empty snapshot with the badge still present. Responses were simulated in Chromium.",
+      "screenshot": "step-04-loading.png",
+      "screenshots": [
+        "step-04-loading.png",
+        "step-05-error.png",
+        "step-06-empty.png"
+      ]
+    },
+    {
+      "issue": "#10113",
+      "id": "05",
+      "action": "Create a synthetic account with no system-status permission, then request the page and API",
+      "expected": "The restricted actor cannot see the Enterprise status card or read the System status endpoint.",
+      "result": "PASS",
+      "observed": "Authenticated test actor with a fresh role could not see the Enterprise card and received HTTP 403 directly from the status API.",
+      "screenshot": "step-07-denied.png"
+    },
+    {
+      "id": "06",
+      "issue": "#10113",
+      "action": "Run the Enterprise badge widget regression test",
+      "expected": "The widget renders the shared semantic info variant together with the existing edition and version fields.",
+      "observed": "Focused Jest widget test passed.",
+      "result": "PASS"
+    },
+    {
+      "id": "07",
+      "issue": "#10988",
+      "action": "Run the production migration path on disposable PostgreSQL",
+      "expected": "RLS reconciliation gates protected reindexing after migration and retries recover without corrupting migration ledgers.",
+      "observed": "Seven real PostgreSQL scenarios passed, including disabled RLS, unsafe runtime rejection, failure before reconciliation, lock ordering, zero-pending recovery and exact rollback/re-enable.",
+      "result": "PASS",
+      "screenshot": "step-08-rls-cli.png"
+    },
+    {
+      "id": "08",
+      "issue": "#10992",
+      "action": "Verify a new workspace, sign in after acknowledging the notices, and allocate a sales document number.",
+      "expected": "The restricted runtime provisions the workspace and advances its own sales sequence after sign-in.",
+      "observed": "Workspace verification, browser sign-in, and scoped document allocation passed.",
+      "changedByPr": true,
+      "result": "PASS"
+    }
+  ],
+  "relatedMergedRlsChecks": [
+    {
+      "issue": "#10990",
+      "action": "Advance an order workflow after the request and persist projection and access-log writes under FORCE RLS.",
+      "observed": "Workflow advanced to pending approval and tenant-scoped writes persisted.",
+      "result": "PASS"
+    },
+    {
+      "issue": "#10989",
+      "action": "Run a due tenant-scoped legacy job under local scheduling and inspect its run dates.",
+      "observed": "The job advanced and both dates were visible. The real Redis scheduler and worker path also passed.",
+      "result": "PASS"
+    }
+  ]
+}
