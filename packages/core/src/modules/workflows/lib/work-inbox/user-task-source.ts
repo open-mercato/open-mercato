@@ -11,6 +11,7 @@
  */
 
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
+import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { UserTask } from '../../data/entities'
 import { serializeUserTask, USER_TASK_INBOX_KIND } from '../../api/tasks/serialize'
@@ -223,7 +224,7 @@ async function prepareUserTaskWorkItems(
     },
     hydrate: async (ids, hydrationContext) => {
       if (ids.length === 0) return { rows: [], total: 0 }
-      const em = hydrationContext.resolve<EntityManager>('em')
+      const em = hydrationContext.resolve<SqlEntityManager>('em')
       const tasks = await findWithDecryption(
         em,
         UserTask,
