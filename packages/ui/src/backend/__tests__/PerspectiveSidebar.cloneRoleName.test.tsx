@@ -161,4 +161,47 @@ describe('PerspectiveSidebar clone of a shared view (#8632)', () => {
     })
     expect(onSave).toHaveBeenCalledTimes(2)
   })
+
+  it('omits applyToRoles when cloning a shared view without role-default permission', async () => {
+    const source = roleView({ id: 'source-role-view', name: 'Pipeline' })
+    const onSave = jest.fn<Promise<void>, Parameters<PerspectiveSidebarProps['onSave']>>(async () => undefined)
+    render(
+      <I18nProvider locale="en" dict={{}}>
+        <PerspectiveSidebar
+          open
+          onOpenChange={() => {}}
+          loading={false}
+          perspectives={[]}
+          rolePerspectives={[source]}
+          roles={[]}
+          activePerspectiveId={null}
+          onActivatePerspective={() => {}}
+          onDeletePerspective={async () => {}}
+          onClearRole={async () => {}}
+          onSave={onSave}
+          canApplyToRoles={false}
+          availableColumns={[]}
+          visibleColumnKeys={[]}
+          columnOrder={[]}
+          onToggleColumn={() => {}}
+          onReorderColumns={() => {}}
+          saving={false}
+          deletingIds={[]}
+          roleClearingIds={[]}
+        />
+      </I18nProvider>,
+    )
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'View options' })[0])
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clone' }))
+    })
+
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      name: 'Pipeline (copy)',
+      applyToRoles: [],
+      createOnly: true,
+    })
+  })
 })

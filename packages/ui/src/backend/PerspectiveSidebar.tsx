@@ -334,13 +334,15 @@ export function PerspectiveSidebar({
     setError(null)
     const baseline = new Set(perspectivesRef.current.map((item) => item.id))
     const originalSettingsKey = JSON.stringify(p.settings ?? {})
-    const sharedRoleIds = Array.from(
-      new Set(
-        rolePerspectives
-          .filter((rp) => JSON.stringify(rp.settings ?? {}) === originalSettingsKey)
-          .map((rp) => rp.roleId),
-      ),
-    )
+    const sharedRoleIds = canApplyToRoles
+      ? Array.from(
+          new Set(
+            rolePerspectives
+              .filter((rp) => JSON.stringify(rp.settings ?? {}) === originalSettingsKey)
+              .map((rp) => rp.roleId),
+          ),
+        )
+      : []
     const takenNames = collectTakenCloneNames(perspectivesRef.current, rolePerspectives, sharedRoleIds)
     let counter = findFreeCloneNumber(originalName, takenNames)
     const clonedSettings = structuredClone(p.settings)

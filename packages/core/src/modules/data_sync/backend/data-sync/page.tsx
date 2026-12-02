@@ -601,11 +601,14 @@ export default function SyncRunsDashboardPage() {
       setSeedToken(token)
 
       // Drop the parameter so a re-render or a back-navigation cannot re-seed
-      // over edits the operator has since made.
-      router.replace('/backend/data-sync')
+      // over edits the operator has since made, while keeping other params (e.g. ?search).
+      const nextParams = new URLSearchParams(searchParams?.toString() ?? '')
+      nextParams.delete('from')
+      const nextQuery = nextParams.toString()
+      router.replace(nextQuery ? `/backend/data-sync?${nextQuery}` : '/backend/data-sync', { scroll: false })
     }
     void seed()
-  }, [fromRunId, isLoadingOptions, options, router])
+  }, [fromRunId, isLoadingOptions, options, router, searchParams])
 
   React.useEffect(() => {
     seedMountedRef.current = true

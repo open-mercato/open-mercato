@@ -94,6 +94,18 @@ describe('useUrlSearchState', () => {
     act(() => { result.current[1]((previous) => `${previous}bar`) })
     expect(replaceMock).toHaveBeenCalledWith('/backend/things?q=foobar&search=untouched', { scroll: false })
   })
+
+  it('does not copy the previous param value when paramName changes at runtime', () => {
+    activeQuery = 'search=alpha'
+    const { result, rerender } = renderHook(
+      ({ paramName }) => useUrlSearchState({ paramName }),
+      { initialProps: { paramName: 'search' } },
+    )
+    expect(result.current[0]).toBe('alpha')
+    rerender({ paramName: 'q' })
+    expect(result.current[0]).toBe('')
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('buildUrlWithSearch', () => {

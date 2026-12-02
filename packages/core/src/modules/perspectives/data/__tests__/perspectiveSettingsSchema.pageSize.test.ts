@@ -31,6 +31,7 @@ describe('perspectiveSettingsSchema — pageSize cap (#3882)', () => {
     expect(() => perspectiveSettingsSchema.parse({ pageSize: 0 })).toThrow()
     expect(() => perspectiveSettingsSchema.parse({ pageSize: -5 })).toThrow()
     expect(() => perspectiveSettingsSchema.parse({ pageSize: 12.5 })).toThrow()
+    expect(() => perspectiveSettingsSchema.parse({ pageSize: 100.5 })).toThrow()
     expect(() => perspectiveSettingsSchema.parse({ pageSize: '50' })).toThrow()
   })
 })

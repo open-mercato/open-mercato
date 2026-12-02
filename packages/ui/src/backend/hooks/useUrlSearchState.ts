@@ -36,8 +36,9 @@ export function useUrlSearchState(options: UseUrlSearchStateOptions = {}): UrlSe
   const urlSearch = normalizeUrlSearchValue(searchParams?.get(paramName))
   const [search, setSearch] = React.useState<string>(urlSearch)
   const syncedValueRef = React.useRef(urlSearch)
-  const navigationRef = React.useRef({ router, pathname, query: searchParams?.toString() ?? '' })
-  navigationRef.current = { router, pathname, query: searchParams?.toString() ?? '' }
+  const prevParamNameRef = React.useRef(paramName)
+  const navigationRef = React.useRef({ router, pathname, query: searchParams?.toString() ?? '', urlSearch })
+  navigationRef.current = { router, pathname, query: searchParams?.toString() ?? '', urlSearch }
 
   React.useEffect(() => {
     if (urlSearch === syncedValueRef.current) return
@@ -46,6 +47,13 @@ export function useUrlSearchState(options: UseUrlSearchStateOptions = {}): UrlSe
   }, [urlSearch])
 
   React.useEffect(() => {
+    if (prevParamNameRef.current !== paramName) {
+      prevParamNameRef.current = paramName
+      const nextUrlSearch = navigationRef.current.urlSearch
+      syncedValueRef.current = nextUrlSearch
+      setSearch(nextUrlSearch)
+      return
+    }
     const next = normalizeUrlSearchValue(search)
     if (next === syncedValueRef.current) return
     const { router: currentRouter, pathname: currentPathname, query } = navigationRef.current

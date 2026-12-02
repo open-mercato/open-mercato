@@ -4,7 +4,7 @@ import type { PerspectiveSettings } from '@open-mercato/shared/modules/perspecti
 export const PERSPECTIVE_MAX_PAGE_SIZE = 100
 
 const clampPageSize = (value: unknown): unknown =>
-  typeof value === 'number' && Number.isFinite(value) && value > PERSPECTIVE_MAX_PAGE_SIZE
+  typeof value === 'number' && Number.isInteger(value) && value > PERSPECTIVE_MAX_PAGE_SIZE
     ? PERSPECTIVE_MAX_PAGE_SIZE
     : value
 

@@ -356,7 +356,7 @@ export default function StaffTeamMembersPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [pathname, router, searchParams])
+  }, [setSearch])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     setFilterValues(values)
@@ -372,7 +372,7 @@ export default function StaffTeamMembersPage() {
       params.delete('roleId')
     }
     const query = params.toString()
-    router.replace(query ? `${pathname}?${query}` : pathname)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [pathname, router, searchParams])
 
   const handleFiltersClear = React.useCallback(() => {
@@ -387,7 +387,7 @@ export default function StaffTeamMembersPage() {
       params.delete('roleId')
     }
     const query = params.toString()
-    router.replace(query ? `${pathname}?${query}` : pathname)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [pathname, router, searchParams])
 
   const handleRefresh = React.useCallback(() => {

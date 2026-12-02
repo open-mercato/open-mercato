@@ -55,12 +55,16 @@ const LOCALE_CASES: LocaleCase[] = [
   { locale: 'pl', updatedHeader: 'Zaktualizowano', pushCreatedHeader: 'Utworzono', pushSentHeader: 'Wysłano' },
 ];
 
-function baseUrl(): string {
-  return process.env.BASE_URL || 'http://localhost:3000';
+function resolveLocaleCookieUrl(page: Page): string {
+  try {
+    return new URL(page.url()).origin;
+  } catch {
+    return process.env.BASE_URL || 'http://localhost:3000';
+  }
 }
 
 async function setLocaleCookie(page: Page, locale: string): Promise<void> {
-  await page.context().addCookies([{ name: 'locale', value: locale, url: baseUrl() }]);
+  await page.context().addCookies([{ name: 'locale', value: locale, url: resolveLocaleCookieUrl(page), sameSite: 'Lax' }]);
 }
 
 async function expectedDateTime(page: Page, iso: string, locale: string): Promise<string> {
@@ -95,7 +99,8 @@ async function expectFormattedCell(cell: Locator, expected: string): Promise<voi
 }
 
 async function expectTooltipShowsFormattedValue(page: Page, cell: Locator, expected: string): Promise<void> {
-  await expect(cell.locator('div.text-ellipsis').first()).toBeVisible();
+  const truncatedNode = cell.locator('div.text-ellipsis').first();
+  await expect(truncatedNode).toBeVisible();
   await cell.evaluate((element, attribute) => {
     element.setAttribute(attribute, '');
     const sheet = new CSSStyleSheet();
@@ -104,14 +109,20 @@ async function expectTooltipShowsFormattedValue(page: Page, cell: Locator, expec
   }, NARROW_CELL_ATTRIBUTE);
   await expect
     .poll(async () => {
-      await page.mouse.move(0, 0);
-      await cell.locator('div.text-ellipsis').first().hover();
+      const node = cell.locator('div.text-ellipsis').first();
+      return node.evaluate((el) => el.scrollWidth > el.clientWidth && el.hasAttribute('data-state')).catch(() => false);
+    }, { timeout: 10_000 })
+    .toBe(true);
+  await expect
+    .poll(async () => {
+      await page.keyboard.press('Escape').catch(() => undefined);
+      const node = cell.locator('div.text-ellipsis').first();
+      await node.scrollIntoViewIfNeeded();
+      await node.hover();
       return page.getByRole('tooltip').first().textContent({ timeout: 1_500 }).catch(() => null);
     }, { timeout: 15_000 })
     .toBe(expected);
-  const tooltipText = (await page.getByRole('tooltip').first().textContent()) ?? '';
-  expect(tooltipText).not.toMatch(ISO_TIMESTAMP_PATTERN);
-  await page.mouse.move(0, 0);
+  await page.keyboard.press('Escape').catch(() => undefined);
 }
 
 async function expectReachableOnMobile(page: Page, cell: Locator, expected: string): Promise<void> {
@@ -122,9 +133,10 @@ async function expectReachableOnMobile(page: Page, cell: Locator, expected: stri
 }
 
 async function searchList(page: Page, value: string): Promise<void> {
-  const search = page.getByRole('searchbox').first();
+  const search = page.getByRole('main').getByRole('searchbox').first();
   await expect(search).toBeVisible({ timeout: 20_000 });
   await search.fill(value);
+  await expect(search).toHaveValue(value);
 }
 
 test.describe('TC-UI-002: custom DataTable date-time cells across list consumers', () => {
@@ -223,10 +235,16 @@ test.describe('TC-UI-002: custom DataTable date-time cells across list consumers
           async (route) => {
             const url = new URL(route.request().url());
             url.searchParams.set('qaCacheBust', stamp);
+            url.searchParams.set('sortField', 'createdAt');
+            url.searchParams.set('sortDir', 'desc');
             await route.continue({ url: url.toString() });
           },
         );
+        const usersLoaded = page
+          .waitForResponse((res) => res.url().includes('/api/auth/users'), { timeout: 15_000 })
+          .catch(() => null);
         await page.goto('/backend/push_notifications', { waitUntil: 'domcontentloaded' });
+        await usersLoaded;
         const sentRow = page.getByRole('row').filter({ hasText: sentType }).first();
         const pendingRow = page.getByRole('row').filter({ hasText: pendingType }).first();
         await expect(sentRow).toBeVisible({ timeout: 20_000 });
