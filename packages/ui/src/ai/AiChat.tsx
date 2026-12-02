@@ -81,6 +81,7 @@ import { buildAiRunTraceHref, useCanViewAiRunTrace } from './run-trace-link'
 import { AiIcon } from './AiIcon'
 import { readModelPickerValue, writeModelPickerValue } from './modelPickerStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { titleWords } from './titleWords'
 
 const logger = createLogger('ui').child({ component: 'AiChat' })
 
@@ -458,10 +459,6 @@ function safeStringify(value: unknown): string {
   } catch {
     return String(value)
   }
-}
-
-function titleWords(value: string): string {
-  return value.replace(/\b[a-z]/g, (char) => char.toUpperCase())
 }
 
 function formatToolCaption(call: AiChatToolCallSnapshot): string {
