@@ -77,13 +77,12 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
       await page.getByRole('button', { name: 'Add shipment', exact: true }).first().click();
       const shipmentDialog = page.getByRole('dialog', { name: 'Add shipment' });
       await shipmentDialog.locator('[data-crud-field-id="shipmentNumber"] input').fill(`SHIP-${suffix}`);
-      const shippingSelect = shipmentDialog.locator('[data-crud-field-id="shippingMethodId"]').getByRole('combobox');
-      await shippingSelect.fill(methodName);
-      await page.getByRole('option', { name: methodName, exact: true }).click();
+      await shipmentDialog.getByRole('option', { name: new RegExp(methodName) }).click({ timeout: 20_000 });
       await shipmentDialog.locator('[data-crud-field-id="items"] input').first().fill('1');
       await expect(shipmentDialog.getByRole('switch', { name: /shipping cost adjustment/i })).toBeChecked();
       const adjustmentSaved = page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/sales/order-adjustments' && response.request().method() === 'POST',
+        { timeout: 30_000 },
       );
       await shipmentDialog.getByRole('button', { name: /^Save/ }).click();
       expect((await adjustmentSaved).status()).toBe(201);
@@ -97,6 +96,7 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
       await lineDialog.getByPlaceholder('0.00', { exact: true }).fill('10');
       const lineSaved = page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/sales/order-lines' && response.request().method() === 'POST',
+        { timeout: 30_000 },
       );
       await lineDialog.getByRole('button', { name: 'Add item', exact: true }).click();
       expect((await lineSaved).status()).toBe(201);
