@@ -1,3 +1,5 @@
+import { asValue, createContainer } from 'awilix'
+import { createInstanceConfigInitializer } from '@open-mercato/core/modules/configs/lib/instance-config-initializer'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isConflictNotificationEnabled } from '../lib/notificationHelpers'
 import { setup } from '../setup'
@@ -45,9 +47,28 @@ describe('record-lock settings tenant scope outside the service', () => {
   test('tenant creation only seeds the instance row', async () => {
     const tenantRow = { tenantId: 'other-tenant', valueJson: { ...DEFAULT_RECORD_LOCK_SETTINGS, enabledResources: [] } }
     const { em, findOne } = createEm([tenantRow])
-    await setup.onTenantCreated?.({ em: em as unknown as EntityManager } as Parameters<NonNullable<typeof setup.onTenantCreated>>[0])
-    expect(findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: null }))
-    expect(tenantRow.valueJson.enabledResources).toEqual([])
-    expect(em.create).toHaveBeenCalledTimes(1)
+    const execute = jest.fn(async () => [{ id: 'instance-config' }])
+    const manager = {
+      ...em,
+      execute,
+      getContext: () => manager,
+      getTransactionContext: () => undefined,
+      isInTransaction: () => false,
+      transactional: async (run: (tx: EntityManager) => Promise<boolean>) => run(manager as unknown as EntityManager),
+    }
+    const container = createContainer()
+    container.register({ moduleConfigService: asValue({ invalidate: jest.fn() }) })
+    container.register({ instanceConfigInitializer: asValue(createInstanceConfigInitializer(container)) })
+    try {
+      await setup.onTenantCreated?.({ em: manager as unknown as EntityManager, container, tenantId: TENANT_ID, organizationId: 'org-1' })
+      expect(findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: null }), expect.anything())
+      expect(tenantRow.valueJson.enabledResources).toEqual([])
+      expect(execute).toHaveBeenCalledWith(
+        expect.stringContaining('values (?, ?, ?::jsonb, null, null'),
+        ['record_locks', 'settings', JSON.stringify(DEFAULT_RECORD_LOCK_SETTINGS)],
+      )
+    } finally {
+      await container.dispose()
+    }
   })
 })
