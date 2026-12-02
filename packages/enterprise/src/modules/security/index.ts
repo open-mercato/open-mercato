@@ -5,6 +5,7 @@ export { registerCanonicalMfaCompletionRoutes } from './lib/mfaCompletionRoutes'
 export const metadata = {
   id: 'security',
   version: '0.1.0',
+  requires: ['customer_accounts', 'portal'],
   enterprise: true,
   title: 'Security',
 } as const
