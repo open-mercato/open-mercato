@@ -9,7 +9,7 @@ import {
   ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
-import { evaluateLowStock } from './inventoryPolicy'
+import { evaluateLowStock, isBalanceLocationReservable } from './inventoryPolicy'
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -252,6 +252,7 @@ export function computeLowStockCounts(
 ): { lowStockCount: number; reorderCriticalCount: number } {
   const availableByVariantWarehouse = new Map<string, number>()
   for (const balance of balances) {
+    if (!isBalanceLocationReservable(balance)) continue
     const onHand = toOperationalDashboardNumber(balance.quantityOnHand)
     const reserved = toOperationalDashboardNumber(balance.quantityReserved)
     const allocated = toOperationalDashboardNumber(balance.quantityAllocated)

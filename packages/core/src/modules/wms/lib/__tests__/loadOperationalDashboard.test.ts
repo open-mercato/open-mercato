@@ -91,6 +91,32 @@ describe('loadOperationalDashboard helpers', () => {
     })
   })
 
+  it('computeLowStockCounts ignores staging and dock stock, like the low-stock balance filter', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '2', location: { type: 'bin' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '30', location: { type: 'dock' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '20', location: { type: 'staging' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts counts a variant whose only stock is on a dock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '1' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '50', location: { type: 'dock' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
   it('computeLowStockCounts falls back to a product-level profile for its variants', () => {
     const productId = '55555555-5555-4555-8555-555555555555'
     const variantId = '44444444-4444-4444-8444-444444444444'
