@@ -123,40 +123,6 @@ export function clampStartCounters(
   }
 }
 
-export function mergePulseCounters(
-  current: QuoteViewCounters,
-  reported: QuoteViewCounters,
-  ageSeconds: number,
-): QuoteViewCounters & { activeIncreased: boolean } {
-  const bound = Math.min(Math.ceil(ageSeconds) + QUOTE_VIEW_AGE_SLACK_SECONDS, QUOTE_VIEW_COUNTER_CAP_SECONDS)
-  const activeSeconds = Math.max(current.activeSeconds, Math.min(reported.activeSeconds, bound))
-  const tabSeconds = Math.max(current.tabSeconds, Math.min(reported.tabSeconds, bound), activeSeconds)
-  const maxScrollPercent = Math.min(100, Math.max(current.maxScrollPercent, reported.maxScrollPercent))
-  return { activeSeconds, tabSeconds, maxScrollPercent, activeIncreased: activeSeconds > current.activeSeconds }
-}
-
-export type QuoteViewPulseGateState = {
-  trackingMode: QuoteViewTrackingMode | null
-  recordingMode: SalesQuoteViewRecordingMode
-  channel: SalesQuoteViewChannel
-  ageSeconds: number
-  secondsSinceLastPulse: number
-  quoteSent: boolean
-  objectionForVisit: boolean
-  publicLinkObjection: boolean
-}
-
-export function isPulseAccepted(state: QuoteViewPulseGateState): boolean {
-  if (!state.trackingMode || state.trackingMode === 'off') return false
-  if (state.recordingMode !== 'consent' && state.trackingMode !== 'notice') return false
-  if (state.ageSeconds >= QUOTE_VIEW_MAX_AGE_SECONDS) return false
-  if (state.secondsSinceLastPulse >= QUOTE_VIEW_EXPIRY_SECONDS) return false
-  if (!state.quoteSent) return false
-  if (state.objectionForVisit) return false
-  if (state.channel === 'portal' && state.publicLinkObjection) return false
-  return true
-}
-
 export type QuoteViewPulseStatementInput = QuoteViewCounters & {
   viewId: string
   secretHash: string

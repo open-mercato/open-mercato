@@ -1413,6 +1413,7 @@
   "sales.quotes.public.acceptedTitle": "Cotización aceptada",
   "sales.quotes.public.defaultUnit": "unidad",
   "sales.quotes.public.discount": "Descuento",
+  "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
   "sales.quotes.public.expired": "Esta cotización ha expirado.",
   "sales.quotes.public.expiredMessage": "Por favor contacte al vendedor para solicitar una cotización actualizada.",
   "sales.quotes.public.failed": "No se pudo cargar la cotización.",

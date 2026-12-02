@@ -51,10 +51,6 @@ jest.mock('@open-mercato/core/modules/directory/lib/documentLogo', () => ({
   resolveDocumentLogoUrl: jest.fn(async () => null),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => null),
-}))
-
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => (token === 'em' ? {} : null),

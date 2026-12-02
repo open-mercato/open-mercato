@@ -33,6 +33,7 @@ export type QuoteViewTrackerApi = {
   choiceNotSaved: boolean
   busy: boolean
   hasVisit: boolean
+  recordingStopped?: boolean
   allow: () => void
   decline: () => void
   acknowledge: () => void

@@ -192,7 +192,7 @@ export function QuoteViewTrackingNotice({ tracker, channel = 'public_link' }: Qu
   const statusText =
     stage === 'linkInvalid'
       ? t('sales.quotes.public.tracking.linkInvalid', 'This link is no longer valid; nothing is recorded through it.')
-      : stage === 'on'
+      : stage === 'on' && !tracker.recordingStopped
         ? t('sales.quotes.public.tracking.footerOn', 'View statistics: on')
         : stage === 'objected'
           ? t('sales.quotes.public.tracking.objectedFooter', 'View statistics: off')

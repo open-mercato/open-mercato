@@ -1413,6 +1413,7 @@
   "sales.quotes.public.acceptedTitle": "Angebot angenommen",
   "sales.quotes.public.defaultUnit": "Einheit",
   "sales.quotes.public.discount": "Rabatt",
+  "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
   "sales.quotes.public.expired": "Dieses Angebot ist abgelaufen.",
   "sales.quotes.public.expiredMessage": "Bitte kontaktieren Sie den Verkäufer für ein aktualisiertes Angebot.",
   "sales.quotes.public.failed": "Angebot konnte nicht geladen werden.",

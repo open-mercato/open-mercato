@@ -121,15 +121,21 @@ export function QuoteDocumentView({ data, printNote, actions, className }: Quote
   const sellerName = seller?.name?.trim() ?? ''
   const validUntil = formatDate(quote.validUntil)
   const pageTitle = `${t('sales.quotes.public.pageTitle')} ${quote.quoteNumber}`
+  const documentTitle = sellerName
+    ? t('sales.quotes.public.documentTitle', '{{organization}} – {{number}}', {
+        organization: sellerName,
+        number: quote.quoteNumber,
+      })
+    : pageTitle
 
   React.useEffect(() => {
     if (typeof document === 'undefined') return
     const previousTitle = document.title
-    document.title = sellerName ? `${sellerName} – ${quote.quoteNumber}` : pageTitle
+    document.title = documentTitle
     return () => {
       document.title = previousTitle
     }
-  }, [pageTitle, quote.quoteNumber, sellerName])
+  }, [documentTitle])
 
   const handleSaveAsPdf = React.useCallback(() => {
     if (typeof window !== 'undefined') window.print()

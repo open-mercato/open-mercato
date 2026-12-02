@@ -1413,6 +1413,7 @@
   "sales.quotes.public.acceptedTitle": "견적이 수락되었습니다",
   "sales.quotes.public.defaultUnit": "단위",
   "sales.quotes.public.discount": "할인",
+  "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
   "sales.quotes.public.expired": "이 견적은 만료되었습니다.",
   "sales.quotes.public.expiredMessage": "갱신된 견적을 요청하려면 판매자에게 문의하세요.",
   "sales.quotes.public.failed": "견적을 불러오지 못했습니다.",

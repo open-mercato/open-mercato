@@ -406,6 +406,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Unknown token', schema: errorSchema },
         { status: 413, description: 'Payload too large', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
+        { status: 500, description: 'The visit could not be recorded', schema: errorSchema },
         { status: 503, description: 'Rate limiter unavailable', schema: errorSchema },
       ],
     },
@@ -417,8 +418,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Visits', schema: listResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Document not found', schema: errorSchema },
+        { status: 500, description: 'The request could not be completed', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -428,8 +431,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Visits erased', schema: z.object({ deletedVisits: z.number().int() }) }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Document not found', schema: errorSchema },
+        { status: 500, description: 'The request could not be completed', schema: errorSchema },
       ],
     },
   },

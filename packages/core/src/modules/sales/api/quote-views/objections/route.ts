@@ -183,8 +183,10 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Quote not found', schema: errorSchema },
+        { status: 500, description: 'The request could not be completed', schema: errorSchema },
       ],
     },
   },

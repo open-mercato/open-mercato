@@ -65,6 +65,19 @@ describe('QuoteViewTrackingNotice', () => {
     expect(api.object).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the off status when recording stopped after Allow and still offers Stop recording', () => {
+    render(<QuoteViewTrackingNotice tracker={tracker({ decision: 'allowed', recordingStopped: true })} />)
+    expect(screen.getByText('View statistics: off')).toBeInTheDocument()
+    expect(screen.queryByText('View statistics: on')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument()
+  })
+
+  it('shows the off status when recording stopped after OK in notice mode', () => {
+    render(<QuoteViewTrackingNotice tracker={tracker({ decision: 'acknowledged', recordingStopped: true }, { mode: 'notice' })} />)
+    expect(screen.getByText('View statistics: off')).toBeInTheDocument()
+  })
+
   it('offers no re-enable action after an objection', () => {
     render(<QuoteViewTrackingNotice tracker={tracker({}, { objected: true, mode: 'notice' })} />)
     expect(screen.getByText('View statistics: off')).toBeInTheDocument()

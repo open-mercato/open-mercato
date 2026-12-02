@@ -16,7 +16,7 @@ import { Organization } from "@open-mercato/core/modules/directory/data/entities
 import { resolveDocumentLogoUrl } from "@open-mercato/core/modules/directory/lib/documentLogo";
 import { serializePublicQuote } from "../../../../lib/publicQuoteSerializer";
 import { loadPublicViewTracking } from "../../../../lib/quoteViewTracking";
-import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
+import { quoteViewRouteAuth, type QuoteViewRouteContext } from "../../../../lib/quoteViewRoutes";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -32,7 +32,7 @@ export const metadata = {
   GET: { requireAuth: false },
 };
 
-export async function GET(req: Request, ctx: { params: { token: string } }) {
+export async function GET(req: Request, ctx: QuoteViewRouteContext & { params: { token: string } }) {
   try {
     const { token } = paramsSchema.parse(ctx.params ?? {});
     const container = await createRequestContainer();
@@ -47,7 +47,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }
 
-    const auth = await getAuthFromRequest(req);
+    const auth = quoteViewRouteAuth(ctx);
     if (isForeignTenantActor(auth, quote.tenantId)) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }

@@ -26,6 +26,12 @@ export type QuoteViewObjectionInput = {
 
 export const QUOTE_VIEW_REQUEST_TIMEOUT_MS = 10_000
 
+const TRACKING_REQUEST_HEADERS = {
+  'content-type': 'application/json',
+  'x-om-forbidden-redirect': '0',
+  'x-om-unauthorized-redirect': '0',
+} as const
+
 function createRequestTimeout(keepalive: boolean): { signal?: AbortSignal; clear: () => void } {
   if (keepalive || typeof AbortController === 'undefined') return { clear: () => undefined }
   const controller = new AbortController()
@@ -42,7 +48,7 @@ async function postTracking<TResult>(
   try {
     return await apiCall<TResult>(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: TRACKING_REQUEST_HEADERS,
       body: JSON.stringify(body),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',

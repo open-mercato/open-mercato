@@ -1413,6 +1413,7 @@
   "sales.quotes.public.acceptedTitle": "Quote accepted",
   "sales.quotes.public.defaultUnit": "unit",
   "sales.quotes.public.discount": "Discount",
+  "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
   "sales.quotes.public.expired": "This quote has expired.",
   "sales.quotes.public.expiredMessage": "Please contact the seller to request an updated quote.",
   "sales.quotes.public.failed": "Failed to load quote.",

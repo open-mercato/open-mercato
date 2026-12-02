@@ -1413,6 +1413,7 @@
   "sales.quotes.public.acceptedTitle": "Oferta zaakceptowana",
   "sales.quotes.public.defaultUnit": "jednostka",
   "sales.quotes.public.discount": "Rabat",
+  "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
   "sales.quotes.public.expired": "Ta oferta wygasła.",
   "sales.quotes.public.expiredMessage": "Skontaktuj się ze sprzedawcą, aby otrzymać zaktualizowaną ofertę.",
   "sales.quotes.public.failed": "Nie udało się wczytać oferty.",

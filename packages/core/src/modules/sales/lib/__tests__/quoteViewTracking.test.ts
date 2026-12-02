@@ -8,16 +8,16 @@ import {
   clampStartCounters,
   generateQuoteViewSecret,
   hashQuoteViewSecret,
-  isPulseAccepted,
-  mergePulseCounters,
   quoteViewLockKey,
   quoteViewSecretMatches,
+  QUOTE_VIEW_AGE_SLACK_SECONDS,
   QUOTE_VIEW_COUNTER_CAP_SECONDS,
+  QUOTE_VIEW_EXPIRY_SECONDS,
+  QUOTE_VIEW_MAX_AGE_SECONDS,
   SALES_QUOTE_VIEWS_COLUMNS,
   SALES_QUOTE_VIEW_OBJECTIONS_COLUMNS,
-  type QuoteViewPulseGateState,
 } from '../quoteViewTracking'
-import { createCapturingKysely } from './helpers/capturingKysely'
+import { createCapturingKysely, normalizeSql } from './helpers/capturingKysely'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -89,93 +89,91 @@ describe('start counters', () => {
   })
 })
 
-describe('pulse merge', () => {
-  test('never decreases counters and bounds reports by the visit age plus slack', () => {
-    const merged = mergePulseCounters(
-      { activeSeconds: 30, tabSeconds: 40, maxScrollPercent: 60 },
-      { activeSeconds: 5000, tabSeconds: 5000, maxScrollPercent: 20 },
-      100,
-    )
-    expect(merged).toEqual({ activeSeconds: 115, tabSeconds: 115, maxScrollPercent: 60, activeIncreased: true })
-  })
+describe('pulse merge statement', () => {
+  const secretHash = hashQuoteViewSecret('secret-value')
+  const ageSeconds = 'ceil(extract(epoch from (now() - v.started_at)))::int'
 
-  test('keeps tab at least active and reports no activity when active did not grow', () => {
-    const merged = mergePulseCounters(
-      { activeSeconds: 30, tabSeconds: 30, maxScrollPercent: 60 },
-      { activeSeconds: 10, tabSeconds: 12, maxScrollPercent: 80 },
-      200,
-    )
-    expect(merged).toEqual({ activeSeconds: 30, tabSeconds: 30, maxScrollPercent: 80, activeIncreased: false })
-  })
-
-  test('caps counters at 4 hours', () => {
-    const merged = mergePulseCounters(
-      { activeSeconds: 0, tabSeconds: 0, maxScrollPercent: 0 },
-      { activeSeconds: 86_400, tabSeconds: 86_400, maxScrollPercent: 0 },
-      86_400,
-    )
-    expect(merged.tabSeconds).toBe(QUOTE_VIEW_COUNTER_CAP_SECONDS)
-  })
-})
-
-describe('pulse gate', () => {
-  const accepted: QuoteViewPulseGateState = {
-    trackingMode: 'notice',
-    recordingMode: 'notice',
-    channel: 'public_link',
-    ageSeconds: 60,
-    secondsSinceLastPulse: 10,
-    quoteSent: true,
-    objectionForVisit: false,
-    publicLinkObjection: false,
-  }
-
-  test('accepts an open visit under an active mode', () => {
-    expect(isPulseAccepted(accepted)).toBe(true)
-  })
-
-  test.each<[string, Partial<QuoteViewPulseGateState>]>([
-    ['tracking turned off', { trackingMode: 'off' }],
-    ['no settings row', { trackingMode: null }],
-    ['notice visit after switching to consent', { trackingMode: 'consent', recordingMode: 'notice' }],
-    ['visit older than 4 hours', { ageSeconds: 14_400 }],
-    ['expired after 30 minutes without a pulse', { secondsSinceLastPulse: 1_800 }],
-    ['quote no longer sent', { quoteSent: false }],
-    ['objection for the visit', { objectionForVisit: true }],
-    ['public-link objection stops a portal visit', { channel: 'portal', publicLinkObjection: true }],
-  ])('rejects: %s', (_label, change) => {
-    expect(isPulseAccepted({ ...accepted, ...change })).toBe(false)
-  })
-
-  test('a consent visit keeps accumulating after switching to consent', () => {
-    expect(isPulseAccepted({ ...accepted, trackingMode: 'consent', recordingMode: 'consent' })).toBe(true)
-  })
-
-  test('the pulse statement carries every gate and is fully parameterized', () => {
+  function compilePulse(printed = true) {
     const { db } = createCapturingKysely()
-    const secretHash = hashQuoteViewSecret('secret-value')
     const compiled = buildPulseMergeStatement({
       viewId: VIEW_ID,
       secretHash,
       activeSeconds: 12,
       tabSeconds: 14,
       maxScrollPercent: 50,
-      printed: true,
+      printed,
     }).compile(db)
-    const text = compiled.sql.replace(/\s+/g, ' ')
-    expect(text).toContain('v.secret_hash = $')
-    expect(text).toContain("s.tracking_mode <> 'off'")
-    expect(text).toContain("(v.recording_mode = 'consent' or s.tracking_mode = 'notice')")
-    expect(text).toContain('q.sent_at is not null')
-    expect(text).toContain('q.deleted_at is null')
-    expect(text).toContain('o.customer_user_id is not distinct from v.customer_user_id')
-    expect(text).toContain("po.channel = 'public_link'")
-    expect(text).toContain('coalesce(v.printed_at, now())')
-    expect(text).toContain('secs => 14400')
-    expect(text).toContain('secs => 1800')
+    return { text: normalizeSql(compiled.sql), parameters: compiled.parameters }
+  }
+
+  function boundedReport(placeholder: string): string {
+    return `least(${placeholder}::int, ${ageSeconds} + ${QUOTE_VIEW_AGE_SLACK_SECONDS}, ${QUOTE_VIEW_COUNTER_CAP_SECONDS})`
+  }
+
+  test('binds every client value as a parameter in statement order', () => {
+    const { text, parameters } = compilePulse()
+    expect(parameters).toEqual([12, 14, 12, 50, true, 12, VIEW_ID, secretHash])
     expect(text).not.toContain(VIEW_ID)
     expect(text).not.toContain(secretHash)
-    expect(compiled.parameters).toEqual(expect.arrayContaining([VIEW_ID, secretHash, 12, 14, 50, true]))
+    expect(compilePulse(false).parameters[4]).toBe(false)
+  })
+
+  test('updates only the visit addressed by id and secret hash, joined to its own settings row', () => {
+    const { text } = compilePulse()
+    expect(text.startsWith('update sales_quote_views as v set ')).toBe(true)
+    expect(text).toContain('from sales_quote_customer_settings as s where v.id = $7::uuid and v.secret_hash = $8')
+    expect(text).toContain('and s.tenant_id = v.tenant_id and s.organization_id = v.organization_id')
+    expect(text.endsWith('returning v.id')).toBe(true)
+  })
+
+  test('requires an active mode and a recording rule the current mode still allows', () => {
+    const { text } = compilePulse()
+    expect(text).toContain("and s.tracking_mode <> 'off'")
+    expect(text).toContain("and (v.recording_mode = 'consent' or s.tracking_mode = 'notice')")
+  })
+
+  test('rejects visits older than 4 h or not pulsed within 30 min', () => {
+    const { text } = compilePulse()
+    expect(QUOTE_VIEW_MAX_AGE_SECONDS).toBe(14_400)
+    expect(QUOTE_VIEW_EXPIRY_SECONDS).toBe(1_800)
+    expect(text).toContain(`and v.started_at > now() - make_interval(secs => ${QUOTE_VIEW_MAX_AGE_SECONDS})`)
+    expect(text).toContain(`and v.last_pulse_at > now() - make_interval(secs => ${QUOTE_VIEW_EXPIRY_SECONDS})`)
+  })
+
+  test('requires the quote to be sent and not deleted in the same scope', () => {
+    const { text } = compilePulse()
+    expect(text).toContain(
+      'and exists ( select 1 from sales_quotes as q where q.id = v.quote_id and q.tenant_id = v.tenant_id and q.organization_id = v.organization_id and q.sent_at is not null and q.deleted_at is null )',
+    )
+  })
+
+  test('stops on the own-channel objection of the viewer and on a public-link objection for portal visits', () => {
+    const { text } = compilePulse()
+    expect(text).toContain(
+      'and not exists ( select 1 from sales_quote_view_objections as o where o.quote_id = v.quote_id and o.channel = v.channel and o.customer_user_id is not distinct from v.customer_user_id )',
+    )
+    expect(text).toContain(
+      "and ( v.channel <> 'portal' or not exists ( select 1 from sales_quote_view_objections as po where po.quote_id = v.quote_id and po.channel = 'public_link' and po.customer_user_id is null ) )",
+    )
+  })
+
+  test('bounds reported counters by the visit age plus 15 s and the 4 h cap and never decreases them', () => {
+    const { text } = compilePulse()
+    expect(QUOTE_VIEW_AGE_SLACK_SECONDS).toBe(15)
+    expect(QUOTE_VIEW_COUNTER_CAP_SECONDS).toBe(14_400)
+    const mergedActive = (placeholder: string) => `greatest(v.active_seconds, ${boundedReport(placeholder)})`
+    expect(text).toContain(`set active_seconds = ${mergedActive('$1')},`)
+    expect(text).toContain(`tab_seconds = greatest(v.tab_seconds, ${boundedReport('$2')}, ${mergedActive('$3')}),`)
+  })
+
+  test('keeps the deepest scroll capped at 100, the first print time and moves last_active_at only on growth', () => {
+    const { text } = compilePulse()
+    expect(text).toContain('max_scroll_percent = least(100, greatest(v.max_scroll_percent, $4::int)),')
+    expect(text).toContain('printed_at = case when $5::boolean then coalesce(v.printed_at, now()) else v.printed_at end,')
+    expect(text).toContain(
+      `last_active_at = case when greatest(v.active_seconds, ${boundedReport('$6')}) > v.active_seconds then now() else v.last_active_at end,`,
+    )
+    expect(text).toContain('last_pulse_at = now(), updated_at = now()')
   })
 })
 

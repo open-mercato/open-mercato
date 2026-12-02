@@ -8,8 +8,10 @@ import { QuoteDocumentView, type QuoteDocumentData } from '../QuoteDocumentView'
 import { QUOTE_DOCUMENT_PRINT_STYLES } from '../quoteDocumentPrintStyles'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string | Record<string, unknown>) =>
-    typeof fallback === 'string' ? fallback : key,
+  useT: () => (key: string, fallback?: string | Record<string, unknown>, params?: Record<string, unknown>) =>
+    (typeof fallback === 'string' ? fallback : key).replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+      String(params?.[name] ?? ''),
+    ),
 }))
 
 const documentData: QuoteDocumentData = {
@@ -66,5 +68,22 @@ describe('QuoteDocumentView seller block', () => {
     )
     expect(queryByText(/Prepared by/)).toBeNull()
     expect(container.querySelector('header p.text-lg')).toBeNull()
+  })
+})
+
+describe('QuoteDocumentView document title', () => {
+  it('sets the translated seller and quote number title and restores the previous one on unmount', () => {
+    document.title = 'Previous title'
+    const { unmount } = render(
+      <QuoteDocumentView data={{ ...documentData, seller: { name: 'Acme Sales', logoUrl: null, logoPreserveAspectRatio: false } }} />,
+    )
+    expect(document.title).toBe('Acme Sales – SQ-1001')
+    unmount()
+    expect(document.title).toBe('Previous title')
+  })
+
+  it('falls back to the page title without a seller name', () => {
+    render(<QuoteDocumentView data={documentData} />)
+    expect(document.title).toBe('sales.quotes.public.pageTitle SQ-1001')
   })
 })

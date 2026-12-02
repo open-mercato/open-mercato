@@ -483,6 +483,81 @@ describe('useQuoteViewTracker', () => {
     expect(startCalls()).toHaveLength(1)
   })
 
+  it('asks apiCall to return 401 and 403 instead of redirecting on every tracking request', async () => {
+    const { result } = renderTracker(block())
+    await advance(14)
+    await act(async () => {
+      await result.current.object()
+    })
+    expect(apiCallMock.mock.calls.length).toBeGreaterThanOrEqual(3)
+    apiCallMock.mock.calls.forEach((call) => {
+      const headers = (call[1] as RequestInit).headers as Record<string, string>
+      expect(headers['x-om-forbidden-redirect']).toBe('0')
+      expect(headers['x-om-unauthorized-redirect']).toBe('0')
+    })
+  })
+
+  it('stops for the page load on a 403 start instead of retrying it', async () => {
+    useResponder((url) => (url === START_URL ? reply(403, { error: 'x' }) : defaultResponder(url, {})))
+    const { result, refetchViewTracking } = renderTracker(block())
+    await advance(3)
+    expect(startCalls()).toHaveLength(1)
+    expect(result.current.recordingStopped).toBe(true)
+    expect(result.current.linkInvalid).toBe(false)
+    await advance(60)
+    expect(startCalls()).toHaveLength(1)
+    expect(refetchViewTracking).not.toHaveBeenCalled()
+  })
+
+  it('reports choiceNotSaved when the objection answers 403', async () => {
+    useResponder((url) => (url === OBJECTION_URL ? reply(403, { error: 'x' }) : defaultResponder(url, {})))
+    const { result } = renderTracker(block())
+    let saved = true
+    await act(async () => {
+      saved = await result.current.object()
+    })
+    expect(saved).toBe(false)
+    expect(result.current.choiceNotSaved).toBe(true)
+    expect(result.current.linkInvalid).toBe(false)
+    expect(result.current.decision).toBe('none')
+  })
+
+  it('reports choiceNotSaved when discard answers 403 for an open visit', async () => {
+    useResponder((url) => (url.endsWith('/discard') ? reply(403, { error: 'x' }) : defaultResponder(url, {})))
+    const { result } = renderTracker(block())
+    await advance(4)
+    let saved = true
+    await act(async () => {
+      saved = await result.current.object()
+    })
+    expect(saved).toBe(false)
+    expect(result.current.choiceNotSaved).toBe(true)
+    expect(apiCallMock.mock.calls.filter(([url]) => url === OBJECTION_URL)).toHaveLength(0)
+  })
+
+  it('reports recordingStopped after Allow when a 204 start is not explained by the re-fetched block', async () => {
+    useResponder((url) => (url === START_URL ? reply(204) : defaultResponder(url, {})))
+    const consentBlock = block({ mode: 'consent' })
+    const { result, refetchViewTracking } = renderTracker(consentBlock)
+    expect(result.current.recordingStopped).toBe(false)
+    act(() => result.current.allow())
+    await advance(3)
+    expect(refetchViewTracking).toHaveBeenCalledTimes(1)
+    expect(result.current.decision).toBe('allowed')
+    expect(result.current.viewTracking).toEqual(consentBlock)
+    expect(result.current.recordingStopped).toBe(true)
+    await advance(30)
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it('keeps recordingStopped false while the visit is being recorded', async () => {
+    const { result } = renderTracker(block({ mode: 'consent' }))
+    act(() => result.current.allow())
+    await advance(14)
+    expect(result.current.hasVisit).toBe(true)
+    expect(result.current.recordingStopped).toBe(false)
+  })
+
   it('restarts a new visit after { accepted: false } in notice mode with fresh counters', async () => {
     let accepted = false
     useResponder((url) => {

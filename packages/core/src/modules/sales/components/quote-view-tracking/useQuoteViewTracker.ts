@@ -54,6 +54,7 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
   const [choiceNotSaved, setChoiceNotSaved] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [hasVisit, setHasVisit] = React.useState(false)
+  const [recordingStopped, setRecordingStopped] = React.useState(false)
 
   React.useEffect(() => {
     setViewTracking(options.viewTracking ?? null)
@@ -148,26 +149,18 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
       setHasVisit(true)
       return
     }
-    if (outcome.kind === 'malformed') {
-      stopRuntime(runtime)
-      return
-    }
     if (runtime.stopped) return
-    if (outcome.kind === 'not_tracked') {
-      stopRuntime(runtime)
-      applyRefetch(await refetch())
-      return
-    }
-    if (outcome.kind === 'invalid_link') {
-      stopRuntime(runtime)
-      setLinkInvalid(true)
-      return
-    }
     if (outcome.kind === 'retry_later') {
       scheduleStartRetry(runtime)
       return
     }
     stopRuntime(runtime)
+    if (outcome.kind === 'invalid_link') {
+      setLinkInvalid(true)
+      return
+    }
+    setRecordingStopped(true)
+    if (outcome.kind === 'not_tracked') applyRefetch(await refetch())
   }, [applyRefetch, refetch])
 
   const tick = React.useCallback(() => {
@@ -282,6 +275,7 @@ export function useQuoteViewTracker(options: QuoteViewTrackerOptions): QuoteView
     choiceNotSaved,
     busy,
     hasVisit,
+    recordingStopped,
     allow,
     decline,
     acknowledge,
