@@ -263,6 +263,29 @@ describe('enforceCheckoutRateLimit', () => {
     expect(await thrown?.json()).toEqual({ error: POLISH_UNAVAILABLE })
   })
 
+  it('rejects before the link lookup when no limiter is registered, and localizes a degraded link-bucket decision', async () => {
+    mockPolishTranslations()
+    const resolveResource = jest.fn().mockResolvedValue({ tenantId: 'tenant-a', organizationId: 'org-a', id: 'link-a' })
+    const enforceWithResource = (consume: jest.Mock | null) => enforceCheckoutRateLimit({
+      req: new Request('https://merchant.example/api/checkout/pay/donate/submit', { method: 'POST' }),
+      container: makeContainer(consume),
+      config: checkoutSubmitRateLimitConfig,
+      namespace: 'checkout-submit',
+      errorMessage: 'Too many payment attempts. Please try again later.',
+      posture: 'fail-closed',
+      resolveResource,
+    })
+
+    const unregistered = await enforceWithResource(null)
+    expect(unregistered?.status).toBe(503)
+    expect(resolveResource).not.toHaveBeenCalled()
+
+    const degraded = await enforceWithResource(jest.fn().mockResolvedValue(degradedResult))
+    expect(degraded?.status).toBe(503)
+    expect(await degraded?.json()).toEqual({ error: POLISH_UNAVAILABLE })
+    expect(resolveResource).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the English 503 message when the translation lookup fails', async () => {
     const response = await enforce(makeContainer(null), 'fail-closed')
 
