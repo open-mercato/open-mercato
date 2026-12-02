@@ -39,6 +39,13 @@ Stop the product-create variant price inputs from losing characters while typing
 - **Ruled out by code reading:** ProductBuilder effects; the CrudForm initial-values merge, custom-field defaults and onFieldChange dispatcher (revision guards hold); `setInjectedFormValue` and `onDataChange` callers (no widget on `crud-form:catalog.product` or `crud-form:*` writes values); the record_locks widget; the lazy AI chat (has its own Suspense boundary); the `Input` primitive (plain passthrough).
 - **Next step:** find what keeps a discrete-input render from committing synchronously on CI's Linux runners. Candidates: a component suspending during the keystroke re-render, or a parent re-render racing ProductBuilder's closure-based `setVariantPrice`/`setVariantField`. A Linux Playwright container against the ephemeral app, or React Profiler/console instrumentation in a CI-only debug build, is the most direct way to capture it.
 
+## Resume findings (2026-12-02)
+
+- The earliest failing main run found in this pass was November 30 at `6357054d1a`. The two nearest sampled earlier runs passed, and the next retry on the failing run passed. This bounds the observed onset without identifying a causal commit. [Failing main job](https://github.com/open-mercato/open-mercato/actions/runs/46437942368/job/141928243540)
+- The original CI retry's snapshot shows `12,` after typing returned and `12,0` 41 ms later. A later workflow attempt lost a different character on the first attempt and passed on retry. The trace has no native input-event or React commit sequence for the lost character. [Original trace artifact](https://github.com/open-mercato/open-mercato/actions/runs/46681212906/artifacts/15508807910)
+- The unchanged `TC-CAT-PRICES-002` suite passed all six cases against an ephemeral production build using Linux Chromium. An instrumented copy of the decimal-comma scenario passed 12 times with Linux x86-64 Chromium, 6× CPU throttling, and three workers. The browser produced all 108 expected input events, and the DOM value matched the committed React prop after each event.
+- Step 1.1 stays open. Capture native `keydown`, `beforeinput`, and `input` events and the committed input value on the hosted shard when the existing assertion fails. Use that evidence to identify which layer lost the character before changing the product.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.

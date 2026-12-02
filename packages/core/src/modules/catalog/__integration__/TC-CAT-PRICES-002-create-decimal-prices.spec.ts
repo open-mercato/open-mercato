@@ -288,7 +288,33 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
     for (const [input, amount] of [[regularInput, '12,50'], [saleInput, '2,50']] as const) {
       await input.click();
       await expect(input).toBeFocused();
+      await input.evaluate((element) => {
+        const node = element as HTMLInputElement;
+        const entries: Array<Record<string, unknown>> = [];
+        Reflect.set(window, 'catalogPriceTypingTrace', entries);
+        const reactPropsKey = Object.getOwnPropertyNames(node).find((key) => key.startsWith('__reactProps$'));
+        const observe = (event: Event) => {
+          if (event.target !== node) return;
+          entries.push({
+            type: event.type,
+            phase: event.eventPhase,
+            key: event instanceof KeyboardEvent ? event.key : undefined,
+            data: event instanceof InputEvent ? event.data : undefined,
+            value: node.value,
+            committed: reactPropsKey
+              ? (Reflect.get(node, reactPropsKey) as { value?: string } | undefined)?.value
+              : undefined,
+            time: performance.now(),
+          });
+        };
+        for (const type of ['keydown', 'beforeinput', 'input', 'keyup']) {
+          window.addEventListener(type, observe, true);
+          window.addEventListener(type, observe);
+        }
+      });
       await input.pressSequentially(amount, { delay: 50 });
+      const entries = await page.evaluate(() => Reflect.get(window, 'catalogPriceTypingTrace'));
+      console.info('CATALOG_PRICE_TYPING_TRACE', JSON.stringify({ amount, entries }));
       await expect(input, 'comma decimal is not swallowed character-by-character').toHaveValue(amount);
     }
 
