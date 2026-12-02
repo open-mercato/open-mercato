@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { invitationAcceptSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { invitationAcceptSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -153,6 +153,7 @@ const methodDoc: OpenApiMethodDoc = {
   },
   responses: [
     { status: 201, description: 'Invitation accepted and user created', schema: acceptSuccessSchema },
+    { status: 200, description: 'Invitation accepted, second factor required before the session is issued (enterprise security module enabled and user enrolled/enforced)', schema: mfaRequiredResponseSchema },
   ],
   errors: [
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { magicLinkVerifySchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { magicLinkVerifySchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { runWithCustomerTokenTenant } from '../../lib/token-tenant'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
@@ -96,7 +96,7 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Magic link verification token.',
   },
   responses: [
-    { status: 200, description: 'Login successful', schema: loginSuccessSchema },
+    { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },

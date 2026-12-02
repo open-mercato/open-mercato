@@ -4,7 +4,7 @@ import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shar
 import { passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
@@ -197,7 +197,7 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Login payload with email and password.',
   },
   responses: [
-    { status: 200, description: 'Login successful', schema: loginSuccessSchema },
+    { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
     { status: 400, description: 'Validation failed', schema: errorSchema },
