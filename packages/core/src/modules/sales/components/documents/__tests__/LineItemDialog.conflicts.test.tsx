@@ -192,54 +192,43 @@ describe('LineItemDialog conflict recovery', () => {
     expect(payloads[2]).toEqual(payloads[0])
   })
 
-  it.each(['order', 'quote'] as const)('retries one rejected %s write with the authoritative parent version after Keep Mine', async (kind) => {
+  it.each(['order', 'quote'] as const)('keeps the reviewed %s version when another write lands before Keep Mine', async (kind) => {
     const staleVersion = '2026-11-04T06:00:00.000Z'
-    const currentVersion = '2026-11-04T06:01:00.000Z'
-    let resolutionArmed = true
-    mockTriggerEvent.mockImplementation(async (event: string) => {
-      if (event !== 'onBeforeSave') return { ok: true }
-      if (!resolutionArmed) return { ok: false, message: 'Record conflict detected' }
-      resolutionArmed = false
-      return { ok: true, requestHeaders: { 'x-om-record-lock-resolution': 'accept_mine',
-        'x-om-record-lock-kind': `sales.${kind}`, 'x-om-record-lock-resource-id': 'doc-1' } }
+    const reviewedVersion = '2026-11-04T06:01:00.000Z'
+    const newerVersion = '2026-11-04T06:02:00.000Z'
+    const resolutionHeaders = {
+      'x-om-record-lock-resolution': 'accept_mine',
+      'x-om-record-lock-kind': `sales.${kind}`,
+      'x-om-record-lock-resource-id': 'doc-1',
+      'x-om-record-lock-reviewed-updated-at': reviewedVersion,
+    }
+    mockTriggerEvent.mockResolvedValue({ ok: true, requestHeaders: resolutionHeaders })
+    const conflict = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        error: 'record_modified', code: 'optimistic_lock_conflict',
+        currentUpdatedAt: newerVersion, expectedUpdatedAt: reviewedVersion,
+      },
     })
     const observedHeaders: Record<string, string>[] = []
     mockCreateCrud.mockImplementation(async () => {
       observedHeaders.push({ ...mockRequestHeaders })
-      if (mockRequestHeaders['x-om-ext-optimistic-lock-expected-updated-at'] === staleVersion) {
-        throw Object.assign(new Error('record_modified'), {
-          status: 409,
-          body: {
-            error: 'record_modified', code: 'optimistic_lock_conflict',
-            currentUpdatedAt: currentVersion, expectedUpdatedAt: staleVersion,
-          },
-        })
-      }
-      return { ok: true }
+      throw conflict
     })
     const onOpenChange = jest.fn()
     render(<LineItemDialog open kind={kind} documentId="doc-1" currencyCode="PLN"
       documentUpdatedAt={staleVersion}
       organizationId="org-1" tenantId="tenant-1" onOpenChange={onOpenChange} />)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Line name' }), { target: { value: 'Karta B' } })
+    const name = screen.getByRole('textbox', { name: 'Line name' })
+    fireEvent.change(name, { target: { value: 'Karta B' } })
     const form = document.getElementById(`record-lock:sales.${kind}:doc-1`) as HTMLFormElement
     await act(async () => { form.requestSubmit() })
-    await waitFor(() => expect(mockCreateCrud).toHaveBeenCalledTimes(2))
-    expect(mockTriggerEvent).toHaveBeenCalledTimes(1)
-    expect(mockTriggerEvent).toHaveBeenCalledWith('onBeforeSave', expect.any(Object), {
-      formId: `record-lock:sales.${kind}:doc-1`, resourceKind: `sales.${kind}`, resourceId: 'doc-1',
-    })
-    const resolutionHeaders = {
-      'x-om-record-lock-resolution': 'accept_mine',
-      'x-om-record-lock-kind': `sales.${kind}`,
-      'x-om-record-lock-resource-id': 'doc-1',
-    }
-    expect(observedHeaders).toEqual([staleVersion, currentVersion].map((version) => ({
+    await waitFor(() => expect(mockHandleConflict).toHaveBeenCalledWith(conflict, expect.any(Function), expect.any(Function)))
+    expect(observedHeaders).toEqual([{
       ...resolutionHeaders,
-      'x-om-ext-optimistic-lock-expected-updated-at': version,
-    })))
-    expect(mockCreateCrud.mock.calls[1]?.[1]).toEqual(mockCreateCrud.mock.calls[0]?.[1])
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+      'x-om-ext-optimistic-lock-expected-updated-at': reviewedVersion,
+    }])
+    expect(name).toHaveValue('Karta B')
+    expect(onOpenChange).not.toHaveBeenCalled()
   })
-
 })

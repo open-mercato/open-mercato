@@ -105,7 +105,7 @@ test.describe('TC-LOCK-SALES line draft conflict retry', () => {
           await keepMine.click()
           await expect(conflict).toHaveCount(0)
           await expect(lineForm).toHaveCount(0)
-          expect(lineWriteStatuses).toEqual([409, 201])
+          expect(lineWriteStatuses).toEqual([201])
 
           await page.reload()
           const main = page.getByRole('main')

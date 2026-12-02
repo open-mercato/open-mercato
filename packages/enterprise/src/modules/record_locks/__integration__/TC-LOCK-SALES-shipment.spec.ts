@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures';
 import {
+  buildScopeCookieFromToken,
   cleanupOrder,
   createOrderFixture,
   createOrderLineFixtureForLock,
@@ -38,7 +40,7 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
 
   const CONFLICT_CODES = ['optimistic_lock_conflict', 'record_lock_conflict'];
 
-  test('adds a line without a reload after this session creates a shipment and shipping cost', async ({ page, request }) => {
+  test('keeps a shipment draft through a conflict and then adds a line without reloading', async ({ page, request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin');
     const adminToken = await getAuthToken(request, 'admin');
     const previousSettings = await getRecordLockSettings(request, superadminToken);
@@ -50,6 +52,7 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
     try {
       await saveRecordLockSettings(request, superadminToken, {
         ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.order'],
+        allowIncomingOverride: true,
       });
       const method = await apiRequest(request, 'POST', '/api/sales/shipping-methods', {
         token: adminToken,
@@ -72,6 +75,11 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
       orderId = expectId((await order.json() as { id?: unknown }).id, 'Expected an order');
 
       await login(page, 'admin');
+      const acquired = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/record_locks/acquire'
+        && response.ok()
+        && response.request().postDataJSON()?.resourceId === orderId,
+      );
       await page.goto(`/backend/sales/orders/${orderId}`);
       await page.getByRole('button', { name: 'Shipments', exact: true }).click();
       await page.getByRole('button', { name: 'Add shipment', exact: true }).first().click();
@@ -80,12 +88,34 @@ test.describe('TC-LOCK-SALES-shipment: optimistic conflict on shipment vs parent
       await shipmentDialog.getByRole('option', { name: new RegExp(methodName) }).click({ timeout: 20_000 });
       await shipmentDialog.locator('[data-crud-field-id="items"] input').first().fill('1');
       await expect(shipmentDialog.getByRole('switch', { name: /shipping cost adjustment/i })).toBeChecked();
+      await acquired;
+      const parentVersion = await getOrderUpdatedAt(request, adminToken, orderId);
+      const scopeCookie = buildScopeCookieFromToken(adminToken);
+      expect(parentVersion).toBeTruthy();
+      expect(scopeCookie).toBeTruthy();
+      const competingSave = await apiRequest(request, 'POST', '/api/sales/order-lines', {
+        token: superadminToken,
+        headers: { cookie: scopeCookie ?? '', [OPTIMISTIC_LOCK_HEADER_NAME]: parentVersion ?? '' },
+        data: { orderId, currencyCode: 'USD', name: 'Concurrent item', quantity: 1, unitPriceNet: 11, unitPriceGross: 11 },
+      });
+      expect(competingSave.status()).toBe(201);
+
+      await shipmentDialog.getByRole('button', { name: /^Save/ }).click();
+      const conflict = page.getByRole('dialog', { name: 'Conflict detected' });
+      await expect(conflict).toBeVisible();
+      const shipmentForm = page.locator(`form[id="record-lock:sales.order:${orderId}"]`);
+      await expect(shipmentForm.locator('[data-crud-field-id="shipmentNumber"] input')).toHaveValue(`SHIP-${suffix}`);
+      const shipmentSaved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/sales/shipments' && response.request().method() === 'POST',
+      );
       const adjustmentSaved = page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/sales/order-adjustments' && response.request().method() === 'POST',
         { timeout: 30_000 },
       );
-      await shipmentDialog.getByRole('button', { name: /^Save/ }).click();
+      await conflict.getByRole('button', { name: 'Keep my changes', exact: true }).click();
+      expect((await shipmentSaved).status()).toBe(201);
       expect((await adjustmentSaved).status()).toBe(201);
+      await expect(conflict).toBeHidden();
       await expect(shipmentDialog).toBeHidden();
 
       await page.getByRole('button', { name: 'Items', exact: true }).click();

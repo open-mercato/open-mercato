@@ -182,7 +182,12 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           ...(state.lock?.token ? { 'x-om-record-lock-token': state.lock.token } : {}),
           ...(state.latestActionLogId ? { 'x-om-record-lock-base-log-id': state.latestActionLogId } : {}),
           ...(shouldSendResolution
-            ? { 'x-om-record-lock-resolution': state.pendingResolution }
+            ? {
+              'x-om-record-lock-resolution': state.pendingResolution,
+              ...(validation.reviewedUpdatedAt
+                ? { 'x-om-record-lock-reviewed-updated-at': validation.reviewedUpdatedAt }
+                : {}),
+            }
             : {}),
           ...(conflictIdHeader ? { 'x-om-record-lock-conflict-id': conflictIdHeader } : {}),
         },

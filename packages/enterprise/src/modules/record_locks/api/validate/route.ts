@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { recordLockErrorSchema, recordLockValidateResponseSchema } from '../../data/validators'
@@ -112,7 +114,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid validate payload', details: parsed.error.issues }, { status: 400 })
   }
 
-  const result = await ctxOrResponse.recordLockService.validateMutation({
+  const mutation = {
     tenantId: ctxOrResponse.auth.tenantId,
     organizationId: ctxOrResponse.organizationId,
     organizationScope: ctxOrResponse.organizationScope,
@@ -129,17 +131,27 @@ export async function POST(req: Request) {
       resolution: parsed.data.resolution,
     },
     mutationPayload: parsed.data.mutationPayload ?? null,
-  })
+  }
+  const result = await ctxOrResponse.recordLockService.validateMutation(mutation)
 
   const em = ctxOrResponse.container.resolve<EntityManager>('em').fork()
   const lock = await redactPersonalData(em, (result as { lock?: LockPayload | null }).lock ?? null, {
     tenantId: ctxOrResponse.auth.tenantId,
     organizationId: ctxOrResponse.organizationId ?? null,
   })
-  return NextResponse.json({
-    ...result,
-    lock,
-  })
+  const headers = new Headers()
+  if (
+    result.ok && parsed.data.method === 'PUT' && parsed.data.resolution === 'accept_mine'
+    && parsed.data.conflictId
+    && (mutation.resourceKind === 'sales.order' || mutation.resourceKind === 'sales.quote')
+  ) {
+    const reader = getAllOptimisticLockReaders()[mutation.resourceKind]
+    const version = await reader?.(em, mutation)
+    if (version && await ctxOrResponse.recordLockService.canKeepMineOverrideStaleVersion(mutation, version)) {
+      headers.set(OPTIMISTIC_LOCK_HEADER_NAME, version)
+    }
+  }
+  return NextResponse.json({ ...result, lock }, { headers })
 }
 
 export const openApi: OpenApiRouteDoc = {
