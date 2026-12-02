@@ -62,6 +62,13 @@ PR: #11260
 - [x] 5.1 Add self-contained PostgreSQL, API, performance, bundle, and Playwright browser integration tests — 351af556db
 - [x] 5.2 Archive Delta into `.ai/specs/enterprise/capabilities/enterprise-database-usage.md` — cdb9e02307
 
+### Phase 6: Contract documentation & harness (2026-12-02 resume)
+
+- [x] 6.1 Merge latest `main` (conflict in `pg-instrumentation.test.ts` resolved to main's `PROBE_TIMEOUT_MS`) — 66968146c9
+- [x] 6.2 Soft-resolve retention providers with shared `tryResolve` — 6c79d4d8fc
+- [x] 6.3 Document the retention provider DI contract (docs page, module/core/root AGENTS.md, standalone harness, BC §9, spec changelog) — ba420d6360
+- [x] 6.4 Fit standalone harness context budgets (one-line BC §9 entry, `om-system-extension/references/retention-provider.md`) — d326dc3106
+
 ### Post-review & live QA follow-ups
 
 - Addressed all 13 code-review findings (3 Blockers, 4 Majors, 6 Minors) in `8d67c5a56c` and `934fc3fd9a` (MikroORM `jsonb` parameter formatting verified against live PostgreSQL 17, dispatcher-level `Cache-Control: private, no-store`, `user.kind === 'human'` + UUID + deterministic `UserAcl` ordering, `pg_class.reltuples` fallback, sanitized telemetry/logging, full partial-coverage banner & error surfacing, refresh coalescing, `notFound()` when disabled).
