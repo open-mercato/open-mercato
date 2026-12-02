@@ -107,6 +107,10 @@ Each call is authorized again inside the tool, not only by the tool list:
 - **Chat session token** (`mcp:serve-http`): the session key's verified user must be a live installation superadmin, and both the session key and that user need the features. The session's selected organization does not count as a restriction.
 - **Stdio `--tenant`/`--user` without a key**: the named user must be a live installation superadmin holding `view` and `automation`.
 
+:::note Code Mode and direct HTTP calls stay strict
+The relaxation above applies to the three MCP read tools only. When a chat session has an organization selected, Code Mode `execute` and any direct HTTP call to `/api/database_usage/*` made with that session key carry the organization and are refused with `403`. This is intentional: the HTTP routes accept only keys that are not restricted to an organization. Use the MCP tools from such a session, or a dedicated maintenance key without an organization for HTTP automation.
+:::
+
 A denied call returns `{ "code": "FORBIDDEN" }` and reads nothing; `NOT_FOUND` means the module is disabled or the entity id is unknown, and `UNAVAILABLE` means no usable snapshot could be produced. Calls are recorded in the MCP audit log with argument names only.
 
 Example `.mcp.json` for a maintenance key, then ask the client "Which five entities use the most disk space, and do they have a retention policy?":

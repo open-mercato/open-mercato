@@ -22,6 +22,10 @@ Let API keys bound to a live installation superadmin (with the new `database_usa
 - Security-sensitive authorization branch: covered by a unit matrix and integration ACL tests.
 - Integration tests need an enterprise-enabled app; they run in CI.
 
+## Decisions
+
+- 2026-12-02 (user): the HTTP routes stay strict. An API key that carries an organization, including a chat session key whose session has a selected organization, is denied 403 on `/api/database_usage/*`. The MCP read tools keep ignoring the session's selected organization. Recorded in the spec (PR #11521), the docs and a unit test.
+
 ## Implementation Plan
 
 ### Phase 1: Machine access over HTTP

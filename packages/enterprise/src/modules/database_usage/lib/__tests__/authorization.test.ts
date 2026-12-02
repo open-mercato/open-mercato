@@ -257,6 +257,25 @@ describe('authorizeDatabaseUsagePrincipal — API keys', () => {
     expect(result).toEqual({ ok: false, status: 403, reason: 'forbidden' })
   })
 
+  it('strictly denies a fully granted superadmin-bound key that carries an organization, including session keys with a selected organization', async () => {
+    const container = createContainer({
+      isSuperAdminInDb: true,
+      grantedFeatures: { [`api_key:${KEY_ID}`]: fullGrant, [USER_ID]: fullGrant },
+    })
+    const organizationScopedKey: AuthContext = { ...boundKey, orgId: ORG_ID }
+    for (const requiredFeatures of [['database_usage.view'], ['database_usage.refresh']]) {
+      const result = await authorizeDatabaseUsagePrincipal({
+        auth: organizationScopedKey,
+        container,
+        requiredFeatures,
+        env,
+      })
+      expect(result).toEqual({ ok: false, status: 403, reason: 'forbidden' })
+    }
+    const unscoped = await authorizeDatabaseUsagePrincipal({ auth: boundKey, container, env })
+    expect(unscoped.ok).toBe(true)
+  })
+
   it('denies keys whose tenant differs from the bound user tenant', async () => {
     const container = createContainer({ isSuperAdminInDb: true, hasRbacFeatures: true })
     const result = await authorizeDatabaseUsagePrincipal({
