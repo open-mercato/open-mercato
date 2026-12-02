@@ -289,6 +289,7 @@ export class ZipPartSet {
   private async openPart(oversize = false): Promise<ZipArchiveWriter> {
     const fileName = partFileName(this.currentSeq)
     const writer = new ZipArchiveWriter(path.join(this.options.workspaceDir, `${this.options.filePrefix}-${fileName}`))
+    await fs.rm(writer.filePath, { force: true })
     await writer.open()
     this.current = writer
     this.currentOversize = oversize

@@ -90,3 +90,42 @@ export function buildTableInventory(source: unknown): TableDescriptor[] {
   }
   return result.sort((left, right) => left.tableName.localeCompare(right.tableName))
 }
+
+const IGNORED_UNMAPPED_TABLES = new Set(['mikro_orm_migrations'])
+
+export async function listUnmappedTenantTables(
+  exec: (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>,
+  knownTables: ReadonlySet<string>,
+): Promise<TableDescriptor[]> {
+  const columnRows = await exec(
+    `select c.table_name as "table", c.column_name as "column" from information_schema.columns c join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name where c.table_schema = current_schema() and t.table_type = 'BASE TABLE' order by c.table_name, c.ordinal_position`,
+    [],
+  )
+  const keyRows = await exec(
+    `select k.table_name as "table", k.column_name as "column" from information_schema.table_constraints tc join information_schema.key_column_usage k on k.constraint_name = tc.constraint_name and k.table_schema = tc.table_schema where tc.table_schema = current_schema() and tc.constraint_type = 'PRIMARY KEY' order by k.table_name, k.ordinal_position`,
+    [],
+  )
+  const columns = new Map<string, string[]>()
+  for (const row of columnRows) {
+    const table = String(row.table)
+    const list = columns.get(table) ?? []
+    list.push(String(row.column))
+    columns.set(table, list)
+  }
+  const keys = new Map<string, string[]>()
+  for (const row of keyRows) {
+    const table = String(row.table)
+    const list = keys.get(table) ?? []
+    list.push(String(row.column))
+    keys.set(table, list)
+  }
+  const result: TableDescriptor[] = []
+  for (const [tableName, tableColumns] of columns) {
+    if (knownTables.has(tableName) || IGNORED_UNMAPPED_TABLES.has(tableName)) continue
+    if (!tableColumns.includes('tenant_id')) continue
+    const primaryKey = keys.get(tableName) ?? []
+    if (primaryKey.length === 0) continue
+    result.push({ entityId: null, moduleId: '_unmapped', tableName, columns: tableColumns, primaryKey, relations: [] })
+  }
+  return result.sort((left, right) => left.tableName.localeCompare(right.tableName))
+}
