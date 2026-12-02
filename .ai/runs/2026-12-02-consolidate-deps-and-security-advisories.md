@@ -12,7 +12,8 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
   - Bump root `devDependencies.cross-spawn` (`^7.0.6` → `^7.1.0`).
 - **Workspace manifests**:
   - `apps/mercato/package.json` & `packages/cli/package.json`: `cross-spawn` `^7.0.6` → `^7.1.0` (alert `#564`, PR `#11383`).
-  - `packages/create-app/package.json`: `tar` `^7.5.22` → `^8.0.2` (alerts `#575`–`#591`, `#598`–`#611`, PR `#11516`).
+  - `packages/create-app/package.json` & `packages/create-app/template/package.json.template`: `tar` `^7.5.22` → `^8.0.2` (alerts `#575`–`#591`, `#598`–`#611`, PR `#11516`), sync template `node-forge` `1.4.4` and `cross-spawn` `^7.1.0`, and migrate `safe-archive.ts`/`safe-archive.test.ts` to `tar@8` `Parser` API.
+  - CodeQL alerts `#240` and `#241` (`js/incomplete-url-substring-sanitization`): replace substring checks with `new URL(...)` hostname/pathname checks in `packages/sync-shopify/src/modules/sync_shopify/lib/fake-api.ts` and `packages/channel-ms365/src/modules/channel_ms365/lib/__tests__/adapter.test.ts`.
   - `packages/gus-regon/package.json`: `fast-xml-parser` `^5.3.4` → `^5.12.1` (alert `#597`, PR `#11517`) and `glob` `^13.0.6` → `^14.0.6` (alert `#566`).
   - `packages/channel-ms365/package.json` & `packages/sync-shopify/package.json`: `glob` `^13.0.6` → `^14.0.6` (alerts `#562`, `#565`, PR `#11381`, aligned with the rest of the monorepo).
   - Note: PR `#9714` (`next` `16.4.1` → `16.4.5`) is already satisfied on `main` (`16.4.5`).
@@ -49,7 +50,7 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
 ### Phase 2: Full Validation & Compatibility Verification
 
 - [x] 2.1 Verify affected package test suites (create-app tar v8, gus-regon fast-xml-parser, scripts) — a8399b82d0, 0d3f834930
-- [ ] 2.2 Run full configured validation.commands gate
+- [x] 2.2 Run full configured validation.commands gate — 5bb290ce30
 
 ### Phase 3: Review, Finalize & Close Superseded PRs
 
