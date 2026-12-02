@@ -221,11 +221,28 @@ describe('work inbox ordering', () => {
     expect(rows.map((row) => row.id)).toEqual(['b', 'a'])
   })
 
-  test('characterization: two undated rows of equal priority currently return NaN before tie-breaks run', () => {
+  test('breaks ties across undated rows using createdAt, id, moduleId, and kind in UTF-8 byte order', () => {
     const newer = makeRow({ id: 'b', priority: 'medium', dueDate: null, createdAt: '2026-07-28T10:00:00.000Z' })
     const older = makeRow({ id: 'a', priority: 'medium', dueDate: null, createdAt: '2026-07-28T08:00:00.000Z' })
 
-    expect(Number.isNaN(compareWorkInboxRows(newer, older))).toBe(true)
+    expect(compareWorkInboxRows(older, newer)).toBeLessThan(0)
+    expect(compareWorkInboxRows(newer, older)).toBeGreaterThan(0)
+
+    const sameIdA = makeRow({ id: 'dup', moduleId: 'alpha', kind: 'k1', dueDate: null })
+    const sameIdB = makeRow({ id: 'dup', moduleId: 'beta', kind: 'k1', dueDate: null })
+    const sameIdC = makeRow({ id: 'dup', moduleId: 'beta', kind: 'k2', dueDate: null })
+    expect(sortWorkInboxRows([sameIdC, sameIdB, sameIdA]).map((row) => `${row.moduleId}:${row.kind}`)).toEqual([
+      'alpha:k1',
+      'beta:k1',
+      'beta:k2',
+    ])
+
+    // Supplementary Unicode (U+10000: UTF-8 F0 90 80 80) sorts AFTER U+E000 (UTF-8 EE 80 80)
+    // matching PostgreSQL COLLATE "C" rather than JS UTF-16 code unit ordering.
+    const bmpPrivateUse = makeRow({ id: '\uE000', dueDate: null })
+    const supplementary = makeRow({ id: '\u{10000}', dueDate: null })
+    expect(compareWorkInboxRows(bmpPrivateUse, supplementary)).toBeLessThan(0)
+    expect(compareWorkInboxRows(supplementary, bmpPrivateUse)).toBeGreaterThan(0)
   })
 })
 

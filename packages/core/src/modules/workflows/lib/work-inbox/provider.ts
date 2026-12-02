@@ -17,6 +17,7 @@
  * modules stay independent of each other's load order.
  */
 
+import type { EntityName, FilterQuery } from '@mikro-orm/core'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type {
   TaskEntityHiddenMarker,
@@ -156,6 +157,63 @@ export type WorkInboxSourceResult = {
   entityHidden?: TaskEntityHiddenMarker[]
 }
 
+/**
+ * Property names on a provider's entity that feed the canonical SQL key
+ * projection (#8165). Null/omitted `priority` ranks as `medium` (ordinal 2);
+ * null/omitted `dueAt` sorts after dated items (`NULLS LAST`).
+ */
+export type WorkInboxKeyColumns = {
+  id: string
+  priority?: string | null
+  dueAt?: string | null
+  createdAt: string
+}
+
+/**
+ * Typed ORM key relation compiled by the read session into a parameterized
+ * `SELECT` inside the request-local `UNION ALL`. Providers never interpolate
+ * filters or scopes into raw SQL; they supply their existing `FilterQuery`.
+ */
+export type WorkInboxKeyRelation = {
+  entity: EntityName<object>
+  where: FilterQuery<object>
+  columns: WorkInboxKeyColumns
+}
+
+/**
+ * What a bounded source prepares once per request: the scoped candidate key
+ * relation and a hydrator that loads ONLY the selected page's ids using the
+ * shared read session's EntityManager.
+ */
+export type WorkInboxBoundedPreparation = {
+  keys: WorkInboxKeyRelation
+  hydrate: (
+    ids: readonly string[],
+    context: WorkInboxSourceContext,
+  ) => Promise<WorkInboxSourceResult>
+}
+
+/**
+ * Optional bounded-pagination capability (#8165). Returning `null` from
+ * `prepare` means the source cannot match this query (e.g. a constant
+ * projection narrowed out by filters) and contributes zero candidates without
+ * touching the database.
+ */
+export type WorkInboxBoundedSource = {
+  prepare: (
+    query: WorkInboxQuery,
+    context: WorkInboxSourceContext,
+  ) => Promise<WorkInboxBoundedPreparation | null>
+}
+
+export type WorkInboxSourceIssueCode = 'bounded-pagination-unsupported' | 'source-failed'
+
+export type WorkInboxSourceIssue = {
+  moduleId: string
+  kind: string
+  code: WorkInboxSourceIssueCode
+}
+
 export type WorkInboxSourceProvider = {
   kind: string
   moduleId: string
@@ -188,6 +246,18 @@ export type WorkInboxSourceProvider = {
    * were: no admission gate, `workflows.tasks.view_all` as the queue feature.
    */
   administrativeQueueFeature?: string
+  /**
+   * Bounded key-projection pagination capability (#8165). The Work Inbox
+   * coordinator selects globally ordered keys in PostgreSQL through this
+   * capability and hydrates only the requested page.
+   */
+  bounded?: WorkInboxBoundedSource
+  /**
+   * @deprecated Prefix-loading method retained for source compatibility; the
+   * bounded Work Inbox coordinator never invokes `list` and reports providers
+   * lacking `bounded` as `bounded-pagination-unsupported` (#8165). Implement
+   * `bounded` instead.
+   */
   list: (query: WorkInboxQuery, context: WorkInboxSourceContext) => Promise<WorkInboxSourceResult>
 }
 
@@ -336,40 +406,75 @@ export function normalizeWorkInboxPriority(value: unknown): WorkInboxPriority | 
  * ordinary work, and sinking it below every explicit `low` would bury the whole
  * pre-Phase-4 backlog under a handful of deliberately deprioritized rows.
  */
-const UNSET_PRIORITY_RANK = WORK_INBOX_PRIORITIES.indexOf('medium')
+const UNSET_PRIORITY_RANK = 2 as const
 
-function priorityRank(priority: WorkInboxPriority | null): number {
-  if (!priority) return UNSET_PRIORITY_RANK
-  return WORK_INBOX_PRIORITIES.indexOf(priority)
+export function workInboxPriorityRank(priority: unknown): 0 | 1 | 2 | 3 {
+  const normalized = normalizeWorkInboxPriority(priority)
+  if (!normalized) return UNSET_PRIORITY_RANK
+  return WORK_INBOX_PRIORITIES.indexOf(normalized) as 0 | 1 | 2 | 3
 }
 
-function dueRank(dueDate: string | null): number {
-  if (!dueDate) return Number.POSITIVE_INFINITY
-  const parsed = Date.parse(dueDate)
-  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed
+function parseTimestampMs(value: string | null | undefined): number | null {
+  if (!value) return null
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? null : parsed
 }
 
-function createdRank(createdAt: string): number {
-  const parsed = Date.parse(createdAt)
-  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed
+function compareNullableTimestampMs(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): number {
+  const leftMs = parseTimestampMs(left)
+  const rightMs = parseTimestampMs(right)
+  if (leftMs === null && rightMs === null) return 0
+  if (leftMs === null) return 1
+  if (rightMs === null) return -1
+  return leftMs < rightMs ? -1 : leftMs > rightMs ? 1 : 0
+}
+
+const utf8Encoder = new TextEncoder()
+
+/**
+ * Deterministic UTF-8 byte comparison matching PostgreSQL `COLLATE "C"`.
+ * Unlike JS `<`/`>` (UTF-16 code units), UTF-8 byte ordering agrees with
+ * PostgreSQL even for supplementary Unicode code points (U+10000+).
+ */
+export function compareWorkInboxUtf8(left: string, right: string): number {
+  if (left === right) return 0
+  const leftBytes = utf8Encoder.encode(left)
+  const rightBytes = utf8Encoder.encode(right)
+  const minLength = Math.min(leftBytes.length, rightBytes.length)
+  for (let index = 0; index < minLength; index += 1) {
+    const diff = leftBytes[index] - rightBytes[index]
+    if (diff !== 0) return diff < 0 ? -1 : 1
+  }
+  return leftBytes.length < rightBytes.length ? -1 : leftBytes.length > rightBytes.length ? 1 : 0
 }
 
 /**
- * Canonical inbox ordering (spec §6.2): priority first, then the nearest due
- * date, then oldest first. Every tier is compared explicitly and the row id
- * breaks the final tie, so the order is total and stable across providers.
+ * Canonical inbox ordering (spec §6.2 & #8165 Q4): priority ordinal ascending
+ * (`extreme=0, high=1, medium/unset/unknown=2, low=3`), then nearest due date
+ * (`NULLS LAST`), then oldest creation (`NULLS LAST`), then `id`, `moduleId`,
+ * and `kind` in deterministic UTF-8 byte order (`COLLATE "C"`). Always finite,
+ * antisymmetric, and transitive.
  */
 export function compareWorkInboxRows(left: WorkInboxRow, right: WorkInboxRow): number {
-  const byPriority = priorityRank(left.priority) - priorityRank(right.priority)
-  if (byPriority !== 0) return byPriority
+  const byPriority = workInboxPriorityRank(left.priority) - workInboxPriorityRank(right.priority)
+  if (byPriority !== 0) return byPriority < 0 ? -1 : 1
 
-  const byDue = dueRank(left.dueDate) - dueRank(right.dueDate)
+  const byDue = compareNullableTimestampMs(left.dueDate, right.dueDate)
   if (byDue !== 0) return byDue
 
-  const byCreated = createdRank(left.createdAt) - createdRank(right.createdAt)
+  const byCreated = compareNullableTimestampMs(left.createdAt, right.createdAt)
   if (byCreated !== 0) return byCreated
 
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+  const byId = compareWorkInboxUtf8(left.id, right.id)
+  if (byId !== 0) return byId
+
+  const byModule = compareWorkInboxUtf8(left.moduleId, right.moduleId)
+  if (byModule !== 0) return byModule
+
+  return compareWorkInboxUtf8(left.kind, right.kind)
 }
 
 export function sortWorkInboxRows(rows: WorkInboxRow[]): WorkInboxRow[] {
