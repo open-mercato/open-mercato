@@ -47,11 +47,11 @@ export async function GET(req: Request) {
   }
   const organizationIds = ctx.access.tenantId ? await listTenantOrganizationIds(ctx.em, ctx.access.tenantId) : []
   const accessFilter = buildRunListFilter(ctx.access, organizationIds)
-  const { page, pageSize, status } = parsed.data
+  const { page, pageSize, status, createdAfter } = parsed.data
   if (!accessFilter) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0, schedulerAvailable })
   const [runs, total] = await ctx.em.findAndCount(
     DataExitRun,
-    { ...accessFilter, deletedAt: null, ...(status ? { status } : {}) },
+    { ...accessFilter, deletedAt: null, ...(status ? { status } : {}), ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}) },
     { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
   )
   const now = new Date()

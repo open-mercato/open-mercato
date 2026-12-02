@@ -28,8 +28,8 @@
 | 3 | 3.3 | Progress job, heartbeat, cancellation, events and notifications | inline | done | ae5c599844 |
 | 3 | 3.4 | Scheduled dispatch-due and expire workers | inline | done | 6b38190bc4 |
 | 4 | 4.1 | API routes: estimate, runs, detail, cancel, resume | inline | done | 1349e1bc1a |
-| 4 | 4.2 | Part download route with audit log | inline | done | pending |
-| 4 | 4.3 | Runs list page | inline | todo | — |
+| 4 | 4.2 | Part download route with audit log | inline | done | bbf2e22562 |
+| 4 | 4.3 | Runs list page | inline | done | pending |
 | 4 | 4.4 | New data exit page with dry run | inline | todo | — |
 | 4 | 4.5 | Run detail page | inline | todo | — |
 | 4 | 4.6 | Playwright integration tests TC-DATAEXIT-001..005 | inline | todo | — |

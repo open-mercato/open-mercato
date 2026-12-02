@@ -25,6 +25,7 @@ export const dataExitListRunsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   status: z.enum(DATA_EXIT_RUN_STATUSES).optional(),
+  createdAfter: z.coerce.date().optional(),
 })
 export type DataExitListRunsQuery = z.infer<typeof dataExitListRunsQuerySchema>
 

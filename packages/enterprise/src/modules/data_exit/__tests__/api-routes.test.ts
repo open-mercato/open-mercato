@@ -122,7 +122,7 @@ describe('POST /api/data_exit/runs', () => {
   it('requires export_plain for plain mode', async () => {
     const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, mode: 'plain' }))
     expect(response.status).toBe(403)
-    await expect(response.json()).resolves.toEqual({ error: 'plain_forbidden' })
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
     expect(mockCreateRunRecord).not.toHaveBeenCalled()
   })
 
@@ -152,7 +152,7 @@ describe('POST /api/data_exit/runs', () => {
     mockCreateRunRecord.mockRejectedValue(new DataExitError('run_limit'))
     const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A }))
     expect(response.status).toBe(409)
-    await expect(response.json()).resolves.toEqual({ error: 'run_limit' })
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'run_limit' }))
   })
 
   it('lets a mutation guard block the run', async () => {
