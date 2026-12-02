@@ -1611,7 +1611,7 @@
   "sales.settings.quoteCustomer.logoQualifies": "Obecne logo organizacji spełnia wymagania i jest pokazywane w ofertach.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.help": "Link pojawi się w informacji widocznej dla klientów. Pozostaw puste, aby pokazać tylko tekst informacji.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.label": "Twoja polityka prywatności (https)",
-  "sales.settings.quoteCustomer.readOnlyHint": "Tylko użytkownicy z uprawnieniem „Zarządzanie danymi wyświetleń ofert” mogą zmieniać rejestrowanie, okres przechowywania i link do polityki prywatności.",
+  "sales.settings.quoteCustomer.readOnlyHint": "Tylko użytkownicy z uprawnieniem „Zarządzaj rejestrowaniem wyświetleń ofert i usuwaj dane wyświetleń” mogą zmieniać rejestrowanie, okres przechowywania i link do polityki prywatności.",
   "sales.settings.quoteCustomer.retentionDays.help": "Od 30 do 1095 dni. Starsze wizyty są usuwane automatycznie.",
   "sales.settings.quoteCustomer.retentionDays.label": "Przechowuj dane wyświetleń przez (dni)",
   "sales.settings.quoteCustomer.save": "Zapisz ustawienia",

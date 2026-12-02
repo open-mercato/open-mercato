@@ -182,7 +182,7 @@ export function QuoteCustomerSettings() {
           </Alert>
           {readOnly ? (
             <p className="text-sm text-muted-foreground">
-              {t('sales.settings.quoteCustomer.readOnlyHint', 'Only users with the "Manage quote view data" permission can change view recording, retention and the privacy policy link.')}
+              {t('sales.settings.quoteCustomer.readOnlyHint', 'Only users with the "Manage quote view tracking and erase view data" permission can change view recording, retention and the privacy policy link.')}
             </p>
           ) : null}
           <CrudForm<QuoteCustomerFormValues>

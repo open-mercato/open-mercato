@@ -1611,7 +1611,7 @@
   "sales.settings.quoteCustomer.logoQualifies": "Das aktuelle Organisationslogo erfüllt die Voraussetzungen und wird auf Angeboten angezeigt.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.help": "Wird im Hinweis für Kunden verlinkt. Leer lassen, um nur den Hinweistext anzuzeigen.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.label": "Ihre Datenschutzerklärung (https)",
-  "sales.settings.quoteCustomer.readOnlyHint": "Nur Benutzer mit der Berechtigung „Angebotsaufrufdaten verwalten“ können Erfassung, Aufbewahrung und den Link zur Datenschutzerklärung ändern.",
+  "sales.settings.quoteCustomer.readOnlyHint": "Nur Benutzer mit der Berechtigung „Erfassung von Angebotsaufrufen verwalten und Aufrufdaten löschen“ können Erfassung, Aufbewahrung und den Link zur Datenschutzerklärung ändern.",
   "sales.settings.quoteCustomer.retentionDays.help": "Zwischen 30 und 1095 Tagen. Ältere Besuche werden automatisch gelöscht.",
   "sales.settings.quoteCustomer.retentionDays.label": "Aufrufdaten aufbewahren (Tage)",
   "sales.settings.quoteCustomer.save": "Einstellungen speichern",

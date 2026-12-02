@@ -1611,7 +1611,7 @@
   "sales.settings.quoteCustomer.logoQualifies": "The current organization logo qualifies and is shown on quotes.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.help": "Linked from the notice customers see. Leave empty to show the notice text only.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.label": "Your privacy policy (https)",
-  "sales.settings.quoteCustomer.readOnlyHint": "Only users with the \"Manage quote view data\" permission can change view recording, retention and the privacy policy link.",
+  "sales.settings.quoteCustomer.readOnlyHint": "Only users with the \"Manage quote view tracking and erase view data\" permission can change view recording, retention and the privacy policy link.",
   "sales.settings.quoteCustomer.retentionDays.help": "Between 30 and 1095 days. Older visits are deleted automatically.",
   "sales.settings.quoteCustomer.retentionDays.label": "Keep view data for (days)",
   "sales.settings.quoteCustomer.save": "Save settings",

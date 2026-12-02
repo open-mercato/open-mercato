@@ -1611,7 +1611,7 @@
   "sales.settings.quoteCustomer.logoQualifies": "El logotipo actual de la organización cumple los requisitos y se muestra en las ofertas.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.help": "Se enlaza desde el aviso que ven los clientes. Déjelo vacío para mostrar solo el texto del aviso.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.label": "Su política de privacidad (https)",
-  "sales.settings.quoteCustomer.readOnlyHint": "Solo los usuarios con el permiso «Gestionar datos de visualización de ofertas» pueden cambiar el registro, la conservación y el enlace a la política de privacidad.",
+  "sales.settings.quoteCustomer.readOnlyHint": "Solo los usuarios con el permiso «Gestionar el registro de visualizaciones de ofertas y borrar los datos de visualización» pueden cambiar el registro, la conservación y el enlace a la política de privacidad.",
   "sales.settings.quoteCustomer.retentionDays.help": "Entre 30 y 1095 días. Las visitas más antiguas se eliminan automáticamente.",
   "sales.settings.quoteCustomer.retentionDays.label": "Conservar datos de visualización (días)",
   "sales.settings.quoteCustomer.save": "Guardar configuración",

@@ -5,6 +5,7 @@ import { Printer } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { useContentSecurityPolicyNonce } from '@open-mercato/ui/theme/ContentSecurityPolicyProvider'
 import type { PublicQuoteLine, PublicQuotePayload } from '../../lib/publicQuoteSerializer'
 import { QUOTE_DOCUMENT_PRINT_STYLES } from './quoteDocumentPrintStyles'
 
@@ -115,6 +116,7 @@ function TotalsRow({ label, value, currencyCode, strong }: { label: string; valu
 
 export function QuoteDocumentView({ data, printNote, actions, className }: QuoteDocumentViewProps) {
   const t = useT()
+  const nonce = useContentSecurityPolicyNonce()
   const { quote, lines, isExpired, seller } = data
   const sellerName = seller?.name?.trim() ?? ''
   const validUntil = formatDate(quote.validUntil)
@@ -135,7 +137,7 @@ export function QuoteDocumentView({ data, printNote, actions, className }: Quote
 
   return (
     <>
-      <style>{QUOTE_DOCUMENT_PRINT_STYLES}</style>
+      <style nonce={nonce}>{QUOTE_DOCUMENT_PRINT_STYLES}</style>
       <article data-quote-document="" className={cn('bg-background text-foreground', className)}>
         <table className="w-full border-collapse">
           <thead>

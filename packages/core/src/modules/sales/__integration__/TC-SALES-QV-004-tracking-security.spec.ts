@@ -181,7 +181,7 @@ test.describe('TC-SALES-QV-004: tracking security', () => {
         Authorization: `Bearer ${superadminToken}`,
         Cookie: scopeCookie(null, null),
       })
-      expect(objection.status()).toBe(404)
+      expect(objection.status(), 'an objection from a staff session of another tenant gets the not-found answer').toBe(404)
       expect(await readVisitRows(quoteId)).toHaveLength(0)
       expect(await readObjectionRows(quoteId)).toHaveLength(0)
     } finally {

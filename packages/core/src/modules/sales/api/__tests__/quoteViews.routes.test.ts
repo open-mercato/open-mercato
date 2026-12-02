@@ -77,6 +77,7 @@ import { POST as startVisit, openApi as quoteViewsOpenApi } from '@open-mercato/
 import { POST as objectToTracking } from '@open-mercato/core/modules/sales/api/quote-views/objections/route'
 import { POST as discardVisit } from '@open-mercato/core/modules/sales/api/quote-views/[viewId]/discard/route'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { emitSalesEvent } from '@open-mercato/core/modules/sales/events'
 import { maybeEnqueueQuoteViewPurge } from '@open-mercato/core/modules/sales/lib/quoteViewRetention'
 import {
@@ -223,6 +224,24 @@ describe('POST /api/sales/quote-views/objections', () => {
     const response = await objectToTracking(request('http://localhost/api/sales/quote-views/objections', { token: TOKEN }))
     expect(response.status).toBe(404)
     expect(storeObjectionAndDiscardOpenVisits).not.toHaveBeenCalled()
+  })
+
+  test('answers 404 without storing an objection for a session of another tenant', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValueOnce({
+      sub: 'foreign-user',
+      tenantId: '99999999-9999-4999-8999-999999999999',
+      orgId: '88888888-8888-4888-8888-888888888888',
+    })
+    const response = await objectToTracking(request('http://localhost/api/sales/quote-views/objections', { token: TOKEN }))
+    expect(response.status).toBe(404)
+    expect(storeObjectionAndDiscardOpenVisits).not.toHaveBeenCalled()
+  })
+
+  test('stores the objection for a session of the quote tenant', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValueOnce({ sub: 'own-user', tenantId: TENANT_ID, orgId: ORG_ID })
+    const response = await objectToTracking(request('http://localhost/api/sales/quote-views/objections', { token: TOKEN }))
+    expect(response.status).toBe(204)
+    expect(storeObjectionAndDiscardOpenVisits).toHaveBeenCalledTimes(1)
   })
 
   test('answers 503 when the advisory lock is unavailable', async () => {

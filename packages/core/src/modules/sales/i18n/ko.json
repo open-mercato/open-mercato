@@ -1611,7 +1611,7 @@
   "sales.settings.quoteCustomer.logoQualifies": "현재 조직 로고는 조건을 충족하여 견적에 표시됩니다.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.help": "고객에게 표시되는 안내에 링크됩니다. 안내 문구만 표시하려면 비워 두세요.",
   "sales.settings.quoteCustomer.privacyPolicyUrl.label": "개인정보 처리방침 (https)",
-  "sales.settings.quoteCustomer.readOnlyHint": "'견적 조회 데이터 관리' 권한이 있는 사용자만 조회 기록, 보관 기간, 개인정보 처리방침 링크를 변경할 수 있습니다.",
+  "sales.settings.quoteCustomer.readOnlyHint": "'견적 조회 기록 관리 및 조회 데이터 삭제' 권한이 있는 사용자만 조회 기록, 보관 기간, 개인정보 처리방침 링크를 변경할 수 있습니다.",
   "sales.settings.quoteCustomer.retentionDays.help": "30일에서 1095일 사이입니다. 이전 방문은 자동으로 삭제됩니다.",
   "sales.settings.quoteCustomer.retentionDays.label": "조회 데이터 보관 기간(일)",
   "sales.settings.quoteCustomer.save": "설정 저장",

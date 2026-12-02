@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -11,6 +12,7 @@ import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { SalesQuoteViewObjection } from '../../../data/entities'
 import { quoteViewObjectionSchema, quoteViewObjectionsDeleteQuerySchema } from '../../../data/validators'
+import { isForeignTenantActor } from '../../../lib/publicQuoteTenantScope'
 import {
   enforceQuoteViewRateLimits,
   objectionRateLimitRules,
@@ -66,6 +68,9 @@ export async function POST(req: Request) {
     )
     if (limited) return limited
     if (!quote) return quoteViewNotFound(translate)
+
+    const auth = await getAuthFromRequest(req)
+    if (isForeignTenantActor(auth, quote.tenantId)) return quoteViewNotFound(translate)
 
     try {
       await withAdvisoryXactLock(
@@ -161,7 +166,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 403, description: 'Cross-site request', schema: errorSchema },
-        { status: 404, description: 'Unknown token', schema: errorSchema },
+        { status: 404, description: 'Unknown token, or a session of another tenant', schema: errorSchema },
         { status: 413, description: 'Payload too large', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
         { status: 503, description: 'The choice may not have been saved; retry', schema: errorSchema },
