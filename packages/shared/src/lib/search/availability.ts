@@ -41,7 +41,7 @@ export type SearchTokenAvailability = {
    * The cheap, statically-known half of the decision: search is configured on
    * AND the `search_tokens` table exists. Safe to resolve eagerly (consumers
    * like custom-field source attachment need it before any filter is
-   * inspected); the table probe is memoized per instance.
+   * inspected); once the table is found, the process stops probing for it.
    */
   staticEnabled: () => Promise<boolean>
   /**
@@ -115,8 +115,15 @@ function storePresence(key: string, value: boolean, ttlMs: number): void {
   presenceCache.set(key, { value, expiresAt: Date.now() + ttlMs })
 }
 
+// Tables proven to exist, shared by every request of the process: engines (and with them this
+// resolver) are built per request, so a per-instance memo alone sent one `information_schema`
+// probe per searched request (#8991). Only presence is kept. A missing table is probed again on
+// the next request, so a migration that creates it takes effect without a restart.
+const presentTables = new Set<string>()
+
 export function clearSearchTokenPresenceCache(): void {
   presenceCache.clear()
+  presentTables.clear()
 }
 
 /**
@@ -135,6 +142,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
   const tokenPresence = new Map<string, Promise<boolean>>()
 
   const tableExists = (table: string): Promise<boolean> => {
+    if (presentTables.has(table)) return Promise.resolve(true)
     const cached = tablePresence.get(table)
     if (cached) return cached
     const probe = (async () => {
@@ -144,6 +152,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
         .where('table_name', '=', table)
         .limit(1)
         .executeTakeFirst()
+      if (row) presentTables.add(table)
       return !!row
     })()
     tablePresence.set(table, probe)
