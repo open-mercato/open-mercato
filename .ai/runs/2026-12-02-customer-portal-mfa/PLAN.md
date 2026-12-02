@@ -33,7 +33,7 @@
 | 2 | 2.4-review-fix | Revoke other portal sessions through customerSessionService instead of writing its table | inline | done | c3c12a2342 |
 | 3 | 3.1 | Portal challenge routes and pending-token enrolment support | dispatch:capable | done | pending |
 | 3 | 3.2 | MfaApiBaseProvider and API-base-aware MFA components | dispatch | done | pending |
-| 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | todo | — |
+| 3 | 3.3 | Portal challenge, forced-setup and Security pages plus grace notice | dispatch:capable | done | pending |
 | 3 | 3.4 | Register customerAuthSecondFactorGate in security DI | dispatch | todo | — |
 | 3 | 3.5 | Portal challenge integration tests (TC-SEC-PORTAL-002..007, 013, 014, 016) | dispatch:capable | todo | — |
 | 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | todo | — |

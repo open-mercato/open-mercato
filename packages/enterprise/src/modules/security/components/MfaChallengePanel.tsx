@@ -33,6 +33,7 @@ type MfaChallengePanelProps = {
   onBack: () => void
   allowRecoveryCode?: boolean
   onVerified?: (result: MfaChallengeVerifiedResult) => void
+  onVerifyError?: (error: unknown) => string | null | undefined
 }
 
 type PrepareResponse = {
@@ -55,6 +56,7 @@ export default function MfaChallengePanel({
   onBack,
   allowRecoveryCode = true,
   onVerified,
+  onVerifyError,
 }: MfaChallengePanelProps) {
   const t = useT()
   const apiBase = useMfaApiBase()
@@ -142,11 +144,11 @@ export default function MfaChallengePanel({
         await verify(selectedMethod, payload)
       }
     } catch (err) {
-      setError(readErrorMessage(err))
+      setError(onVerifyError?.(err) ?? readErrorMessage(err))
     } finally {
       setLoading(false)
     }
-  }, [selectedMethod, verify, verifyRecoveryCode])
+  }, [onVerifyError, selectedMethod, verify, verifyRecoveryCode])
 
   const handlePrepare = React.useCallback(async () => {
     if (!selectedMethod) return

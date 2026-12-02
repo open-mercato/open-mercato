@@ -22,3 +22,8 @@
 
 ## 2026-12-02T11:28:44Z — checkpoint 4 (Steps 2.1–2.5 + 2.4-review-fix (Phase 2 close))
 - Phase 2 closed: 718 security unit tests, both typechecks green. Review fix: session revocation goes through the OSS service instead of a cross-module table write.
+
+## 2026-12-02 — Step 3.3 scope decisions
+- Grace notice is injected at `portal:dashboard:before`, not `portal:dashboard:sections`: the sections host wraps every widget in a titled, user-hideable card, so a widget that "renders nothing outside the grace window" would leave an empty card on every compliant dashboard. The `before` spot renders it as a banner above the content (matches the prototype). Spec "UI/UX → Portal" item 4 should be updated accordingly.
+- Portal pages use dedicated DS-token components (`components/portal/*`) instead of `TotpProviderDetails` / `RecoveryCodesDisplay` / `MfaMethodCard`: those are backoffice-styled (hard-coded slate/amber/green), navigate to `/backend/...`, do not send `reauth` and drop `recoveryCodes`. So `TotpProviderDetails` stays untouched (no override prop needed). `MfaChallengePanel` gained an additive optional `onVerifyError` prop (attempts remaining, 410 → expired state).
+- `portal.security.mfa.manage` added to the curated customer role editor list (+ `groups.security` label) in customer_accounts locales.
