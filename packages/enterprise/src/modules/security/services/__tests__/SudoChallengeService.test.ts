@@ -729,7 +729,7 @@ describe('SudoChallengeService', () => {
       const tenantMandate = await service.createConfig({ ...base, tenantId: 'tenant-1', isEnabled: true }, 'admin', platformAdmin)
       await service.createConfig({ ...base, tenantId: 'tenant-1', organizationId: 'org-1', isEnabled: false }, 'admin', platformAdmin)
 
-      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: tenantMandate })
+      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: tenantMandate, ttlSeconds: 180 })
     })
 
     test('a tenant config cannot disable a platform mandate', async () => {
@@ -737,7 +737,73 @@ describe('SudoChallengeService', () => {
       const platformMandate = await service.createConfig({ ...base, isEnabled: true }, 'admin', platformAdmin)
       await service.createConfig({ ...base, tenantId: 'tenant-1', isEnabled: false }, 'admin', platformAdmin)
 
-      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: platformMandate })
+      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: platformMandate, ttlSeconds: 180 })
+    })
+
+    test('an organization config cannot downgrade a tenant-wide MFA mandate to password', async () => {
+      const { service } = createServiceContext()
+      const tenantMandate = await service.createConfig(
+        { ...base, tenantId: 'tenant-1', isEnabled: true, challengeMethod: ChallengeMethod.MFA, ttlSeconds: 120 },
+        'admin',
+        platformAdmin,
+      )
+      await service.createConfig(
+        { ...base, tenantId: 'tenant-1', organizationId: 'org-1', isEnabled: true, challengeMethod: ChallengeMethod.PASSWORD, ttlSeconds: 3600 },
+        'admin',
+        platformAdmin,
+      )
+
+      const resolution = await service.isProtected(target, 'tenant-1', 'org-1')
+      expect(resolution.config).toBe(tenantMandate)
+      expect(resolution.ttlSeconds).toBe(120)
+    })
+
+    test('an organization config can tighten a tenant-wide mandate', async () => {
+      const { service } = createServiceContext()
+      await service.createConfig(
+        { ...base, tenantId: 'tenant-1', isEnabled: true, challengeMethod: ChallengeMethod.AUTO, ttlSeconds: 600 },
+        'admin',
+        platformAdmin,
+      )
+      const orgConfig = await service.createConfig(
+        { ...base, tenantId: 'tenant-1', organizationId: 'org-1', isEnabled: true, challengeMethod: ChallengeMethod.MFA, ttlSeconds: 120 },
+        'admin',
+        platformAdmin,
+      )
+
+      const resolution = await service.isProtected(target, 'tenant-1', 'org-1')
+      expect(resolution.config).toBe(orgConfig)
+      expect(resolution.ttlSeconds).toBe(120)
+    })
+
+    test('a stronger organization method keeps the shorter tenant-wide TTL', async () => {
+      const { service } = createServiceContext()
+      await service.createConfig(
+        { ...base, tenantId: 'tenant-1', isEnabled: true, challengeMethod: ChallengeMethod.AUTO, ttlSeconds: 90 },
+        'admin',
+        platformAdmin,
+      )
+      const orgConfig = await service.createConfig(
+        { ...base, tenantId: 'tenant-1', organizationId: 'org-1', isEnabled: true, challengeMethod: ChallengeMethod.MFA, ttlSeconds: 3600 },
+        'admin',
+        platformAdmin,
+      )
+
+      const resolution = await service.isProtected(target, 'tenant-1', 'org-1')
+      expect(resolution.config).toBe(orgConfig)
+      expect(resolution.ttlSeconds).toBe(90)
+    })
+
+    test('a tenant config can still relax a developer default', async () => {
+      const { service } = createServiceContext()
+      const tenantConfig = await service.createConfig(
+        { ...base, targetIdentifier: 'security.sudo.manage', tenantId: 'tenant-1', isEnabled: true, challengeMethod: ChallengeMethod.PASSWORD },
+        'admin',
+        platformAdmin,
+      )
+
+      const resolution = await service.isProtected('security.sudo.manage', 'tenant-1', 'org-1')
+      expect(resolution.config).toBe(tenantConfig)
     })
 
     test('a tenant config can still opt out of a developer default', async () => {
