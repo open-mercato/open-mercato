@@ -23,7 +23,7 @@ export function buildCompanyLinkEndpoints(
   type: CompanyLinkTypeOption,
   relatedRole: RelatedCompanyRole,
 ): { sourceCompanyId: string; targetCompanyId: string } {
-  if (type.dependencyType === 'parent_child' && relatedRole === 'child') {
+  if (type.dependencyType === 'parent_child' && relatedRole === 'parent') {
     return { sourceCompanyId: relatedCompanyId, targetCompanyId: companyId }
   }
   return { sourceCompanyId: companyId, targetCompanyId: relatedCompanyId }

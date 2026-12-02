@@ -197,7 +197,7 @@ export const openApi = createCustomersCrudOpenApi({
     schema: linkCreateBodySchema,
     responseSchema: z.object({ id: z.string().uuid().nullable() }),
     description:
-      'Creates a relationship between two companies. For `parent_child` types the source company is the child and the target is the parent; `equal` pairs are stored in a canonical order. Errors: 409 `company_link_self`, `company_link_duplicate`, `company_link_parent_exists`, `company_link_cycle`, `company_link_cardinality_limit`; 404 `company_link_type_not_found`, `company_link_company_not_found`.',
+      'Creates a relationship between two companies. For `parent_child` types the source company is the parent and the target is the child; `equal` pairs are stored in a canonical order. Errors: 409 `company_link_self`, `company_link_duplicate`, `company_link_parent_exists`, `company_link_cycle`, `company_link_cardinality_limit`; 404 `company_link_type_not_found`, `company_link_company_not_found`.',
   },
   update: {
     schema: companyLinkUpdateSchema,
