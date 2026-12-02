@@ -630,3 +630,9 @@ authorized operation. Operators must upgrade the app and workers together, then
 reconcile incomplete gateway statuses and resubmit affected index jobs through
 supported operations. See the [upgrade notes](UPGRADE_NOTES.md#workflow-event-emission-requires-module-opt-in-9134)
 and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migration--backward-compatibility).
+
+## MFA audit (2026-11-15, #9144)
+
+STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
+Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
+history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
