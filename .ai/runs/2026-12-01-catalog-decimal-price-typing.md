@@ -45,6 +45,7 @@ Stop the product-create variant price inputs from losing characters while typing
 - The original CI retry's snapshot shows `12,` after typing returned and `12,0` 41 ms later. A later workflow attempt lost a different character on the first attempt and passed on retry. The trace has no native input-event or React commit sequence for the lost character. [Original trace artifact](https://github.com/open-mercato/open-mercato/actions/runs/46681212906/artifacts/15508807910)
 - The unchanged `TC-CAT-PRICES-002` suite passed all six cases against an ephemeral production build using Linux Chromium. An instrumented copy of the decimal-comma scenario passed 12 times with Linux x86-64 Chromium, 6× CPU throttling, and three workers. The browser produced all 108 expected input events, and the DOM value matched the committed React prop after each event.
 - Step 1.1 stays open. Capture native `keydown`, `beforeinput`, and `input` events and the committed input value on the hosted shard when the existing assertion fails. Use that evidence to identify which layer lost the character before changing the product.
+- Hosted catalog-scoped CI passed 354 cases across two shards. The probe ran eighth on shard 2 and recorded all nine expected input events and matching committed values. Earlier failures occurred roughly 200 cases into a full shard, so repeat the probe in the full matrix. [Catalog-scoped probe](https://github.com/open-mercato/open-mercato/actions/runs/46864237932/job/143404982899)
 
 ## Progress
 

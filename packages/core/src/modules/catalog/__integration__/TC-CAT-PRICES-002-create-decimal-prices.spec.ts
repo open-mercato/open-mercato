@@ -300,6 +300,10 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
             phase: event.eventPhase,
             key: event instanceof KeyboardEvent ? event.key : undefined,
             data: event instanceof InputEvent ? event.data : undefined,
+            defaultPrevented: event.defaultPrevented,
+            active: document.activeElement === node,
+            selectionStart: node.selectionStart,
+            selectionEnd: node.selectionEnd,
             value: node.value,
             committed: reactPropsKey
               ? (Reflect.get(node, reactPropsKey) as { value?: string } | undefined)?.value
