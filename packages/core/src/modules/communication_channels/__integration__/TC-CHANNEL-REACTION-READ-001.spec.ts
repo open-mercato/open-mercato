@@ -109,9 +109,13 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
       message_thread_id: string
       external_conversation_id: string
       channel_id: string
+      provider_key: string
+      external_thread_ref: string
+      assigned_user_id: string | null
       tenant_id: string
       organization_id: string | null
       created_at: Date
+      updated_at: Date
     }> = []
     await withClient(async (client) => {
       await client.query('update communication_channels set deleted_at = null where id = $1 and tenant_id = $2', [channelId, tenantId])
@@ -120,10 +124,17 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
         message_thread_id: string
         external_conversation_id: string
         channel_id: string
+        provider_key: string
+        external_thread_ref: string
+        assigned_user_id: string | null
         tenant_id: string
         organization_id: string | null
         created_at: Date
-      }>('select id, message_thread_id, external_conversation_id, channel_id, tenant_id, organization_id, created_at from channel_thread_mappings where channel_id = $1 and tenant_id = $2', [channelId, tenantId])
+        updated_at: Date
+      }>(
+        'select id, message_thread_id, external_conversation_id, channel_id, provider_key, external_thread_ref, assigned_user_id, tenant_id, organization_id, created_at, updated_at from channel_thread_mappings where channel_id = $1 and tenant_id = $2',
+        [channelId, tenantId],
+      )
       savedMappings = existingMappings.rows
       await client.query('delete from channel_thread_mappings where channel_id = $1 and tenant_id = $2', [channelId, tenantId])
     })
@@ -140,8 +151,20 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
       await withClient(async (client) => {
         for (const row of savedMappings) {
           await client.query(
-            'insert into channel_thread_mappings (id, message_thread_id, external_conversation_id, channel_id, tenant_id, organization_id, created_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing',
-            [row.id, row.message_thread_id, row.external_conversation_id, row.channel_id, row.tenant_id, row.organization_id, row.created_at],
+            'insert into channel_thread_mappings (id, message_thread_id, external_conversation_id, channel_id, provider_key, external_thread_ref, assigned_user_id, tenant_id, organization_id, created_at, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing',
+            [
+              row.id,
+              row.message_thread_id,
+              row.external_conversation_id,
+              row.channel_id,
+              row.provider_key,
+              row.external_thread_ref,
+              row.assigned_user_id,
+              row.tenant_id,
+              row.organization_id,
+              row.created_at,
+              row.updated_at,
+            ],
           )
         }
       })
