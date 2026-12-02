@@ -1,4 +1,6 @@
 {
+  "agent_orchestrator.actionType.create_task": "Utwórz zadanie",
+  "agent_orchestrator.actionType.set_stage": "Ustaw etap",
   "agent_orchestrator.agentDetail.access.disabled": "Wyłączona",
   "agent_orchestrator.agentDetail.access.enabled": "Włączona",
   "agent_orchestrator.agentDetail.access.features": "Uprawnienia roli",
@@ -271,6 +273,7 @@
   "agent_orchestrator.audit.links.openProposal": "Otwórz propozycję",
   "agent_orchestrator.audit.links.openRun": "Otwórz uruchomienie agenta",
   "agent_orchestrator.audit.log.serverPaginatedNote": "Dziennik jest stronicowany po stronie serwera dla wszystkich decyzji; zawęź go filtrem decyzji.",
+  "agent_orchestrator.audit.operator.rule": "Reguła automatyczna",
   "agent_orchestrator.audit.otelExportSettings.update": "Aktualizacja ustawień eksportu OTel",
   "agent_orchestrator.audit.proposals.approve": "Zatwierdzenie propozycji",
   "agent_orchestrator.audit.proposals.autoApprove": "Automatyczne zatwierdzenie propozycji",
@@ -836,6 +839,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Bez tego importowane przypadki są szkicami i trzeba je zatwierdzić, zanim zostaną uwzględnione w uruchomieniach.",
   "agent_orchestrator.evalSets.import.browse": "Wybierz plik",
   "agent_orchestrator.evalSets.import.cancel": "Anuluj",
+  "agent_orchestrator.evalSets.import.conflict": "Przypadki zmieniły się od eksportu: {caseKeys}. Wyeksportuj aktualną kopię i uzgodnij zmiany przed importem.",
   "agent_orchestrator.evalSets.import.description": "Prześlij lub wklej plik zestawu ewaluacyjnego (JSON lub YAML) dla tego agenta. Przypadki i asercje są dopasowywane po kluczu: przypadek z pliku zastępuje zapisany, także zmiany wprowadzone po eksporcie pliku. Ponowny import niezmienionego pliku niczego nie zmienia, a import można cofnąć w logach audytu.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON lub YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wybierz plik zestawu ewaluacyjnego lub przeciągnij go tutaj.",

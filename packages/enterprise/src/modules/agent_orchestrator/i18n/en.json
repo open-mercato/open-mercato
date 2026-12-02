@@ -1,4 +1,6 @@
 {
+  "agent_orchestrator.actionType.create_task": "Create task",
+  "agent_orchestrator.actionType.set_stage": "Set stage",
   "agent_orchestrator.agentDetail.access.disabled": "Disabled",
   "agent_orchestrator.agentDetail.access.enabled": "Enabled",
   "agent_orchestrator.agentDetail.access.features": "Role features",
@@ -271,6 +273,7 @@
   "agent_orchestrator.audit.links.openProposal": "Open proposal",
   "agent_orchestrator.audit.links.openRun": "Open agent run",
   "agent_orchestrator.audit.log.serverPaginatedNote": "The log is paginated server-side across all decisions; narrow it with the disposition filter.",
+  "agent_orchestrator.audit.operator.rule": "Automatic rule",
   "agent_orchestrator.audit.otelExportSettings.update": "Update OTel export settings",
   "agent_orchestrator.audit.proposals.approve": "Approve proposal",
   "agent_orchestrator.audit.proposals.autoApprove": "Auto-approve proposal",
@@ -836,6 +839,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Without this, imported cases are drafts and must be approved before they count in runs.",
   "agent_orchestrator.evalSets.import.browse": "Browse file",
   "agent_orchestrator.evalSets.import.cancel": "Cancel",
+  "agent_orchestrator.evalSets.import.conflict": "Cases changed since export: {caseKeys}. Export a fresh copy and reconcile the edits before importing.",
   "agent_orchestrator.evalSets.import.description": "Upload or paste an eval-set file (JSON or YAML) for this agent. Cases and assertions are matched by key: a case in the file replaces the stored one, including any edits made after the file was exported. Re-importing an unchanged file changes nothing, and the import can be undone from Audit logs.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON or YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Choose an eval-set file or drag and drop it here.",

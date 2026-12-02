@@ -1,4 +1,6 @@
 {
+  "agent_orchestrator.actionType.create_task": "Crear tarea",
+  "agent_orchestrator.actionType.set_stage": "Establecer etapa",
   "agent_orchestrator.agentDetail.access.disabled": "Deshabilitada",
   "agent_orchestrator.agentDetail.access.enabled": "Habilitada",
   "agent_orchestrator.agentDetail.access.features": "Permisos del rol",
@@ -271,6 +273,7 @@
   "agent_orchestrator.audit.links.openProposal": "Abrir propuesta",
   "agent_orchestrator.audit.links.openRun": "Abrir ejecución del agente",
   "agent_orchestrator.audit.log.serverPaginatedNote": "El registro se pagina en el servidor sobre todas las decisiones; acótalo con el filtro de decisión.",
+  "agent_orchestrator.audit.operator.rule": "Regla automática",
   "agent_orchestrator.audit.otelExportSettings.update": "Actualizar la configuración de exportación OTel",
   "agent_orchestrator.audit.proposals.approve": "Aprobar propuesta",
   "agent_orchestrator.audit.proposals.autoApprove": "Aprobar propuesta automáticamente",
@@ -836,6 +839,7 @@
   "agent_orchestrator.evalSets.import.approveHint": "Sin esto, los casos importados son borradores y hay que aprobarlos antes de que cuenten en las ejecuciones.",
   "agent_orchestrator.evalSets.import.browse": "Elegir archivo",
   "agent_orchestrator.evalSets.import.cancel": "Cancelar",
+  "agent_orchestrator.evalSets.import.conflict": "Algunos casos cambiaron desde la exportación: {caseKeys}. Exporta una copia actualizada y concilia los cambios antes de importar.",
   "agent_orchestrator.evalSets.import.description": "Sube o pega un archivo de conjunto de evaluación (JSON o YAML) para este agente. Los casos y las aserciones se emparejan por clave: un caso del archivo reemplaza al guardado, incluidos los cambios hechos después de exportar el archivo. Reimportar un archivo sin cambios no cambia nada, y la importación se puede deshacer desde los registros de auditoría.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON o YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Elige un archivo de conjunto de evaluación o arrástralo aquí.",
