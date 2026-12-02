@@ -126,7 +126,7 @@ async function buildParentFieldError(
     selfLink: translate('customers.companies.hierarchy.errors.selfLink', 'A company cannot be its own parent.'),
     tooDeep: translate(
       'customers.companies.hierarchy.errors.tooDeep',
-      'The company hierarchy cannot be deeper than {{max}} levels.',
+      'A company cannot have more than {{max}} levels of parent companies above it.',
       { max: COMPANY_HIERARCHY_MAX_ANCESTORS },
     ),
     notFound: translate('customers.companies.hierarchy.errors.parentNotFound', 'Parent company not found.'),
