@@ -31,6 +31,7 @@ import { registerNotificationTypes } from '@open-mercato/core/modules/notificati
 import { runBootstrapRegistrations } from '@/.mercato/generated/bootstrap-registrations.generated'
 import { registerGeneratedCodeWorkflows } from '@/.mercato/generated/workflow-registrations.generated'
 import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/providers'
+import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/kms-driver'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -39,6 +40,7 @@ registerMessageObjectTypes(messageObjectTypes, { replace: true })
 registerNotificationTypes(notificationTypes, { replace: true })
 registerGeneratedCodeWorkflows()
 setCacheProviderManifestLoader(() => import('@/.mercato/generated/cache-providers.generated'))
+setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<
