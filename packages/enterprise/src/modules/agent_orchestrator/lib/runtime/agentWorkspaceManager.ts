@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -14,12 +15,15 @@ const logger = createLogger('agent_orchestrator').child({ component: 'agent-work
  *  - gates concurrent tool-enabled runs behind an in-process semaphore sized by
  *    `OM_OPENCODE_POOL_SIZE` (default 1 → serialized), the Phase-0 "exclusive
  *    lease" model over the single shared `opencode serve` container;
- *  - creates `<root>/<sessionToken>/{in,out}` on acquire;
+ *  - creates `<root>/<tenantSegment>/<runSegment>/{in,out}` on acquire, where the
+ *    run segment is a fresh random id that is NOT derived from the run's session
+ *    token: that token is the run's MCP bearer key, so it must never become a
+ *    path another agent sharing the volume could list (#10624);
  *  - WIPES that subdir on release (before the slot is reused) so no bytes survive
  *    into a later lease.
  *
- * Isolation between concurrent runs is by unique per-`sessionToken` subdir (an
- * agent is never told another run's token) plus the wipe; the semaphore adds
+ * Isolation between concurrent runs is by an unguessable per-run subdir grouped
+ * under the run's tenant, plus the wipe; the semaphore adds
  * capacity control + defense-in-depth serialization. Register as a DI SINGLETON
  * so the semaphore is process-wide. Cross-PROCESS serialization on the shared
  * container (a distributed lock) is deferred to the Phase-4 hardening.
@@ -61,7 +65,7 @@ function resolveLeaseTimeoutMs(): number {
 
 /** A leased sandbox. Call `release()` exactly once (idempotent) in the runner `finally`. */
 export type AgentWorkspaceLease = {
-  /** HOST `<root>/<sessionToken>` — the run's private sandbox dir (OM fs ops). */
+  /** HOST `<root>/<tenantSegment>/<runSegment>` — the run's private sandbox dir (OM fs ops). */
   readonly root: string
   /** HOST `in/` dir where the stager writes attachment inputs. */
   readonly inDir: string
@@ -73,6 +77,11 @@ export type AgentWorkspaceLease = {
   readonly containerOutDir: string
   /** Wipe the sandbox subdir and free the lease slot. Idempotent; never throws. */
   release(): Promise<void>
+}
+
+/** Who the sandbox belongs to. Only the tenant is used, as a grouping segment. */
+export type AgentWorkspaceScope = {
+  tenantId?: string | null
 }
 
 type ManagerDeps = {
@@ -102,22 +111,27 @@ export class AgentWorkspaceManager {
   }
 
   /**
-   * Acquire a lease keyed by the run's session token: wait for a free slot, then
-   * create `<root>/<sessionToken>/{in,out}`. The returned `release()` wipes the
-   * subdir and frees the slot. A force-reclaim timer releases the slot if the
-   * lease is held past `leaseTimeoutMs` (backstop against a wedged run) — the
-   * runner's own wall-clock deadline normally releases first.
+   * Acquire a lease: wait for a free slot, then create
+   * `<root>/<tenantSegment>/<runSegment>/{in,out}` under a fresh random run id.
+   * The returned `release()` wipes the subdir and frees the slot. A force-reclaim
+   * timer releases the slot if the lease is held past `leaseTimeoutMs` (backstop
+   * against a wedged run) — the runner's own wall-clock deadline normally
+   * releases first.
+   *
+   * A string argument is the pre-#10624 session-token form; its value is ignored
+   * so a secret can never reach a filesystem path.
    */
-  async acquire(sessionToken: string): Promise<AgentWorkspaceLease> {
-    const safeToken = sanitizeToken(sessionToken)
+  async acquire(scope: AgentWorkspaceScope | string = {}): Promise<AgentWorkspaceLease> {
+    const tenantSegment = toTenantSegment(typeof scope === 'string' ? null : scope.tenantId)
+    const runSegment = randomBytes(16).toString('hex')
     await this.takeSlot()
 
-    const root = path.join(this.workspaceRoot, safeToken)
+    const root = path.join(this.workspaceRoot, tenantSegment, runSegment)
     const inDir = path.join(root, 'in')
     const outDir = path.join(root, 'out')
     // Container paths are always POSIX (the OpenCode container is Linux) regardless
     // of the OM host OS, so the agent is told a valid container path.
-    const containerRoot = path.posix.join(this.containerRoot, safeToken)
+    const containerRoot = path.posix.join(this.containerRoot, tenantSegment, runSegment)
     const containerInDir = path.posix.join(containerRoot, 'in')
     const containerOutDir = path.posix.join(containerRoot, 'out')
     try {
@@ -179,9 +193,10 @@ export class AgentWorkspaceManager {
   }
 }
 
-/** Keep the token to a filesystem-safe basename so it can never escape the root. */
-function sanitizeToken(token: string): string {
-  const cleaned = token.replace(/[^a-zA-Z0-9_-]+/g, '')
-  if (!cleaned) throw new Error('[internal] agent workspace requires a non-empty session token')
-  return cleaned
+const SHARED_TENANT_SEGMENT = '_shared'
+
+/** Keep the tenant to a filesystem-safe basename so it can never escape the root. */
+function toTenantSegment(tenantId: string | null | undefined): string {
+  const cleaned = (tenantId ?? '').replace(/[^a-zA-Z0-9_-]+/g, '')
+  return cleaned ? `t-${cleaned}` : SHARED_TENANT_SEGMENT
 }
