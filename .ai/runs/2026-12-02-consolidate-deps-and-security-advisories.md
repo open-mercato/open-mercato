@@ -41,6 +41,8 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
 
 ## Progress
 
+PR: #11532
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dependency Bumps & Security Resolutions
@@ -54,4 +56,4 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
 
 ### Phase 3: Review, Finalize & Close Superseded PRs
 
-- [ ] 3.1 Run authoritative code review, finalize PR labels/summary, and close superseded Dependabot PRs
+- [x] 3.1 Run authoritative code review, finalize PR labels/summary, and close superseded Dependabot PRs — d7d64ecbc4
