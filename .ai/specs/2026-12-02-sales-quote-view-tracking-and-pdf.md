@@ -69,7 +69,7 @@ Each question has a proposed default, and the rest of the spec already applies i
 - **Q4: privacy defaults.**
   - **Default:**
     - Tracking mode is `off` until an organization chooses `notice` or `consent`.
-    - Retention is 365 days, within a range of 30–1095.
+    - Retention is 180 days, within a range of 30–1095. Viewing data is useful during a sales cycle, which rarely exceeds a quarter plus follow-up; a shorter default is the data-minimising choice, and organizations with longer cycles can raise it.
     - The notice is always shown when tracking is on.
     - `notice` mode offers "Don't record visits of this quote". The objection is stored server-side per quote (and per portal user on the portal), so it survives reloads without any browser storage.
     - `consent` mode sends nothing until the visitor clicks "Allow". The start request carries `consent: true`, and the visit row records its legal basis.
@@ -82,7 +82,8 @@ Each question has a proposed default, and the rest of the spec already applies i
   - The tenant has `portal_enabled` on.
   - The portal user is active, not deleted, and belongs to the quote's organization.
   - Their email equals the quote's primary recipient, case-insensitive, via `customerUserService.findByEmail`.
-  - The quote is *addressed to them* by the portal visibility predicate (§ Portal quote visibility). The send route and the portal routes call the same function, so a routed link can never 404 for its recipient.
+  - The quote is *addressed to them* by the portal visibility predicate (§ Portal quote visibility). The send route and the portal routes call the same function, so a routed link opens for its recipient.
+  - The organization has a resolvable portal root (`resolveCustomerPortalRoot` returns a custom domain or an org slug URL). Without one, `urlForCustomerOrg` would produce a slug-less URL that 404s, so the public link is used.
   - They hold both `portal.quotes.view` and `portal.quotes.accept`, so the portal page offers everything the public page offers.
 - **Q7: fallback link in portal emails.**
   - **Default: portal-routed emails carry only the portal link, with no bearer token in the mailbox.**
@@ -181,7 +182,7 @@ This spec adds these capabilities in the `sales` module. It does not depend on c
 | D10 | `sales` owns all portal glue | `sales` is the optional consumer of `customer_accounts`/`portal`. It resolves their services with `tryResolve` and falls back to the public link. `customer_accounts` never imports `sales`. |
 | D11 | Per-visit secret for pulses and discard | Keeps the quote token out of repeated URLs and logs. One capability is shared by the public and portal channels, so there is one pulse endpoint. |
 | D12 | Lazy start: a visit row exists only after ≥ 3 s active time | Bounce opens and scanner detonations are never stored. This is minimisation and accuracy at once. The time before the start call is not lost: `started_at` is backdated by the reported tab time (§ Duration measurement). The page becoming visible counts as an activity signal so passive readers are recorded; the trade-off is that a JavaScript-executing scanner that stays 3 s without a bot user agent or `webdriver` flag is recorded too. |
-| D13 | Consent and objection are enforced by the server, not only by the page | A modified client could otherwise record a visitor who declined or objected. Start requires `consent: true` in `consent` mode, refuses quotes with a stored objection, and stores the legal basis per row. |
+| D13 | Consent and objection are enforced by the server, not only by the page | A modified client could otherwise record a visitor who declined or objected. Start requires `consent: true` in `consent` mode, refuses quotes with a stored objection, and stores the recording mode per row, and every pulse re-checks the objection and the mode. |
 
 ### Alternatives Considered
 
@@ -297,7 +298,7 @@ Classification answers `204` either way, so it gives no oracle.
   - **Input:** `{ trackingMode, retentionDays, privacyPolicyUrl, portalLinksEnabled }` plus scope. `portalLinksEnabled` is accepted from Phase 4 on; before that the field is absent and stays `false`.
   - **Execute:** in one transaction:
     - `INSERT … ON CONFLICT (tenant_id, organization_id) DO NOTHING` with the column defaults, then `SELECT … FOR UPDATE`. The row therefore always exists, and two first saves cannot race into a unique violation.
-    - Enforce the optimistic lock against the row's `updated_at` with `enforceCommandOptimisticLock`. A freshly inserted row has no client version yet, so the first save from a form that loaded "no row" (`updatedAt: null`) is accepted.
+    - Enforce the optimistic lock against the row's `updated_at` with the DI-overridable `enforceCommandOptimisticLockWithGuards` (`shared/src/lib/crud/optimistic-lock-command.ts`). A client version of `null` (the form loaded "no row") is accepted only when this transaction inserted the row; when the row already existed, a `null` version is a `409`, so a second concurrent first save cannot silently overwrite the first.
     - Set the fields and `updated_at`.
   - **Undo payload:** written via the standard log entry, read with `extractUndoPayload()`. Shape:
     `{ settingsId, before: { trackingMode, retentionDays, privacyPolicyUrl, portalLinksEnabled }, after: { … } }`. When the row was created by this command, `before` holds the column defaults.
@@ -328,8 +329,8 @@ Classification answers `204` either way, so it gives no oracle.
 | Portal-link decision at send time (Phase 4) | `tryResolve` of `customerUserService`, `customerRbacService`, `featureTogglesService`, then `urlForCustomerOrg` | sales | Any of these means the public token link (today's behaviour), logged at `info`: a service is absent, a call throws, or `PLATFORM_PORTAL_BASE_URL` is unset in production |
 | Portal visibility predicate (Phase 3) | Additive read-only method `resolvePersonProfileIdForEntity(em, scope, personEntityId)` on the `customers` `customerReferenceReader` (DI `customerReferenceReader`, already consumed by `sales/commands/documents.ts`) | customers (method) / sales (caller) | `tryResolve` returns nothing: the contact-scoped branch of the predicate is skipped, so only quotes addressed to the person entity itself are visible (narrower, never wider) |
 | Wider portal visibility (later) | `buildOrderVisibilityFilter` from spec 9, resolved with `tryResolve` once it exists | customer_accounts (spec 9) | Absent: the predicate alone applies |
-| Portal user deletion (Phase 3) | Persistent subscriber `sales/subscribers/eraseQuoteViewsOnCustomerUserDeleted.ts` on `customer_accounts.user.deleted` | sales | The subscriber never fires; rows age out through retention |
-| Customer deletion (Phase 1) | Persistent subscribers `sales/subscribers/eraseQuoteViewsOnCustomerDeleted.ts` on `customers.person.deleted` and `customers.company.deleted`. Payload `entityId` is the customer entity id, `id` the profile id (`customers/commands/people.ts`, `companies.ts`) | sales | `customers` disabled: no events, rows age out through retention |
+| Portal user deletion (Phase 3) | Subscriber `sales/subscribers/eraseQuoteViewsOnCustomerUserDeleted.ts` on `customer_accounts.user.deleted`. That event is emitted fire-and-forget and is not persistent (`customer_accounts/api/admin/users/[id].ts`, `api/portal/users/[id].ts`), so the handler runs once without retry | sales | The subscriber never fires or fails: rows age out through retention, which is the backstop |
+| Customer deletion (Phase 1) | Extend the **existing** persistent subscribers `sales/subscribers/reconcileOnCustomerDelete.ts` (`customers.person.deleted`) and `reconcileOnCompanyDelete.ts` (`customers.company.deleted`). Today they null `customer_entity_id` on quotes and orders. A separate erasure subscriber would race them (persistent subscribers run as unordered jobs) and find nothing once the key is nulled. So, in one transaction, each handler first erases visits and objections of the affected quotes and orders, then nulls the key as today. Payload `entityId` is the customer entity id, `id` the profile id (`customers/commands/people.ts`, `companies.ts`) | sales | `customers` disabled: no events, rows age out through retention |
 | Retention schedule | `schedulerService.register` system schedule, resolved soft-optionally (precedent: `customer_accounts/setup.ts`), plus the opportunistic enqueue | sales | Without a scheduler, the opportunistic enqueue still purges |
 | `returnTo` after login (Phase 4) | Edit in the `portal` login page and the `(frontend)` catch-all | portal / app | n/a |
 
@@ -342,7 +343,7 @@ Classification answers `204` either way, so it gives no oracle.
 | `id` | `uuid pk` | `gen_random_uuid()` | |
 | `tenant_id`, `organization_id` | `uuid not null` | | Unique together |
 | `tracking_mode` | `text not null` | `'off'` | `'off' \| 'notice' \| 'consent'` (zod enum; DB `check`) |
-| `retention_days` | `integer not null` | `365` | Validated 30–1095 |
+| `retention_days` | `integer not null` | `180` | Validated 30–1095 |
 | `privacy_policy_url` | `text null` | `null` | The controller's own privacy policy, linked from the visitor notice. `https:` only, ≤ 2048 chars |
 | `portal_links_enabled` | `boolean not null` | `false` | Used from Phase 4 (Q6). The column ships in Phase 1 so there is one migration for the table |
 | `last_purged_at` | `timestamptz null` | `null` | Retention bookkeeping. Written only by a raw conditional `UPDATE` that does not set `updated_at` |
@@ -363,7 +364,7 @@ Classification answers `204` either way, so it gives no oracle.
 | `channel` | `text not null` | `'public_link' \| 'portal'` (DB `check`) |
 | `customer_user_id` | `uuid null` | Portal only. FK id into `customer_accounts`, no relation |
 | `viewer_label` | `text null` | Portal only. Snapshot of the portal user's display name. **Encrypted** |
-| `legal_basis` | `text not null` | `'consent' \| 'notice'` (DB `check`): the mode in force when the visit started |
+| `recording_mode` | `text not null` | `'consent' \| 'notice'` (DB `check`): the mode in force when the visit started |
 | `secret_hash` | `text not null` | `hashAuthToken(secret)`. The secret is returned once, at start |
 | `started_at` | `timestamptz not null` | Server time at start, backdated by the reported tab time (≤ 3600 s) |
 | `last_pulse_at` | `timestamptz not null` | Server time of the last accepted pulse |
@@ -450,7 +451,7 @@ Classification answers `204` either way, so it gives no oracle.
   - The settings page explains the two modes and does not claim exemption. Collecting interaction signals from the visitor's device can fall under ePrivacy Art. 5(3) (EDPB Guidelines 2/2023) even without storage.
   - `consent` mode records nothing before an explicit "Allow". The server enforces it: start without `consent: true` answers `204` (D13).
   - `notice` mode relies on the controller's own assessment, for example legitimate interest plus an objection right.
-  - Each visit stores the basis it was recorded under (`legal_basis`), so switching modes later does not blur which rows were consented.
+  - Each visit stores the mode it was recorded under (`recording_mode`), so switching modes later does not blur which rows were consented. The column names the mode, not a legal basis, because the basis for `notice` is the controller's own assessment.
   - The user guide states that this is not legal advice.
 - **Transparency (Art. 13).**
   - Whenever the mode is not `off`, both surfaces show a non-dismissable notice: "{Organization} records when and for how long this quote is viewed, to follow up on it."
@@ -464,14 +465,13 @@ Classification answers `204` either way, so it gives no oracle.
   - Staff can remove an objection when the customer asks to be recorded again.
 - **Minimisation.** No IP, user agent, geolocation, referrer, cursor, selection or device model is stored (D5).
 - **Retention.** The worker deletes:
-  - rows with `started_at < now() - retention_days` for each organization (organizations without a settings row use 365);
+  - rows with `started_at < now() - retention_days` for each organization (organizations without a settings row use 180);
   - orphans older than 30 days that have no `sales_quotes` row with `quote_id` and no `sales_orders` row with `order_id`/`quote_id`.
   Batches of 1000 use a `MATERIALIZED` CTE with tenant/org predicates (lesson: materialize prune batches).
 - **Retention triggers.**
   - A daily system schedule, when `schedulerService` is registered.
   - The start call and the backoffice list call enqueue a purge job for the organization when `last_purged_at` is null or older than 24 h. A conditional raw `UPDATE sales_quote_customer_settings SET last_purged_at = now() WHERE … AND (last_purged_at IS NULL OR last_purged_at < now() - interval '24 hours') RETURNING id` claims the slot without touching `updated_at`, so at most one job is enqueued per org per day. Organizations without a settings row are tracked `off`, so they have no new visits to purge; the daily schedule and orphan sweep still cover their old rows.
   - The settings save enqueues one too.
-  - Manual: `yarn mercato sales worker sales-quote-view-retention`.
   - Without a scheduler, an organization with no tracking traffic and no backoffice reads is purged only when next used. This residual is documented.
 - **Erasure (Art. 17).**
   - Deleting a portal user deletes their portal-channel visits and objections (subscriber on `customer_accounts.user.deleted`).
@@ -500,7 +500,14 @@ The "not found" message is identical for unknown, foreign-tenant and wrong-token
 ### Phase 1
 
 #### `GET /api/sales/quotes/public/[token]` (changed, additive)
-- The response gains `viewTracking: { mode: 'off' | 'notice' | 'consent' }`.
+- The response gains:
+```ts
+viewTracking: { mode: 'off' | 'notice' | 'consent', controllerName: string, privacyPolicyUrl: string | null, objected: boolean }
+```
+  - `controllerName` is the quote organization's name (read from `directory` as in Phase 2), so the notice can name the controller before Phase 2 ships.
+  - `privacyPolicyUrl` comes from the quote customer settings.
+  - `objected` is true when a public-link objection exists for the quote; the page then shows the "objected" confirmation and never starts the tracker.
+  - When `mode` is `off`, the other fields are still returned but unused.
 - It reports `off` when the setting is off or the request is classified `own`.
 - It stays free of side effects.
 
@@ -519,11 +526,11 @@ The "not found" message is identical for unknown, foreign-tenant and wrong-token
   - the quote is deleted or has `sentAt = null`;
   - the cap is reached.
 - **Otherwise:**
-  - Insert one row (`channel: 'public_link'`, `legal_basis` = the mode) with `started_at` backdated and counters clamped as in § Duration measurement.
+  - Insert one row (`channel: 'public_link'`, `recording_mode` = the mode) with `started_at` backdated and counters clamped as in § Duration measurement.
   - Emit `sales.quote.viewed`.
   - Maybe enqueue a purge.
   - Respond `201 { viewId, secret, pulseSeconds: 10 }`.
-- **Cost:** 3 statements: quote by token; settings by org; insert guarded by the cap and the objection (`INSERT … SELECT … WHERE NOT EXISTS (objection) AND (count) < cap`). Plus an occasional purge-slot update.
+- **Cost:** 3 statements: quote by token; settings by org; insert guarded by the cap and the objection (`INSERT … SELECT … WHERE NOT EXISTS (objection) AND (count) < cap`). Plus an occasional purge-slot update. When the request carries a staff session cookie, the `own` check adds the auth and organization-scope resolution (`directory/utils/organizationScope.ts`).
 
 #### `POST /api/sales/quote-views/objections` (new): object before any visit exists
 - `requireAuth: false`, same cross-site rule. Rate limit `SALES_QUOTE_VIEW_START`.
@@ -537,20 +544,22 @@ The "not found" message is identical for unknown, foreign-tenant and wrong-token
   - `v.id = :viewId AND v.secret_hash = :hash`
   - `s.tenant_id = v.tenant_id AND s.organization_id = v.organization_id`
   - `s.tracking_mode <> 'off'`
+  - `(v.recording_mode = 'consent' OR s.tracking_mode = 'notice')`: after an admin switches `notice` → `consent`, visits recorded without consent stop accumulating
+  - `NOT EXISTS` an objection for `(v.quote_id, v.channel, v.customer_user_id)`: an objection made in another tab stops this tab's visit too
   - the age and expiry predicates
   It applies the merge from § Duration measurement and sets `printed_at = COALESCE(printed_at, now())` when `printed`.
 - **Response:** `200 { accepted: boolean }`. A wrong id/secret pair yields `{ accepted: false }`, with no oracle about which part was wrong.
 
 #### `POST /api/sales/quote-views/[viewId]/discard` (new): visitor objection
 - `requireAuth: false`. Same rate limit. Body `{ secret }`.
-- When the id and secret match, in one transaction: insert the objection for the visit's quote, channel and `customer_user_id` (`ON CONFLICT DO NOTHING`), then delete the row. Always answers `204`.
+- When the id and secret match, in one transaction: insert the objection for the visit's quote, channel and `customer_user_id` (`ON CONFLICT DO NOTHING`), then delete every visit of that quote and channel (and, on the portal, that portal user) whose `last_pulse_at` is within the last 30 min, which covers other open tabs. Older, closed visits stay until staff erasure or retention. Always answers `204`.
 
 #### `GET /api/sales/quote-views` (new): backoffice
 - `metadata: { GET: { requireAuth: true, requireFeatures: ['sales.quote_views.view'] } }`. In addition, the route checks `sales.quotes.view` for `documentKind=quote` or `sales.orders.view` for `order`, using the wildcard-aware RBAC helper.
 - **Query:** `{ documentKind: 'quote' | 'order', documentId: uuid, page: int ≥1 = 1, pageSize: int 1..100 = 20 }`
 - **Scope:**
-  - Tenant plus a concrete selected organization, from `resolveOrganizationScopeForRequest` / `resolveSingleOrganizationIdOrDeny`.
-  - The document must exist in scope; otherwise 404.
+  - As the sibling `document-history` tab route does (`sales/api/document-history/route.ts`): `resolveOrganizationScopeForRequest` then `resolveOrganizationScopeFilter`. The document is loaded by id within the tenant and the allowed organizations (all of them under "All organizations"); otherwise 404.
+  - Visit rows are then queried with the tenant and the **document's own** `organization_id`.
   - Rows match `quote_id = :id` for a quote, or `quote_id = :id OR order_id = :id` for an order.
 - **Response:**
 ```ts
@@ -616,7 +625,7 @@ Private attachment URLs and plain `http:` URLs are never exposed publicly.
   - Runs garbage collection.
 - **Response:** `{ assetId, url }`.
 - `DELETE` on the same path clears the current logo through the same command.
-- **Concurrency.** Upload and `DELETE` take `expectedCurrentAssetId` (form field / query, `null` when none). The command answers `409` when the current asset differs, surfaced with `surfaceRecordConflict`.
+- **Concurrency.** Upload and `DELETE` take `expectedCurrentAssetId` (form field / query, `null` when none). The command answers `409` with the standard optimistic-lock conflict body (the shape `extractOptimisticLockConflict` parses) when the current asset differs, surfaced with `surfaceRecordConflict`.
 
 #### `GET /api/directory/organization-logos/[assetId]` (new, `directory`)
 - `requireAuth: false`. Answers 404 unless the asset has `is_current = true`.
@@ -624,7 +633,7 @@ Private attachment URLs and plain `http:` URLs are never exposed publicly.
   - `Content-Type` from the stored, sniffed type;
   - `X-Content-Type-Options: nosniff`;
   - `Content-Security-Policy: default-src 'none'`;
-  - `Cache-Control: public, max-age=86400` and an `ETag` of the stored `sha256`; `If-None-Match` answers `304`.
+  - `Cache-Control: public, no-cache` and an `ETag` of the stored `sha256`; `If-None-Match` answers `304`. Browsers revalidate on each view, so a removed or replaced logo disappears immediately at the cost of one small conditional request.
 - Rate limit `DIRECTORY_ORG_LOGO_READ` (300/min/IP) through `readEndpointRateLimitConfig`.
 - Asset ids are random UUIDs. Logos are public brand assets.
 
@@ -677,10 +686,10 @@ finishQuoteAcceptance(container: AppContainer, accepted: { quote: SalesQuote; or
 | Route | Feature | Contract |
 |---|---|---|
 | `GET /api/sales/portal/quotes` | `portal.quotes.view` | Query `page`, `pageSize ≤ 50`. Items: `{ id, quoteNumber, status, sentAt, validUntil, grandTotalGrossAmount, currencyCode, isExpired }`, ordered by `sent_at desc` |
-| `GET /api/sales/portal/quotes/[id]` | `portal.quotes.view` | Same body as the public route (`serializePublicQuote`, extracted to `sales/lib/publicQuoteSerializer.ts`) plus `{ id, canAccept }`. `canAccept` = `status === 'sent'`, not expired, and the user has `portal.quotes.accept` |
-| `POST /api/sales/portal/quotes/[id]/accept` | `portal.quotes.accept` | Cross-site check and rate limit `SALES_QUOTES_PORTAL_ACCEPT`. Runs `runRouteMutationGuards` (resource `sales.quote`, operation `update`, the quote id, with the portal user as actor context; guards that need a staff `userId` skip as they do for the public accept, which runs none today). Opens a transaction and calls `acceptSentQuote(trx, { kind: 'portal', quoteId, auth }, { tenantId: auth.tenantId, organizationId: auth.orgId }, …)`, then `finishQuoteAcceptance`. Response `{ orderId, orderNumber }`. Errors are identical to the public accept |
-| `POST /api/sales/portal/quotes/[id]/views` | `portal.quotes.view` | Start with the same body (minus `token`) and response as the public start. Sets `channel: 'portal'`, `customer_user_id = auth.sub`, and `viewer_label` = the portal user's display name. Rate limit `SALES_QUOTE_VIEW_START`, keyed by portal user id. Classification: `bot` checks apply; `own` does not. Same gates as the public start, with the objection looked up for `(quote, 'portal', auth.sub)` and `legal_basis` stored |
-| `POST /api/sales/portal/quotes/[id]/objection` | `portal.quotes.view` | Stores a portal objection for `(quote, auth.sub)` before any visit exists. Always `204` for a visible quote, `404` otherwise |
+| `GET /api/sales/portal/quotes/[id]` | `portal.quotes.view` | Same body as the public route (`serializePublicQuote`, extracted to `sales/lib/publicQuoteSerializer.ts`) plus `{ id, canAccept }` and the same `viewTracking` block as the public route, with `objected` evaluated for this portal user. `canAccept` = `status === 'sent'`, not expired, and the user has `portal.quotes.accept` |
+| `POST /api/sales/portal/quotes/[id]/accept` | `portal.quotes.accept` | Cross-site check and rate limit `SALES_QUOTES_PORTAL_ACCEPT`. Runs **no** route mutation guards, for parity with the public accept, which runs none today. `runRouteMutationGuards` resolves staff features for `auth.userId` (`shared/src/lib/crud/route-mutation-guard.ts`), and the enterprise record-lock guard would compare a customer-user id with a seller's lock, which would block portal acceptance but not public acceptance (D7). Opens a transaction and calls `acceptSentQuote(trx, { kind: 'portal', quoteId, auth }, { tenantId: auth.tenantId, organizationId: auth.orgId }, …)`, then `finishQuoteAcceptance`. Response `{ orderId, orderNumber }`. Errors are identical to the public accept |
+| `POST /api/sales/portal/quotes/[id]/views` | `portal.quotes.view` | Start with the same body (minus `token`) and response as the public start. Sets `channel: 'portal'`, `customer_user_id = auth.sub`, and `viewer_label` = the portal user's display name. Rate limit `SALES_QUOTE_VIEW_START`, keyed by portal user id. Classification: `bot` checks apply; `own` does not. Same gates as the public start, with the objection looked up for `(quote, 'portal', auth.sub)` and `recording_mode` stored |
+| `POST /api/sales/portal/quotes/[id]/objections` | `portal.quotes.view` | Stores a portal objection for `(quote, auth.sub)` before any visit exists. Always `204` for a visible quote, `404` otherwise |
 
 Pulses and discards use the Phase 1 routes with the per-visit secret. A portal `discard` stores the objection for that portal user only.
 
@@ -790,8 +799,9 @@ Durations and dates are formatted with the shared `@open-mercato/shared/lib/time
   - the organization name, the quote number and the validity.
 - **Phase 2 actions.** An action row with "Save as PDF" (`Printer` icon, `window.print()`) and Accept.
 - **Print rules.**
-  - `QuoteDocumentView` owns a scoped print stylesheet: under `@media print`, `body *` is hidden except `[data-quote-document]` and its descendants, and the document is positioned at the top-left at full width. This hides the actions, the notice and any surrounding chrome, including the portal shell, without changing `PortalShell`.
-  - **No URL in the PDF.** The stylesheet sets `@page { margin: 0 }` and pads the document instead. Chromium and Firefox then print no header or footer, so the saved PDF does not carry the page URL, which on the public page is the bearer link that can accept the quote. `document.title` is set to `{organization} – {quoteNumber}` and never contains the token. A print-only line "Valid until {date}. Accept online via the link in your email." replaces the link.
+  - `QuoteDocumentView` owns a scoped print stylesheet. **Hiding:** under `@media print`, every element that neither is, contains (`:has([data-quote-document])`) nor is inside `[data-quote-document]` gets `display: none`, so hidden chrome takes no space and leaves no blank pages. Every ancestor of the document is reset to `display: block; position: static; margin: 0; padding: 0; border: 0; box-shadow: none; width: auto; max-width: none; height: auto; overflow: visible`. This hides the actions, the notice and the portal shell without changing `PortalShell`. `:has()` is supported by current Chromium, Firefox and Safari.
+  - **Page spacing.** With a zero page margin (below), the document is laid out as a single `<table>` whose `<thead>` and `<tfoot>` each hold an empty spacer row of 12 mm. Browsers repeat table headers and footers on every printed page, so every page, not only the first and last, keeps top and bottom whitespace. Left and right spacing is ordinary padding. Line rows use `break-inside: avoid`.
+  - **No URL in the PDF.** The stylesheet sets `@page { margin: 0 }`. Chromium then prints no header or footer (verified behaviour); Firefox and Safari are expected to behave the same and are checked in the manual browser QA of PR 2, so the saved PDF does not carry the page URL, which on the public page is the bearer link that can accept the quote. `document.title` is set to `{organization} – {quoteNumber}` and never contains the token. A print-only line "Valid until {date}. Accept online via the link in your email." replaces the link.
   - Safari and users who override margins in the print dialog can still re-enable headers; this is documented as a residual risk.
 - **Boy Scout.** Touched lines move to DS primitives and tokens.
 
@@ -869,7 +879,7 @@ Contract surfaces from `BACKWARD_COMPATIBILITY.md`:
 | # | Surface | Change | Class |
 |---|---|---|---|
 | 1 | Auto-discovery files | New widget, worker, subscriber, portal pages and API routes, all in existing conventions | Additive |
-| 2/3 | Types / signatures | `QuoteSentEmailCopy.signInHint?` is optional. `QuoteSentEmailProps` is unchanged. `CustomerReferenceReader` gains `resolvePersonProfileIdForEntity` (new member, existing members unchanged) | Additive |
+| 2/3 | Types / signatures | `QuoteSentEmailCopy.signInHint?` is optional. `QuoteSentEmailProps` is unchanged. `CustomerReferenceReader` gains `resolvePersonProfileIdForEntity` as an **optional** member in the exported type, so DI overrides typed against it still compile; callers check it at runtime | Additive |
 | 4 | Import paths | None changed. New libs only | None |
 | 5 | Event IDs | `sales.quote.viewed` | Additive |
 | 6 | Spot IDs | Uses the existing `sales.document.detail.{quote,order}:tabs`. None added | None |
@@ -948,7 +958,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 | `sales/lib/{quoteViewClassifier,quoteViewTracking}.ts` | Create | 1 |
 | `sales/api/quote-views/route.ts` (POST start, GET list), `sales/api/quote-views/[viewId]/pulse/route.ts`, `…/[viewId]/discard/route.ts` | Create | 1 |
 | `sales/api/settings/quote-customer/route.ts`, `sales/api/quote-views/objections/route.ts` | Create | 1 |
-| `sales/subscribers/eraseQuoteViewsOnCustomerDeleted.ts` | Create | 1 |
+| `sales/subscribers/reconcileOnCustomerDelete.ts`, `sales/subscribers/reconcileOnCompanyDelete.ts`, `sales/lib/quoteViewErasure.ts` | Modify / Create | 1 |
 | `sales/commands/settings.ts`, `sales/commands/documents.ts` (convert) | Modify | 1 |
 | `sales/events.ts`, `sales/acl.ts`, `sales/setup.ts`, `sales/di.ts` | Modify | 1 (and 3 for setup) |
 | `sales/workers/quote-view-retention.ts` | Create | 1 |
@@ -966,7 +976,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 ### Testing Strategy
 
 **Unit tests (Jest):**
-- **Merge statement builder and constants:** age bound, caps, monotonicity, idempotent replay, an expired visit, mode `off`.
+- **Merge statement builder and constants:** age bound, caps, monotonicity, idempotent replay, an expired visit, mode `off`, `tab ≥ active` after a forged `active > tab` pulse, a `notice` visit after the mode became `consent` (not accepted), a visit whose quote got an objection (not accepted).
 - **Classifier:** UA markers (including `HeadlessChrome`), empty UA, `webdriver`, a same-tenant staff session (own), a foreign-tenant staff session (404 path).
 - **`useQuoteViewTracker`**, with fake timers and mocked visibility and activity:
   - 1 s tick semantics and the 30 s idle cutoff;
@@ -982,9 +992,9 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 - **`buildPortalQuoteFilter`:** person branch, company-plus-contact branch, colleague excluded, null ids, reader unavailable (contact branch skipped).
 - **`acceptSentQuote`:** expired → 400 `expired`; status not `sent` → 400 `invalidStatus`; a convert failure rolls back the status flip; a portal locator outside `buildPortalQuoteFilter` → 404; token and portal paths produce the same order.
 - **Logo read route:** `ETag` / `304`; non-current asset 404.
-- **Settings command:** first save creates the row (`ON CONFLICT DO NOTHING` + lock), two concurrent first saves both succeed in order, undo restores defaults, the undo conflict when values changed, redo; the purge-slot claim leaves `updated_at` unchanged.
+- **Settings command:** first save creates the row (`ON CONFLICT DO NOTHING` + lock), of two concurrent first saves the second gets `409`, an existing row with a `null` client version gets `409`, undo restores defaults, the undo conflict when values changed, redo; the purge-slot claim leaves `updated_at` unchanged.
 - **Logo command:** set, replace, clear, undo; undo after the previous asset was collected fails with `assetGone`.
-- **`resolveQuotePortalLink`:** each Q6 condition false gives `null` (including `portal_links_enabled` off, which resolves no portal service); unregistered services give `null`; `urlForCustomerOrg` throwing gives `null`; `PLATFORM_PORTAL_BASE_URL` unset with `NODE_ENV=production` gives `null`.
+- **`resolveQuotePortalLink`:** each Q6 condition false gives `null` (including `resolveCustomerPortalRoot` returning `null`) (including `portal_links_enabled` off, which resolves no portal service); unregistered services give `null`; `urlForCustomerOrg` throwing gives `null`; `PLATFORM_PORTAL_BASE_URL` unset with `NODE_ENV=production` gives `null`.
 - **`returnTo` validator:** open-redirect payloads are rejected (`//evil`, `/\evil`, `https:`, `/../`, percent-encoded variants).
 
 **Integration tests (Playwright, in `sales/__integration__/` or `directory/__integration__/`):**
@@ -998,20 +1008,20 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 |---|---|---|
 | TC-SALES-QV-001 | 1 | Off by default: `GET public/[token]` reports `mode=off`; start answers 204; the list reports `trackingMode=off` with no items |
 | TC-SALES-QV-002 | 1 | Settings API: GET/PUT, enum and 30–1095 validation, 403 without `sales.settings.manage`, 409 on a stale `updatedAt`, undo restores the previous values |
-| TC-SALES-QV-003 | 1 | `notice` mode: start answers 201 with a secret; cumulative pulses merge; a replayed or reordered pulse does not add time; an oversized value is bounded by age; a start with `tabSeconds = 120` backdates `started_at` by 120 s and keeps the 120 s; summary values; `discard` removes the row and stores an objection, after which start answers 204; `POST …/objections` with the token stores an objection before any visit; `consent` mode with `consent: true` records `legal_basis = 'consent'`; switching off mid-visit gives `{ accepted:false }`; an unsent quote answers 204 |
-| TC-SALES-QV-004 | 1 | Security: wrong token 404; another visit's id with this secret, or a wrong secret, gives `{ accepted:false }`; foreign-tenant superadmin 404; same-tenant staff session gives 204 and `mode=off`; a bot UA gives 204; `consent` mode without `consent: true` gives 204; a cross-site POST gives 403; 413 on an oversized body; the list answers 403 without `sales.quote_views.view` and 404 for another organization's document |
+| TC-SALES-QV-003 | 1 | `notice` mode: start answers 201 with a secret; cumulative pulses merge; a replayed or reordered pulse does not add time; an oversized value is bounded by age; a start with `tabSeconds = 120` backdates `started_at` by 120 s and keeps the 120 s; summary values; `discard` removes the row and stores an objection, after which start answers 204; `POST …/objections` with the token stores an objection before any visit; `consent` mode with `consent: true` records `recording_mode = 'consent'`; switching off mid-visit gives `{ accepted:false }`; an unsent quote answers 204 |
+| TC-SALES-QV-004 | 1 | Security: wrong token 404; another visit's id with this secret, or a wrong secret, gives `{ accepted:false }`; foreign-tenant superadmin 404; same-tenant staff session gives 204 and `mode=off`; a bot UA gives 204; `consent` mode without `consent: true` gives 204; a cross-site POST gives 403; 413 on an oversized body; the list answers 403 without `sales.quote_views.view` and 404 for another organization's document; under "All organizations" a superadmin sees the tab for a quote in a sibling organization; the list and erasure routes use the document's organization |
 | TC-SALES-QV-005 | 1 | UI, `consent` mode: an anonymous human-like context opens `/quote/{token}`; nothing is sent before Allow; after Allow a visit appears; **Stop recording** removes it and a reload records nothing; with a fresh quote, after Allow the seller sees it in the Customer views tab (KPIs and row); polling updates `viewingNow`; ≤ 1 pulse per 10 s is observed |
-| TC-SALES-QV-006 | 1 | UI, `notice` mode: "Don't record visits of this quote" removes the visit and a reload records nothing (objection stored); the tab shows the objection alert and "Allow recording again" re-enables recording; the settings section persists the mode and retention, and saving it does not 409 the other sections of the page |
+| TC-SALES-QV-006 | 1 | UI, `notice` mode: "Don't record visits of this quote" removes the visit and a reload records nothing (objection stored); the tab shows the objection alert and "Allow recording again" re-enables recording; the settings section persists the mode and retention, and saving it does not 409 the other sections of the page; `GET public/[token]` returns `controllerName`, `privacyPolicyUrl` and `objected: true` after the objection; with two tabs open, objecting in one makes the other's next pulse `{ accepted:false }` and removes its visit; switching `notice` → `consent` makes pulses of the open `notice` visit `{ accepted:false }` |
 | TC-SALES-QV-007 | 1 | Retention: old and orphaned rows (DB fixture), purged via `drainIntegrationQueue('sales-quote-view-retention')`; only expired and orphaned rows of the target org are removed, with exact batch counts; the opportunistic enqueue fires at most once per 24 h and leaves the settings `updated_at` unchanged; orphaned objections are swept |
 | TC-SALES-QV-008 | 1 | Conversion: accept a tracked quote; the order's Customer views tab shows the visit; undoing the conversion clears `order_id` |
-| TC-SALES-QV-009 | 2 | `seller` in the public response; logo and name render; print emulation (`page.emulateMedia({ media: 'print' })`) hides the actions and the notice and leaves only `[data-quote-document]` visible; the computed `@page` margin is 0 and `document.title` does not contain the token; a broken logo falls back to the name. With Phase 1 present: dispatching `window.dispatchEvent(new Event('beforeprint'))` in a human-like context records `printed_at` |
+| TC-SALES-QV-009 | 2 | `seller` in the public response; logo and name render; print emulation (`page.emulateMedia({ media: 'print' })`) hides the actions and the notice and leaves only `[data-quote-document]` visible; `document.title` does not contain the token; a quote with enough lines for 3 pages, rendered with Playwright `page.pdf({ preferCSSPageSize: true })`, gives ≥ 3 pages, and the PDF's extracted text contains the organization name and no `/quote/` path or token; a broken logo falls back to the name. With Phase 1 present: dispatching `window.dispatchEvent(new Event('beforeprint'))` in a human-like context records `printed_at` |
 | TC-DIR-LOGO-001 | 2 | Document-logo API: PNG accepted, then readable anonymously **and** by a signed-in staff user; SVG and oversize rejected; 403 without `directory.organizations.manage`; a replaced asset answers 404; undo restores the previous logo; the branding page section uploads and removes; uploading a document logo does not change `organizations.updated_at`, and saving the sidebar logo afterwards with the earlier version succeeds (no 409); the sidebar logo is unchanged |
 | TC-SALES-QV-010 | 3 | Portal API: a person-customer quote is visible to that person's portal user; a company quote with `customerContactId` = the user's person profile is visible; a company quote addressed to a colleague, or with no contact, is hidden (404 on detail, absent from list); another customer's quote 404; a portal objection stops portal starts for that user only; unsent quote hidden; 401 without a session; 403 without `portal.quotes.view`; accept requires `portal.quotes.accept`; portal start records `channel=portal` with `viewer_label`; another portal user cannot pulse or discard that visit without its secret |
 | TC-SALES-QV-011 | 3 | Portal UI: nav entry, list → detail, Save as PDF present, accept dialog keyboard (`Cmd/Ctrl+Enter`, `Escape`), the portal visit appears in the backoffice tab with the viewer label; deleting the portal user removes it |
 | TC-SALES-QV-012 | 4 | Send to a linked portal user gives `linkTarget: 'portal'`, and the captured email contains the portal URL and no `/quote/` URL. Each of these gives `public`: `portal_links_enabled` off (the default), an unlinked recipient, a recipient who is a colleague the quote is not addressed to, a missing `portal.quotes.view` or `portal.quotes.accept`, or `portal_enabled` off. The routed recipient can open the linked quote. CC behaviour unchanged |
 | TC-SALES-QV-013 | 4 | Deep link: an anonymous visit to `/{orgSlug}/portal/quotes/{id}` redirects to login with `returnTo`; password login lands on the quote; a malicious `returnTo` lands on the dashboard |
 | TC-SALES-QV-014 | 5 | Section pulses: unknown anchors dropped, Σ ≤ active, chart renders per-line seconds |
-| TC-SALES-QV-015 | 1 | Erasure: `DELETE /api/sales/quote-views` removes all visits and objections of a quote (403 without `sales.quotes.manage`, 404 for another organization's quote) and writes an audit entry with counts only; deleting the customer person (and, separately, a company) removes visits of its quotes via the subscriber, keyed by the event's `entityId`; deleting a person who is the contact (`customer_contact_id`) on a company quote removes that quote's visits too; the tab's "Delete view data" dialog does the same from the UI |
+| TC-SALES-QV-015 | 1 | Erasure: `DELETE /api/sales/quote-views` removes all visits and objections of a quote (403 without `sales.quotes.manage`, 404 for another organization's quote) and writes an audit entry with counts only; deleting the customer person (and, separately, a company) removes visits of its quotes via the subscriber, keyed by the event's `entityId`; deleting a person who is the contact (`customer_contact_id`) on a company quote removes that quote's visits too; the tab's "Delete view data" dialog does the same from the UI; the erasure runs inside the existing reconcile subscribers, so after the event (with both behaviours in the same handler) the quote's `customer_entity_id` is null **and** its visits are gone |
 | TC-SALES-039, TC-SALES-EMAIL-001, TC-SALES-8460 | 3, 4 | Existing suites stay green: public accept tenant guard, the admin acceptance email (`finishQuoteAcceptance`), CC copies |
 
 ## Risks & Impact Review
@@ -1082,7 +1092,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 - **Scenario:** a PDF saved from the public page carries the page URL (the bearer link) in a browser-printed header or footer, and the PDF is forwarded or archived widely.
 - **Severity:** High if unmitigated (the link can accept the quote).
 - **Affected area:** quote confidentiality and acceptance.
-- **Mitigation:** `@page { margin: 0 }` suppresses browser headers and footers in Chromium and Firefox; `document.title` never contains the token; the printed document carries no link; TC-SALES-QV-009 asserts both. Portal-routed quotes (Phase 4) have no token in the URL at all.
+- **Mitigation:** `@page { margin: 0 }` suppresses browser headers and footers in Chromium (Firefox and Safari checked in manual QA); `document.title` never contains the token; the printed document carries no link; TC-SALES-QV-009 asserts both. Portal-routed quotes (Phase 4) have no token in the URL at all.
 - **Residual risk:** low. A user who re-enables headers in the print dialog, or Safari's optional headers, can still print the URL. Re-sending the quote rotates the token.
 
 #### Open redirect through `returnTo`
@@ -1187,3 +1197,11 @@ None.
   - **Portal print:** the document's own print stylesheet hides the portal shell; `PortalShell` is untouched.
   - **Passive readers:** the page becoming visible counts as activity (trade-off in D12); accuracy limits and empty-state wording corrected; `own` qualified.
   - **Lows:** phase-dependency wording, merge SQL repeats the new active value and the forgery claim is reworded, token-based bot markers, BC rows 9/12/13 and admin grant, test-plan details (`dependsOnModules`, shared helper location, accept unit tests, TC-SALES-EMAIL-001, `beforeprint` dispatch, renumbering), `select` instead of radio, logo concurrency and fallback limits plus `ETag` and a rate limit, portal route details (guards, `CustomerAuthUnavailableError`, start rate limit, send-time auth input), `own` restricted to organization scope, naming and Q-order consistency, "Print opened" label.
+- Review round 4 (0 Critical / 1 High / 5 Medium / 9 Low). Fixes:
+  - **Erasure race (H):** customer-deletion erasure moved into the existing `reconcileOnCustomerDelete` / `reconcileOnCompanyDelete` subscribers, before they null `customer_entity_id`, in one transaction.
+  - **Backoffice scope:** list and erasure routes follow `document-history` (`resolveOrganizationScopeFilter`), so "All organizations" works.
+  - **Public notice data:** Phase 1 `viewTracking` carries `controllerName`, `privacyPolicyUrl` and `objected` (also on the portal detail).
+  - **Portal accept:** no route mutation guards, for parity with the public accept (record-lock guards expect staff actors).
+  - **Pulse gate:** re-checks the objection and the recording mode; an objection also removes other open visits of the same viewer.
+  - **Print:** `display: none` hiding via `:has()`, repeated table header/footer spacers per page, `page.pdf()` test on a 3-page quote; Firefox/Safari header suppression moved to manual QA.
+  - **Lows:** portal root required for routing, optional reader member in the type, `enforceCommandOptimisticLockWithGuards` and 409 on a stale first save, manual retention line removed, standard 409 body and `no-cache` + `ETag` for logos, `/objections` naming and `recording_mode` column, conditional start cost, non-persistent portal-user event noted with retention as backstop, retention default 180 days.
