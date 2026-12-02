@@ -85,7 +85,7 @@ describe('RunActionsCard', () => {
 
     renderWithProviders(<RunActionsCard runId={RUN_ID} />, { dict })
 
-    expect(await screen.findByText('Case reviewer')).toHaveAttribute('title', actorUserId)
+    expect((await screen.findByText('Case reviewer')).getAttribute('title')).toBe(actorUserId)
     expect(screen.getByText('customers.deal · Calibration update')).toBeTruthy()
   })
 

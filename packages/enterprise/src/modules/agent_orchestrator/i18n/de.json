@@ -840,7 +840,7 @@
   "agent_orchestrator.evalSets.import.browse": "Datei auswählen",
   "agent_orchestrator.evalSets.import.cancel": "Abbrechen",
   "agent_orchestrator.evalSets.import.conflict": "Fälle wurden seit dem Export geändert: {caseKeys}. Exportieren Sie vor dem Import eine aktuelle Kopie und gleichen Sie die Änderungen ab.",
-  "agent_orchestrator.evalSets.import.description": "Laden Sie eine Eval-Set-Datei (JSON oder YAML) für diesen Agenten hoch oder fügen Sie sie ein. Fälle und Assertions werden per Schlüssel abgeglichen: Ein Fall aus der Datei ersetzt den gespeicherten, auch Änderungen nach dem Export der Datei. Ein erneuter Import einer unveränderten Datei ändert nichts, und der Import lässt sich in den Audit-Logs rückgängig machen.",
+  "agent_orchestrator.evalSets.import.description": "Laden Sie eine Evaluationsdatei (JSON oder YAML) für diesen Agenten hoch oder fügen Sie sie ein. Fälle und Assertions werden anhand ihrer Schlüssel zugeordnet. Ein versionierter Import stoppt, wenn ein Fall seit dem Export bearbeitet wurde. Dateien ohne Fallversionen überschreiben passende Fälle. Ein unveränderter erneuter Import ändert nichts und lässt sich im Audit-Protokoll rückgängig machen.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON oder YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wählen Sie eine Eval-Set-Datei oder ziehen Sie sie hierher.",
   "agent_orchestrator.evalSets.import.error": "Das Eval-Set konnte nicht importiert werden.",

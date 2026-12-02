@@ -353,7 +353,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     }
 
     const claimedCaseIds = new Set<string>()
-    const missingCaseKeys: string[] = []
+    const incompatibleCaseKeys: string[] = []
     const versionChecks: Array<{ id: string; key: string; updatedAt: string }> = []
     file.cases.forEach((entry, index) => {
       const sourceId = sourceIds[index]
@@ -366,10 +366,6 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       const candidate = casesBySourceId.get(sourceId) ?? casesById.get(entry.key.toLowerCase()) ?? null
       const existing = candidate && !claimedCaseIds.has(candidate.id) ? candidate : null
       if (!existing) {
-        if (entry.updatedAt !== undefined) {
-          missingCaseKeys.push(entry.key)
-          return
-        }
         const id = randomUUID()
         const status: AgentEvalCaseStatus = approverId ? 'approved' : 'draft'
         writes.push(() => {
@@ -406,7 +402,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       }
       if (entry.updatedAt !== undefined) {
         if (existing.id !== entry.key.toLowerCase()) {
-          missingCaseKeys.push(entry.key)
+          incompatibleCaseKeys.push(entry.key)
           return
         }
         versionChecks.push({ id: existing.id, key: entry.key, updatedAt: entry.updatedAt })
@@ -436,7 +432,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     const refuseConflict = (caseKeys: string[]): never => {
       throw new CrudHttpError(409, { error: EVAL_SET_CASES_CONFLICT, code: EVAL_SET_CASES_CONFLICT, caseKeys })
     }
-    if (missingCaseKeys.length > 0) refuseConflict(missingCaseKeys)
+    if (incompatibleCaseKeys.length > 0) refuseConflict(incompatibleCaseKeys)
     if (writes.length > 0) {
       await withAtomicFlush(
         em,

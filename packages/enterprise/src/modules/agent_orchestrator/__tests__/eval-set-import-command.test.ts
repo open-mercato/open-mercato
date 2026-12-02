@@ -178,7 +178,7 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(flush).not.toHaveBeenCalled()
   })
 
-  it('updates a current version and rejects a versioned case that was deleted', async () => {
+  it('updates a current version and creates a case if the export target has none', async () => {
     const { em, storeFor } = createFakeEm()
     await runImport(em, sampleFile())
     const existing = storeFor(AgentEvalCase)[0]
@@ -192,11 +192,11 @@ describe('agent_orchestrator.evalSets.import command', () => {
     await expect(runImport(em, file)).resolves.toMatchObject({ updated: { cases: 1, assertions: 0 } })
     expect(existing.input).toEqual({ newInput: true })
 
-    existing.deletedAt = new Date('2026-12-01T10:00:00.000Z')
-    await expect(runImport(em, file)).rejects.toMatchObject({
-      status: 409,
-      body: { code: 'eval_set_cases_conflict', caseKeys: [existing.id] },
+    const destination = createFakeEm()
+    await expect(runImport(destination.em, file)).resolves.toMatchObject({
+      created: { cases: 1, assertions: 0 },
     })
+    expect(destination.storeFor(AgentEvalCase)[0].input).toEqual({ newInput: true })
   })
 
   it('creates file-sourced draft cases and agent-scoped assertions', async () => {

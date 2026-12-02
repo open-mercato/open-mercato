@@ -150,7 +150,7 @@ test.describe('TC-AGENT-EVAL-SET-003: eval-set import and export on the Evaluati
     const caseId = await createApprovedEvalCase(request, token, agentId, caseName)
     try {
       const exported = await apiRequest(
-        request, 'GET', `/api/agent_orchestrator/eval-sets/current/export?agentDefinitionId=${encodeURIComponent(agentId)}`, { token },
+        request, 'GET', `/api/agent_orchestrator/eval-sets/current/export?agentDefinitionId=${encodeURIComponent(agentId)}&includeCaseVersions=true`, { token },
       )
       expect(exported.status(), await exported.text()).toBe(200)
       const file = await exported.json() as { cases: Array<{ key: string; updatedAt?: string }> }
@@ -198,11 +198,11 @@ test.describe('TC-AGENT-EVAL-SET-003: eval-set import and export on the Evaluati
       const exported = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
         format?: string
         agentId?: string
-        cases?: Array<{ key?: string; name?: string }>
+        cases?: Array<{ key?: string; name?: string; updatedAt?: string }>
       }
       expect(exported.format).toBe(EVAL_SET_FORMAT)
       expect(exported.agentId).toBe(agentId)
-      expect((exported.cases ?? []).map((entry) => entry.key)).toContain(caseId)
+      expect(exported.cases?.find((entry) => entry.key === caseId)?.updatedAt).toBeTruthy()
     } finally {
       await deleteAgentEvalCasesByIds([caseId])
     }

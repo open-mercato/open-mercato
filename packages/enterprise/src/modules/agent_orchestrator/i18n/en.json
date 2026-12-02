@@ -840,7 +840,7 @@
   "agent_orchestrator.evalSets.import.browse": "Browse file",
   "agent_orchestrator.evalSets.import.cancel": "Cancel",
   "agent_orchestrator.evalSets.import.conflict": "Cases changed since export: {caseKeys}. Export a fresh copy and reconcile the edits before importing.",
-  "agent_orchestrator.evalSets.import.description": "Upload or paste an eval-set file (JSON or YAML) for this agent. Cases and assertions are matched by key: a case in the file replaces the stored one, including any edits made after the file was exported. Re-importing an unchanged file changes nothing, and the import can be undone from Audit logs.",
+  "agent_orchestrator.evalSets.import.description": "Upload or paste an eval-set file (JSON or YAML) for this agent. Cases and assertions are matched by key. Versioned imports stop if a case was edited after export. Files without case versions overwrite matching cases. Re-importing an unchanged file changes nothing, and you can undo the import from Audit logs.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON or YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Choose an eval-set file or drag and drop it here.",
   "agent_orchestrator.evalSets.import.error": "Could not import the eval set.",

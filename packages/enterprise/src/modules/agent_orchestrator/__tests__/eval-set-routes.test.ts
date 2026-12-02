@@ -346,7 +346,7 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
       version: hashManifest(manifest),
       caseVersions: new Map([[manifest.cases[0].key, updatedAt]]),
     })
-    const response = await exportRequest('current')
+    const response = await exportRequest('current', `?agentDefinitionId=${AGENT}&includeCaseVersions=true`)
     expect(response.status).toBe(200)
     expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest', { includeCaseVersions: true })
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
@@ -363,6 +363,18 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     expect(response.headers.get(EVAL_SET_VERSION_HEADER)).toBe(manifestFromFile(file).version)
   })
 
+  it('leaves default current exports compatible with unversioned clients', async () => {
+    const manifest = { ...judgeGateManifest(), assertions: [] }
+    resolveSnapshotPinMock.mockResolvedValue({ manifest, version: hashManifest(manifest) })
+    const response = await exportRequest('current')
+
+    expect(response.status).toBe(200)
+    expect(parseEvalSetText(await response.text()).cases[0].updatedAt).toBeUndefined()
+    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(
+      fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest', undefined,
+    )
+  })
+
   it('returns the stale case keys and leaves the newer row unchanged', async () => {
     const manifest = { ...judgeGateManifest(), assertions: [] }
     const key = manifest.cases[0].key
@@ -372,7 +384,7 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
       version: hashManifest(manifest),
       caseVersions: new Map([[key, updatedAt]]),
     })
-    const response = await exportRequest('current')
+    const response = await exportRequest('current', `?agentDefinitionId=${AGENT}&includeCaseVersions=true`)
     const row = {
       id: key,
       tenantId: TENANT,
@@ -398,7 +410,7 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     resolveSnapshotPinMock.mockResolvedValue({ manifest, version })
     const response = await exportRequest(version, `?agentDefinitionId=${AGENT}&format=yaml`)
     expect(response.status).toBe(200)
-    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, version, { includeCaseVersions: true })
+    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, version, undefined)
     expect(response.headers.get('content-type')).toBe('application/yaml; charset=utf-8')
     expect(response.headers.get('content-disposition')).toBe(
       `attachment; filename="eval-set-${AGENT}-${version.slice('sha256:'.length, 'sha256:'.length + 12)}.yaml"`,
