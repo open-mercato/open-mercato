@@ -42,4 +42,6 @@ Make hosted CI green on PR #11508 by resolving the failing `ephemeral-integratio
 ### Phase 2: Fix failing CI check (`ephemeral-integration (14/15)`)
 
 - [x] 2.1 Merge latest origin/main into fix/issue-10241-record-locks-regressions to incorporate TC-AGENT-INT-005 fix (eb8562c357) — 38acb1c133
-- [ ] 2.2 Verify merged Sales & record_locks tests and run full validation gate
+- [x] 2.2 Verify merged Sales & record_locks tests and run full validation gate — a9dd0c508a
+- [x] Post-review fix: merge origin/main (#8670) resolving Sales retry conflicts in favor of PR #11508 — 089054717c
+- [x] Post-review fix: add missing exact decimal fields in documents.undo-stale-array-order.test.ts fixture — a9dd0c508a
