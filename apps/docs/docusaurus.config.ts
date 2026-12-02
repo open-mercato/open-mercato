@@ -2,7 +2,7 @@ import type { PrismTheme } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
 import docsCatalogPlugin from './src/plugins/docsCatalogPlugin';
 
-const webflowCodeTheme: PrismTheme = {
+const editorialCodeTheme: PrismTheme = {
   plain: {
     color: '#edf3df',
     backgroundColor: '#232620',
@@ -169,8 +169,8 @@ const config: Config = {
       ],
     },
     prism: {
-      theme: webflowCodeTheme,
-      darkTheme: webflowCodeTheme,
+      theme: editorialCodeTheme,
+      darkTheme: editorialCodeTheme,
     },
   },
 };
