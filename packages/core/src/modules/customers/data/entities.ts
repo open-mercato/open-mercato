@@ -284,6 +284,10 @@ export class CustomerPersonCompanyLink {
   expression:
     `create index "idx_customer_companies_entity_id" on "customer_companies" ("entity_id")`,
 })
+@Index({
+  name: 'customer_companies_parent_company_idx',
+  properties: ['tenantId', 'organizationId', 'parentCompanyId'],
+})
 export class CustomerCompanyProfile {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
 
@@ -319,6 +323,14 @@ export class CustomerCompanyProfile {
 
   @Property({ name: 'tax_id', type: 'text', nullable: true })
   taxId?: string | null
+
+  @ManyToOne(() => CustomerEntity, {
+    mapToPk: true,
+    fieldName: 'parent_company_id',
+    nullable: true,
+    deleteRule: 'restrict',
+  })
+  parentCompanyId?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

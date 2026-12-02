@@ -1,3 +1,9 @@
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/db/advisoryLock'),
+  withAdvisoryXactLock: jest.fn(async (em: any, _key: string, fn: (txEm: any) => Promise<unknown>) =>
+    em.transactional((txEm: any) => fn(txEm))),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -197,7 +203,17 @@ function createManager(kind: Kind, populated: boolean, encrypted = false) {
     }),
   }
   manager.fork.mockReturnValue(manager)
-  manager.transactional.mockImplementation(async (callback: (inner: unknown) => Promise<unknown>) => callback(manager))
+  manager.transactional.mockImplementation(async (callback: (inner: unknown) => Promise<unknown>) => {
+    await manager.begin()
+    try {
+      const value = await callback(manager)
+      await manager.commit()
+      return value
+    } catch (error) {
+      await manager.rollback()
+      throw error
+    }
+  })
   return { manager, state, deliveryFields, decryptEntityPayload }
 }
 

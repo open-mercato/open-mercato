@@ -10,6 +10,7 @@ const SUPPORTED_COMPANY_PROFILE_KEYS = new Set([
   'sizeBucket',
   'annualRevenue',
   'taxId',
+  'parentCompanyId',
 ])
 
 const IGNORED_ROUND_TRIP_KEYS = new Set(['id', 'updatedAt'])

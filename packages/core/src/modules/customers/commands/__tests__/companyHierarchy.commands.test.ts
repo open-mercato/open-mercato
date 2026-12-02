@@ -1,0 +1,292 @@
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string, params?: Record<string, unknown>) =>
+      (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, name) => (params && name in params ? String(params[name]) : match)),
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
+  findOneWithDecryption: jest.fn(async (
+    manager: { findOne: (entity: unknown, where: unknown, options?: unknown) => Promise<unknown> },
+    entity: unknown, where: unknown, options?: unknown,
+  ) => manager.findOne(entity, where, options)),
+}))
+
+const mockWithCompanyHierarchyLock = jest.fn(
+  async (em: unknown, _scope: unknown, fn: (txEm: unknown) => Promise<unknown>) => fn(em),
+)
+const mockAssertCompanyParentAssignable = jest.fn(async () => undefined)
+const mockCountCompanyChildReferences = jest.fn(async () => 0)
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  withCompanyHierarchyLock: (...args: [unknown, unknown, (txEm: unknown) => Promise<unknown>]) => mockWithCompanyHierarchyLock(...args),
+  assertCompanyParentAssignable: (...args: unknown[]) => mockAssertCompanyParentAssignable(...(args as [])),
+  countCompanyChildReferences: (...args: unknown[]) => mockCountCompanyChildReferences(...(args as [])),
+}))
+
+import '@open-mercato/core/modules/customers/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+
+const ORG_ID = '11111111-1111-4111-8111-111111111111'
+const TENANT_ID = '22222222-2222-4222-8222-222222222222'
+const COMPANY_ID = '33333333-3333-4333-8333-333333333333'
+const PARENT_ID = '44444444-4444-4444-8444-444444444444'
+const OTHER_PARENT_ID = '55555555-5555-4555-8555-555555555555'
+const LOADED_VERSION = new Date('2026-01-01T10:00:00.000Z')
+const SCOPE = { tenantId: TENANT_ID, organizationId: ORG_ID }
+
+function makeCompany(): CustomerEntity {
+  return {
+    id: COMPANY_ID,
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    kind: 'company',
+    displayName: 'Acme Corp',
+    isActive: true,
+    createdAt: LOADED_VERSION,
+    updatedAt: LOADED_VERSION,
+    deletedAt: null,
+  } as unknown as CustomerEntity
+}
+
+function makeProfile(parentCompanyId: string | null): CustomerCompanyProfile {
+  return {
+    id: 'profile-1',
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    parentCompanyId,
+  } as unknown as CustomerCompanyProfile
+}
+
+function makeEm(company: CustomerEntity | null, profile: CustomerCompanyProfile | null) {
+  const em: Record<string, unknown> = {
+    fork: jest.fn(() => em),
+    findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
+      if (ctor === Organization) return { id: where.id }
+      if (ctor === CustomerEntity) return company
+      if (ctor === CustomerCompanyProfile) return profile
+      return null
+    }),
+    find: jest.fn(async () => []),
+    count: jest.fn(async () => 0),
+    create: jest.fn((ctor: unknown, values: Record<string, unknown>) => ({
+      id: ctor === CustomerEntity ? 'new-company' : 'new-profile',
+      ...values,
+    })),
+    flush: jest.fn(async () => undefined),
+    transactional: jest.fn(async (fn: (inner: unknown) => unknown) => fn(em)),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    persist: jest.fn(),
+    remove: jest.fn(),
+    nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
+    getReference: jest.fn((_ctor: unknown, id: string) => ({ id })),
+  }
+  return em
+}
+
+function makeCtx(em: Record<string, unknown>, request?: Request): CommandRuntimeContext {
+  const dataEngine = {
+    setCustomFields: jest.fn(async () => undefined),
+    emitOrmEntityEvent: jest.fn(async () => undefined),
+    markOrmEntityChange: jest.fn(),
+    flushOrmEntityChanges: jest.fn(async () => undefined),
+  }
+  return {
+    container: {
+      resolve: (token: string): unknown => {
+        if (token === 'em') return em
+        if (token === 'dataEngine') return dataEngine
+        if (token === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
+        if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    },
+    auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+    selectedOrganizationId: ORG_ID,
+    organizationScope: null,
+    organizationIds: null,
+    request,
+  } as unknown as CommandRuntimeContext
+}
+
+function handler(id: string): CommandHandler {
+  return commandRegistry.get(id) as CommandHandler
+}
+
+beforeEach(() => {
+  mockWithCompanyHierarchyLock.mockClear()
+  mockAssertCompanyParentAssignable.mockReset()
+  mockAssertCompanyParentAssignable.mockResolvedValue(undefined)
+  mockCountCompanyChildReferences.mockReset()
+  mockCountCompanyChildReferences.mockResolvedValue(0)
+})
+
+describe('customers.companies.create — parent company', () => {
+  it('validates and stores the parent inside the hierarchy lock', async () => {
+    const em = makeEm(null, null)
+    await handler('customers.companies.create').execute(
+      { displayName: 'Child Co', tenantId: TENANT_ID, organizationId: ORG_ID, parentCompanyId: PARENT_ID },
+      makeCtx(em),
+    )
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledWith(em, SCOPE, expect.any(Function))
+    expect(mockAssertCompanyParentAssignable).toHaveBeenCalledWith(em, SCOPE, null, PARENT_ID)
+    expect(em.create).toHaveBeenCalledWith(CustomerCompanyProfile, expect.objectContaining({ parentCompanyId: PARENT_ID }))
+  })
+
+  it('does not take the hierarchy lock without a parent', async () => {
+    const em = makeEm(null, null)
+    await handler('customers.companies.create').execute(
+      { displayName: 'Standalone Co', tenantId: TENANT_ID, organizationId: ORG_ID },
+      makeCtx(em),
+    )
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when the parent is rejected', async () => {
+    mockAssertCompanyParentAssignable.mockRejectedValue(new CrudHttpError(404, { error: 'Parent company not found.' }))
+    const em = makeEm(null, null)
+    await expect(handler('customers.companies.create').execute(
+      { displayName: 'Child Co', tenantId: TENANT_ID, organizationId: ORG_ID, parentCompanyId: PARENT_ID },
+      makeCtx(em),
+    )).rejects.toMatchObject({ status: 404 })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+})
+
+describe('customers.companies.update — parent company', () => {
+  it('leaves the hierarchy untouched when the payload omits the parent', async () => {
+    const profile = makeProfile(PARENT_ID)
+    await handler('customers.companies.update').execute({ id: COMPANY_ID, legalName: 'Acme Ltd' }, makeCtx(makeEm(makeCompany(), profile)))
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(PARENT_ID)
+  })
+
+  it('treats re-sending the current parent as a no-op without the lock', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(PARENT_ID)
+    await handler('customers.companies.update').execute({ id: COMPANY_ID, parentCompanyId: PARENT_ID }, makeCtx(makeEm(company, profile)))
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(company.updatedAt).toBe(LOADED_VERSION)
+  })
+
+  it('reparents under the lock, validates the target and bumps the version', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(PARENT_ID)
+    const em = makeEm(company, profile)
+    await handler('customers.companies.update').execute({ id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID }, makeCtx(em))
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledWith(em, SCOPE, expect.any(Function))
+    expect(mockAssertCompanyParentAssignable).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID, OTHER_PARENT_ID)
+    expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
+    expect(company.updatedAt.getTime()).toBeGreaterThan(LOADED_VERSION.getTime())
+  })
+
+  it('detaches with null without validating a target', async () => {
+    const profile = makeProfile(PARENT_ID)
+    await handler('customers.companies.update').execute({ id: COMPANY_ID, parentCompanyId: null }, makeCtx(makeEm(makeCompany(), profile)))
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBeNull()
+  })
+
+  it('rejects a stale version under the lock before changing the parent', async () => {
+    const profile = makeProfile(PARENT_ID)
+    const request = new Request('http://localhost/api/customers/companies', {
+      method: 'PUT',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2025-12-31T10:00:00.000Z' },
+    })
+    await expect(handler('customers.companies.update').execute(
+      { id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID },
+      makeCtx(makeEm(makeCompany(), profile), request),
+    )).rejects.toMatchObject({ status: 409 })
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(PARENT_ID)
+  })
+
+  it('hands the lock-held snapshots to the audit log instead of re-reading', async () => {
+    const em = makeEm(makeCompany(), makeProfile(PARENT_ID))
+    const ctx = makeCtx(em)
+    const command = handler('customers.companies.update')
+    const result = await command.execute({ id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID }, ctx)
+    const findCallsAfterExecute = (em.findOne as jest.Mock).mock.calls.length
+    const after = await command.captureAfter?.({ id: COMPANY_ID, parentCompanyId: OTHER_PARENT_ID }, result, ctx)
+    expect(after).toMatchObject({ profile: { parentCompanyId: OTHER_PARENT_ID } })
+    expect((em.findOne as jest.Mock).mock.calls.length).toBe(findCallsAfterExecute)
+  })
+
+  it('restores the previous parent on undo under the lock with replay validation', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(OTHER_PARENT_ID)
+    const em = makeEm(company, profile)
+    const before = {
+      entity: { ...company },
+      profile: { id: 'profile-1', parentCompanyId: PARENT_ID },
+      tagIds: [],
+      custom: {},
+    }
+    await handler('customers.companies.update').undo!({ logEntry: { commandPayload: { undo: { before, after: null } } }, ctx: makeCtx(em) } as never)
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(mockAssertCompanyParentAssignable).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID, PARENT_ID)
+    expect(profile.parentCompanyId).toBe(PARENT_ID)
+  })
+
+  it('turns an invalid restore into a hierarchy conflict and keeps the current parent', async () => {
+    mockAssertCompanyParentAssignable.mockRejectedValue(new CrudHttpError(404, { error: 'Parent company not found.' }))
+    const company = makeCompany()
+    const profile = makeProfile(OTHER_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    await expect(handler('customers.companies.update').undo!({
+      logEntry: { commandPayload: { undo: { before, after: null } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)).rejects.toMatchObject({ status: 409, body: { code: 'company_hierarchy_conflict' } })
+    expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
+  })
+
+  it('leaves the parent alone when an older undo payload predates the hierarchy', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old' }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').undo!({
+      logEntry: { commandPayload: { undo: { before, after: null } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(PARENT_ID)
+  })
+})
+
+describe('customers.companies.delete — child companies', () => {
+  it('rejects deleting a parent that still has child companies, inside the lock', async () => {
+    mockCountCompanyChildReferences.mockResolvedValue(2)
+    const em = makeEm(makeCompany(), makeProfile(null))
+    await expect(handler('customers.companies.delete').execute({ query: { id: COMPANY_ID } }, makeCtx(em))).rejects.toMatchObject({
+      status: 422,
+      body: { code: 'COMPANY_HAS_DEPENDENTS', error: expect.stringContaining('child companies (2)') },
+    })
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledWith(em, SCOPE, expect.any(Function))
+    expect(mockCountCompanyChildReferences).toHaveBeenCalledWith(em, SCOPE, COMPANY_ID)
+    expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('refuses to undo a create while the company has gained children', async () => {
+    mockCountCompanyChildReferences.mockResolvedValue(1)
+    const em = makeEm(makeCompany(), makeProfile(null))
+    await expect(handler('customers.companies.create').undo!({
+      logEntry: { resourceId: COMPANY_ID, commandPayload: { undo: { after: { entity: { id: COMPANY_ID }, profile: { id: 'profile-1' } } } } },
+      ctx: makeCtx(em),
+    } as never)).rejects.toMatchObject({ status: 422 })
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(em.remove).not.toHaveBeenCalled()
+  })
+})

@@ -142,6 +142,7 @@ const companyDetailsSchema = {
   sizeBucket: clearableStringSchema(100),
   annualRevenue: clearableRevenueSchema,
   taxId: clearableStringSchema(COMPANY_TAX_ID_MAX_LENGTH),
+  parentCompanyId: uuid().nullable().optional(),
 }
 
 export const personCreateSchema = scopedSchema.extend({

@@ -1029,6 +1029,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           sizeBucket: profile.sizeBucket,
           annualRevenue: profile.annualRevenue,
           taxId: profile.taxId ?? null,
+          parentCompanyId: profile.parentCompanyId ?? null,
         }
       : null,
     customFields,
@@ -1270,6 +1271,7 @@ const companyDetailResponseSchema = z.object({
       sizeBucket: z.string().nullable().optional(),
       annualRevenue: z.number().nullable().optional(),
       taxId: z.string().nullable().optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .nullable(),
   customFields: z.record(z.string(), z.unknown()),
