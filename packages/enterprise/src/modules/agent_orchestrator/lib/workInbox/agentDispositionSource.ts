@@ -43,8 +43,12 @@
  */
 
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
+import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
   WorkInboxAction,
+  WorkInboxBoundedPreparation,
+  WorkInboxBoundedSource,
   WorkInboxQuery,
   WorkInboxRow,
   WorkInboxScope,
@@ -278,6 +282,55 @@ async function resolveAgentDispositionPresentation(
   return { translate, agentLabels }
 }
 
+/**
+ * Bounded capability (#8165, `.ai/specs/enterprise/2026-11-22-agent-disposition-bounded-pagination.md`).
+ *
+ * Constant-projection narrowings return `null` before reading proposals or
+ * loading the agent registry. Key rows use priority rank 2, NULL due date,
+ * millisecond-truncated `createdAt` (canonical oldest-first), and proposal id.
+ * Hydration loads only the selected ids with encryption-aware helpers and
+ * resolves labels strictly for those selected proposals.
+ */
+async function prepareAgentDispositionWorkItems(
+  query: WorkInboxQuery,
+  context: WorkInboxSourceContext,
+): Promise<WorkInboxBoundedPreparation | null> {
+  if (!agentDispositionSourceMatchesQuery(query)) {
+    return null
+  }
+  const where = buildAgentDispositionWhere(query, context.scope)
+  return {
+    keys: {
+      entity: AgentProposal,
+      where: where as FilterQuery<object>,
+      columns: { id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' },
+    },
+    hydrate: async (ids, hydrationContext) => {
+      if (ids.length === 0) return { rows: [], total: 0 }
+      const em = hydrationContext.resolve<PostgresEntityManager>('em')
+      const proposals = await findWithDecryption(
+        em,
+        AgentProposal,
+        { $and: [where, { id: { $in: [...ids] } }] } as FilterQuery<AgentProposal>,
+        undefined,
+        { tenantId: hydrationContext.scope.tenantId },
+      )
+      const presentation = await resolveAgentDispositionPresentation(
+        proposals.map((proposal) => proposal.agentId),
+      )
+      return {
+        rows: proposals.map((proposal) => toAgentDispositionRow(proposal, query.now, presentation)),
+        total: proposals.length,
+      }
+    },
+  }
+}
+
+export const agentDispositionWorkInboxBoundedSource: WorkInboxBoundedSource = {
+  prepare: prepareAgentDispositionWorkItems,
+}
+
+/** @deprecated Prefix listing retained for compatibility; the Work Inbox reads through `bounded` (#8165). */
 async function listAgentDispositionWorkItems(
   query: WorkInboxQuery,
   context: WorkInboxSourceContext,
@@ -320,5 +373,6 @@ export const agentDispositionWorkInboxSource: WorkInboxSourceProvider = {
   moduleId: AGENT_ORCHESTRATOR_MODULE_ID,
   administrativeQueueFeature: AGENT_DISPOSITION_QUEUE_FEATURE,
   actions: AGENT_DISPOSITION_ACTIONS,
+  bounded: agentDispositionWorkInboxBoundedSource,
   list: listAgentDispositionWorkItems,
 }
