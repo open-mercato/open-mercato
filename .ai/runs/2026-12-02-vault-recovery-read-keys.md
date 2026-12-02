@@ -32,6 +32,8 @@ During the outage `FallbackKmsService.getTenantReadDeks` (`packages/shared/src/l
 
 ## Progress
 
+PR: #11523
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix and regression test
