@@ -1,6 +1,6 @@
 # Sales Quote View Tracking, Printable PDF and Portal Quote Links
 
-- **Scope:** OSS. The owner is `packages/core/src/modules/sales`. There are narrow, additive changes in `directory` (Phase 2), `customers` (one read-only reader method, Phase 3), `customer_accounts` (one label), `shared` (`formatDurationSeconds` in `lib/time.ts`), the shared integration helpers (`createHumanLikeContext`), and in `portal` plus the app/template `(frontend)` catch-all (Phase 4).
+- **Scope:** OSS. The owner is `packages/core/src/modules/sales`. There are narrow, additive changes in `directory` (Phase 2: one read helper; the document-logo asset is a deferred follow-up, Q3), `customers` (one read-only reader method, Phase 3), `customer_accounts` (one label), `shared` (`formatDurationSeconds` in `lib/time.ts`), the shared integration helpers (`createHumanLikeContext`), and in `portal` plus the app/template `(frontend)` catch-all (Phase 4).
 - **Status:** Draft. Design only, not implemented.
 - **Risk / Priority (proposed):** `risk-medium` (new anonymous write endpoints, privacy-sensitive data) · `priority-medium`
 - **Related specs:** [`2026-11-03-sales-quote-cc-recipients.md`](2026-11-03-sales-quote-cc-recipients.md), [`2026-11-04-sales-quote-send-refresh.md`](2026-11-04-sales-quote-send-refresh.md), [`2026-11-04-issue-8140-default-quote-validity.md`](2026-11-04-issue-8140-default-quote-validity.md), [`2026-06-08-organization-sidebar-logo.md`](2026-06-08-organization-sidebar-logo.md), [`2026-08-10-document-generators.md`](2026-08-10-document-generators.md), [`enterprise/2026-11-13-per-tenant-branding.md`](enterprise/2026-11-13-per-tenant-branding.md), [`2026-04-21-portal-page-nav-metadata.md`](2026-04-21-portal-page-nav-metadata.md), [`2026-08-14-storefront-customer-account.md`](2026-08-14-storefront-customer-account.md) (spec 9: plans portal quote routes, see Q9), [`2026-09-22-assisted-selling.md`](2026-09-22-assisted-selling.md) (relies on spec 9's portal quote acceptance)
@@ -19,7 +19,7 @@
   - Cumulative, replay-safe pulses.
   - `sales_quote_views` table, backoffice tab, and retention purge.
 - **Phase 2: customer-facing quote document.**
-  - Shows the organization's *document logo* and has a print stylesheet.
+  - Shows the organization's logo when it is set as a public `https:` URL (Q3: the uploaded *document logo* asset is a deferred follow-up) and has a print stylesheet.
   - "Save as PDF" uses the browser's print-to-PDF.
   - Print events are recorded.
   - `directory` gains a small, anonymously readable logo asset.
@@ -42,12 +42,12 @@
 
 ## Open Questions
 
-Each question has a proposed default, and the rest of the spec already applies it. A different answer changes only the sections the question names.
+All questions were decided on 2026-12-02 (marked **Decided**); the rest of the spec applies the decisions.
 
 - **Q1: one spec or several?**
   - View tracking (Phases 1 and 5), the printable document (Phase 2) and the portal variant (Phases 3 and 4) can each be deployed on their own. The seams are `QuoteDocumentView` and the tracker hook.
   - Per the spec checklist, the split is a maintainer decision.
-  - **Default: one spec with phased PRs**, because the client requirement ties the three together and they share one tracking contract.
+  - **Decided (2026-12-02): one spec, delivered in two PRs: PR 1 = Phases 1 + 2 (tracking on the public link, printable quote with logo), PR 2 = Phases 3 + 4 (portal pages and portal links in emails). Phase 5 is deferred** to a later PR; the client did not ask for it. Both PRs can land before one release.
   - **Author recommendation if maintainers prefer a split: three specs**:
     - A = Phases 1 + 5
     - B = Phase 2
@@ -64,8 +64,8 @@ Each question has a proposed default, and the rest of the spec already applies i
   - Neither attachment shape works for both audiences:
     - A scoped attachment in a public partition returns 401 to anonymous viewers (`attachments/lib/access.ts` `checkAttachmentAccess`).
     - An unscoped one returns 404 to signed-in staff, because the read routes add tenant/org filters (`attachments/api/image/[id]/[[...slug]]/route.ts`).
-  - **Default: `directory` stores a write-once, size-capped *document logo* asset in its own table and serves it from an anonymous route.** This follows the design of the enterprise per-tenant branding spec, Q4. The sidebar logo (`logoUrl`) is unchanged.
-  - Alternative: allow only external `https` logo URLs on customer-facing documents.
+  - **Decided (2026-12-02): the simpler variant first.** PR 1 shows `Organization.logoUrl` only when it is an absolute `https:` URL outside `/api/attachments/…` (§ Phase 2 `logoUrl` resolution, step 2). A logo uploaded from disk on the branding page is a private attachment and is not shown on customer documents; the sales configuration section says so (§ UI/UX).
+  - **Deferred follow-up:** `directory` stores a write-once, size-capped *document logo* asset in its own table and serves it from an anonymous route (§ Directory document logo). This follows the design of the enterprise per-tenant branding spec, Q4. It adds step 1 of the resolution inside the same helper, with no change to the public contract (`seller.logoUrl` stays a string) and no data migration. The sidebar logo (`logoUrl`) is unchanged.
 - **Q4: privacy defaults.**
   - **Decided (2026-12-02):**
     - Tracking mode is `off` until an organization chooses `notice` or `consent`.
@@ -93,12 +93,12 @@ Each question has a proposed default, and the rest of the spec already applies i
 - **Q8: identity on the public link.** See § Viewer identity. **Decided (2026-12-02): the public link stays anonymous; identity exists only in the portal channel.** Per-recipient view links are future work.
 - **Q9: who owns portal quote routes, and which quotes does a portal user see?**
   - Spec 9 (`2026-08-14-storefront-customer-account.md` §8, not implemented) plans `GET /api/portal/account/quotes[/:id]` and `POST …/quotes/:id/accept` in `customer_accounts`, with visibility from its `buildOrderVisibilityFilter` (tenant default `own`). `2026-09-22-assisted-selling.md` relies on that acceptance.
-  - **Default: this spec delivers the portal quote pages and routes, owned by `sales` at `/api/sales/portal/quotes`.**
+  - **Decided (2026-12-02): this spec delivers the portal quote pages and routes, owned by `sales` at `/api/sales/portal/quotes`.**
     - Module API routes are namespaced by module, and `sales` owns quotes and the acceptance logic. `customer_accounts` would otherwise need to import `sales`, which it does not do today.
     - The feature id is the one spec 9 already reserved: `portal.quotes.accept`.
     - Visibility is conservative: a quote is visible only when it is *addressed to the user* (§ Portal quote visibility): the user is the person customer, the company quote's contact, or the company quote was sent to their email. Colleagues of the same company do not see each other's quotes. That matches spec 9's `own` default in spirit.
     - When spec 9 ships `buildOrderVisibilityFilter`, `sales` resolves it soft-optionally (`tryResolve`) and widens visibility with it. Until then the predicate above is the whole policy.
-    - Spec 9 gets a changelog note that its quote rows are delivered here, pending this answer. Assisted selling needs only `portal.quotes.accept` and a working accept route, both of which this spec provides.
+    - Spec 9 has a changelog note that its quote rows are delivered here. Assisted selling needs only `portal.quotes.accept` and a working accept route, both of which this spec provides.
   - Alternative: wait for spec 9 and drop Phases 3–4 from this spec. The client requirement for portal links would then be blocked on a much larger spec.
 
 ---
@@ -338,8 +338,8 @@ Classification answers `204` either way, so it gives no oracle.
 
 | Touchpoint | Mechanism | Owner | Module-absent behaviour |
 |---|---|---|---|
-| Organization name, document logo, `logoUrl` for the document header | FK id (`quote.organizationId`). The name and `logoUrl` come from `directory` `Organization` via `findOneWithDecryption`; the document logo comes from a directory-owned read helper `resolveDocumentLogoUrl(em, organizationId)` in `directory/lib/documentLogo.ts`, so `sales` never queries directory's asset table. No ORM relation; sales already depends on directory scope utilities | sales (read) | n/a: directory is a core dependency |
-| Document logo asset (Phase 2) | `directory` entity, routes and command | directory | n/a |
+| Organization name, document logo, `logoUrl` for the document header | FK id (`quote.organizationId`). The name and `logoUrl` come from `directory` `Organization` via `findOneWithDecryption`; the public logo URL comes from a directory-owned read helper `resolveDocumentLogoUrl(em, organizationId)` in `directory/lib/documentLogo.ts` (PR 1: the `https:` rule only; the Q3 follow-up adds the asset lookup inside it), so `sales` never queries directory's asset table. No ORM relation; sales already depends on directory scope utilities | sales (read) | n/a: directory is a core dependency |
+| Document logo asset (deferred, Q3 follow-up) | `directory` entity, routes and command | directory | n/a |
 | Portal auth on portal routes (Phase 3) | Import `resolveCustomerAuthFromRequestDetailed`/`requireCustomerFeature` from `@open-mercato/core/modules/customer_accounts/lib/customerAuth` (precedent: `warranty_claims/api/portal/*`) | sales | With `customer_accounts` disabled, routes answer 404 (module manifest row) and the pages are unreachable (no portal shell) |
 | Portal-link decision at send time (Phase 4) | `tryResolve` of `customerUserService`, `customerRbacService`, `featureTogglesService`, then `urlForCustomerOrg` | sales | Any of these means the public token link (today's behaviour), logged at `info`: a service is absent, a call throws, or `PLATFORM_PORTAL_BASE_URL` is unset in production |
 | Portal visibility predicate (Phase 3) | Additive read-only method `resolvePersonProfileIdForEntity(em, scope, personEntityId)` on the `customers` `customerReferenceReader` (DI `customerReferenceReader`, already consumed by `sales/commands/documents.ts`) | customers (method) / sales (caller) | Defensive only (`customers` is a hard requirement of `sales`): with a DI override that lacks the method, the contact-scoped branch of the predicate is skipped, so only quotes addressed to the person entity itself are visible (narrower, never wider) |
@@ -442,7 +442,9 @@ Classification answers `204` either way, so it gives no oracle.
 - At most 300 sections per visit.
 - No titles are stored; labels are resolved from the quote's current lines when read.
 
-### Directory document logo (new, Phase 2)
+### Directory document logo (deferred, Q3 follow-up)
+
+> Not part of PR 1 or PR 2 (Q3 decision). Kept here so the follow-up needs no new design; every section below that mentions the document-logo asset, its routes, rate limits, UI or tests belongs to that follow-up.
 
 - **No column on `organizations`.** A pointer there would bump `organizations.updated_at` and give the sidebar-logo branding form false 409s. The current asset is marked on the asset table instead.
 - **Table `directory_organization_logo_assets`** (entity `OrganizationLogoAsset`; bytes write-once, only `is_current` changes):
@@ -655,13 +657,13 @@ The response gains:
 seller: { name: string, logoUrl: string | null, logoPreserveAspectRatio: boolean }
 ```
 `logoUrl` resolution:
-1. `/api/directory/organization-logos/{assetId}` for the organization's current document logo asset (`is_current`), when one exists.
-2. Otherwise `Organization.logoUrl` when it is an absolute `https:` URL whose path is not `/api/attachments/…` (an attachment URL stays private even when absolute). Such an external logo is fetched by the visitor's browser from that host on every view, independently of tracking; the branding help text recommends uploading a document logo instead.
+1. *(Q3 follow-up, not in PR 1)* `/api/directory/organization-logos/{assetId}` for the organization's current document logo asset (`is_current`), when one exists.
+2. Otherwise `Organization.logoUrl` when it is an absolute `https:` URL whose path is not `/api/attachments/…` (an attachment URL stays private even when absolute). Such an external logo is fetched by the visitor's browser from that host on every view, independently of tracking; once the Q3 follow-up ships, the branding help text recommends uploading a document logo instead.
 3. Otherwise `null`.
 
 Private attachment URLs and plain `http:` URLs are never exposed publicly.
 
-#### `POST /api/directory/organization-branding/document-logo` (new, `directory`)
+#### `POST /api/directory/organization-branding/document-logo` (deferred, Q3 follow-up, `directory`)
 - `requireAuth: true`, `requireFeatures: ['directory.organizations.manage']`. A concrete selected organization is required.
 - **Multipart `file`:**
   - PNG/JPEG/WebP only, checked by magic bytes. No SVG.
@@ -675,7 +677,7 @@ Private attachment URLs and plain `http:` URLs are never exposed publicly.
 - `DELETE` on the same path clears the current logo through the same command.
 - **Concurrency.** Upload and `DELETE` take `expectedCurrentAssetId` (form field / query, `null` when none). The command answers `409` with the standard optimistic-lock conflict body (the shape `extractOptimisticLockConflict` parses) when the current asset differs, surfaced with `surfaceRecordConflict`.
 
-#### `GET /api/directory/organization-logos/[assetId]` (new, `directory`)
+#### `GET /api/directory/organization-logos/[assetId]` (deferred, Q3 follow-up, `directory`)
 - `requireAuth: false`. Answers 404 unless the asset has `is_current = true`.
 - **Response:** the bytes, with these headers:
   - `Content-Type` from the stored, sniffed type;
@@ -685,7 +687,7 @@ Private attachment URLs and plain `http:` URLs are never exposed publicly.
 - Rate limit `DIRECTORY_ORG_LOGO_READ` (300/min per known IP) through `readEndpointRateLimitConfig`, applied **only when the client IP is known**, never with the shared `global` fallback key, which would let one busy install hide every organization's logo. A per-asset ceiling `DIRECTORY_ORG_LOGO_READ_ASSET` (6000/min per asset id) bounds abuse when the IP is unknown. Each request is one primary-key read, and most answer `304`.
 - Asset ids are random UUIDs. Logos are public brand assets.
 
-#### `GET /api/directory/organization-branding/document-logo` (new, `directory`)
+#### `GET /api/directory/organization-branding/document-logo` (deferred, Q3 follow-up, `directory`)
 - `requireAuth: true`, `requireFeatures: ['directory.organizations.view']`. Returns `{ assetId, url, contentType, width, height } | null` for the branding page.
 
 #### Pulse `printed` flag
@@ -797,13 +799,13 @@ New keys, for all locales `sales` ships. `en` is authoritative; the other locale
 - **Module manifest:** `sales.optionalRequires.{customer_accounts,portal,scheduler}` (precedent: `auth/i18n/en.json`).
 - **Errors and settings:** `sales.quotes.public.tracking.choiceNotSaved` ("Your choice may not have been saved, please try again"), `sales.settings.quoteCustomer.errors.*` (validation, `forbiddenTrackingChange`), and the retention provider descriptor keys `sales.databaseUsage.quoteViews.{summary,rules.retentionDays.label,rules.retentionDays.value,guidance.*}` required by `shared/src/lib/db/retentionProvider.ts`.
 - **Erasure and objections:** `sales.quotes.views.erase` (button, confirmation, success), `sales.quotes.views.objectionsStored`, `sales.quotes.views.allowAgain`.
-- **Logo undo:** `directory.branding.documentLogo.errors.assetGone`.
+- **Logo undo (Q3 follow-up):** `directory.branding.documentLogo.errors.assetGone`.
 - **Document:** `sales.quotes.public.saveAsPdf`, `sales.quotes.public.preparedBy`.
-- **`sales.settings.quoteCustomer.*`:** section title, mode labels and help text, retention label/help, controller-responsibility hint, disable hint, privacy-policy URL label/help/error, portal-links switch and help (Phase 4).
+- **`sales.settings.quoteCustomer.*`:** section title, mode labels and help text, retention label/help, controller-responsibility hint, disable hint, privacy-policy URL label/help/error, `logoHint` ("Quotes show your organization logo only when it is set in Branding as a public https:// URL. An uploaded logo file stays private and is not shown to customers."), portal-links switch and help (Phase 4).
 - **Email:** `sales.quotes.email.ctaPortal`, `sales.quotes.email.signInHint`, `sales.quotes.send.sentViaPortal`.
 - **`sales.portal.quotes.*`:** nav label, titles, list columns, empty state, accept button and confirmation.
 - **Portal feature label:** `customer_accounts.admin.portalFeatures.quotes.accept(.description)`.
-- **`directory.branding.documentLogo.*`:** section title, help ("Shown on quotes your customers open. Publicly readable."), errors.
+- **`directory.branding.documentLogo.*` (Q3 follow-up):** section title, help ("Shown on quotes your customers open. Publicly readable."), errors.
 - **Phase 5:** `sales.quotes.views.attention.*`.
 
 Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib/time`. Durations use a new `formatDurationSeconds(seconds, locale)` added to the same file (named to avoid the existing minute-based `formatDuration` helpers in `ui/src/primitives/time-picker.tsx` and `staff/lib/time-tracking/duration.ts`) (built on `Intl.NumberFormat` unit formatting, with a unit test), because no shared duration formatter exists yet.
@@ -811,6 +813,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
 ## UI/UX
 
 ### Sales configuration (Phase 1)
+- From PR 1 the section shows the `logoHint` (Q3): customer documents show the organization logo only when it is a public `https:` URL; it also shows whether the current organization's logo qualifies.
 - A "Quote customer experience" section on `/backend/config/sales`, next to `OrderEditingSettings`, built with `CrudForm` against `/api/sales/settings/quote-customer`. It has its own `updatedAt`, so saving it never conflicts with the other sections.
   - `initialValues.updatedAt` drives the optimistic-lock header. Conflicts go through `surfaceRecordConflict`.
 - **Fields:**
@@ -857,7 +860,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
   - Safari and users who override margins in the print dialog can still re-enable headers; this is documented as a residual risk.
 - **Boy Scout.** Touched lines move to DS primitives and tokens.
 
-### Directory branding page (Phase 2)
+### Directory branding page (deferred, Q3 follow-up)
 - A new "Document logo" section on `/backend/directory/branding`.
 - Upload with the same validation messages, a preview, a remove action, and help text that the file is publicly readable.
 - The sidebar logo section is unchanged.
@@ -883,7 +886,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
   - `RATE_LIMIT_SALES_QUOTE_VIEW_START_{POINTS,DURATION,BLOCK_DURATION}`
   - `RATE_LIMIT_SALES_QUOTE_VIEW_PULSE_{…}` and `RATE_LIMIT_SALES_QUOTE_VIEW_PULSE_IP_{…}`
   - `RATE_LIMIT_SALES_QUOTES_PORTAL_ACCEPT_{…}`
-  - `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_{…}`, `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_ASSET_{…}`
+  - `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_{…}`, `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_ASSET_{…}` (Q3 follow-up)
   - `RATE_LIMIT_SALES_QUOTE_VIEW_START_IP_{…}`, `RATE_LIMIT_SALES_QUOTE_VIEW_OBJECTION_{…}`, `RATE_LIMIT_SALES_QUOTE_VIEW_UNKNOWN_TOKEN_IP_{…}`
   - `RATE_LIMIT_TRUST_PROXY_DEPTH` (existing): set it behind a proxy so per-IP limits apply; without it the per-IP limits are skipped and only the per-quote and per-visit keys apply.
   (`readEndpointRateLimitConfig` reads `RATE_LIMIT_${prefix}_POINTS|DURATION|BLOCK_DURATION`.)
@@ -901,7 +904,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
 | `/{orgSlug}/portal/quotes/[id]` | Client page | `QuoteDocumentView`, notice, tracker, `AcceptQuoteDialog` | `GET /api/sales/portal/quotes/[id]` | |
 | Quote/order detail tab | Injected widget | `widget.client.tsx` | `GET /api/sales/quote-views` | Loaded only when the tab is active |
 | `/backend/config/sales` | Existing page | `QuoteCustomerSettings` | `/api/sales/settings/quote-customer` | |
-| `/backend/directory/branding` | Existing page | `DocumentLogoSection` | Directory routes | |
+| `/backend/directory/branding` (Q3 follow-up) | Existing page | `DocumentLogoSection` | Directory routes | |
 
 ### `"use client"` ledger
 
@@ -912,7 +915,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
 | `sales/components/quote-document/QuoteDocumentView.tsx` | `window.print()` handler, image `onError` fallback | Public and portal pages | No | Pure render from props | A server component would still need client children for both handlers |
 | `sales/widgets/injection/quote-views/widget.client.tsx` plus leaf components `QuoteViewKpis.tsx`, `QuoteViewsTable.tsx`, `QuoteViewErasureActions.tsx`, `QuoteViewAttention.tsx` (Phase 5) in the same folder | The widget only fetches, polls and composes the leaves, so no file exceeds 300 LOC | Injection runtime | DataTable/charts, already loaded in the backend | The polling timer is cleared on unmount | — |
 | `sales/components/QuoteCustomerSettings.tsx` | `CrudForm` | Config page | No | — | — |
-| `directory/components/DocumentLogoSection.tsx` | File input, preview | Branding page | No | Object URL is revoked | — |
+| `directory/components/DocumentLogoSection.tsx` (Q3 follow-up) | File input, preview | Branding page | No | Object URL is revoked | — |
 | `sales/frontend/[orgSlug]/portal/quotes/page.tsx`, `…/[id]/page.tsx` | Portal client pages | Portal catch-all | No | — | Same convention as other portal pages |
 
 ### Budgets
@@ -920,7 +923,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
 | Budget | Target | Spec value |
 |---|---|---|
 | New generated backend page-root `"use client"` | 0 | 0 |
-| Touched client files over 300 LOC | 0 unless justified | 2 justified: `directory/backend/directory/branding/page.tsx` (313 LOC today) gains only an import and one `<DocumentLogoSection />` line, the logic lives in the new component; `customer_accounts/backend/customer_accounts/roles/[id]/page.tsx` (377 LOC today) gains only feature-list entries. The public page shrinks once its markup moves into `QuoteDocumentView` |
+| Touched client files over 300 LOC | 0 unless justified | 1 justified in PR 2, plus 1 in the Q3 follow-up: `directory/backend/directory/branding/page.tsx` (313 LOC today, touched only by the follow-up) gains only an import and one `<DocumentLogoSection />` line, the logic lives in the new component; `customer_accounts/backend/customer_accounts/roles/[id]/page.tsx` (377 LOC today) gains only feature-list entries. The public page shrinks once its markup moves into `QuoteDocumentView` |
 | Heavy browser libraries at page/provider root | 0 | 0 |
 | Hydration smoke test | Per changed interactive route | Public quote, portal list, portal detail, detail tab, settings section, branding section |
 | Performance evidence | Static check + one runtime signal | `yarn check:client-boundaries`; the TC-SALES-QV-005 network log shows ≤ 1 pulse per 10 s |
@@ -940,7 +943,7 @@ Contract surfaces from `BACKWARD_COMPATIBILITY.md`:
 | 5 | Event IDs | `sales.quote.viewed` | Additive |
 | 6 | Spot IDs | Uses the existing `sales.document.detail.{quote,order}:tabs`. None added | None |
 | 7 | API routes | New routes. `GET /api/sales/quotes/public/[token]` adds `viewTracking` and `seller`. `POST /api/sales/quotes/send` adds `linkTarget`. Phase 5 adds `lines[].id` to the public and portal quote responses | Additive |
-| 8 | DB schema | New tables `sales_quote_customer_settings`, `sales_quote_views`, `sales_quote_view_objections`, `sales_quote_view_sections` (Phase 5) and `directory_organization_logo_assets`. One nullable column on `sales_quotes` (`sent_to_email_hash`, Phase 3) | Additive |
+| 8 | DB schema | New tables `sales_quote_customer_settings`, `sales_quote_views`, `sales_quote_view_objections`, `sales_quote_view_sections` (Phase 5, deferred) and `directory_organization_logo_assets` (Q3 follow-up). One nullable column on `sales_quotes` (`sent_to_email_hash`, Phase 3) | Additive |
 | 9 | DI names | New registration `databaseUsageRetentionProvider:sales` through the documented `databaseUsageRetentionProviderKey('sales')`. `customerReferenceReader` gains a member; callers check `typeof reader.resolvePersonProfileIdForEntity === 'function'` because a DI override may not implement it | Additive |
 | 10 | ACL features | `sales.quote_views.view` (no `dependsOn`: the handler checks `sales.quotes.view` or `sales.orders.view` per document kind, so order-only roles can hold it), `sales.quote_views.manage` (erasure, allowing recording again, saving tracking settings; admin only by default), `portal.quotes.accept` | Additive |
 | 11 | Notification IDs | None | N/A |
@@ -955,7 +958,7 @@ Contract surfaces from `BACKWARD_COMPATIBILITY.md`:
   - Phase 3: a "Quotes" entry appears in the customer portal for roles with `portal.quotes.view` (default `buyer`); revoke that feature to hide it; accepting from the portal needs `portal.quotes.accept`, granted after `yarn mercato customer_accounts sync-customer-role-acls`;
   - the Phase 4 opt-in: with "Send portal links" on, recipients who are portal users the quote is addressed to receive a portal link instead of the token link;
   - the ACL sync commands;
-  - the new document-logo setting.
+  - that customer documents show the organization logo only when it is a public `https:` URL (the uploaded document-logo setting arrives with the Q3 follow-up).
   - the retention schedule is registered the first time an admin saves the quote customer settings; installs that enabled tracking before upgrading to the release with this fix re-save the settings once.
 - **ACL grants:** `admin` already holds `sales.*`, which covers both new features; `sales.quote_views.view` is added to `setup.ts` `defaultRoleFeatures` for `employee`. `sales.quote_views.manage` is **not** granted to `employee`, so a default seller cannot lift an objection, erase data or switch recording on. Existing tenants run `yarn mercato auth sync-role-acls`.
 
@@ -977,14 +980,14 @@ Contract surfaces from `BACKWARD_COMPATIBILITY.md`:
 10. Add the client pieces: `useQuoteViewTracker`, `QuoteViewTrackingNotice` on the public page, the settings section and the tab widget.
 11. Add the i18n keys and run `yarn generate`. Add the tests below and the user-guide page `apps/docs/docs/user-guide/sales/quote-view-tracking.mdx`.
 
-### Phase 2: printable quote with logo (PR 2)
+### Phase 2: printable quote with logo (PR 1)
 1. Extract `serializePublicQuote` and `QuoteDocumentView`. The public page uses them.
 2. Add `seller` to the public response.
 3. Add the print stylesheet, the "Save as PDF" action and the `beforeprint` → `printed` pulse.
-4. In `directory`: the `OrganizationLogoAsset` entity with `is_current`, the command, the upload/read/delete and public-read routes, and the branding page section.
+4. In `directory`: `lib/documentLogo.ts#resolveDocumentLogoUrl` with the `https:` rule only (Q3), and the `logoHint` in the sales configuration section.
 5. Tests and docs.
 
-### Phase 3: portal quote pages (PR 3)
+### Phase 3: portal quote pages (PR 2)
 0. Add `sales_quotes.sent_to_email_hash` (migration + snapshot), extract `resolveQuoteEmail` into `sales/lib/quoteRecipient.ts`, and set the hash in the send route.
 1. Extract `acceptSentQuote` into `sales/lib/quoteAcceptance.ts`. The public accept route delegates to it with identical behaviour; the existing TC-SALES-039 must stay green.
 2. Add `resolvePersonProfileIdForEntity` to the `customers` reader and `sales/lib/portalQuoteVisibility.ts`. Add the portal API routes: list, detail, accept, views start, objection.
@@ -992,17 +995,24 @@ Contract surfaces from `BACKWARD_COMPATIBILITY.md`:
 4. Add the `portal.quotes.accept` grant and label, and the subscriber on `customer_accounts.user.deleted`.
 5. Tests and docs.
 
-### Phase 4: email routing to the portal + login deep link (PR 4)
+### Phase 4: email routing to the portal + login deep link (PR 2)
 1. Add `sales/lib/quotePortalLink.ts#resolveQuotePortalLink` with the Q6 rules. The send route uses it and returns `linkTarget`, and the send dialog's flash message reflects it.
 2. Add the `QuoteSentEmail` portal CTA and `signInHint`, and the "Send portal links" switch in the settings section.
 3. Add `returnTo` to the `(frontend)` catch-all and the portal password login, and run the template sync.
 4. `UPGRADE_NOTES.md`, tests, docs.
 
-### Phase 5 (optional): attention by section (PR 5)
+### Phase 5 (deferred, Q1): attention by section (later PR)
 1. Add the `SalesQuoteViewSection` entity and migration, and the line `id` in the public and portal payloads.
 2. Add section anchors to `QuoteDocumentView` (`data-quote-section`) and crediting to the tracker: each active second goes to the section crossing the vertical middle of the viewport.
 3. Accept `sections` in the pulse: a GREATEST upsert, validated anchors, Σ ≤ active.
 4. Add attention aggregates to the list route (`?include=attention`) and the chart in the tab.
+
+### Q3 follow-up: uploaded document logo (later PR)
+1. In `directory`: the `OrganizationLogoAsset` entity with `is_current`, the command, the upload/read/delete and public-read routes, and the branding page section (§ Directory document logo).
+2. Extend `resolveDocumentLogoUrl` with step 1 of the resolution; `seller.logoUrl` keeps its shape.
+3. TC-DIR-LOGO-001, the logo unit tests, docs.
+
+**PR grouping (Q1).** PR 1 = Phases 1 + 2, PR 2 = Phases 3 + 4. The phase numbering stays as the dependency order inside and across the PRs; manual browser QA of the print layout runs on PR 1.
 
 **Phase dependencies.** Phases 1 and 2 are independent, except Phase 2 step 3's `printed` pulse and the matching TC-SALES-QV-009 assertion, which need Phase 1. Phase 3 depends on 1 (the tracker) and 2 (`QuoteDocumentView`). Phase 4 depends on 3. Phase 5 depends on 1 and 2.
 
@@ -1028,7 +1038,8 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 | `sales/widgets/injection/quote-views/*`, `sales/widgets/injection-table.ts` | Create / Modify | 1 |
 | `sales/frontend/quote/[token]/page.tsx`, `sales/api/quotes/public/[token]/route.ts` | Modify | 1, 2 |
 | `sales/lib/publicQuoteSerializer.ts`, `sales/components/quote-document/QuoteDocumentView.tsx` | Create | 2 |
-| `directory/data/entities.ts`, `directory/migrations/*`, `directory/commands/*`, `directory/api/organization-branding/document-logo/route.ts`, `directory/api/organization-logos/[assetId]/route.ts`, `directory/components/DocumentLogoSection.tsx`, `directory/backend/directory/branding/page.tsx`, `directory/lib/documentLogo.ts` (`resolveDocumentLogoUrl`), `directory/data/validators.ts`, `directory/i18n/*.json` | Create / Modify | 2 |
+| `directory/lib/documentLogo.ts` (`resolveDocumentLogoUrl`, `https:` rule only) | Create | 2 |
+| `directory/data/entities.ts`, `directory/migrations/*`, `directory/commands/*`, `directory/api/organization-branding/document-logo/route.ts`, `directory/api/organization-logos/[assetId]/route.ts`, `directory/components/DocumentLogoSection.tsx`, `directory/backend/directory/branding/page.tsx`, `directory/data/validators.ts`, `directory/i18n/*.json` | Create / Modify | Q3 follow-up |
 | `sales/lib/quoteAcceptance.ts`, `sales/api/quotes/accept/route.ts`, `sales/lib/quoteRecipient.ts`, `sales/api/quotes/send/route.ts` (`sent_to_email_hash`), `sales/migrations/*` | Create / Modify | 3 |
 | `sales/api/portal/quotes/**`, `sales/frontend/[orgSlug]/portal/quotes/**` | Create | 3 |
 | `sales/subscribers/eraseQuoteViewsOnCustomerUserDeleted.ts`, `sales/lib/portalQuoteVisibility.ts`, `customer_accounts/backend/customer_accounts/roles/[id]/page.tsx`, `customers/services/customerReferenceReader.ts`, `customer_accounts/i18n/*.json` (`portalFeatures.quotes.accept` label) | Create / Modify | 3 |
@@ -1064,9 +1075,9 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 - **Objection vs start race:** with start holding the advisory lock past its objection check, an objection request waits, then deletes the committed row; in the reverse order, start sees the objection and answers 204.
 - **Hook print buffering:** a `beforeprint` before start sends `printed: true` in the start body (`notice` mode); in `consent` mode a print and scrolling before "Allow" are dropped, so the start body has no `printed` and `maxScrollPercent: 0`.
 - **`acceptSentQuote`:** expired → 400 `expired`; status not `sent` → 400 `invalidStatus`; a convert failure rolls back the status flip; a portal locator outside `buildPortalQuoteFilter` → 404; token and portal paths produce the same order.
-- **Logo read route:** `ETag` / `304`; non-current asset 404.
+- **Logo read route (Q3 follow-up):** `ETag` / `304`; non-current asset 404.
 - **Settings command:** first save creates the row (`ON CONFLICT DO NOTHING` + lock), a save without a version on an existing row is accepted (additive lock), a stale version gets `409`, undo restores defaults, the undo conflict when values changed, redo; the purge-slot claim leaves `updated_at` unchanged.
-- **Logo command:** set, replace, clear, undo; undo after the previous asset was collected fails with `assetGone`.
+- **Logo command (Q3 follow-up):** set, replace, clear, undo; undo after the previous asset was collected fails with `assetGone`.
 - **`resolveQuotePortalLink`:** each Q6 condition false gives `null` (including no password, unverified email, locked account) (including `resolveCustomerPortalRoot` returning `null`, and `portal_links_enabled` off, which resolves no portal service); unregistered services give `null`; `urlForCustomerOrg` throwing gives `null`; `PLATFORM_PORTAL_BASE_URL` unset with `NODE_ENV=production` gives `null`.
 - **`returnTo` validator:** open-redirect payloads are rejected (`//evil`, `/\evil`, `https:`, `/../`, percent-encoded variants).
 
@@ -1088,8 +1099,8 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 | TC-SALES-QV-006 | 1 | UI, `notice` mode: "Don't record visits of this quote" removes the visit and a reload records nothing (objection stored); the tab shows the objection alert and "Allow recording again" re-enables recording; the settings section persists the mode and retention, and saving it does not 409 the other sections of the page; `GET public/[token]` returns `controllerName`, `privacyPolicyUrl`, `retentionDays` (the saved value, shown in the notice text) and `objected: true` after the objection; with two tabs open, objecting in one makes the other's next pulse `{ accepted:false }` and removes its visit; switching `notice` → `consent` makes pulses of the open `notice` visit `{ accepted:false }`; an objection via `POST …/objections` in tab A (before its start) makes tab B's next pulse `{ accepted:false }` and removes B's row; "Viewing now" turns false once `last_active_at` is older than 40 s (asserted with `page.clock` from idle onset, or by setting `last_active_at` through a DB fixture) while the visit stays open |
 | TC-SALES-QV-007 | 1 | Retention: old and orphaned rows (DB fixture), purged via `drainIntegrationQueue('sales-quote-view-retention')`; only expired and orphaned rows of the target org are removed, with exact batch counts; the opportunistic enqueue fires at most once per 24 h and leaves the settings `updated_at` unchanged; orphaned objections are swept; saving the settings registers the system schedule exactly once (idempotent on a second save); the portal-user sweep case lives in its own spec file `TC-SALES-QV-007b` (`dependsOnModules: ['sales', 'customer_accounts']`): the sweep deletes portal rows whose portal user no longer exists |
 | TC-SALES-QV-008 | 1 | Conversion: accept a tracked quote; the order's Customer views tab shows the visit; undoing the conversion clears `order_id` |
-| TC-SALES-QV-009 | 2 | `seller` in the public response; logo and name render; print emulation (`page.emulateMedia({ media: 'print' })`) hides the actions and the notice and leaves only `[data-quote-document]` visible; `document.title` does not contain the token; a quote with enough lines for 3 pages, rendered with Playwright `page.pdf({ preferCSSPageSize: true })`, gives ≥ 3 pages, and the PDF's extracted text contains the organization name and no `/quote/` path or token; a broken logo falls back to the name. With Phase 1 present: dispatching `window.dispatchEvent(new Event('beforeprint'))` in a human-like context records `printed_at` |
-| TC-DIR-LOGO-001 | 2 | Document-logo API: PNG accepted, then readable anonymously **and** by a signed-in staff user; SVG and oversize rejected; 403 without `directory.organizations.manage`; a replaced asset answers 404; undo restores the previous logo; the branding page section uploads and removes; uploading a document logo does not change `organizations.updated_at`, and saving the sidebar logo afterwards with the earlier version succeeds (no 409); the sidebar logo is unchanged; upload or DELETE with a stale `expectedCurrentAssetId` gives `409` with the standard conflict body and the branding section shows the conflict bar; `GET …/organization-branding/document-logo` answers 403 without `directory.organizations.view` |
+| TC-SALES-QV-009 | 2 | `seller` in the public response; an `https:` `logoUrl` renders, an `/api/attachments/…` or `http:` `logoUrl` gives `seller.logoUrl: null` and the name only; print emulation (`page.emulateMedia({ media: 'print' })`) hides the actions and the notice and leaves only `[data-quote-document]` visible; `document.title` does not contain the token; a quote with enough lines for 3 pages, rendered with Playwright `page.pdf({ preferCSSPageSize: true })`, gives ≥ 3 pages, and the PDF's extracted text contains the organization name and no `/quote/` path or token; a broken logo falls back to the name. With Phase 1 present: dispatching `window.dispatchEvent(new Event('beforeprint'))` in a human-like context records `printed_at` |
+| TC-DIR-LOGO-001 | Q3 follow-up | Document-logo API: PNG accepted, then readable anonymously **and** by a signed-in staff user; SVG and oversize rejected; 403 without `directory.organizations.manage`; a replaced asset answers 404; undo restores the previous logo; the branding page section uploads and removes; uploading a document logo does not change `organizations.updated_at`, and saving the sidebar logo afterwards with the earlier version succeeds (no 409); the sidebar logo is unchanged; upload or DELETE with a stale `expectedCurrentAssetId` gives `409` with the standard conflict body and the branding section shows the conflict bar; `GET …/organization-branding/document-logo` answers 403 without `directory.organizations.view` |
 | TC-SALES-QV-010 | 3 | Portal API: a person-customer quote is visible to that person's portal user; a company quote with `customerContactId` = the user's person profile is visible; a company quote addressed to a colleague, or with no contact, is hidden (404 on detail, absent from list); another customer's quote 404; a portal objection stops portal starts for that user only; unsent quote hidden; 401 without a session; 403 without `portal.quotes.view`; accept requires `portal.quotes.accept`; portal start records `channel=portal` with `viewer_label`; another portal user cannot pulse or discard that visit without its secret; a successful portal accept through the API creates the order, the quote then answers 404 (list and detail, and a repeat accept), and the conversion's action log, read through the command-payload unwrapping helper, has `acceptance.via === 'portal'` with the `customerUserId`; on a tenant created before the migration ran (encryption map seeded, then the backfill applied), a portal visit's stored `viewer_label` is ciphertext; a company quote created in the backoffice without a contact and sent to the portal user's email is visible to that user and hidden from a colleague; a public-link objection on the quote makes portal start answer 204 and `objected: true`, and deletes a portal visit of that quote opened just before it |
 | TC-SALES-QV-011 | 3 | Portal UI: nav entry, list → detail, Save as PDF present, after an accept the success state shows the order number and links to the portal quote list, accept dialog keyboard (`Cmd/Ctrl+Enter`, `Escape`), the portal visit appears in the backoffice tab with the viewer label; deleting the portal user removes it; API: deleting the portal user through the admin users API removes that user's portal visits and objections |
 | TC-SALES-QV-012 | 4 | A user with `sales.settings.manage` only can change `portalLinksEnabled`, and a PUT omitting it keeps the stored value; send to a linked portal user gives `linkTarget: 'portal'`, and the captured email contains the portal URL and no `/quote/` URL. Each of these gives `public`: `portal_links_enabled` off (the default), an unlinked recipient, a recipient who is a colleague the quote is not addressed to, a missing `portal.quotes.view` or `portal.quotes.accept`, or `portal_enabled` off. The routed recipient can open the linked quote. CC behaviour unchanged; a recipient portal user without a password, with an unverified email, or locked gives `public`; after the send, the routed recipient sees the company quote in the portal list (the `sent_to_email_hash` branch); the send dialog's flash message says the quote was sent via the portal when `linkTarget` is `portal` |
@@ -1104,7 +1115,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 - Pulses are single atomic, idempotent statements. A crash loses at most the last 10 s (60 s while idle). Start is one short transaction under a per-quote advisory lock, so the cap is exact.
 - Two tabs write different rows. Duplicate or reordered delivery is harmless (D2).
 - Conversion sets `order_id` inside the convert transaction; a rollback leaves visits untouched.
-- Document-logo assets are write-once, and the pointer changes through an undoable command.
+- Document-logo assets (Q3 follow-up) are write-once, and the pointer changes through an undoable command.
 
 ### Cascading Failures & Side Effects
 - Tracking failures never affect viewing or acceptance. The hook swallows errors (logged at `debug`), and the page renders independently.
@@ -1192,8 +1203,8 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 - **Mitigation:** the portal link is used only when every Q6 condition holds. Portal routes re-check scope on every request, so a wrong link cannot disclose data; the worst case is a 404.
 - **Residual risk:** low.
 
-#### Public document logo
-- **Scenario:** a tenant considers its document logo confidential.
+#### Public document logo (Q3 follow-up)
+- **Scenario:** a tenant considers its document logo confidential. In PR 1 only a logo the tenant itself published at a public `https:` URL is shown; until the follow-up, a tenant that only uploaded a logo file sees no logo on customer documents (stated in the `logoHint`).
 - **Severity:** Low
 - **Affected area:** directory branding.
 - **Mitigation:** the help text states that the file is public. The sidebar logo stays private.
@@ -1249,7 +1260,7 @@ Section attention (Phase 5) is a differentiator, not a requirement, so it can be
 None.
 
 ### Verdict
-**Fully compliant** for design review. Open Questions Q1–Q9 carry defaults and must be confirmed before implementation.
+**Fully compliant** for design review. Open Questions Q1–Q9 were decided on 2026-12-02; the spec reflects the decisions.
 
 ## Changelog
 
@@ -1340,3 +1351,8 @@ None.
   - **Lows:** `portalLinksEnabled` assertion moved to Phase 4 and omission keeps the stored value, rate-limit assertions moved to a gated spec, scheduler detected by API probe in Playwright, unenforceable route CSP claim dropped, `feature_toggles` removed from `optionalRequires` (already transitive), client-page coupling rule, the portal pulse residual documented, an Art. 15 access filter, `Alert status`, helper name aligned.
 - Review loop ended at the 16-round hard cap without two consecutive rounds free of Medium-or-higher findings. Every Critical, High and Medium found in rounds 1–16 is fixed.
 - 2026-12-02 decisions: Q2, Q4, Q5, Q6, Q7 and Q8 accepted. Q4 adds a layered, neutrally worded notice: a compact bottom bar, a Details dialog with the full text, and a footer line with withdrawal after a decision. Q1, Q3 and Q9 stay open.
+- 2026-12-02 decisions:
+  - **Q1:** two PRs: PR 1 = Phases 1 + 2, PR 2 = Phases 3 + 4. Phase 5 is deferred.
+  - **Q3:** the simpler variant first. Only a public `https:` `logoUrl` is shown; the uploaded document-logo asset is kept as a deferred follow-up, which is additive and needs no contract change.
+  - **Q9:** `sales` owns the portal quote routes, with "addressed to me" visibility.
+  - All open questions are now decided.
