@@ -12,9 +12,18 @@ import {
 async function signInToChallenge(page: Page, orgSlug: string, fixture: PortalMfaUserFixture): Promise<void> {
   await page.context().clearCookies()
   await page.goto(`/${orgSlug}/portal/login`, { waitUntil: 'domcontentloaded' })
-  await page.getByLabel('Email', { exact: true }).fill(fixture.user.email)
+  const emailInput = page.getByLabel('Email', { exact: true })
+  await expect(emailInput).toBeVisible({ timeout: 15_000 })
+  await expect
+    .poll(
+      () => emailInput.evaluate((element) => Object.keys(element).some((key) => key.startsWith('__reactFiber'))),
+      { timeout: 15_000 },
+    )
+    .toBe(true)
+  await emailInput.fill(fixture.user.email)
   await page.getByLabel('Password', { exact: true }).fill(fixture.user.password)
-  await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+  await expect(emailInput).toHaveValue(fixture.user.email)
+  await page.getByRole('button', { name: 'Log In', exact: true }).click()
   await page.waitForURL(new RegExp(`/${orgSlug}/portal/mfa/challenge`), { timeout: 15_000 })
   await expect(page.getByRole('heading', { name: 'Two-step verification' })).toBeVisible({ timeout: 15_000 })
 }
