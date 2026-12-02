@@ -12,8 +12,10 @@ import { isBrandedSsoHttpError, type SsoErrorTranslation, type SsoErrorTranslati
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
+import type { SsoDomainProofService } from './ssoDomainProofService'
 
 const logger = createLogger('sso').child({ component: 'config' })
 
@@ -58,6 +60,7 @@ export class SsoConfigService {
     private tenantEncryptionService: TenantDataEncryptionService,
     private ssoProviderRegistry: SsoProviderRegistry,
     private ssoAuthorizationService?: SsoAuthorizationService,
+    private ssoDomainProofService?: SsoDomainProofService,
   ) {}
 
   async list(scope: SsoAdminScope, query: SsoConfigListQuery): Promise<{
@@ -134,7 +137,7 @@ export class SsoConfigService {
         if (!result.valid) throw invalidDomainError(domain, result)
       }
 
-      await this.authorizeConfiguration(tx, {
+      const resolvedTenantId = await this.authorizeConfiguration(tx, {
         tenantId: tenId,
         organizationId: orgId,
         appRoleMappings: input.appRoleMappings ?? {},
@@ -165,6 +168,13 @@ export class SsoConfigService {
       } as RequiredEntityData<SsoConfig>)
 
       await tx.persist(config).flush()
+
+      if (this.ssoDomainProofService && domains.length > 0) {
+        for (const domain of domains) {
+          await this.ssoDomainProofService.ensureCandidateProof(tx, config, domain, resolvedTenantId)
+        }
+        await tx.flush()
+      }
 
       return this.toPublic(config)
     })
@@ -224,20 +234,29 @@ export class SsoConfigService {
   }
 
   async delete(scope: SsoAdminScope, id: string): Promise<void> {
-    const config = await this.resolveConfig(scope, id)
+    const deleted = await this.em.transactional(async (txEm) => {
+      const tx = txEm as EntityManager
+      await this.lockActiveDomainMutation(tx, id)
+      const config = await this.resolveConfig(scope, id, tx, true)
 
-    if (config.isActive) {
-      throw new SsoConfigError('Cannot delete an active SSO configuration — deactivate it first', 400, { key: 'sso.admin.error.deleteActive' })
-    }
+      if (config.isActive) {
+        throw new SsoConfigError('Cannot delete an active SSO configuration — deactivate it first', 400, { key: 'sso.admin.error.deleteActive' })
+      }
 
-    config.deletedAt = new Date()
-    await this.em.flush()
+      config.deletedAt = new Date()
+      if (this.ssoDomainProofService) {
+        await this.ssoDomainProofService.releaseAllProofsForConfig(tx, config, scope.actorUserId ?? null, 'config_deleted')
+      }
+      await tx.flush()
 
-    void emitSsoEvent('sso.config.deleted', {
-      id: config.id,
-      tenantId: config.tenantId,
-      organizationId: config.organizationId,
-    }).catch(reportSsoEventFailure)
+      return {
+        id: config.id,
+        tenantId: config.tenantId,
+        organizationId: config.organizationId,
+      }
+    })
+
+    void emitSsoEvent('sso.config.deleted', deleted).catch(reportSsoEventFailure)
   }
 
   async activate(scope: SsoAdminScope, id: string, active: boolean): Promise<SsoConfigPublic> {
@@ -302,9 +321,13 @@ export class SsoConfigService {
       await this.lockActiveDomainMutation(tx, id, [normalized])
       const config = await this.resolveConfig(scope, id, tx, true)
 
-      await this.authorizeConfiguration(tx, config, scope)
+      const resolvedTenantId = await this.authorizeConfiguration(tx, config, scope)
 
       if (config.allowedDomains.some((d) => normalizeDomain(d) === normalized)) {
+        if (this.ssoDomainProofService) {
+          await this.ssoDomainProofService.ensureCandidateProof(tx, config, normalized, resolvedTenantId)
+          await tx.flush()
+        }
         return this.toPublic(config)
       }
 
@@ -322,6 +345,9 @@ export class SsoConfigService {
 
       config.authorizationUserId = scope.actorUserId
       config.allowedDomains = [...config.allowedDomains, normalized]
+      if (this.ssoDomainProofService) {
+        await this.ssoDomainProofService.ensureCandidateProof(tx, config, normalized, resolvedTenantId)
+      }
       await tx.flush()
 
       void emitSsoEvent('sso.domain.added', {
@@ -335,14 +361,39 @@ export class SsoConfigService {
     })
   }
 
-  async removeDomain(scope: SsoAdminScope, id: string, domain: string): Promise<SsoConfigPublic> {
+  async removeDomain(
+    scope: SsoAdminScope,
+    id: string,
+    domain: string,
+    options?: { expectedUpdatedAt?: string | null },
+  ): Promise<SsoConfigPublic> {
     const normalized = normalizeDomain(domain)
-    const result = await this.em.transactional(async (tx) => {
+    const result = await this.em.transactional(async (txEm) => {
+      const tx = txEm as EntityManager
+      await this.lockActiveDomainMutation(tx, id, [normalized])
       const config = await this.resolveConfig(scope, id, tx, true)
       await this.authorizeConfiguration(tx, config, scope)
+      if (options?.expectedUpdatedAt) {
+        assertOptimisticLock({
+          resourceKind: 'sso.config',
+          resourceId: config.id,
+          expected: options.expectedUpdatedAt,
+          current: config.updatedAt,
+        })
+      }
       config.authorizationUserId = scope.actorUserId
 
-      config.allowedDomains = config.allowedDomains.filter((d) => d !== normalized)
+      config.allowedDomains = config.allowedDomains.filter((d) => normalizeDomain(d) !== normalized)
+      config.updatedAt = new Date()
+      if (this.ssoDomainProofService) {
+        await this.ssoDomainProofService.releaseProofForConfigDomain(
+          tx,
+          config,
+          normalized,
+          scope.actorUserId ?? null,
+          'domain_removed',
+        )
+      }
       await tx.flush()
 
       return this.toPublic(config)
@@ -395,12 +446,12 @@ export class SsoConfigService {
     return config
   }
 
-  private async authorizeConfiguration(em: EntityManager, config: SsoConfig, scope: SsoAdminScope): Promise<void> {
+  private async authorizeConfiguration(em: EntityManager, config: SsoConfig, scope: SsoAdminScope): Promise<string> {
     if (!this.ssoAuthorizationService) {
       const { translate } = await resolveTranslations()
       throw forbidden(translate('sso.errors.authorizationDenied', 'SSO authorization is unavailable.'))
     }
-    await this.ssoAuthorizationService.assertConfiguration(em, config, scope.actorUserId ?? null)
+    return this.ssoAuthorizationService.assertConfiguration(em, config, scope.actorUserId ?? null)
   }
 
   private async testConnectionInternal(config: SsoConfig): Promise<{ ok: boolean; error?: string }> {
@@ -477,16 +528,19 @@ export class SsoConfigError extends Error {
 
   readonly translationKey?: string
   readonly translationParams?: SsoErrorTranslationParams
+  readonly code?: string
 
   constructor(
     message: string,
     public readonly statusCode: number,
     translation?: SsoErrorTranslation,
+    code?: string,
   ) {
     super(message)
     this.name = 'SsoConfigError'
     this.translationKey = translation?.key
     this.translationParams = translation?.params
+    this.code = code
   }
 }
 

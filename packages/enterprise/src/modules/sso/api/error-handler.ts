@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { isSsoAdminAuthError } from './admin-context'
 import { isSsoConfigError } from '../services/ssoConfigService'
+import { isSsoDomainProofError } from '../services/ssoDomainProofService'
 import { isScimTokenError } from '../services/scimTokenService'
 import { isScimServiceError } from '../services/scimService'
 import { scimJson, buildScimError } from '../lib/scim-response'
@@ -15,12 +16,14 @@ const logger = createLogger('sso')
 interface SsoHttpError {
   message: string
   statusCode: number
+  code?: string
 }
 
 function isSsoHttpError(err: unknown): err is SsoHttpError {
   return (
     isSsoAdminAuthError(err) ||
     isSsoConfigError(err) ||
+    isSsoDomainProofError(err) ||
     isScimTokenError(err) ||
     isScimServiceError(err)
   )
@@ -49,7 +52,11 @@ export async function handleSsoAdminApiError(err: unknown, label: string): Promi
   }
   if (isSsoHttpError(err)) {
     const message = await resolveSsoHttpErrorMessage(err)
-    return NextResponse.json({ error: message }, { status: err.statusCode })
+    const body: Record<string, unknown> = { error: message }
+    if (typeof err.code === 'string' && err.code) {
+      body.code = err.code
+    }
+    return NextResponse.json(body, { status: err.statusCode })
   }
   logger.error('SSO admin API error', { label, err })
   try {

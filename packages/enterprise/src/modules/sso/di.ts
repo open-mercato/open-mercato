@@ -4,9 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoProviderRegistry } from './lib/registry'
 import { OidcProvider } from './lib/oidc-provider'
+import { NodeDnsTxtResolver } from './lib/dns-resolver'
 import { SsoService } from './services/ssoService'
 import { AccountLinkingService } from './services/accountLinkingService'
 import { SsoConfigService } from './services/ssoConfigService'
+import { SsoDomainProofService } from './services/ssoDomainProofService'
 import { HrdService } from './services/hrdService'
 import { ScimTokenService } from './services/scimTokenService'
 import { ScimService } from './services/scimService'
@@ -23,6 +25,8 @@ export function register(container: AppContainer) {
       registry.register(new OidcProvider())
       return registry
     }),
+    ssoDomainTxtResolver: asScopedService(() => new NodeDnsTxtResolver()),
+    ssoDomainProofService: asClass(SsoDomainProofService).scoped(),
     ssoService: asClass(SsoService).scoped(),
     accountLinkingService: asClass(AccountLinkingService).scoped(),
     ssoConfigService: asClass(SsoConfigService).scoped(),

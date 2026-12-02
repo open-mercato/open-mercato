@@ -245,3 +245,58 @@ export class SsoRoleGrant {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 }
+
+@Entity({ tableName: 'sso_domain_proofs' })
+@Unique({ properties: ['ssoConfigId', 'normalizedDomain'], name: 'sso_domain_proofs_config_domain_unique' })
+@Index({ name: 'sso_domain_proofs_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Index({ name: 'sso_domain_proofs_domain_idx', properties: ['normalizedDomain'] })
+// Partial unique index on normalized_domain (WHERE verified_at IS NOT NULL AND released_at IS NULL) — managed by migration
+export class SsoDomainProof {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'sso_config_id', type: 'uuid' })
+  ssoConfigId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'normalized_domain', type: 'text' })
+  normalizedDomain!: string
+
+  @Property({ name: 'challenge_digest', type: 'text', nullable: true })
+  challengeDigest?: string | null
+
+  @Property({ name: 'challenge_version', type: 'integer', default: 0 })
+  challengeVersion: number = 0
+
+  @Property({ name: 'expires_at', type: Date, nullable: true })
+  expiresAt?: Date | null
+
+  @Property({ name: 'verified_at', type: Date, nullable: true })
+  verifiedAt?: Date | null
+
+  @Property({ name: 'released_at', type: Date, nullable: true })
+  releasedAt?: Date | null
+
+  @Property({ name: 'released_by_user_id', type: 'uuid', nullable: true })
+  releasedByUserId?: string | null
+
+  @Property({ name: 'release_reason', type: 'text', nullable: true })
+  releaseReason?: string | null
+
+  @Property({ name: 'last_check_at', type: Date, nullable: true })
+  lastCheckAt?: Date | null
+
+  @Property({ name: 'last_check_status', type: 'text', nullable: true })
+  lastCheckStatus?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
