@@ -22,7 +22,7 @@
 | 2 | 2.5 | Default table-json exporter (encrypted and plain) | inline | done | 46d59a5355 |
 | 2 | 2.6 | Streaming ZIP part writer with cap and oversize parts | inline | done | 88700b3446 |
 | 2 | 2.7 | Planner, estimator and manifest | inline | done | 18f9154980 |
-| 2 | 2.8 | Run executor to a local directory and CLI estimate/export | inline | done | pending |
+| 2 | 2.8 | Run executor to a local directory and CLI estimate/export | inline | done | 28ad305d56 |
 | 3 | 3.1 | Optional streaming methods on StorageDriver (local + S3) | inline | todo | — |
 | 3 | 3.2 | Queue worker with checkpoint-at-seal and resume | inline | todo | — |
 | 3 | 3.3 | Progress job, heartbeat, cancellation, events and notifications | inline | todo | — |

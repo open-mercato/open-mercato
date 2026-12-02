@@ -12,3 +12,8 @@
 - Steps 1.1..2.5 verified (typecheck shared/cli/enterprise, targeted jest, build, generate, i18n, template sync).
 - Decision: no ZIP dependency available; writing an internal streaming ZIP64 writer on node:zlib to avoid an Ask-First production dependency.
 - Decision: added explicit parent rules (messages/forms child tables) and a global-table registry so every snapshot table resolves to a tenant rule.
+
+## 2026-12-02T11:24:42Z — checkpoint 2
+- Steps 2.6..2.8 verified (enterprise typecheck, data_exit jest, ZIP validated with zipfile/unzip, CLI estimate + plain export smoke on a real initialized database).
+- Decision: reconcile ORM inventory with information_schema so pre-existing schema drift cannot fail an export (missing tables/columns hold no data).
+- Decision: CLI ships as `mercato data_exit` because the CLI resolves modules by id.
