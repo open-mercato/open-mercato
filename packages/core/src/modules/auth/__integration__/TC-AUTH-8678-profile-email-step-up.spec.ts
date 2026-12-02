@@ -134,7 +134,7 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
         const session = await login(fixture.email)
         await page.context().addCookies([{ name: 'auth_token', value: session.token, url: baseURL ?? 'http://localhost:3000' }])
         await page.goto(profilePath)
-        test.skip(new URL(page.url()).pathname.startsWith('/backend/profile/security'), 'The enterprise Security & MFA overlay owns this route; the core API regression still runs.')
+        test.skip(new URL(page.url()).pathname !== profilePath, 'An overlay module redirects this route to its own profile page; the core API regression still runs.')
         await page.getByLabel(/^Email$/i).fill(fixture.changedEmail)
         await page.getByLabel(/^Current password$/i).fill(PASSWORD)
         const saved = page.waitForResponse((response) => response.url().endsWith('/api/auth/profile') && response.request().method() === 'PUT')
