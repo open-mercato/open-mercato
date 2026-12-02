@@ -49,16 +49,21 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: jest.fn(),
   loadCustomFieldDefinitionIndex: (...args: unknown[]) => loadCustomFieldDefinitionIndexMock(...args),
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -68,6 +73,7 @@ jest.mock(
 )
 
 import mutationAiTools from '../../ai-tools/mutation-pack'
+import { productUpdateSchema } from '../../data/validators'
 import { knownFeatureIds } from './shared'
 
 function findTool(name: string) {
@@ -87,6 +93,7 @@ type FakeBus = {
 type MutationCtxOptions = {
   tenantId?: string | null
   organizationId?: string | null
+  allowedOrganizationIds?: string[]
   commandBus?: FakeBus
   em?: {
     flush: jest.Mock
@@ -97,22 +104,26 @@ type MutationCtxOptions = {
 function makeMutationCtx(options: MutationCtxOptions = {}) {
   const em = options.em ?? { flush: jest.fn().mockResolvedValue(undefined) }
   const bus = options.commandBus ?? { execute: jest.fn().mockResolvedValue({ result: { productId: 'product-1' } }) }
+  const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
   const container: FakeContainer = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return bus
+      if (name === 'attachmentService') return attachmentService
       throw new Error(`unexpected resolve: ${name}`)
     }),
   }
   return {
-    tenantId: 'tenantId' in options ? options.tenantId : 'tenant-1',
-    organizationId: 'organizationId' in options ? options.organizationId : 'org-1',
+    tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId,
+    organizationId: options.organizationId === undefined ? 'org-1' : options.organizationId,
+    allowedOrganizationIds: options.allowedOrganizationIds,
     userId: 'user-1',
     container: container as any,
     userFeatures: options.userFeatures ?? ['catalog.products.manage'],
     isSuperAdmin: false,
     em,
     bus,
+    attachmentService,
   }
 }
 
@@ -141,6 +152,60 @@ const PRODUCT_EXAMPLE = {
 function clonePrototype(overrides: Record<string, unknown>) {
   return { ...PRODUCT_EXAMPLE, ...overrides }
 }
+
+describe.each(['catalog.update_product', 'catalog.bulk_update_products'])(
+  '%s — description API compatibility (issue #10003)',
+  (toolName) => {
+    beforeEach(() => {
+      findOneWithDecryptionMock.mockReset()
+      runMock.mockReset()
+      createRunnerMock.mockClear()
+    })
+
+    it.each([
+      [{}, 'Existing description'],
+      [{ description: null }, null],
+      [{ description: '' }, ''],
+      [{ description: '   ' }, ''],
+      [{ description: '  New description  ' }, 'New description'],
+    ])('saves a subtitle with description patch %j', async (patch, expectedDescription) => {
+      const tool = findTool(toolName)
+      const ctx = makeMutationCtx({ tenantId: MEDIA_ID_A, organizationId: MEDIA_ID_B })
+      const product = clonePrototype({
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        description: 'Existing description',
+      })
+      findOneWithDecryptionMock.mockResolvedValue(product)
+      runMock.mockImplementation(async (operation: { body: unknown }) => {
+        const parsed = productUpdateSchema.parse(operation.body)
+        Object.assign(product, parsed)
+        return { success: true, statusCode: 200, data: { ok: true } }
+      })
+      const input = tool.isBulk
+        ? { records: [{ recordId: PRODUCT_ID_A, subtitle: 'New subtitle', ...patch }] }
+        : { productId: PRODUCT_ID_A, subtitle: 'New subtitle', ...patch }
+
+      const result = await tool.handler(input, ctx)
+
+      expect(runMock).toHaveBeenCalledTimes(1)
+      expect(runMock.mock.calls[0][0]).toMatchObject({
+        method: 'PUT',
+        path: '/catalog/products',
+        body: { id: PRODUCT_ID_A, tenantId: MEDIA_ID_A, organizationId: MEDIA_ID_B },
+      })
+      if (!('description' in patch)) {
+        expect(runMock.mock.calls[0][0].body).not.toHaveProperty('description')
+      }
+      expect(product.subtitle).toBe('New subtitle')
+      expect(product.description).toBe(expectedDescription)
+      const updated = { after: { subtitle: 'New subtitle', description: expectedDescription } }
+      expect(result).toMatchObject(tool.isBulk
+        ? { records: [{ status: 'updated', ...updated }], failedRecordIds: [] }
+        : updated)
+    })
+  },
+)
 
 describe('catalog.update_product — contract', () => {
   const tool = findTool('catalog.update_product')
@@ -307,6 +372,27 @@ describe('catalog.update_product — handler delegates to API runner', () => {
       tool.handler({ productId: PRODUCT_ID_A, title: 'X' } as any, ctx as any),
     ).rejects.toThrow(/not accessible/)
     expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the allowed organizations in previews and writes when no organization is selected', async () => {
+    const ctx = makeMutationCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    const input = { productId: PRODUCT_ID_A, title: 'New title' }
+    findOneWithDecryptionMock.mockResolvedValue(clonePrototype({ organizationId: 'org-2' }))
+
+    await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toBeNull()
+    await expect(tool.handler(input, ctx)).rejects.toThrow('is not accessible to the caller')
+    expect(runMock).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock).toHaveBeenCalledTimes(2)
+    expect(findOneWithDecryptionMock).toHaveBeenLastCalledWith(
+      ctx.em,
+      expect.any(Function),
+      { id: PRODUCT_ID_A, tenantId: 'tenant-1', deletedAt: null, organizationId: { $in: ['org-1'] } },
+      undefined,
+      expect.objectContaining({ tenantId: 'tenant-1' }),
+    )
+
+    findOneWithDecryptionMock.mockResolvedValue(clonePrototype({ organizationId: 'org-1' }))
+    await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toMatchObject({ recordId: PRODUCT_ID_A })
   })
 
   it('bubbles a clean error when the API runner returns success=false', async () => {
@@ -654,7 +740,7 @@ describe('catalog.apply_attribute_extraction — handler delegates to API runner
       ]),
     )
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { ok: true } })
-    const ctx = makeMutationCtx()
+    const ctx = makeMutationCtx({ organizationId: null, allowedOrganizationIds: ['org-1', 'org-2'] })
     const result = (await tool.handler(
       {
         records: [
@@ -668,6 +754,9 @@ describe('catalog.apply_attribute_extraction — handler delegates to API runner
     )) as any
     expect(createRunnerMock).toHaveBeenCalledTimes(1)
     expect(runMock).toHaveBeenCalledTimes(1)
+    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant-1', organizationIds: ['org-1'] }),
+    )
     const operation = runMock.mock.calls[0][0]
     expect(operation.method).toBe('PUT')
     expect(operation.path).toBe('/catalog/products')
@@ -817,6 +906,25 @@ describe('catalog.update_product_media_descriptions — handler', () => {
       after: { altText: 'Hero shot' },
     })
     expect(mediaRow.storageMetadata).toEqual({ altText: 'Hero shot' })
+  })
+
+  it('leaves media outside the allowed organizations unchanged when no organization is selected', async () => {
+    const mediaRow = {
+      id: MEDIA_ID_A,
+      tenantId: 'tenant-1',
+      organizationId: 'org-2',
+      fileName: 'hero.jpg',
+      storageMetadata: { altText: 'Original' },
+    }
+    const ctx = makeMutationCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    const input = { mediaUpdates: [{ mediaId: MEDIA_ID_A, altText: 'New alt' }] }
+    findOneWithDecryptionMock.mockResolvedValue(mediaRow)
+
+    await expect(tool.loadBeforeRecords!(input, ctx)).resolves.toEqual([])
+    await expect(tool.handler(input, ctx)).resolves.toMatchObject({ failedRecordIds: [MEDIA_ID_A] })
+    expect(ctx.em.flush).not.toHaveBeenCalled()
+    expect(ctx.attachmentService.describeScoped).not.toHaveBeenCalled()
+    expect(mediaRow.storageMetadata).toEqual({ altText: 'Original' })
   })
 
   it('handles many media updates in a single flush', async () => {

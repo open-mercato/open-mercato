@@ -2,11 +2,12 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import {
   CustomerEntity,
   CustomerPersonCompanyLink,
@@ -24,7 +25,6 @@ import {
   findDeletedPersonCompanyLink,
   loadPersonCompanyLinks,
   promoteFallbackPrimaryLink,
-  removePersonCompanyLink,
 } from '../lib/personCompanies'
 import {
   emitQueryIndexUpsertEvents,
@@ -60,12 +60,24 @@ type PersonCompanyLinkUndoPayload = {
   before?: PersonCompanyLinkSnapshot | null
   after?: PersonCompanyLinkSnapshot | null
   createBefore?: PersonCompanyLinkCreateBefore
+  promotionBefore?: PersonCompanyLinkPromotionBefore
 }
 
 type PersonCompanyLinkCreateBefore = {
   link: PersonCompanyLinkSnapshot | null
   primaryLinkIds: string[]
   profileCompanyId: string | null
+}
+
+type PersonCompanyLinkPromotionBefore = {
+  primaryLinkIds: string[]
+  profileCompanyId: string | null
+  profileCompanyLinkId: string | null
+}
+
+type PersonCompanyLinkUpdateResult = {
+  linkId: string
+  promotionBefore?: PersonCompanyLinkPromotionBefore
 }
 
 type PersonCompanyLinkCreateResult = {
@@ -258,12 +270,38 @@ async function requirePersonProfile(
   return profile
 }
 
-async function clearPrimaryFlagsForPerson(em: EntityManager, person: CustomerEntity): Promise<void> {
+async function claimPrimaryCompanyLink(
+  em: EntityManager,
+  person: CustomerEntity,
+  primaryLinkId: string | null,
+): Promise<void> {
+  const scope = { tenantId: person.tenantId, organizationId: person.organizationId }
+  const locked = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: person.id, kind: 'person', ...scope, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!locked) {
+    const { translate } = await resolveTranslations()
+    throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+  }
+  await findOneWithDecryption(
+    em,
+    CustomerPersonProfile,
+    { entity: person, ...scope },
+    { populate: ['company'], refresh: true },
+    scope,
+  )
   await em.nativeUpdate(
     CustomerPersonCompanyLink,
-    { person, organizationId: person.organizationId, tenantId: person.tenantId, isPrimary: true },
+    { person, ...scope, isPrimary: true, ...(primaryLinkId ? { id: { $ne: primaryLinkId } } : {}) },
     { isPrimary: false },
   )
+  if (primaryLinkId) {
+    await em.nativeUpdate(CustomerPersonCompanyLink, { id: primaryLinkId, person, ...scope }, { isPrimary: true })
+  }
 }
 
 async function restoreCreatePersonCompanyLink(
@@ -374,7 +412,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
       const changed = makePrimary && !existingLive.isPrimary
       if (changed) {
         await withAtomicFlush(em, [
-          () => clearPrimaryFlagsForPerson(em, person),
+          () => claimPrimaryCompanyLink(em, person, existingLive.id),
           () => {
             existingLive.isPrimary = true
             profile.company = company
@@ -391,7 +429,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
         const deletedLink = await findDeletedPersonCompanyLink(em, person, company)
         if (deletedLink) createBefore.link = snapshotPersonCompanyLink(deletedLink)
         if (makePrimary) {
-          await clearPrimaryFlagsForPerson(em, person)
+          await claimPrimaryCompanyLink(em, person, deletedLink?.id ?? null)
         }
         if (deletedLink) {
           deletedLink.deletedAt = null
@@ -560,7 +598,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
     await withAtomicFlush(em, [
       async () => {
         if (after.isPrimary) {
-          await clearPrimaryFlagsForPerson(em, person)
+          await claimPrimaryCompanyLink(em, person, link?.id ?? null)
         }
         if (!link) {
           link = em.create(CustomerPersonCompanyLink, {
@@ -600,7 +638,35 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
   },
 }
 
-const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInput, { linkId: string }> = {
+type PersonCompanyLinkLockDatabase = {
+  customer_entities: {
+    id: string
+    kind: string
+    tenant_id: string
+    organization_id: string
+    deleted_at: Date | null
+  }
+}
+
+async function lockPersonForCompanyLinkUpdate(
+  em: EntityManager,
+  personId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  const locked = await em.getKysely<PersonCompanyLinkLockDatabase>()
+    .selectFrom('customer_entities')
+    .select('id')
+    .where('id', '=', personId)
+    .where('kind', '=', 'person')
+    .where('tenant_id', '=', scope.tenantId)
+    .where('organization_id', '=', scope.organizationId)
+    .where('deleted_at', 'is', null)
+    .forNoKeyUpdate()
+    .executeTakeFirst()
+  return Boolean(locked)
+}
+
+const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInput, PersonCompanyLinkUpdateResult> = {
   id: 'customers.personCompanyLinks.update',
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkUpdateSchema.parse(rawInput)
@@ -617,37 +683,45 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const link = await findOneWithDecryption(
-      em,
-      CustomerPersonCompanyLink,
-      {
-        id: parsed.linkId,
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!link) {
-      throw notFound('Company link not found')
-    }
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const linkFilter = { id: parsed.linkId, ...scope, deletedAt: null }
+    const link = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, undefined, scope)
+    if (!link) throw notFound('Company link not found')
 
     const personId = typeof link.person === 'string' ? link.person : link.person.id
     const companyId = typeof link.company === 'string' ? link.company : link.company.id
-    const person = await requirePersonEntity(em, personId, parsed.tenantId, parsed.organizationId)
-    const profile = await requirePersonProfile(em, person)
-    const linkedCompany = await requireCompanyEntity(em, companyId, parsed.tenantId, parsed.organizationId)
+    let person!: CustomerEntity
+    let profile!: CustomerPersonProfile
+    let linkWasPrimary = false
+    let promotionBefore: PersonCompanyLinkPromotionBefore | undefined
 
-    const linkWasPrimary = link.isPrimary
     await withAtomicFlush(em, [
       async () => {
+        if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound('Person not found')
+        person = await requirePersonEntity(em, personId, scope.tenantId, scope.organizationId)
+        const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, { refresh: true }, scope)
+        if (!currentLink || currentLink.deletedAt) throw notFound('Company link not found')
+
+        profile = await requirePersonProfile(em, person)
+        const linkedCompany = await requireCompanyEntity(em, companyId, parsed.tenantId, parsed.organizationId)
+        linkWasPrimary = currentLink.isPrimary
         if (parsed.isPrimary) {
-          await clearPrimaryFlagsForPerson(em, person)
-          link.isPrimary = true
+          if (!linkWasPrimary) {
+            const links = await loadPersonCompanyLinks(em, person)
+            const profileCompanyId = typeof profile.company === 'string' ? profile.company : profile.company?.id ?? null
+            promotionBefore = {
+              primaryLinkIds: links.filter((entry) => entry.isPrimary).map((entry) => entry.id),
+              profileCompanyId,
+              profileCompanyLinkId: links.find((entry) =>
+                (typeof entry.company === 'string' ? entry.company : entry.company.id) === profileCompanyId,
+              )?.id ?? null,
+            }
+          }
+          await claimPrimaryCompanyLink(em, person, currentLink.id)
+          currentLink.isPrimary = true
           profile.company = linkedCompany
-        } else if (!parsed.isPrimary) {
-          link.isPrimary = false
+        } else {
+          currentLink.isPrimary = false
           if (!linkWasPrimary && profile.company && typeof profile.company !== 'string' && profile.company.id === companyId) {
             profile.company = null
           }
@@ -672,7 +746,7 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
       indexer: { entityType: 'customers:customer_person_company_link' },
     })
 
-    return { linkId: link.id }
+    return { linkId: link.id, promotionBefore }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = ctx.container.resolve('em') as EntityManager
@@ -699,6 +773,7 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
         undo: {
           before: before ?? null,
           after: after ?? null,
+          ...(result.promotionBefore ? { promotionBefore: result.promotionBefore } : {}),
         } satisfies PersonCompanyLinkUndoPayload,
       },
     }
@@ -707,31 +782,35 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
     const payload = extractUndoPayload<PersonCompanyLinkUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    const promotionBefore = payload?.promotionBefore
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const link = await findOneWithDecryption(
-      em,
-      CustomerPersonCompanyLink,
-      { id: before.id },
-      undefined,
-      { tenantId: before.tenantId, organizationId: before.organizationId },
-    )
-    if (!link) return
-
+    const state: { link?: CustomerPersonCompanyLink; restoredPromotion?: boolean } = {}
     let person: CustomerEntity | null = null
     let profile: CustomerPersonProfile | null = null
     let company: CustomerEntity | null = null
 
     await withAtomicFlush(em, [
       async () => {
+        if (!await lockPersonForCompanyLinkUpdate(em, before.personEntityId, scope)) return
         person = await findOneWithDecryption(
           em,
           CustomerEntity,
           { id: before.personEntityId, kind: 'person', tenantId: before.tenantId, organizationId: before.organizationId, deletedAt: null },
           undefined,
-          { tenantId: before.tenantId, organizationId: before.organizationId },
+          scope,
         )
         if (!person) return
+        const link = await findOneWithDecryption(
+          em,
+          CustomerPersonCompanyLink,
+          { id: before.id, person: before.personEntityId, ...scope },
+          promotionBefore ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+          scope,
+        )
+        if (!link) return
+        state.link = link
         profile = await findOneWithDecryption(
           em,
           CustomerPersonProfile,
@@ -739,7 +818,7 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
           { populate: ['company'] },
           { tenantId: person.tenantId, organizationId: person.organizationId },
         )
-        if (!profile || !before.isPrimary) return
+        if (!profile || promotionBefore || !before.isPrimary) return
         company = await findOneWithDecryption(
           em,
           CustomerEntity,
@@ -749,9 +828,37 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
         )
       },
       async () => {
-        if (!person || !profile) return
-        if (before.isPrimary) {
-          await clearPrimaryFlagsForPerson(em, person)
+        const { link } = state
+        if (!person || !profile || !link) return
+        if (promotionBefore) {
+          const profileCompanyId = typeof profile.company === 'string' ? profile.company : profile.company?.id ?? null
+          if (link.deletedAt || !link.isPrimary || profileCompanyId !== before.companyEntityId) return
+
+          const { primaryLinkIds, profileCompanyId: previousCompanyId, profileCompanyLinkId } = promotionBefore
+          const previousLinkStillExists = !profileCompanyLinkId
+            || (await loadPersonCompanyLinks(em, person)).some((entry) => entry.id === profileCompanyLinkId)
+          const previousCompany = previousCompanyId && previousLinkStillExists
+            ? await findOneWithDecryption(
+                em,
+                CustomerEntity,
+                { id: previousCompanyId, kind: 'company', ...scope, deletedAt: null },
+                undefined,
+                scope,
+              )
+            : null
+
+          if (primaryLinkIds.length) {
+            await em.nativeUpdate(
+              CustomerPersonCompanyLink,
+              { person, ...scope, id: { $in: primaryLinkIds }, deletedAt: null },
+              { isPrimary: true },
+            )
+          }
+          link.isPrimary = false
+          profile.company = previousCompany
+          state.restoredPromotion = true
+        } else if (before.isPrimary) {
+          await claimPrimaryCompanyLink(em, person, link.id)
           link.isPrimary = true
           if (company) profile.company = company
         } else {
@@ -759,6 +866,9 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
         }
       },
     ], { transaction: true })
+
+    const { link, restoredPromotion } = state
+    if (!link || (promotionBefore && !restoredPromotion)) return
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
@@ -786,16 +896,31 @@ async function detachProfileOnlyCompany(
   parsed: PersonCompanyLinkDeleteInput,
   target: { personEntityId: string; companyEntityId: string },
 ): Promise<PersonCompanyLinkDeleteResult> {
-  const person = await requirePersonEntity(em, target.personEntityId, parsed.tenantId, parsed.organizationId)
-  const profile = await requirePersonProfile(em, person)
-  const assignedCompany = profile.company
-  const assignedCompanyId = typeof assignedCompany === 'string' ? assignedCompany : assignedCompany?.id ?? null
-  if (assignedCompanyId !== target.companyEntityId) {
-    throw notFound('Company link not found')
-  }
+  const { translate } = await resolveTranslations()
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+  let person!: CustomerEntity
+  let profile!: CustomerPersonProfile
 
   await withAtomicFlush(em, [
-    () => removePersonCompanyLink(em, person, profile, target.companyEntityId),
+    async () => {
+      if (!await lockPersonForCompanyLinkUpdate(em, target.personEntityId, scope)) {
+        throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+      }
+      person = await requirePersonEntity(em, target.personEntityId, parsed.tenantId, parsed.organizationId)
+      profile = await requirePersonProfile(em, person)
+      const assignedCompany = profile.company
+      const assignedCompanyId = typeof assignedCompany === 'string' ? assignedCompany : assignedCompany?.id ?? null
+      if (assignedCompanyId !== target.companyEntityId) {
+        throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+      }
+      const links = await loadPersonCompanyLinks(em, person)
+      if (links.some((link) => (typeof link.company === 'string' ? link.company : link.company.id) === target.companyEntityId)) {
+        throw conflict(translate('ui.forms.conflict.title'))
+      }
+      await ctx.beforeTransactionalWrite?.(em, parsed)
+      const primary = links.find((link) => link.isPrimary)
+      profile.company = primary && typeof primary.company !== 'string' ? primary.company : null
+    },
   ], { transaction: true })
 
   // There is no link entity to hand to `emitCrudSideEffects`; what changed is the
@@ -895,6 +1020,7 @@ async function restoreProfileOnlyCompany(
 
 const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInput, PersonCompanyLinkDeleteResult> = {
   id: 'customers.personCompanyLinks.delete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkDeleteSchema.parse(rawInput)
     const profileOnlyTarget = resolveProfileOnlyTarget(parsed)
@@ -909,7 +1035,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
         } satisfies PersonCompanyProfileAssignmentSnapshot,
       }
     }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadPersonCompanyLinkSnapshot(em, parsed.linkId as string, {
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -927,33 +1053,32 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
       return await detachProfileOnlyCompany(em, ctx, parsed, profileOnlyTarget)
     }
 
-    const link = await findOneWithDecryption(
-      em,
-      CustomerPersonCompanyLink,
-      {
-        id: parsed.linkId as string,
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!link) {
-      throw notFound('Company link not found')
-    }
+    const { translate } = await resolveTranslations()
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const linkFilter = { id: parsed.linkId as string, ...scope, deletedAt: null }
+    const initialLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, undefined, scope)
+    if (!initialLink) throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
 
-    const personId = typeof link.person === 'string' ? link.person : link.person.id
-    const companyId = typeof link.company === 'string' ? link.company : link.company.id
-    const person = await requirePersonEntity(em, personId, parsed.tenantId, parsed.organizationId)
-    const profile = await requirePersonProfile(em, person)
-    const linkWasPrimary = link.isPrimary
-
-    const existingLinks = await loadPersonCompanyLinks(em, person)
-    const remainingLinks = existingLinks.filter((entry) => entry.id !== link.id)
+    const personId = typeof initialLink.person === 'string' ? initialLink.person : initialLink.person.id
+    const companyId = typeof initialLink.company === 'string' ? initialLink.company : initialLink.company.id
+    let link!: CustomerPersonCompanyLink
+    let person!: CustomerEntity
+    let profile!: CustomerPersonProfile
+    let remainingLinks!: CustomerPersonCompanyLink[]
+    let linkWasPrimary = false
 
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+        person = await requirePersonEntity(em, personId, scope.tenantId, scope.organizationId)
+        const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, { refresh: true }, scope)
+        if (!currentLink || currentLink.deletedAt) throw notFound(translate('customers.errors.person_company_link_not_found', 'Company link not found'))
+
+        link = currentLink
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
+        profile = await requirePersonProfile(em, person)
+        remainingLinks = (await loadPersonCompanyLinks(em, person)).filter((entry) => entry.id !== link.id)
+        linkWasPrimary = link.isPrimary
         link.isPrimary = false
         link.deletedAt = new Date()
       },
@@ -1055,13 +1180,12 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
         )
       },
       async () => {
+        if (person && before.isPrimary) {
+          await claimPrimaryCompanyLink(em, person, link.id)
+        }
         link.deletedAt = null
         link.isPrimary = before.isPrimary
-        if (person && before.isPrimary) {
-          await clearPrimaryFlagsForPerson(em, person)
-          link.isPrimary = true
-          if (profile && company) profile.company = company
-        }
+        if (before.isPrimary && profile && company) profile.company = company
       },
     ], { transaction: true })
 

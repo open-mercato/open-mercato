@@ -1,12 +1,14 @@
 'use client'
 import * as React from 'react'
-import { Check, ListTodo, Phone, Mail, Users, StickyNote, User } from 'lucide-react'
+import { Check, ListTodo, Pencil, Phone, Mail, Trash2, Users, StickyNote, User } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { AiActionChips } from './AiActionChips'
+import { ActivityBodyPreview } from './ActivityBodyPreview'
 import type { InteractionSummary } from './types'
 import { isCanceledInteractionStatus, isOpenInteractionStatus } from '../../lib/interactionStatus'
 
@@ -22,9 +24,11 @@ interface ActivityTimelineProps {
   activities: InteractionSummary[]
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
+  onDelete?: (activity: InteractionSummary) => void | Promise<void>
+  canDelete?: (activity: InteractionSummary) => boolean
 }
 
-export function ActivityTimeline({ activities, onEdit, onMarkDone }: ActivityTimelineProps) {
+export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete }: ActivityTimelineProps) {
   const t = useT()
 
   if (activities.length === 0) {
@@ -61,6 +65,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone }: ActivityTim
               withBorder={index < activities.length - 1}
               onEdit={onEdit}
               onMarkDone={onMarkDone}
+              onDelete={!canDelete || canDelete(activity) ? onDelete : undefined}
             />
           </React.Fragment>
         )
@@ -75,20 +80,23 @@ function TimelineEntry({
   withBorder,
   onEdit,
   onMarkDone,
+  onDelete,
 }: {
   activity: InteractionSummary
   t: TranslateFn
   withBorder: boolean
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
+  onDelete?: (activity: InteractionSummary) => void | Promise<void>
 }) {
   const dateStr = activity.scheduledAt ?? activity.occurredAt
   const TypeIcon = TYPE_ICONS[activity.interactionType]
-  const title = activity.title ?? activity.body ?? activity.interactionType
+  const title = activity.title ?? (activity.body != null ? <ActivityBodyPreview activity={activity} /> : activity.interactionType)
   const duration = activity.duration ? ` (${activity.duration} min)` : ''
   const isOpen = isOpenInteractionStatus(activity.status)
   const isCanceled = isCanceledInteractionStatus(activity.status)
   const [markingDone, setMarkingDone] = React.useState(false)
+  const deletingRef = React.useRef(false)
 
   const handleMarkDone = React.useCallback(async (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation()
@@ -100,6 +108,16 @@ function TimelineEntry({
       setMarkingDone(false)
     }
   }, [activity.id, activity.updatedAt, markingDone, onMarkDone])
+
+  const handleDelete = React.useCallback(async () => {
+    if (!onDelete || deletingRef.current) return
+    deletingRef.current = true
+    try {
+      await onDelete(activity)
+    } finally {
+      deletingRef.current = false
+    }
+  }, [activity, onDelete])
 
   return (
     <div
@@ -129,39 +147,62 @@ function TimelineEntry({
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-start justify-end gap-2">
             <div className="flex min-w-32 flex-1 flex-wrap items-center gap-1.5">
-              <span
+              <div
                 className={cn(
                   'block text-xs font-semibold leading-tight',
                   isCanceled ? 'text-muted-foreground line-through' : 'text-foreground',
                 )}
               >
                 {title}{duration}
-              </span>
+              </div>
               {isCanceled ? (
                 <StatusBadge variant="neutral" className="shrink-0">
                   {t('customers.interactions.status.canceled', 'Canceled')}
                 </StatusBadge>
               ) : null}
             </div>
-            {isOpen && onMarkDone ? (
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                disabled={markingDone}
-                onClick={handleMarkDone}
-                className="h-7 shrink-0 text-xs"
-              >
-                <Check className="size-3.5" />
-                {t('customers.activities.actions.markDone', 'Mark done')}
-              </Button>
-            ) : null}
+            <div className="flex shrink-0 items-center gap-1">
+              {isOpen && onMarkDone ? (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={markingDone}
+                  onClick={handleMarkDone}
+                  className="h-7 text-xs"
+                >
+                  <Check className="size-3.5" />
+                  {t('customers.activities.actions.markDone', 'Mark done')}
+                </Button>
+              ) : null}
+              {onEdit || onDelete ? (
+                <div onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} role="presentation">
+                  <RowActions
+                    items={[
+                      ...(onEdit ? [{
+                        id: 'edit',
+                        label: t('customers.timeline.edit', 'Edit'),
+                        icon: <Pencil />,
+                        onSelect: () => onEdit(activity),
+                      }] : []),
+                      ...(onDelete ? [{
+                        id: 'delete',
+                        label: t('customers.activities.actions.delete', 'Delete activity'),
+                        icon: <Trash2 />,
+                        destructive: true,
+                        onSelect: () => { void handleDelete() },
+                      }] : []),
+                    ]}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
 
           {activity.body && activity.title && (
-            <p className="text-[11px] leading-snug text-muted-foreground">
-              {activity.body}
-            </p>
+            <div className="text-xs leading-snug text-muted-foreground">
+              <ActivityBodyPreview activity={activity} />
+            </div>
           )}
 
           {activity.authorName && (
