@@ -145,15 +145,17 @@ Reuse encrypted `SsoConfig` provider credentials, existing `SsoIdentity` links, 
 
 The Cloudflare-hosted challenge precedes the existing Open Mercato page or login. Automatic staff sign-in follows a normal browser redirect back to the original permitted page and reuses the existing localized SSO failure and MFA surfaces. After sign-out or a failed automatic attempt, the existing staff sign-in action lets users retry intentionally. Portal users continue to see the existing portal login when their destination requires it. Deployment configuration lives in operator-managed files and existing Enterprise SSO configuration. This design adds no new product screens.
 
-[Clickable access walkthrough](../../prototypes/discovery/deployment-access/revision-001/index.html). The mockups show the hosted challenge, Open Mercato MFA, staff retry and sign-out, and the existing customer login. [Mockup gallery and browser evidence](../../prototypes/discovery/deployment-access/revision-001/README.md).
+[Interactive Open Mercato prototype](../../prototypes/deployment-access/index.html) (proposal — `Acceptance: pending`). The connected screens use Open Mercato’s design system and existing login, MFA, backend `AppShell`, `PortalShell`, and Enterprise SSO layouts to walk through the 3-surface protection matrix, hosted Cloudflare Access challenge/denial, Open Mercato MFA, restored Orders deep link, sign-out and retry recovery, customer portal isolation, and Enterprise SSO settings. [Prototype overview and screen map](../../prototypes/deployment-access/README.md).
 
-![Cloudflare staff access challenge wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/cloudflare.png)
+![Deployment access overview and three-surface protection matrix](assets/deployment-access/01-overview-matrix.png)
 
-![Open Mercato MFA wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/mfa.png)
+![Cloudflare Access hosted staff challenge](assets/deployment-access/02-cloudflare-challenge.png)
 
-[Enterprise SSO settings mockup](../../prototypes/discovery/deployment-access-settings/revision-001/index.html) shows the existing settings used by this flow.
+![Open Mercato MFA challenge with SSO provenance](assets/deployment-access/07-mfa-challenge.png)
 
-![Staff OIDC settings wireframe](../../prototypes/discovery/deployment-access-settings/revision-001/evidence/cloudflare-settings.png)
+![Open Mercato staff backend Orders after deep-link restoration](assets/deployment-access/08-staff-orders-backend.png)
+
+![Enterprise SSO settings — Cloudflare Staff OIDC](assets/deployment-access/10-sso-settings-cloudflare.png)
 
 ## 📝 Edge Cases & Failure Scenarios
 
@@ -218,3 +220,4 @@ The design assigns enforcement and configuration to Enterprise, retains the exis
 
 - 2026-11-24 — Initial Enterprise proposal for independent Cloudflare Access protection and optional staff sign-in.
 - 2026-12-02 — Define infrastructure provider registration, authenticated dispatch and Cloudflare principal predicates. Link the Vercel implementation proposal and scope Auth0 to staff OIDC compatibility.
+- 2026-12-02 — Replace low-fidelity discovery wireframes with an interactive Open Mercato design-system prototype (`.ai/prototypes/deployment-access/`) and refreshed visual evidence (`assets/deployment-access/`).

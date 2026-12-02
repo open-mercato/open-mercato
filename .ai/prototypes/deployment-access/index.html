@@ -1,0 +1,2043 @@
+<!doctype html>
+<html lang="en" data-prototype-id="deployment-access">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Deployment Access — Open Mercato Enterprise Prototype</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="theme.css" />
+<link rel="stylesheet" href="components.css" />
+<link rel="stylesheet" href="screens.css" />
+<link rel="stylesheet" href="prototype.css" />
+<style>
+  /* ── Prototype-specific layout & authentic Open Mercato surfaces ── */
+  .da-hidden { display: none !important; }
+
+  /* Open Mercato SVG mark inside sidebar & auth cards */
+  .om-brand-svg { display: block; flex: none; }
+  .sidebar-brand-om {
+    display: flex; align-items: center; gap: 0.625rem;
+    padding: 0.5rem 0.5rem; border-radius: var(--radius-lg);
+    text-decoration: none; color: var(--foreground);
+  }
+  .sidebar-brand-om:hover { background: var(--muted); }
+  .sidebar-brand-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+  .sidebar-brand-name { font-size: 0.875rem; font-weight: 600; color: var(--foreground); }
+  .sidebar-brand-org { font-size: 0.75rem; color: var(--muted-foreground); }
+
+  /* Frame bar enhancements (state switchers outside product chrome) */
+  .frame-bar { justify-content: space-between; flex-wrap: wrap; }
+  .frame-bar-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex: 1 1 14rem; }
+  .frame-bar-left .frame-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .frame-bar-controls { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+
+  /* Centered auth canvas (matches apps/mercato/src/app/login/page.tsx) */
+  .om-auth-canvas {
+    min-height: 36rem;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 2.5rem 1.25rem;
+    background: var(--background);
+  }
+  .om-auth-card {
+    width: 100%; max-width: 24rem;
+    background: var(--card); color: var(--card-foreground);
+    border: 1px solid var(--border); border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+  .om-auth-head {
+    display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
+    text-align: center; padding: 2.25rem 1.75rem 1.25rem;
+  }
+  .om-auth-head h1 { font-size: 1.5rem; font-weight: 600; line-height: 1.2; margin: 0; letter-spacing: -0.02em; }
+  .om-auth-head p { margin: 0; font-size: 0.875rem; color: var(--muted-foreground); }
+  .om-auth-body { padding: 0 1.75rem 2rem; display: flex; flex-direction: column; gap: 0.875rem; }
+  .om-auth-body .btn-primary,
+  .om-auth-body .btn-outline { height: 2.5rem; width: 100%; }
+
+  /* External hosted edge-gate canvas (Cloudflare Access / Vercel Protection) */
+  .edge-canvas {
+    min-height: 36rem;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 2.5rem 1.25rem;
+    background: color-mix(in oklab, var(--muted) 55%, var(--background));
+    position: relative;
+  }
+  .edge-card {
+    width: 100%; max-width: 27rem;
+    background: var(--card); color: var(--card-foreground);
+    border: 1px solid var(--border); border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+  }
+  .edge-accent-cf { height: 0.25rem; background: var(--accent-orange); }
+  .edge-accent-vercel { height: 0.25rem; background: var(--foreground); }
+  .edge-card-body { padding: 2rem 1.75rem; display: flex; flex-direction: column; gap: 1.125rem; }
+  .edge-card-foot {
+    padding: 0.875rem 1.75rem;
+    border-top: 1px solid var(--border);
+    background: color-mix(in oklab, var(--muted) 40%, transparent);
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+  .edge-host-pill {
+    display: inline-flex; align-items: center; gap: 0.375rem;
+    padding: 0.1875rem 0.625rem; border-radius: 9999px;
+    background: var(--muted); border: 1px solid var(--border);
+    font-family: var(--font-geist-mono); font-size: 0.75rem; color: var(--foreground);
+  }
+  .edge-host-pill svg { width: 0.875rem; height: 0.875rem; color: var(--muted-foreground); }
+  .edge-sim-bar {
+    width: 100%; max-width: 27rem; margin-top: 1rem;
+    padding: 0.625rem 0.875rem;
+    border-radius: var(--radius-lg); border: 1px dashed var(--border);
+    background: var(--background);
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+  .edge-provider-mark {
+    width: 2.75rem; height: 2.75rem; border-radius: var(--radius-lg);
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+  }
+  .edge-provider-mark-cf {
+    background: color-mix(in srgb, var(--accent-orange) 14%, transparent);
+    color: var(--accent-orange);
+    border: 1px solid color-mix(in srgb, var(--accent-orange) 35%, transparent);
+  }
+  .edge-provider-mark-vercel {
+    background: var(--foreground); color: var(--background);
+  }
+  .edge-divider {
+    display: flex; align-items: center; gap: 0.75rem;
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+  .edge-divider::before, .edge-divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
+
+  /* Overview screen (s1): 3-surface matrix + journey cards */
+  .da-overview-page { padding: 1.75rem; display: flex; flex-direction: column; gap: 1.5rem; }
+  .da-hero {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 1.25rem; flex-wrap: wrap;
+    padding-bottom: 1.25rem; border-bottom: 1px solid var(--border);
+  }
+  .da-hero-brand { display: flex; align-items: center; gap: 0.875rem; }
+  .da-matrix-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem;
+  }
+  .da-surface-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem;
+    box-shadow: var(--shadow-xs);
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  .da-surface-card[data-enabled="true"] {
+    border-color: color-mix(in oklab, var(--accent-indigo) 45%, var(--border));
+  }
+  .da-surface-meta {
+    display: flex; flex-direction: column; gap: 0.375rem;
+    padding-top: 0.625rem; border-top: 1px solid var(--border);
+    font-size: 0.75rem;
+  }
+  .da-surface-meta-row { display: flex; justify-content: space-between; gap: 0.5rem; }
+  .da-journey-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem;
+  }
+  .da-journey-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 1.125rem; display: flex; flex-direction: column; gap: 0.75rem;
+    box-shadow: var(--shadow-xs);
+  }
+  .da-journey-steps {
+    display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap;
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+  .da-step-pill {
+    padding: 0.125rem 0.5rem; border-radius: var(--radius-sm);
+    background: var(--muted); border: 1px solid var(--border); color: var(--foreground);
+    font-weight: 500;
+  }
+
+  /* MFA Challenge details (matches MfaChallengePanel.tsx + TotpChallengeVerify.tsx) */
+  .om-mfa-code {
+    text-align: center; font-family: var(--font-geist-mono);
+    font-size: 1.25rem; font-weight: 600; letter-spacing: 0.35em;
+    height: 2.75rem; padding-left: 1rem;
+  }
+  .om-mfa-more-toggle {
+    display: flex; align-items: center; justify-content: space-between; width: 100%;
+    padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: transparent; cursor: pointer; font-size: 0.8125rem; color: var(--muted-foreground);
+  }
+  .om-mfa-more-toggle:hover { background: var(--accent); color: var(--foreground); }
+  .om-mfa-more-toggle svg { width: 1rem; height: 1rem; }
+  .om-mfa-methods {
+    display: flex; flex-direction: column; gap: 0.375rem;
+    padding: 0.5rem; border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: color-mix(in oklab, var(--muted) 35%, transparent);
+  }
+  .om-mfa-method-btn {
+    display: flex; align-items: center; gap: 0.625rem; width: 100%;
+    padding: 0.5rem 0.625rem; border: 0; border-radius: var(--radius-sm);
+    background: transparent; cursor: pointer; font-size: 0.8125rem; text-align: left;
+  }
+  .om-mfa-method-btn:hover { background: var(--accent); }
+  .om-mfa-method-btn[aria-current="true"] { background: var(--background); box-shadow: var(--shadow-xs); font-weight: 500; }
+  .om-mfa-method-btn svg { width: 1rem; height: 1rem; color: var(--muted-foreground); }
+
+  /* Portal public layout (matches packages/ui/src/portal/PortalShell.tsx) */
+  .portal-shell { display: flex; flex-direction: column; min-height: 36rem; background: var(--background); }
+  .portal-header {
+    height: 4rem; border-bottom: 1px solid var(--border);
+    background: color-mix(in oklab, var(--background) 95%, transparent);
+    display: flex; align-items: center; justify-content: center; padding: 0 1.5rem;
+  }
+  .portal-header-inner {
+    width: 100%; max-width: 64rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  }
+  .portal-brand { display: flex; align-items: center; gap: 0.625rem; font-size: 1rem; font-weight: 600; letter-spacing: -0.015em; }
+  .portal-main {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 3rem 1.5rem;
+  }
+  .portal-form-wrap { width: 100%; max-width: 24rem; display: flex; flex-direction: column; gap: 1.5rem; }
+  .portal-footer {
+    border-top: 1px solid var(--border); padding: 1.25rem 1.5rem;
+    display: flex; justify-content: center;
+  }
+  .portal-footer-inner {
+    width: 100%; max-width: 64rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+
+  /* FormHeader & SSO Config Detail (matches packages/enterprise/src/modules/sso/backend/sso/config/[id]/page.tsx) */
+  .sso-detail-wrap { display: flex; flex-direction: column; gap: 1.25rem; max-width: 52rem; width: 100%; }
+  .form-header { display: flex; flex-direction: column; gap: 0.5rem; }
+  .form-header-back {
+    display: inline-flex; align-items: center; gap: 0.375rem;
+    font-size: 0.8125rem; color: var(--muted-foreground); text-decoration: none; cursor: pointer;
+    width: fit-content; border: 0; background: transparent; padding: 0;
+  }
+  .form-header-back:hover { color: var(--foreground); }
+  .form-header-back svg { width: 0.875rem; height: 0.875rem; }
+  .form-header-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  }
+  .form-header-title { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+  .sso-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .sso-tabs button {
+    border: 0; border-bottom: 2px solid transparent; background: transparent; cursor: pointer;
+    padding: 0.625rem 0.875rem; font-size: 0.875rem; font-weight: 500; color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .sso-tabs button:hover { color: var(--foreground); }
+  .sso-tabs button[aria-selected="true"] {
+    color: var(--foreground); border-bottom-color: var(--accent-indigo);
+  }
+  .sso-section-title {
+    margin: 0 0 1rem; font-size: 0.75rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground);
+  }
+  .sso-check-row { display: flex; align-items: flex-start; gap: 0.75rem; cursor: pointer; }
+  .sso-check-row input[type="checkbox"] { margin-top: 0.2rem; width: 1rem; height: 1rem; accent-color: var(--accent-indigo); }
+  .sso-domain-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+    padding: 0.625rem 0.875rem; border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .sso-kv-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.5rem;
+    margin: 0.75rem 0 0; font-size: 0.8125rem;
+  }
+  .sso-kv-grid dt { font-size: 0.75rem; color: var(--muted-foreground); margin-bottom: 0.125rem; }
+  .sso-kv-grid dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+
+  /* Toast flash message inside app frames */
+  .om-flash {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+    padding: 0.625rem 0.875rem; border-radius: var(--radius-md);
+    border: 1px solid var(--status-success-border);
+    background: var(--status-success-bg); color: var(--status-success-text);
+    font-size: 0.8125rem;
+  }
+  .om-flash svg { width: 1rem; height: 1rem; flex: none; color: var(--status-success-icon); }
+
+  /* User menu pill in topbar */
+  .topbar-user-group { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+  /* Ensure segmented controls & mono strings never blow out narrow viewports */
+  .frame-bar-controls { max-width: 100%; }
+  .frame-bar-controls .segmented { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  .frame-bar-controls .segmented > button { white-space: nowrap; flex: none; }
+  .doc-toolbar { max-width: 100vw; overflow-x: auto; }
+  .proto-toolbar { flex-wrap: wrap; max-width: 100%; }
+  .doc, .screen, .frame, .page, .main, .sso-detail-wrap, .card, .alert, .alert > div { min-width: 0; }
+  .alert code, .note code, .t-hint code, .ref { overflow-wrap: anywhere; word-break: break-word; max-width: 100%; }
+
+  /* Responsive polish for 375px mobile & narrow viewports */
+  @media (max-width: 960px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+    .da-matrix-grid, .da-journey-grid { grid-template-columns: 1fr; }
+    .topbar-search { display: none; }
+  }
+  @media (max-width: 520px) {
+    .doc { padding: 1.25rem 0.75rem 4rem; }
+    .doc-toolbar { padding: 0.625rem 0.75rem; }
+    .da-overview-page { padding: 1rem; }
+    .page { padding: 1rem; }
+    .topbar { padding: 0.625rem 1rem; flex-wrap: wrap; }
+    .om-auth-head { padding: 1.75rem 1.25rem 1rem; }
+    .om-auth-body { padding: 0 1.25rem 1.5rem; }
+    .edge-card-body { padding: 1.5rem 1.25rem; }
+    .portal-header { padding: 0 1rem; }
+    .portal-main { padding: 2rem 1rem; }
+    .sso-kv-grid { grid-template-columns: 1fr; }
+    .input-group { flex-wrap: wrap; }
+    .input-group .input { min-width: 0; flex: 1 1 10rem; }
+    .badge { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Lucide icon sprite + official Open Mercato brand mark -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="om-grad" x1="179.177" y1="-54.654" x2="22.4367" y2="188.461" gradientUnits="userSpaceOnUse">
+  <stop offset="0.122322" stop-color="#B4F372"/>
+  <stop offset="0.583527" stop-color="#EEFB63"/>
+  <stop offset="1" stop-color="#BC9AFF"/>
+</linearGradient>
+<symbol id="om-logo" viewBox="0 0 176 176" fill="none">
+  <path d="M0 24C0 10.7452 10.7452 0 24 0H152C165.255 0 176 10.7452 176 24V152C176 165.255 165.255 176 152 176H24C10.7452 176 0 165.255 0 152V24Z" fill="url(#om-grad)"/>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M85.6802 33.9483C87.131 33.165 88.8788 33.1758 90.3296 33.9591L108.206 43.6446H108.195C110.132 44.6926 110.132 47.4755 108.195 48.5235L90.563 58.0821C88.9852 58.9394 87.9996 60.5904 87.9995 62.3897V82.9669L88.0103 82.9561L87.9995 82.9825C88.004 83.1917 88.09 85.451 89.7153 86.2481C91.0073 86.8832 92.6382 85.7823 92.6382 85.7823V85.7931L111.35 75.6534L111.339 75.6632C112.186 75.2081 113.214 75.2083 114.061 75.6632L135.909 87.4972C136.83 87.9946 137.402 88.9582 137.402 90.0059V115.452C137.402 116.5 136.83 116.405 135.909 116.902L116.92 127.191C116.657 127.335 116.385 127.451 116.113 127.541L108.481 131.891L89.2495 142.316C88.4765 142.74 87.5439 142.74 86.7603 142.316L67.5298 131.891L58.729 127.297L58.7349 127.294L41.2876 118.501C39.6357 117.675 38.5981 115.981 38.5981 114.129V91.213C38.5981 89.4136 39.5828 87.7618 41.1606 86.9044L60.7417 76.3097C62.3196 75.4523 63.3042 73.8005 63.3042 72.0011V48.8731C63.3042 47.0632 64.2998 45.4122 65.8882 44.5548L85.6802 33.9483ZM89.2173 89.254C87.5681 88.7974 85.6955 89.5707 85.4702 89.6681C85.4589 89.6743 85.4484 89.6824 85.437 89.6886L65.8667 100.295C64.2891 101.152 63.3042 102.803 63.3042 104.603V125.688C63.3042 125.838 63.2896 125.984 63.2642 126.124C63.2652 126.661 63.444 127.567 64.5327 128.101C65.3946 128.518 66.3513 128.101 66.9468 127.732C67.1141 127.57 67.3088 127.426 67.5298 127.307L86.7603 116.881C87.5333 116.458 88.4659 116.458 89.2495 116.881L108.48 127.308H108.481C111.423 127.588 112.408 125.563 112.706 124.624V103.386C112.706 102.338 112.134 101.375 111.212 100.877L92.6382 90.8106C92.525 90.7492 92.4192 90.6807 92.3188 90.6085C91.753 90.2807 90.5109 89.6123 89.2173 89.254Z" fill="#1B1B1B"/>
+</symbol>
+<symbol id="ic-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></symbol>
+<symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="ic-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="ic-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="ic-chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="ic-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="ic-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+<symbol id="ic-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+<symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+<symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="ic-check-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="ic-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="ic-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+<symbol id="ic-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+<symbol id="ic-shield-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m14.5 9.5-5 5"/><path d="m9.5 9.5 5 5"/></symbol>
+<symbol id="ic-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="ic-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></symbol>
+<symbol id="ic-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+<symbol id="ic-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></symbol>
+<symbol id="ic-log-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></symbol>
+<symbol id="ic-log-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></symbol>
+<symbol id="ic-shopping-bag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></symbol>
+<symbol id="ic-file-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+<symbol id="ic-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+<symbol id="ic-package" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></symbol>
+<symbol id="ic-smartphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></symbol>
+<symbol id="ic-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></symbol>
+<symbol id="ic-fingerprint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></symbol>
+<symbol id="ic-vercel" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 22 20H2L12 3Z"/></symbol>
+<symbol id="ic-google" viewBox="0 0 24 24">
+  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+</symbol>
+</defs></svg>
+
+<div class="doc-toolbar">
+  <strong class="row" style="font-size:0.875rem">
+    <svg class="om-brand-svg" width="20" height="20" aria-hidden="true"><use href="#om-logo"/></svg>
+    Deployment Access — prototype
+  </strong>
+  <nav class="screen-nav" aria-label="Screens">
+    <a href="#s1">1 Overview</a>
+    <a href="#s2">2 Cloudflare gate</a>
+    <a href="#s3">3 Vercel gate</a>
+    <a href="#s4">4 Staff login</a>
+    <a href="#s5">5 Open Mercato MFA</a>
+    <a href="#s6">6 Staff orders</a>
+    <a href="#s7">7 Portal login</a>
+    <a href="#s8">8 SSO settings</a>
+  </nav>
+  <!-- prototype.js injects click-through, presentation, and comment controls here -->
+  <button class="btn btn-outline btn-sm" id="theme-toggle" type="button">
+    <svg><use href="#ic-sun"/></svg> Theme
+  </button>
+</div>
+
+<div class="doc">
+
+<header class="doc-head">
+  <h1>Deployment Access — Open Mercato Enterprise interactive prototype</h1>
+  <p class="muted" style="max-width:74ch;margin:0">
+    Interactive flows derived from <code class="t-mono">.ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md</code>
+    and <code class="t-mono">.ai/specs/enterprise/2026-12-02-vercel-deployment-access-provider.md</code> using Open Mercato’s
+    design tokens and actual backend, login, MFA, portal, and Enterprise SSO layouts. All organizations, domains, emails,
+    and credentials are fictitious; nothing calls a server.
+  </p>
+</header>
+
+<!-- ═══════════════════════ s1: Overview & Surface Matrix ═══════════════════════ -->
+<section class="screen" id="s1">
+  <div class="screen-meta">
+    <h2>1. Deployment access overview &amp; three-surface protection matrix</h2>
+    <p>Operators protect the staff backend, application frontend, and customer portal independently on dedicated hosts, using either Cloudflare Access or Vercel Deployment Protection.</p>
+    <div class="screen-refs">
+      <span class="ref">§CF-1 Independent 3-surface gate</span>
+      <span class="ref">§CF-2 Optional staff SSO handoff</span>
+      <span class="ref">§V-1 Vercel admission adapter</span>
+      <span class="ref">§P-1 Portal isolation</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">Deployment profile simulator · Northwind EU (Enterprise)</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="Deployment access provider">
+          <button type="button" role="tab" aria-selected="true" data-overview-provider="cloudflare">Cloudflare Access</button>
+          <button type="button" role="tab" aria-selected="false" data-overview-provider="vercel">Vercel Protection</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="da-overview-page">
+      <div class="da-hero">
+        <div class="da-hero-brand">
+          <svg class="om-brand-svg" width="40" height="40" aria-hidden="true"><use href="#om-logo"/></svg>
+          <div>
+            <h1 class="t-page-title">Northwind EU — Deployment Access Flows</h1>
+            <p class="muted" style="margin:0.25rem 0 0">Toggle each surface below to preview policy boundaries, or click any journey card to walk through the screens.</p>
+          </div>
+        </div>
+        <div class="row wrap">
+          <span class="badge badge-info" id="ov-provider-badge"><span class="dot"></span>Cloudflare Access · Enterprise adapter</span>
+          <span class="badge badge-success" id="ov-handoff-badge"><span class="dot"></span>Auto staff SSO: Available</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="between" style="margin-bottom:0.75rem">
+          <span class="t-overline">Independent Surface Protection Matrix (8 valid combinations)</span>
+          <span class="t-hint" id="ov-combo-summary">Staff: Protected · Frontend: Open · Portal: Open</span>
+        </div>
+        <div class="da-matrix-grid">
+          <!-- Staff surface -->
+          <div class="da-surface-card" id="surf-staff" data-enabled="true">
+            <div class="between">
+              <div class="row">
+                <span class="badge badge-info">Staff Backend</span>
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="Toggle Staff Backend protection" data-surface-toggle="staff"></button>
+            </div>
+            <div>
+              <div class="t-mono" style="font-size:0.8125rem;font-weight:600">staff.northwind.example</div>
+              <div class="t-hint">/backend/**, staff login, Enterprise SSO, staff APIs &amp; SSE</div>
+            </div>
+            <div class="da-surface-meta">
+              <div class="da-surface-meta-row"><span class="muted">Perimeter</span><strong id="surf-staff-gate">Cloudflare Access (Human JWT)</strong></div>
+              <div class="da-surface-meta-row"><span class="muted">App auth</span><span id="surf-staff-auth">Auto Enterprise SSO + MFA</span></div>
+            </div>
+          </div>
+
+          <!-- Frontend surface -->
+          <div class="da-surface-card" id="surf-frontend" data-enabled="false">
+            <div class="between">
+              <div class="row">
+                <span class="badge badge-neutral">Application Frontend</span>
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="Toggle Application Frontend protection" data-surface-toggle="frontend"></button>
+            </div>
+            <div>
+              <div class="t-mono" style="font-size:0.8125rem;font-weight:600">shop.northwind.example</div>
+              <div class="t-hint">Public storefront pages, frontend APIs &amp; published media</div>
+            </div>
+            <div class="da-surface-meta">
+              <div class="da-surface-meta-row"><span class="muted">Perimeter</span><strong id="surf-frontend-gate">Open (surface ownership enforced)</strong></div>
+              <div class="da-surface-meta-row"><span class="muted">App auth</span><span id="surf-frontend-auth">Public / storefront policy</span></div>
+            </div>
+          </div>
+
+          <!-- Portal surface -->
+          <div class="da-surface-card" id="surf-portal" data-enabled="false">
+            <div class="between">
+              <div class="row">
+                <span class="badge badge-neutral">Customer Portal</span>
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="Toggle Customer Portal protection" data-surface-toggle="portal"></button>
+            </div>
+            <div>
+              <div class="t-mono" style="font-size:0.8125rem;font-weight:600">portal.northwind.example</div>
+              <div class="t-hint">/northwind/portal/**, verified custom host &amp; customer APIs</div>
+            </div>
+            <div class="da-surface-meta">
+              <div class="da-surface-meta-row"><span class="muted">Perimeter</span><strong id="surf-portal-gate">Open (custom-domain scoped)</strong></div>
+              <div class="da-surface-meta-row"><span class="muted">App auth</span><span id="surf-portal-auth">Customer Accounts login</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="alert alert-info" id="ov-vercel-note" style="display:none">
+        <svg><use href="#ic-info"/></svg>
+        <div>
+          <div class="alert-title">Vercel Deployment Protection supplies deployment admission only</div>
+          <div>No audience-bound browser principal is returned, so automatic perimeter-to-staff SSO stays off. Staff sign in via Open Mercato (or independently configured Enterprise Auth0 OIDC) after Vercel admits the request.</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="t-overline" style="margin-bottom:0.75rem">Interactive Journeys — Click to Walk Through</div>
+        <div class="da-journey-grid">
+          <div class="da-journey-card">
+            <div class="between">
+              <strong style="font-size:0.9375rem">Cloudflare Zero Trust + Auto Staff SSO</strong>
+              <span class="badge badge-warning">Cloudflare</span>
+            </div>
+            <p class="muted" style="margin:0;font-size:0.8125rem">Staff member visits <code class="t-mono">/backend/sales/orders</code>, clears Cloudflare Access with Google Workspace, completes Open Mercato MFA, and lands on Orders.</p>
+            <div class="da-journey-steps">
+              <span class="da-step-pill">2 Cloudflare gate</span><span>→</span>
+              <span class="da-step-pill">5 Open Mercato MFA</span><span>→</span>
+              <span class="da-step-pill">6 Orders</span><span>→</span>
+              <span class="da-step-pill">4 Sign-out / Retry</span>
+            </div>
+            <div class="row wrap" style="margin-top:auto;padding-top:0.25rem">
+              <button class="btn btn-primary btn-sm" type="button" data-goto="s2" data-cf-state="challenge">
+                Start Cloudflare flow <svg><use href="#ic-arrow-right"/></svg>
+              </button>
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s2" data-cf-state="denied">View 403 denied</button>
+            </div>
+          </div>
+
+          <div class="da-journey-card">
+            <div class="between">
+              <strong style="font-size:0.9375rem">Vercel Deployment Protection + Auth0 OIDC</strong>
+              <span class="badge badge-neutral">Vercel</span>
+            </div>
+            <p class="muted" style="margin:0;font-size:0.8125rem">Staff member clears Vercel Authentication on the dedicated staff project, then signs in via Open Mercato’s existing staff login with Enterprise Auth0 OIDC.</p>
+            <div class="da-journey-steps">
+              <span class="da-step-pill">3 Vercel gate</span><span>→</span>
+              <span class="da-step-pill">4 Staff login (HRD)</span><span>→</span>
+              <span class="da-step-pill">5 MFA</span><span>→</span>
+              <span class="da-step-pill">6 Orders</span>
+            </div>
+            <div class="row wrap" style="margin-top:auto;padding-top:0.25rem">
+              <button class="btn btn-primary btn-sm" type="button" data-goto="s3" data-vc-state="challenge">
+                Start Vercel flow <svg><use href="#ic-arrow-right"/></svg>
+              </button>
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s3" data-vc-state="denied">View 403 / drift</button>
+            </div>
+          </div>
+
+          <div class="da-journey-card">
+            <div class="between">
+              <strong style="font-size:0.9375rem">Customer Portal Sign-In (Isolated Identity)</strong>
+              <span class="badge badge-success">Portal</span>
+            </div>
+            <p class="muted" style="margin:0;font-size:0.8125rem">Customers authenticate through Open Mercato Customer Accounts whether the portal host is open or behind a perimeter gate. Staff SSO never crosses into portal auth.</p>
+            <div class="da-journey-steps">
+              <span class="da-step-pill">7 Portal Sign-In</span><span>·</span>
+              <span class="muted">Verified custom domain · Mobile-ready</span>
+            </div>
+            <div class="row wrap" style="margin-top:auto;padding-top:0.25rem">
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s7">
+                Open Portal login <svg><use href="#ic-arrow-right"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="da-journey-card">
+            <div class="between">
+              <strong style="font-size:0.9375rem">Enterprise SSO Settings (Existing Admin UI)</strong>
+              <span class="badge badge-info">Backend Settings</span>
+            </div>
+            <p class="muted" style="margin:0;font-size:0.8125rem">Inspect the existing <code class="t-mono">/backend/sso/config/[id]</code> screen configured for Cloudflare Access for SaaS OIDC and Auth0 Regular Web App OIDC.</p>
+            <div class="da-journey-steps">
+              <span class="da-step-pill">8 SSO Settings</span><span>·</span>
+              <span class="muted">General · Domains · Role Mappings · Provisioning · Activity</span>
+            </div>
+            <div class="row wrap" style="margin-top:auto;padding-top:0.25rem">
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s8" data-sso-preset="cloudflare">Cloudflare OIDC</button>
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s8" data-sso-preset="auth0">Auth0 OIDC</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>All three surfaces and automatic staff SSO start <strong>off</strong> by default; operators opt in via deployment configuration and the registered provider in <code class="t-mono">apps/mercato/src/providers/deployment-access.ts</code>.</span></div>
+    <div class="note"><b>2</b><span>Even when a surface is left open while the deployment profile is active, the trusted ingress still sends an authenticated request envelope and enforces surface ownership so open hosts cannot reach protected routes.</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s2: Cloudflare Access Gate ═══════════════════════ -->
+<section class="screen" id="s2">
+  <div class="screen-meta">
+    <h2>2. Cloudflare Access perimeter challenge (hosted edge gate)</h2>
+    <p>Cloudflare challenges unauthenticated visits to the protected staff host before any request reaches the private Open Mercato origin.</p>
+    <div class="screen-refs">
+      <span class="ref">§CF-1 Access audience gate</span>
+      <span class="ref">§CF-2 Human assertion check</span>
+      <span class="ref">§Edge Cases — 403 denial</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url" id="s2-url">https://northwind.cloudflareaccess.com/cdn-cgi/access/login/staff.northwind.example</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="Cloudflare gate state">
+          <button type="button" role="tab" aria-selected="true" data-cf-tab="challenge">Challenge</button>
+          <button type="button" role="tab" aria-selected="false" data-cf-tab="denied">Access Denied (403)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="edge-canvas">
+      <!-- State: Challenge -->
+      <div class="edge-card" id="s2-challenge">
+        <div class="edge-accent-cf"></div>
+        <div class="edge-card-body">
+          <div class="between">
+            <div class="row-3">
+              <div class="edge-provider-mark edge-provider-mark-cf" aria-hidden="true">
+                <svg width="24" height="24"><use href="#ic-cloud"/></svg>
+              </div>
+              <div>
+                <div class="t-overline">Cloudflare Zero Trust</div>
+                <strong style="font-size:1rem">Northwind EU — Staff Backend</strong>
+              </div>
+            </div>
+            <span class="badge badge-neutral">Hosted Edge</span>
+          </div>
+
+          <div class="row wrap">
+            <span class="edge-host-pill"><svg><use href="#ic-lock"/></svg> staff.northwind.example</span>
+            <span class="t-hint">Target: <code class="t-mono">/backend/sales/orders</code></span>
+          </div>
+
+          <p class="muted" style="margin:0;font-size:0.875rem">
+            This application is protected by Cloudflare Access. Sign in with your organization’s Google Workspace identity to continue.
+          </p>
+
+          <button class="btn btn-primary" type="button" style="height:2.5rem;width:100%" data-goto="s5" data-mfa-source="cloudflare">
+            <svg width="16" height="16" aria-hidden="true"><use href="#ic-google"/></svg>
+            Sign in with Google Workspace
+          </button>
+
+          <div class="edge-divider">or receive a one-time PIN</div>
+
+          <div class="field">
+            <label for="cf-email">Work email address</label>
+            <div class="input-group">
+              <input id="cf-email" class="input" type="email" value="anna.kowalczyk@northwind.example" />
+              <button class="btn btn-outline" type="button" data-goto="s5" data-mfa-source="cloudflare">Send code</button>
+            </div>
+          </div>
+        </div>
+        <div class="edge-card-foot">
+          <span>Audience pinned to staff surface</span>
+          <span class="t-mono">RS256 · human JWT required</span>
+        </div>
+      </div>
+
+      <!-- State: Denied -->
+      <div class="edge-card da-hidden" id="s2-denied">
+        <div class="edge-accent-cf"></div>
+        <div class="edge-card-body">
+          <div class="between">
+            <div class="row-3">
+              <div class="edge-provider-mark" style="background:var(--status-error-bg);color:var(--status-error-icon);border:1px solid var(--status-error-border)" aria-hidden="true">
+                <svg width="22" height="22"><use href="#ic-shield-off"/></svg>
+              </div>
+              <div>
+                <div class="t-overline">Cloudflare Access · 403 Forbidden</div>
+                <strong style="font-size:1rem">Access denied</strong>
+              </div>
+            </div>
+            <span class="badge badge-error"><span class="dot"></span>Blocked at edge</span>
+          </div>
+
+          <div class="alert alert-error">
+            <svg><use href="#ic-warn"/></svg>
+            <div>
+              <div class="alert-title">Your account does not meet the Access policy</div>
+              <div>Signed in as <code class="t-mono">contractor@external.example</code>. Access to <code class="t-mono">staff.northwind.example</code> requires membership in the Northwind EU Staff Google Workspace group.</div>
+            </div>
+          </div>
+
+          <dl class="sso-kv-grid">
+            <div><dt>Protected host</dt><dd class="t-mono">staff.northwind.example</dd></div>
+            <div><dt>Cloudflare Ray ID</dt><dd class="t-mono">8f9a2b1c4d5e6f70-WAW</dd></div>
+            <div><dt>Origin reached</dt><dd>No — stopped before ingress</dd></div>
+            <div><dt>Open Mercato session</dt><dd>None issued</dd></div>
+          </dl>
+
+          <div class="row wrap" style="padding-top:0.25rem">
+            <button class="btn btn-primary btn-sm" type="button" data-cf-tab="challenge">Try another account</button>
+            <button class="btn btn-outline btn-sm" type="button" data-goto="s1">Back to flow overview</button>
+          </div>
+        </div>
+        <div class="edge-card-foot">
+          <span>Fail-closed perimeter enforcement</span>
+          <span>Contact IT Security for group access</span>
+        </div>
+      </div>
+
+      <!-- Prototype simulation helper bar -->
+      <div class="edge-sim-bar">
+        <span><strong>Simulate outcome:</strong></span>
+        <div class="row wrap">
+          <button class="btn btn-outline btn-xs" type="button" data-goto="s5" data-mfa-source="cloudflare">Approved + Auto SSO → MFA</button>
+          <button class="btn btn-outline btn-xs" type="button" data-goto="s4" data-login-mode="sso-cf">Protection-only → Staff Login</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-cf-tab="denied">Simulate 403 Denied</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Illustrative Cloudflare-hosted challenge. Cloudflare controls the challenge UI, IdP policy, and device posture rules outside Open Mercato.</span></div>
+    <div class="note"><b>2</b><span>On approval with automatic staff SSO enabled, the trusted ingress validates the signed RS256 <code class="t-mono">Cf-Access-Jwt-Assertion</code> (nonblank <code class="t-mono">sub</code> and <code class="t-mono">email</code>, no <code class="t-mono">common_name</code>) and starts Enterprise SSO, routing through Open Mercato’s MFA challenge (screen 5).</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s3: Vercel Deployment Protection Gate ═══════════════════════ -->
+<section class="screen" id="s3">
+  <div class="screen-meta">
+    <h2>3. Vercel Deployment Protection gate (hosted project gate)</h2>
+    <p>On a Vercel-protected staff project, Vercel authenticates the browser before forwarding through the private Enterprise gateway to Open Mercato’s native staff login.</p>
+    <div class="screen-refs">
+      <span class="ref">§V-1 Dedicated staff Vercel project</span>
+      <span class="ref">§V-2 Deployment admission only</span>
+      <span class="ref">§V-3 Protection attestation</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url" id="s3-url">https://vercel.com/sso-api?url=https://staff.northwind.example/backend/sales/orders</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="Vercel gate state">
+          <button type="button" role="tab" aria-selected="true" data-vc-tab="challenge">Challenge</button>
+          <button type="button" role="tab" aria-selected="false" data-vc-tab="denied">Access Denied / Drift (403)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="edge-canvas">
+      <!-- State: Challenge -->
+      <div class="edge-card" id="s3-challenge">
+        <div class="edge-accent-vercel"></div>
+        <div class="edge-card-body">
+          <div class="between">
+            <div class="row-3">
+              <div class="edge-provider-mark edge-provider-mark-vercel" aria-hidden="true">
+                <svg width="18" height="18"><use href="#ic-vercel"/></svg>
+              </div>
+              <div>
+                <div class="t-overline">Vercel Authentication</div>
+                <strong style="font-size:1rem">Log in to Vercel</strong>
+              </div>
+            </div>
+            <span class="badge badge-neutral">Hosted Edge</span>
+          </div>
+
+          <div class="row wrap">
+            <span class="edge-host-pill"><svg><use href="#ic-lock"/></svg> staff.northwind.example</span>
+            <span class="t-hint">Project: <code class="t-mono">northwind-staff-prod</code></span>
+          </div>
+
+          <p class="muted" style="margin:0;font-size:0.875rem">
+            Deployment Protection is enabled for all deployments on this project. Sign in with an authorized Vercel team member account to proceed to Open Mercato.
+          </p>
+
+          <button class="btn btn-primary" type="button" style="height:2.5rem;width:100%" data-goto="s4" data-login-mode="sso-auth0">
+            <svg width="14" height="14" aria-hidden="true"><use href="#ic-vercel"/></svg>
+            Continue with Vercel
+          </button>
+
+          <div class="alert alert-info" style="margin-top:0.25rem">
+            <svg><use href="#ic-info"/></svg>
+            <div>
+              <div class="alert-title">Separate application sign-in follows</div>
+              <div>Vercel verifies project admission only. Next, you will sign in to Open Mercato (for example via Enterprise Auth0 OIDC).</div>
+            </div>
+          </div>
+        </div>
+        <div class="edge-card-foot">
+          <span>All Deployments protected · No bypass links</span>
+          <span class="t-mono">Attestation: valid</span>
+        </div>
+      </div>
+
+      <!-- State: Denied / Policy Drift -->
+      <div class="edge-card da-hidden" id="s3-denied">
+        <div class="edge-accent-vercel"></div>
+        <div class="edge-card-body">
+          <div class="between">
+            <div class="row-3">
+              <div class="edge-provider-mark" style="background:var(--status-error-bg);color:var(--status-error-icon);border:1px solid var(--status-error-border)" aria-hidden="true">
+                <svg width="22" height="22"><use href="#ic-shield-off"/></svg>
+              </div>
+              <div>
+                <div class="t-overline">Vercel Gateway · 403 Forbidden</div>
+                <strong style="font-size:1rem">Deployment admission denied</strong>
+              </div>
+            </div>
+            <span class="badge badge-error"><span class="dot"></span>Fail-closed</span>
+          </div>
+
+          <div class="alert alert-error">
+            <svg><use href="#ic-warn"/></svg>
+            <div>
+              <div class="alert-title">Unauthenticated visit or protection policy drift</div>
+              <div>Either your Vercel account is not authorized for <code class="t-mono">northwind-staff-prod</code>, or the origin rejected an expired/mismatched deployment protection attestation.</div>
+            </div>
+          </div>
+
+          <dl class="sso-kv-grid">
+            <div><dt>Project</dt><dd class="t-mono">northwind-staff-prod</dd></div>
+            <div><dt>Hostname</dt><dd class="t-mono">staff.northwind.example</dd></div>
+            <div><dt>Other surfaces</dt><dd>Frontend &amp; Portal unaffected</dd></div>
+            <div><dt>Operator recovery</dt><dd>Private recovery host</dd></div>
+          </dl>
+
+          <div class="row wrap">
+            <button class="btn btn-primary btn-sm" type="button" data-vc-tab="challenge">Retry Vercel login</button>
+            <button class="btn btn-outline btn-sm" type="button" data-goto="s1">Back to flow overview</button>
+          </div>
+        </div>
+        <div class="edge-card-foot">
+          <span>Private origin stays unreachable directly</span>
+          <span class="t-mono">Signed gateway envelope required</span>
+        </div>
+      </div>
+
+      <div class="edge-sim-bar">
+        <span><strong>Simulate outcome:</strong></span>
+        <div class="row wrap">
+          <button class="btn btn-outline btn-xs" type="button" data-goto="s4" data-login-mode="sso-auth0">Approved → Open Mercato Staff Login</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-vc-tab="denied">Simulate 403 / Drift</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Because Vercel Deployment Protection does not emit an audience-bound user assertion for the provider contract, automatic perimeter-to-staff SSO is always rejected at activation for Vercel bindings.</span></div>
+    <div class="note"><b>2</b><span>The Vercel Node.js gateway authenticates to the private Open Mercato origin with a binding-scoped signed envelope and requires a current control-plane protection attestation.</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s4: Open Mercato Staff Login ═══════════════════════ -->
+<section class="screen" id="s4">
+  <div class="screen-meta">
+    <h2>4. Open Mercato staff login — SSO HRD, signed-out &amp; retry states</h2>
+    <p>Reuses Open Mercato’s existing <code class="t-mono">/login</code> card and Enterprise SSO home-realm discovery widget. Automatic redirects are suppressed after local sign-out or failed SSO attempts so users retry explicitly without loops.</p>
+    <div class="screen-refs">
+      <span class="ref">packages/core/src/modules/auth/frontend/login.tsx</span>
+      <span class="ref">sso/widgets/injection/login-sso</span>
+      <span class="ref">§CF-2 Sign-out &amp; Retry</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url" id="s4-url">https://staff.northwind.example/login?returnUrl=%2Fbackend%2Fsales%2Forders</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="Staff login state">
+          <button type="button" role="tab" aria-selected="true" data-login-tab="sso-auth0">SSO (Auth0)</button>
+          <button type="button" role="tab" aria-selected="false" data-login-tab="sso-cf">SSO (Cloudflare)</button>
+          <button type="button" role="tab" aria-selected="false" data-login-tab="signed-out">Signed out</button>
+          <button type="button" role="tab" aria-selected="false" data-login-tab="retry">SSO error</button>
+          <button type="button" role="tab" aria-selected="false" data-login-tab="password">Recovery</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="om-auth-canvas">
+      <div class="om-auth-card">
+        <div class="om-auth-head">
+          <svg class="om-brand-svg" width="64" height="64" aria-hidden="true"><use href="#om-logo"/></svg>
+          <div>
+            <h1>Open Mercato</h1>
+            <p style="margin-top:0.25rem">Access your workspace</p>
+          </div>
+        </div>
+
+        <div class="om-auth-body">
+          <!-- Signed-out banner (only in signed-out state) -->
+          <div class="alert alert-info da-hidden" id="s4-signed-out-alert">
+            <svg><use href="#ic-info"/></svg>
+            <div>
+              <div class="alert-title">You’re signed out</div>
+              <div>Your Open Mercato session has ended. Automatic SSO is paused for this browser until you sign in again.</div>
+            </div>
+          </div>
+
+          <!-- Error banner (only in retry state) -->
+          <div class="alert alert-error da-hidden" id="s4-error-alert" role="alert">
+            <svg><use href="#ic-warn"/></svg>
+            <div>
+              <div class="alert-title">SSO login failed. Please try again.</div>
+              <div>Automatic sign-in could not be completed (identity mismatch or expired login state). Automatic redirects are paused — retry explicitly below.</div>
+            </div>
+          </div>
+
+          <!-- Private recovery banner (only in password break-glass state) -->
+          <div class="alert alert-warning da-hidden" id="s4-recovery-alert">
+            <svg><use href="#ic-lock"/></svg>
+            <div>
+              <div class="alert-title">Private operator recovery host</div>
+              <div>Reachable only from the operator network. Native password + MFA break-glass policy applies.</div>
+            </div>
+          </div>
+
+          <!-- Email field -->
+          <div class="field">
+            <label for="s4-email">Email</label>
+            <input id="s4-email" class="input" type="email" value="anna.kowalczyk@northwind.example" />
+          </div>
+
+          <!-- SSO HRD injection widget (matches login-sso/widget.client.tsx) -->
+          <div class="alert alert-info" id="s4-sso-widget" style="padding:0.5rem 0.75rem;justify-content:center;text-align:center;font-size:0.75rem">
+            <span id="s4-sso-widget-text">SSO is enabled for this account · Auth0 OIDC</span>
+          </div>
+
+          <!-- Password + Remember me (shown only in Recovery/Password state) -->
+          <div class="field da-hidden" id="s4-password-wrap">
+            <label for="s4-password">Password</label>
+            <input id="s4-password" class="input" type="password" value="••••••••••••" />
+          </div>
+          <label class="row da-hidden" id="s4-remember-wrap" style="font-size:0.75rem;color:var(--muted-foreground)">
+            <input type="checkbox" style="accent-color:var(--accent-indigo)" />
+            <span>Remember me</span>
+          </label>
+
+          <!-- Primary CTA -->
+          <button class="btn btn-primary" id="s4-submit" type="button" data-goto="s5" data-mfa-source="auth0">
+            Continue with SSO
+          </button>
+
+          <!-- Secondary recovery / forgot links -->
+          <div class="between" id="s4-foot-links" style="font-size:0.75rem;color:var(--muted-foreground)">
+            <button type="button" class="form-header-back" id="s4-secondary-link" data-goto="s2">
+              <svg><use href="#ic-shield"/></svg> Return to edge gate
+            </button>
+            <button type="button" class="form-header-back" id="s4-sim-error" data-login-tab="retry">
+              Simulate SSO error
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Matches <code class="t-mono">packages/core/src/modules/auth/frontend/login.tsx</code> and <code class="t-mono">packages/enterprise/src/modules/sso/widgets/injection/login-sso/widget.client.tsx</code>: entering a configured domain email triggers HRD, displays the SSO info notice, hides the password field, and switches the CTA to <strong>Continue with SSO</strong>.</span></div>
+    <div class="note"><b>2</b><span>After local sign-out or a failed automatic Cloudflare handoff, automatic redirection stays suppressed so the browser never enters a redirect loop; clicking <strong>Continue with SSO</strong> runs the same protected-host handoff explicitly.</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s5: Open Mercato MFA Challenge ═══════════════════════ -->
+<section class="screen" id="s5">
+  <div class="screen-meta">
+    <h2>5. Open Mercato two-factor authentication challenge (MFA)</h2>
+    <p>Phase 2 routes Enterprise SSO callbacks through Open Mercato’s canonical Security MFA challenge before issuing staff session cookies, preserving SSO provenance and re-checking live authority on completion.</p>
+    <div class="screen-refs">
+      <span class="ref">security/components/MfaChallengePanel.tsx</span>
+      <span class="ref">security/components/TotpChallengeVerify.tsx</span>
+      <span class="ref">§CF-2 Step 4 — Application MFA</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">https://staff.northwind.example/login?step=mfa&amp;returnUrl=%2Fbackend%2Fsales%2Forders</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="MFA challenge state">
+          <button type="button" role="tab" aria-selected="true" data-mfa-tab="ready">TOTP Ready</button>
+          <button type="button" role="tab" aria-selected="false" data-mfa-tab="error">Invalid Code</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="om-auth-canvas">
+      <div class="om-auth-card">
+        <div class="om-auth-head" style="padding-bottom:1rem">
+          <svg class="om-brand-svg" width="56" height="56" aria-hidden="true"><use href="#om-logo"/></svg>
+          <div>
+            <h1>Two-factor authentication</h1>
+            <p style="margin-top:0.375rem">Enter the code from your two-factor authentication app or browser extension below.</p>
+          </div>
+          <span class="badge badge-info" id="s5-provenance-badge"><span class="dot"></span>SSO verified · Cloudflare Access (Google Workspace)</span>
+        </div>
+
+        <div class="om-auth-body">
+          <div class="alert alert-error da-hidden" id="s5-error-alert" role="alert">
+            <svg><use href="#ic-warn"/></svg>
+            <div>
+              <div class="alert-title">Invalid verification code</div>
+              <div>The 6-digit code was rejected or has expired. Enter a fresh code or return to staff sign-in to retry.</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="s5-totp">Verification code</label>
+            <input id="s5-totp" class="input om-mfa-code" inputmode="numeric" maxlength="6" value="482915" placeholder="XXXXXX" autocomplete="one-time-code" />
+          </div>
+
+          <button class="btn btn-primary" type="button" id="s5-verify-btn" data-goto="s6">
+            Verify
+          </button>
+
+          <!-- Expandable More options (matches MfaChallengePanel.tsx) -->
+          <div>
+            <button type="button" class="om-mfa-more-toggle" id="s5-more-toggle" aria-expanded="false" aria-controls="s5-more-panel">
+              <span>More options</span>
+              <svg><use href="#ic-chevron-down"/></svg>
+            </button>
+            <div class="om-mfa-methods da-hidden" id="s5-more-panel" style="margin-top:0.5rem">
+              <button type="button" class="om-mfa-method-btn" aria-current="true" data-mfa-method="totp">
+                <svg><use href="#ic-smartphone"/></svg> Authenticator app (TOTP)
+              </button>
+              <button type="button" class="om-mfa-method-btn" aria-current="false" data-mfa-method="passkey">
+                <svg><use href="#ic-fingerprint"/></svg> Security key / Passkey
+              </button>
+              <button type="button" class="om-mfa-method-btn" aria-current="false" data-mfa-method="email">
+                <svg><use href="#ic-mail"/></svg> Email verification code
+              </button>
+              <button type="button" class="om-mfa-method-btn" aria-current="false" data-mfa-method="recovery">
+                <svg><use href="#ic-key"/></svg> 2FA recovery code
+              </button>
+            </div>
+          </div>
+
+          <div class="between" style="padding-top:0.25rem;font-size:0.75rem">
+            <button type="button" class="form-header-back" data-goto="s4" data-login-mode="retry">
+              <svg><use href="#ic-arrow-left"/></svg> Back to sign in
+            </button>
+            <button type="button" class="form-header-back" data-mfa-tab="error">
+              Simulate failed check
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Cloudflare perimeter MFA and Open Mercato application MFA are enforced independently. Staff session cookies are minted only after Open Mercato’s challenge succeeds and live authority checks pass again.</span></div>
+    <div class="note"><b>2</b><span>Clicking <strong>More options</strong> reveals the existing Security module challenge providers (TOTP, Passkey, Email OTP, 2FA recovery code).</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s6: Staff Backend — Orders ═══════════════════════ -->
+<section class="screen" id="s6">
+  <div class="screen-meta">
+    <h2>6. Open Mercato staff backend — restored deep link (Orders)</h2>
+    <p>After perimeter admission, SSO verification, and required MFA complete, the staff member arrives at their originally requested page inside Open Mercato’s standard backend shell.</p>
+    <div class="screen-refs">
+      <span class="ref">packages/ui/src/backend/AppShell.tsx</span>
+      <span class="ref">sales/backend/sales/orders/page.tsx</span>
+      <span class="ref">§CF-2 Deep-link restoration &amp; sign-out</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">https://staff.northwind.example/backend/sales/orders</span>
+      </div>
+      <div class="frame-bar-controls">
+        <span class="badge badge-success"><span class="dot"></span>Staff session active</span>
+      </div>
+    </div>
+
+    <div class="app">
+      <aside class="sidebar">
+        <a class="sidebar-brand-om" href="#s1" data-goto="s1">
+          <svg class="om-brand-svg" width="32" height="32" aria-hidden="true"><use href="#om-logo"/></svg>
+          <span class="sidebar-brand-meta">
+            <span class="sidebar-brand-name">Open Mercato</span>
+            <span class="sidebar-brand-org">Northwind EU</span>
+          </span>
+        </a>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search <span class="kbd" style="margin-left:auto">⌘K</span></div>
+        <nav class="sidebar-nav" aria-label="Backend navigation">
+          <div class="nav-group"><span>Sales</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-shopping-bag"/></svg> Orders</span>
+            <span class="nav-item"><svg><use href="#ic-file-text"/></svg> Quotes</span>
+            <span class="nav-item"><svg><use href="#ic-users"/></svg> Customers</span>
+          </div>
+          <div class="nav-group" style="margin-top:0.5rem"><span>Catalog</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item"><svg><use href="#ic-package"/></svg> Products</span>
+          </div>
+          <div class="nav-sep"></div>
+          <div class="nav-group"><span>Settings &amp; Security</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item"><svg><use href="#ic-shield"/></svg> Users &amp; MFA</span>
+            <button type="button" class="nav-item" style="border:0;background:transparent;text-align:left" data-goto="s8" data-sso-preset="cloudflare">
+              <svg><use href="#ic-key"/></svg> Single Sign-On
+            </button>
+            <span class="nav-item"><svg><use href="#ic-log-in"/></svg> Sign-in activity</span>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Sales</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Orders</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg><use href="#ic-search"/></svg> Search orders, customers… <span class="kbd" style="margin-left:auto">⌘K</span></div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg><use href="#ic-bell"/></svg></button>
+            <span class="ai-dot" title="AI Assistant" aria-hidden="true"></span>
+            <div class="topbar-user-group">
+              <span class="avatar" title="Anna Kowalczyk">AK</span>
+              <button class="btn btn-outline btn-sm" type="button" data-goto="s4" data-login-mode="signed-out">
+                <svg><use href="#ic-log-out"/></svg> Sign out
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main class="page">
+          <div class="om-flash" id="s6-session-flash">
+            <div class="row">
+              <svg><use href="#ic-check-circle"/></svg>
+              <span id="s6-session-text">Signed in via <strong>Cloudflare Access + Enterprise SSO</strong> (MFA verified). Deep link <code class="t-mono">/backend/sales/orders</code> restored.</span>
+            </div>
+            <button class="icon-btn" type="button" aria-label="Dismiss" id="s6-dismiss-flash"><svg><use href="#ic-x"/></svg></button>
+          </div>
+
+          <div class="card dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Orders</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-outline btn-sm" type="button" data-goto="s8" data-sso-preset="cloudflare">
+                    <svg><use href="#ic-key"/></svg> SSO Settings
+                  </button>
+                  <button class="btn btn-primary btn-sm" type="button">
+                    <svg><use href="#ic-plus"/></svg> Create order
+                  </button>
+                </div>
+              </div>
+              <div class="dt-toolbar">
+                <div class="dt-toolbar-row">
+                  <input class="input dt-search" type="search" placeholder="Search by order number or customer…" aria-label="Search orders" />
+                  <span class="chip chip-active">All statuses</span>
+                  <span class="chip">Confirmed</span>
+                  <span class="chip">Pending payment</span>
+                  <div class="dt-toolbar-right">
+                    <span class="t-hint">RBAC: <code class="t-mono">sales.orders.view</code></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="scroll-x">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Order</th>
+                    <th>Customer</th>
+                    <th>Status</th>
+                    <th>Channel</th>
+                    <th>Created</th>
+                    <th class="right">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="t-mono strong">ORD-2026-1047</td>
+                    <td>Atelier Nord SARL</td>
+                    <td><span class="badge badge-success"><span class="dot"></span>Confirmed</span></td>
+                    <td>B2B Portal</td>
+                    <td class="muted num">2 Dec 2026, 16:42</td>
+                    <td class="right num strong">€4,280.00</td>
+                  </tr>
+                  <tr>
+                    <td class="t-mono strong">ORD-2026-1046</td>
+                    <td>Fjord Supply AS</td>
+                    <td><span class="badge badge-info"><span class="dot"></span>Fulfillment</span></td>
+                    <td>Direct Sales</td>
+                    <td class="muted num">2 Dec 2026, 15:18</td>
+                    <td class="right num strong">€1,940.50</td>
+                  </tr>
+                  <tr>
+                    <td class="t-mono strong">ORD-2026-1045</td>
+                    <td>Baltic Studio Sp. z o.o.</td>
+                    <td><span class="badge badge-warning"><span class="dot"></span>Pending payment</span></td>
+                    <td>Storefront</td>
+                    <td class="muted num">2 Dec 2026, 13:05</td>
+                    <td class="right num strong">€865.00</td>
+                  </tr>
+                  <tr>
+                    <td class="t-mono strong">ORD-2026-1044</td>
+                    <td>Kestrel Logistics GmbH</td>
+                    <td><span class="badge badge-success"><span class="dot"></span>Shipped</span></td>
+                    <td>B2B Portal</td>
+                    <td class="muted num">1 Dec 2026, 18:22</td>
+                    <td class="right num strong">€12,610.00</td>
+                  </tr>
+                  <tr>
+                    <td class="t-mono strong">ORD-2026-1043</td>
+                    <td>Vesterbro Design ApS</td>
+                    <td><span class="badge badge-neutral"><span class="dot"></span>Draft</span></td>
+                    <td>Direct Sales</td>
+                    <td class="muted num">1 Dec 2026, 14:49</td>
+                    <td class="right num strong">€2,150.00</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dt-foot">
+              <span class="muted num">Showing 1–5 of 48 orders</span>
+              <span class="t-hint">Tenant: Northwind EU · Session bound to staff.northwind.example</span>
+            </div>
+          </div>
+        </main>
+
+        <footer class="app-foot">
+          <span>Open Mercato Enterprise</span>
+          <span>Terms</span>
+          <span>Privacy</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Click <strong>Sign out</strong> in the topbar to verify the signed-out landing state (screen 4), where local session revocation suppresses automatic Cloudflare SSO loops.</span></div>
+    <div class="note"><b>2</b><span>Click <strong>Single Sign-On</strong> in the sidebar (or <strong>SSO Settings</strong> in the table header) to open the Enterprise SSO configuration page (screen 8).</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s7: Customer Portal Login ═══════════════════════ -->
+<section class="screen" id="s7">
+  <div class="screen-meta">
+    <h2>7. Customer portal sign-in (isolated customer identity)</h2>
+    <p>Reuses Open Mercato’s existing <code class="t-mono">PortalShell</code> and <code class="t-mono">PortalLoginPage</code>. Portal customers always authenticate with Customer Accounts — staff SSO and perimeter assertions never mint portal sessions.</p>
+    <div class="screen-refs">
+      <span class="ref">packages/ui/src/portal/PortalShell.tsx</span>
+      <span class="ref">portal/frontend/[orgSlug]/portal/login/page.tsx</span>
+      <span class="ref">§P-1 Portal custom domain isolation</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url" id="s7-url">https://portal.northwind.example/northwind/portal/login</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="Portal perimeter mode">
+          <button type="button" role="tab" aria-selected="true" data-portal-tab="open">Open portal host</button>
+          <button type="button" role="tab" aria-selected="false" data-portal-tab="protected">Protected portal host</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="portal-shell">
+      <header class="portal-header">
+        <div class="portal-header-inner">
+          <div class="portal-brand">
+            <svg class="om-brand-svg" width="28" height="28" aria-hidden="true"><use href="#om-logo"/></svg>
+            <span>Northwind EU</span>
+          </div>
+          <nav class="row" aria-label="Portal primary">
+            <button class="btn btn-ghost btn-sm" type="button">Log In</button>
+            <button class="btn btn-primary btn-sm" type="button">Sign Up</button>
+          </nav>
+        </div>
+      </header>
+
+      <main class="portal-main">
+        <div class="portal-form-wrap">
+          <div class="alert alert-info da-hidden" id="s7-perimeter-alert">
+            <svg><use href="#ic-shield"/></svg>
+            <div>
+              <div class="alert-title">Portal perimeter admitted</div>
+              <div>Cloudflare Access admitted <code class="t-mono">portal.northwind.example</code>. Sign in with your customer account below — staff SSO does not apply to the portal.</div>
+            </div>
+          </div>
+
+          <div style="text-align:center">
+            <h1 style="font-size:1.5rem;font-weight:700;letter-spacing:-0.02em;margin:0">Sign In</h1>
+            <p class="muted" style="margin:0.375rem 0 0;font-size:0.875rem">Enter your credentials to access the portal.</p>
+          </div>
+
+          <div class="om-flash da-hidden" id="s7-signed-in-flash">
+            <div class="row">
+              <svg><use href="#ic-check-circle"/></svg>
+              <span>Customer session issued for <strong>claire.dupont@atelier-nord.example</strong> (Customer Accounts cookie, scoped to Northwind EU).</span>
+            </div>
+          </div>
+
+          <form class="stack-4" id="s7-form">
+            <div class="field">
+              <label for="s7-email" class="t-overline">Email</label>
+              <input id="s7-email" class="input" type="email" value="claire.dupont@atelier-nord.example" placeholder="you@example.com" />
+            </div>
+
+            <div class="field">
+              <label for="s7-password" class="t-overline">Password</label>
+              <input id="s7-password" class="input" type="password" value="••••••••••••" />
+            </div>
+
+            <button class="btn btn-primary" type="submit" style="width:100%;height:2.5rem;margin-top:0.25rem">
+              Sign In
+            </button>
+
+            <p class="muted" style="text-align:center;margin:0.75rem 0 0;font-size:0.875rem">
+              Don’t have an account? <span style="color:var(--foreground);font-weight:500;text-decoration:underline;text-underline-offset:4px">Sign up</span>
+            </p>
+          </form>
+        </div>
+      </main>
+
+      <footer class="portal-footer">
+        <div class="portal-footer-inner">
+          <span class="row">
+            <svg class="om-brand-svg" width="20" height="20" aria-hidden="true"><use href="#om-logo"/></svg>
+            <strong style="color:var(--foreground)">Northwind EU</strong>
+          </span>
+          <span>© 2026 All rights reserved.</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>When portal protection is enabled, legacy slug aliases on open hosts redirect to or are rejected in favor of the verified canonical portal hostname (<code class="t-mono">portal.northwind.example</code>).</span></div>
+    <div class="note"><b>2</b><span>Notice that no staff SSO button or automatic redirect appears here: customer portal authentication remains exclusively owned by Customer Accounts.</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ s8: Enterprise SSO Settings ═══════════════════════ -->
+<section class="screen" id="s8">
+  <div class="screen-meta">
+    <h2>8. Enterprise SSO settings — existing OIDC configuration screen</h2>
+    <p>Reuses Open Mercato’s existing <code class="t-mono">/backend/sso/config/[id]</code> detail view. Switch between the Cloudflare OIDC and Auth0 OIDC examples and inspect all five configuration tabs.</p>
+    <div class="screen-refs">
+      <span class="ref">packages/enterprise/src/modules/sso/backend/sso/config/[id]/page.tsx</span>
+      <span class="ref">§CF-2 Staff OIDC config</span>
+      <span class="ref">§Auth0 Compatibility</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-bar-left">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url" id="s8-url">https://staff.northwind.example/backend/sso/config/sso-cf-01</span>
+      </div>
+      <div class="frame-bar-controls">
+        <div class="segmented" role="tablist" aria-label="SSO configuration preset">
+          <button type="button" role="tab" aria-selected="true" data-sso-preset-btn="cloudflare">Cloudflare OIDC</button>
+          <button type="button" role="tab" aria-selected="false" data-sso-preset-btn="auth0">Auth0 OIDC</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="app">
+      <aside class="sidebar">
+        <a class="sidebar-brand-om" href="#s1" data-goto="s1">
+          <svg class="om-brand-svg" width="32" height="32" aria-hidden="true"><use href="#om-logo"/></svg>
+          <span class="sidebar-brand-meta">
+            <span class="sidebar-brand-name">Open Mercato</span>
+            <span class="sidebar-brand-org">Northwind EU</span>
+          </span>
+        </a>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search <span class="kbd" style="margin-left:auto">⌘K</span></div>
+        <nav class="sidebar-nav" aria-label="Settings navigation">
+          <div class="nav-group"><span>Sales</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <button type="button" class="nav-item" style="border:0;background:transparent;text-align:left" data-goto="s6">
+              <svg><use href="#ic-shopping-bag"/></svg> Orders
+            </button>
+          </div>
+          <div class="nav-sep"></div>
+          <div class="nav-group"><span>Settings &amp; Security</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item"><svg><use href="#ic-users"/></svg> Users &amp; Roles</span>
+            <span class="nav-item"><svg><use href="#ic-shield"/></svg> MFA Enforcement</span>
+            <span class="nav-item active"><svg><use href="#ic-key"/></svg> Single Sign-On</span>
+            <span class="nav-item"><svg><use href="#ic-log-in"/></svg> Sign-in activity</span>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Settings</span><svg><use href="#ic-chevron-right"/></svg>
+              <span>Single Sign-On</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here" id="s8-crumb">Cloudflare Staff OIDC</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg><use href="#ic-search"/></svg> Search… <span class="kbd" style="margin-left:auto">⌘K</span></div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg><use href="#ic-bell"/></svg></button>
+            <span class="ai-dot" aria-hidden="true"></span>
+            <span class="avatar">AK</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <div class="sso-detail-wrap">
+            <!-- Flash message for interactive actions (Verify Discovery / Save) -->
+            <div class="om-flash da-hidden" id="s8-flash" role="status">
+              <div class="row">
+                <svg><use href="#ic-check-circle"/></svg>
+                <span id="s8-flash-text">Discovery successful — issuer is reachable</span>
+              </div>
+              <button class="icon-btn" type="button" aria-label="Dismiss" id="s8-flash-close"><svg><use href="#ic-x"/></svg></button>
+            </div>
+
+            <!-- FormHeader (matches packages/enterprise/src/modules/sso/backend/sso/config/[id]/page.tsx) -->
+            <div class="form-header">
+              <button type="button" class="form-header-back" data-goto="s1">
+                <svg><use href="#ic-arrow-left"/></svg> Back to SSO
+              </button>
+              <div class="form-header-row">
+                <div class="form-header-title">
+                  <h1 class="t-page-title" id="s8-title">Cloudflare Staff OIDC</h1>
+                  <span class="badge badge-success" id="s8-status-badge"><span class="dot"></span>Active</span>
+                </div>
+                <div class="row wrap">
+                  <button class="btn btn-outline btn-sm" type="button" id="s8-test-btn">Verify Discovery</button>
+                  <button class="btn btn-outline btn-sm" type="button" id="s8-toggle-active">Deactivate</button>
+                  <button class="btn btn-outline btn-sm" type="button" style="color:var(--destructive)" id="s8-delete-btn">Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tabs -->
+            <div class="sso-tabs" role="tablist" aria-label="SSO configuration sections">
+              <button type="button" role="tab" aria-selected="true" data-sso-tab="general">General</button>
+              <button type="button" role="tab" aria-selected="false" data-sso-tab="domains">Domains</button>
+              <button type="button" role="tab" aria-selected="false" data-sso-tab="roles">Role Mappings</button>
+              <button type="button" role="tab" aria-selected="false" data-sso-tab="scim">Provisioning</button>
+              <button type="button" role="tab" aria-selected="false" data-sso-tab="activity">Activity</button>
+            </div>
+
+            <!-- Tab 1: General -->
+            <div class="stack-4" id="s8-panel-general">
+              <div class="card card-pad">
+                <h2 class="sso-section-title">OIDC Settings</h2>
+                <div class="stack-4">
+                  <div class="field">
+                    <label for="s8-name">Configuration Name</label>
+                    <input id="s8-name" class="input" type="text" value="Cloudflare Staff OIDC" />
+                  </div>
+                  <div class="field">
+                    <label for="s8-protocol">Protocol</label>
+                    <input id="s8-protocol" class="input" type="text" value="OIDC" disabled style="background:var(--muted);color:var(--muted-foreground)" />
+                  </div>
+                  <div class="field">
+                    <label for="s8-issuer">Issuer URL</label>
+                    <input id="s8-issuer" class="input t-mono" type="url" value="https://northwind.cloudflareaccess.com/cdn-cgi/access/sso/oidc/cf-app-9a4b2c" />
+                  </div>
+                  <div class="field">
+                    <label for="s8-client-id">Client ID</label>
+                    <input id="s8-client-id" class="input t-mono" type="text" value="om_cf_oidc_northwind_staff_v1" />
+                  </div>
+                  <div class="field">
+                    <label>Client Secret</label>
+                    <div class="row wrap" id="s8-secret-display">
+                      <span class="muted">Client secret is configured</span>
+                      <button class="btn btn-outline btn-sm" type="button" id="s8-change-secret">Change</button>
+                    </div>
+                    <div class="row wrap da-hidden" id="s8-secret-edit">
+                      <input class="input" type="password" placeholder="Enter new secret to replace existing" style="max-width:22rem" />
+                      <button class="btn btn-ghost btn-sm" type="button" id="s8-cancel-secret">Cancel</button>
+                    </div>
+                  </div>
+
+                  <div class="stack-3" style="padding-top:0.25rem">
+                    <label class="sso-check-row">
+                      <input type="checkbox" id="s8-jit" />
+                      <div>
+                        <div class="t-label">Just-in-Time Provisioning</div>
+                        <div class="t-hint">Off by default — only existing authorized staff accounts can sign in.</div>
+                      </div>
+                    </label>
+                    <label class="sso-check-row">
+                      <input type="checkbox" id="s8-autolink" checked />
+                      <div>
+                        <div class="t-label">Auto-link by Email</div>
+                        <div class="t-hint">Allow verified-email linking to an existing staff account within this organization.</div>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="row" style="padding-top:0.5rem">
+                    <button class="btn btn-primary btn-sm" type="button" id="s8-save-btn">Save</button>
+                    <span class="t-hint">Callback: <code class="t-mono">https://staff.northwind.example/api/sso/callback/oidc</code></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Operator-managed deployment profile binding callout -->
+              <div class="alert alert-info">
+                <svg><use href="#ic-shield"/></svg>
+                <div style="flex:1">
+                  <div class="alert-title" id="s8-binding-title">Deployment profile binding (operator-managed)</div>
+                  <div id="s8-binding-desc">The Enterprise deployment profile binds this configuration to <code class="t-mono">staff.northwind.example</code> and controls whether automatic Cloudflare-to-SSO sign-in starts. Direct generic initiation outside the protected host is rejected.</div>
+                  <dl class="sso-kv-grid">
+                    <div><dt>Surface host</dt><dd class="t-mono" id="s8-bind-host">staff.northwind.example</dd></div>
+                    <div><dt>Perimeter adapter</dt><dd class="t-mono" id="s8-bind-adapter">cloudflare-access</dd></div>
+                    <div><dt>Auto staff handoff</dt><dd id="s8-bind-auto">Enabled (Phase 2 pilot verified)</dd></div>
+                    <div><dt>Application MFA</dt><dd>Enforced before session issuance</dd></div>
+                  </dl>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Domains -->
+            <div class="card card-pad da-hidden" id="s8-panel-domains">
+              <h2 class="sso-section-title">Allowed Domains</h2>
+              <p class="muted" style="margin:0 0 1rem">Users with email addresses matching these domains will be routed to this SSO configuration on staff login.</p>
+              <div class="row" style="margin-bottom:1rem">
+                <input class="input" type="text" placeholder="example.com" aria-label="Add allowed domain" style="max-width:20rem" />
+                <button class="btn btn-outline btn-sm" type="button">Add</button>
+              </div>
+              <div class="stack-2">
+                <div class="sso-domain-row">
+                  <code class="t-mono">northwind.example</code>
+                  <button class="btn btn-ghost btn-sm" type="button">Remove</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 3: Role Mappings -->
+            <div class="card card-pad da-hidden" id="s8-panel-roles">
+              <h2 class="sso-section-title">Role Mappings</h2>
+              <p class="muted" style="margin:0 0 1rem">Map IdP app role names to local roles. Only explicitly mapped IdP roles grant local roles; manually assigned roles are preserved.</p>
+              <div class="row wrap" style="margin-bottom:1rem">
+                <input class="input" type="text" placeholder="e.g. OpenMercato.Admin" aria-label="IdP Role Name" style="flex:1;min-width:12rem" />
+                <select class="select" aria-label="Local Role" style="flex:1;min-width:10rem">
+                  <option>admin</option>
+                  <option>sales_manager</option>
+                  <option>operations</option>
+                </select>
+                <button class="btn btn-outline btn-sm" type="button">Add</button>
+              </div>
+              <div class="empty" style="padding:1.75rem 1rem">
+                <p class="strong" style="margin:0">No role mappings configured</p>
+                <p class="muted" style="margin:0;max-width:48ch">Users will not receive SSO-sourced roles until an IdP role is explicitly mapped to a local role. Staff permissions continue through live Open Mercato RBAC.</p>
+              </div>
+            </div>
+
+            <!-- Tab 4: Provisioning -->
+            <div class="card card-pad da-hidden" id="s8-panel-scim">
+              <h2 class="sso-section-title">Provisioning &amp; SCIM</h2>
+              <div class="alert alert-info" style="margin-bottom:1rem">
+                <svg><use href="#ic-info"/></svg>
+                <div>
+                  <div class="alert-title">Existing staff only (JIT &amp; SCIM off)</div>
+                  <div>This deployment links existing staff accounts by verified email without creating new users automatically.</div>
+                </div>
+              </div>
+              <dl class="sso-kv-grid">
+                <div><dt>Just-in-Time Provisioning</dt><dd>Disabled</dd></div>
+                <div><dt>SCIM Directory Sync</dt><dd>No active tokens</dd></div>
+                <div><dt>Authority ceiling</dt><dd>Live Open Mercato RBAC</dd></div>
+              </dl>
+            </div>
+
+            <!-- Tab 5: Activity -->
+            <div class="card dt da-hidden" id="s8-panel-activity">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Recent SSO Activity</h2>
+                  <span class="t-hint">Scoped to this configuration</span>
+                </div>
+              </div>
+              <div class="scroll-x">
+                <table class="table">
+                  <thead>
+                    <tr><th>Time</th><th>Event</th><th>User</th><th>Result</th></tr>
+                  </thead>
+                  <tbody id="s8-activity-body">
+                    <tr>
+                      <td class="muted num">2 Dec 2026, 16:40</td>
+                      <td>OIDC handoff + MFA completed</td>
+                      <td class="t-mono">anna.kowalczyk@northwind.example</td>
+                      <td><span class="badge badge-success"><span class="dot"></span>Success</span></td>
+                    </tr>
+                    <tr>
+                      <td class="muted num">2 Dec 2026, 15:12</td>
+                      <td>OIDC discovery verification</td>
+                      <td class="t-mono">admin@northwind.example</td>
+                      <td><span class="badge badge-info"><span class="dot"></span>Reachable</span></td>
+                    </tr>
+                    <tr>
+                      <td class="muted num">2 Dec 2026, 11:04</td>
+                      <td>Callback rejected (state expired)</td>
+                      <td class="t-mono">marek.lindqvist@northwind.example</td>
+                      <td><span class="badge badge-error"><span class="dot"></span>Denied</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <footer class="app-foot">
+          <span>Open Mercato Enterprise</span>
+          <span>Terms</span>
+          <span>Privacy</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>No new database entities or settings screens are introduced by this spec: operators configure Cloudflare Access for SaaS or Auth0 using the existing Enterprise SSO OIDC UI, while deployment-level host bindings live in operator-managed deployment configuration.</span></div>
+    <div class="note"><b>2</b><span>Toggle <strong>Cloudflare OIDC</strong> vs <strong>Auth0 OIDC</strong> in the frame bar and click <strong>Verify Discovery</strong> or switch tabs to inspect each real section from <code class="t-mono">config/[id]/page.tsx</code>.</span></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function () {
+  /* ── Theme toggle ─────────────────────────────────────────────── */
+  var themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      document.documentElement.classList.toggle('dark');
+    });
+  }
+
+  /* ── Screen 1: Overview provider + 3-surface matrix ───────────── */
+  var ovState = { provider: 'cloudflare', staff: true, frontend: false, portal: false };
+  function renderOverview() {
+    var isCf = ovState.provider === 'cloudflare';
+    var provBadge = document.getElementById('ov-provider-badge');
+    var handoffBadge = document.getElementById('ov-handoff-badge');
+    var vercelNote = document.getElementById('ov-vercel-note');
+    if (provBadge) {
+      provBadge.innerHTML = isCf
+        ? '<span class="dot"></span>Cloudflare Access · Enterprise adapter'
+        : '<span class="dot"></span>Vercel Deployment Protection · Enterprise adapter';
+    }
+    if (handoffBadge) {
+      handoffBadge.className = isCf ? 'badge badge-success' : 'badge badge-neutral';
+      handoffBadge.innerHTML = isCf
+        ? '<span class="dot"></span>Auto staff SSO: Available'
+        : '<span class="dot"></span>Auto staff SSO: Off (admission only)';
+    }
+    if (vercelNote) vercelNote.style.display = isCf ? 'none' : 'flex';
+
+    var labels = [];
+    ['staff', 'frontend', 'portal'].forEach(function (key) {
+      var on = ovState[key];
+      var card = document.getElementById('surf-' + key);
+      var gateEl = document.getElementById('surf-' + key + '-gate');
+      var authEl = document.getElementById('surf-' + key + '-auth');
+      if (card) card.setAttribute('data-enabled', String(on));
+      var badge = card ? card.querySelector('.badge') : null;
+      if (badge) {
+        badge.className = on ? 'badge badge-info' : 'badge badge-neutral';
+      }
+      var sw = document.querySelector('[data-surface-toggle="' + key + '"]');
+      if (sw) sw.setAttribute('aria-checked', String(on));
+      if (gateEl) {
+        if (on) {
+          gateEl.textContent = isCf
+            ? (key === 'staff' ? 'Cloudflare Access (Human JWT)' : 'Cloudflare Access (Surface AUD)')
+            : 'Vercel Project Protection';
+        } else {
+          gateEl.textContent = key === 'portal'
+            ? 'Open (custom-domain scoped)'
+            : 'Open (surface ownership enforced)';
+        }
+      }
+      if (authEl && key === 'staff') {
+        authEl.textContent = on
+          ? (isCf ? 'Auto Enterprise SSO + MFA' : 'Open Mercato Login / Auth0 OIDC + MFA')
+          : 'Open Mercato Staff Login + MFA';
+      }
+      labels.push((key[0].toUpperCase() + key.slice(1)) + ': ' + (on ? 'Protected' : 'Open'));
+    });
+    var summary = document.getElementById('ov-combo-summary');
+    if (summary) summary.textContent = labels.join(' · ');
+  }
+  document.querySelectorAll('[data-overview-provider]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      ovState.provider = btn.getAttribute('data-overview-provider');
+      document.querySelectorAll('[data-overview-provider]').forEach(function (b) {
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+      renderOverview();
+    });
+  });
+  document.querySelectorAll('[data-surface-toggle]').forEach(function (sw) {
+    sw.addEventListener('click', function () {
+      var key = sw.getAttribute('data-surface-toggle');
+      ovState[key] = !ovState[key];
+      renderOverview();
+    });
+  });
+
+  /* ── Screen 2: Cloudflare Access states ───────────────────────── */
+  function setCfState(state) {
+    var ch = document.getElementById('s2-challenge');
+    var dn = document.getElementById('s2-denied');
+    var url = document.getElementById('s2-url');
+    if (!ch || !dn) return;
+    var isDenied = state === 'denied';
+    ch.classList.toggle('da-hidden', isDenied);
+    dn.classList.toggle('da-hidden', !isDenied);
+    if (url) {
+      url.textContent = isDenied
+        ? 'https://northwind.cloudflareaccess.com/cdn-cgi/access/denied?ray=8f9a2b1c4d5e6f70-WAW'
+        : 'https://northwind.cloudflareaccess.com/cdn-cgi/access/login/staff.northwind.example';
+    }
+    document.querySelectorAll('[data-cf-tab]').forEach(function (b) {
+      if (b.getAttribute('role') === 'tab') {
+        b.setAttribute('aria-selected', String(b.getAttribute('data-cf-tab') === state));
+      }
+    });
+  }
+  document.querySelectorAll('[data-cf-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setCfState(btn.getAttribute('data-cf-tab')); });
+  });
+  document.querySelectorAll('[data-cf-state]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setCfState(btn.getAttribute('data-cf-state')); });
+  });
+
+  /* ── Screen 3: Vercel Protection states ───────────────────────── */
+  function setVcState(state) {
+    var ch = document.getElementById('s3-challenge');
+    var dn = document.getElementById('s3-denied');
+    var url = document.getElementById('s3-url');
+    if (!ch || !dn) return;
+    var isDenied = state === 'denied';
+    ch.classList.toggle('da-hidden', isDenied);
+    dn.classList.toggle('da-hidden', !isDenied);
+    if (url) {
+      url.textContent = isDenied
+        ? 'https://staff.northwind.example/backend/sales/orders (403 Forbidden)'
+        : 'https://vercel.com/sso-api?url=https://staff.northwind.example/backend/sales/orders';
+    }
+    document.querySelectorAll('[data-vc-tab]').forEach(function (b) {
+      if (b.getAttribute('role') === 'tab') {
+        b.setAttribute('aria-selected', String(b.getAttribute('data-vc-tab') === state));
+      }
+    });
+  }
+  document.querySelectorAll('[data-vc-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setVcState(btn.getAttribute('data-vc-tab')); });
+  });
+  document.querySelectorAll('[data-vc-state]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setVcState(btn.getAttribute('data-vc-state')); });
+  });
+
+  /* ── Screen 4: Open Mercato Staff Login states ────────────────── */
+  function setLoginMode(mode) {
+    var signedOut = document.getElementById('s4-signed-out-alert');
+    var errAlert = document.getElementById('s4-error-alert');
+    var recAlert = document.getElementById('s4-recovery-alert');
+    var ssoWidget = document.getElementById('s4-sso-widget');
+    var ssoWidgetText = document.getElementById('s4-sso-widget-text');
+    var pwWrap = document.getElementById('s4-password-wrap');
+    var remWrap = document.getElementById('s4-remember-wrap');
+    var submit = document.getElementById('s4-submit');
+    var url = document.getElementById('s4-url');
+    var emailInput = document.getElementById('s4-email');
+    if (!submit) return;
+
+    signedOut.classList.toggle('da-hidden', mode !== 'signed-out');
+    errAlert.classList.toggle('da-hidden', mode !== 'retry');
+    recAlert.classList.toggle('da-hidden', mode !== 'password');
+    pwWrap.classList.toggle('da-hidden', mode !== 'password');
+    remWrap.classList.toggle('da-hidden', mode !== 'password');
+    ssoWidget.classList.toggle('da-hidden', mode === 'password');
+
+    if (mode === 'sso-auth0') {
+      ssoWidgetText.textContent = 'SSO is enabled for this account · Auth0 OIDC';
+      submit.textContent = 'Continue with SSO';
+      submit.setAttribute('data-mfa-source', 'auth0');
+      url.textContent = 'https://staff.northwind.example/login?returnUrl=%2Fbackend%2Fsales%2Forders';
+      emailInput.value = 'anna.kowalczyk@northwind.example';
+    } else if (mode === 'sso-cf') {
+      ssoWidgetText.textContent = 'SSO is enabled for this account · Cloudflare Staff OIDC';
+      submit.textContent = 'Continue with SSO';
+      submit.setAttribute('data-mfa-source', 'cloudflare');
+      url.textContent = 'https://staff.northwind.example/login?returnUrl=%2Fbackend%2Fsales%2Forders';
+      emailInput.value = 'anna.kowalczyk@northwind.example';
+    } else if (mode === 'signed-out') {
+      ssoWidgetText.textContent = 'SSO is enabled for this account · Explicit sign-in required';
+      submit.textContent = 'Sign in again with SSO';
+      submit.setAttribute('data-mfa-source', 'cloudflare');
+      url.textContent = 'https://staff.northwind.example/login?loggedOut=1';
+      emailInput.value = 'anna.kowalczyk@northwind.example';
+    } else if (mode === 'retry') {
+      ssoWidgetText.textContent = 'SSO is enabled for this account · Automatic redirect paused';
+      submit.textContent = 'Try SSO sign-in again';
+      submit.setAttribute('data-mfa-source', 'cloudflare');
+      url.textContent = 'https://staff.northwind.example/login?error=sso_failed';
+      emailInput.value = 'anna.kowalczyk@northwind.example';
+    } else if (mode === 'password') {
+      submit.textContent = 'Sign in';
+      submit.setAttribute('data-mfa-source', 'recovery');
+      url.textContent = 'https://recovery.internal.northwind.example/login';
+      emailInput.value = 'ops-breakglass@northwind.example';
+    }
+
+    document.querySelectorAll('[data-login-tab]').forEach(function (b) {
+      if (b.getAttribute('role') === 'tab') {
+        b.setAttribute('aria-selected', String(b.getAttribute('data-login-tab') === mode));
+      }
+    });
+  }
+  document.querySelectorAll('[data-login-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setLoginMode(btn.getAttribute('data-login-tab')); });
+  });
+  document.querySelectorAll('[data-login-mode]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setLoginMode(btn.getAttribute('data-login-mode')); });
+  });
+
+  /* ── Screen 5: Open Mercato MFA states & provenance ───────────── */
+  function setMfaSource(src) {
+    var badge = document.getElementById('s5-provenance-badge');
+    var flash = document.getElementById('s6-session-text');
+    if (src === 'auth0') {
+      if (badge) badge.innerHTML = '<span class="dot"></span>SSO verified · Vercel Gate + Auth0 OIDC';
+      if (flash) flash.innerHTML = 'Signed in via <strong>Vercel Deployment Protection + Auth0 OIDC</strong> (MFA verified). Deep link <code class="t-mono">/backend/sales/orders</code> restored.';
+    } else if (src === 'recovery') {
+      if (badge) badge.innerHTML = '<span class="dot"></span>Break-glass password · Private recovery host';
+      if (flash) flash.innerHTML = 'Signed in via <strong>Private Recovery Host</strong> (password + MFA verified).';
+    } else {
+      if (badge) badge.innerHTML = '<span class="dot"></span>SSO verified · Cloudflare Access (Google Workspace)';
+      if (flash) flash.innerHTML = 'Signed in via <strong>Cloudflare Access + Enterprise SSO</strong> (MFA verified). Deep link <code class="t-mono">/backend/sales/orders</code> restored.';
+    }
+    var flashWrap = document.getElementById('s6-session-flash');
+    if (flashWrap) flashWrap.classList.remove('da-hidden');
+  }
+  document.querySelectorAll('[data-mfa-source]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setMfaSource(btn.getAttribute('data-mfa-source'));
+      setMfaTab('ready');
+    });
+  });
+
+  function setMfaTab(tab) {
+    var err = document.getElementById('s5-error-alert');
+    var input = document.getElementById('s5-totp');
+    if (err) err.classList.toggle('da-hidden', tab !== 'error');
+    if (input) input.classList.toggle('input-invalid', tab === 'error');
+    document.querySelectorAll('[data-mfa-tab]').forEach(function (b) {
+      if (b.getAttribute('role') === 'tab') {
+        b.setAttribute('aria-selected', String(b.getAttribute('data-mfa-tab') === tab));
+      }
+    });
+  }
+  document.querySelectorAll('[data-mfa-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setMfaTab(btn.getAttribute('data-mfa-tab')); });
+  });
+
+  var moreToggle = document.getElementById('s5-more-toggle');
+  var morePanel = document.getElementById('s5-more-panel');
+  if (moreToggle && morePanel) {
+    moreToggle.addEventListener('click', function () {
+      var expanded = moreToggle.getAttribute('aria-expanded') === 'true';
+      moreToggle.setAttribute('aria-expanded', String(!expanded));
+      morePanel.classList.toggle('da-hidden', expanded);
+    });
+  }
+  document.querySelectorAll('[data-mfa-method]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('[data-mfa-method]').forEach(function (b) {
+        b.setAttribute('aria-current', String(b === btn));
+      });
+    });
+  });
+
+  /* ── Screen 6: Orders flash dismiss ───────────────────────────── */
+  var s6Dismiss = document.getElementById('s6-dismiss-flash');
+  if (s6Dismiss) {
+    s6Dismiss.addEventListener('click', function () {
+      document.getElementById('s6-session-flash').classList.add('da-hidden');
+    });
+  }
+
+  /* ── Screen 7: Customer Portal mode + submit ──────────────────── */
+  document.querySelectorAll('[data-portal-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var mode = btn.getAttribute('data-portal-tab');
+      var alert = document.getElementById('s7-perimeter-alert');
+      var url = document.getElementById('s7-url');
+      if (alert) alert.classList.toggle('da-hidden', mode !== 'protected');
+      if (url) {
+        url.textContent = mode === 'protected'
+          ? 'https://portal.northwind.example/northwind/portal/login (Cloudflare Access admitted)'
+          : 'https://portal.northwind.example/northwind/portal/login';
+      }
+      document.querySelectorAll('[data-portal-tab]').forEach(function (b) {
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+    });
+  });
+  var s7Form = document.getElementById('s7-form');
+  if (s7Form) {
+    s7Form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      document.getElementById('s7-signed-in-flash').classList.remove('da-hidden');
+    });
+  }
+
+  /* ── Screen 8: Enterprise SSO Settings presets & tabs ─────────── */
+  var ssoPresets = {
+    cloudflare: {
+      url: 'https://staff.northwind.example/backend/sso/config/sso-cf-01',
+      title: 'Cloudflare Staff OIDC',
+      issuer: 'https://northwind.cloudflareaccess.com/cdn-cgi/access/sso/oidc/cf-app-9a4b2c',
+      clientId: 'om_cf_oidc_northwind_staff_v1',
+      bindingDesc: 'The Enterprise deployment profile binds this configuration to staff.northwind.example and controls whether automatic Cloudflare-to-SSO sign-in starts. Direct generic initiation outside the protected host is rejected.',
+      adapter: 'cloudflare-access',
+      auto: 'Enabled (Phase 2 pilot verified)'
+    },
+    auth0: {
+      url: 'https://staff.northwind.example/backend/sso/config/sso-auth0-01',
+      title: 'Auth0 Staff OIDC',
+      issuer: 'https://northwind-eu.eu.auth0.com/',
+      clientId: 'om_auth0_regular_web_app_v1',
+      bindingDesc: 'Staff use this existing Enterprise OIDC configuration after Vercel Deployment Protection admits them to northwind-staff-prod. Vercel protection is configured separately and does not trigger automatic staff sign-in.',
+      adapter: 'vercel-deployment-protection',
+      auto: 'Off — Vercel returns deployment admission only'
+    }
+  };
+  function setSsoPreset(key) {
+    var p = ssoPresets[key] || ssoPresets.cloudflare;
+    document.getElementById('s8-url').textContent = p.url;
+    document.getElementById('s8-crumb').textContent = p.title;
+    document.getElementById('s8-title').textContent = p.title;
+    document.getElementById('s8-name').value = p.title;
+    document.getElementById('s8-issuer').value = p.issuer;
+    document.getElementById('s8-client-id').value = p.clientId;
+    document.getElementById('s8-binding-desc').textContent = p.bindingDesc;
+    document.getElementById('s8-bind-adapter').textContent = p.adapter;
+    document.getElementById('s8-bind-auto').textContent = p.auto;
+    document.querySelectorAll('[data-sso-preset-btn]').forEach(function (b) {
+      b.setAttribute('aria-selected', String(b.getAttribute('data-sso-preset-btn') === key));
+    });
+  }
+  document.querySelectorAll('[data-sso-preset-btn]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setSsoPreset(btn.getAttribute('data-sso-preset-btn')); });
+  });
+  document.querySelectorAll('[data-sso-preset]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setSsoPreset(btn.getAttribute('data-sso-preset')); });
+  });
+
+  document.querySelectorAll('[data-sso-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = btn.getAttribute('data-sso-tab');
+      ['general', 'domains', 'roles', 'scim', 'activity'].forEach(function (id) {
+        var panel = document.getElementById('s8-panel-' + id);
+        if (panel) panel.classList.toggle('da-hidden', id !== target);
+      });
+      document.querySelectorAll('[data-sso-tab]').forEach(function (b) {
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+    });
+  });
+
+  function showSsoFlash(msg) {
+    var f = document.getElementById('s8-flash');
+    var t = document.getElementById('s8-flash-text');
+    if (f && t) {
+      t.textContent = msg;
+      f.classList.remove('da-hidden');
+    }
+  }
+  var testBtn = document.getElementById('s8-test-btn');
+  if (testBtn) testBtn.addEventListener('click', function () { showSsoFlash('Discovery successful — issuer is reachable (OIDC JWKS & authorization_endpoint verified).'); });
+  var saveBtn = document.getElementById('s8-save-btn');
+  if (saveBtn) saveBtn.addEventListener('click', function () { showSsoFlash('SSO configuration saved.'); });
+  var flashClose = document.getElementById('s8-flash-close');
+  if (flashClose) flashClose.addEventListener('click', function () { document.getElementById('s8-flash').classList.add('da-hidden'); });
+
+  var toggleActiveBtn = document.getElementById('s8-toggle-active');
+  var statusBadge = document.getElementById('s8-status-badge');
+  var isActive = true;
+  if (toggleActiveBtn && statusBadge) {
+    toggleActiveBtn.addEventListener('click', function () {
+      isActive = !isActive;
+      statusBadge.className = isActive ? 'badge badge-success' : 'badge badge-neutral';
+      statusBadge.innerHTML = isActive ? '<span class="dot"></span>Active' : '<span class="dot"></span>Inactive';
+      toggleActiveBtn.textContent = isActive ? 'Deactivate' : 'Activate';
+      showSsoFlash(isActive ? 'SSO configuration activated.' : 'SSO configuration deactivated.');
+    });
+  }
+  var deleteBtn = document.getElementById('s8-delete-btn');
+  if (deleteBtn) {
+    deleteBtn.addEventListener('click', function () {
+      showSsoFlash(isActive
+        ? 'Cannot delete an active SSO configuration — deactivate it first.'
+        : 'Ready to delete inactive SSO configuration (simulated).');
+    });
+  }
+  var changeSec = document.getElementById('s8-change-secret');
+  var cancelSec = document.getElementById('s8-cancel-secret');
+  if (changeSec && cancelSec) {
+    changeSec.addEventListener('click', function () {
+      document.getElementById('s8-secret-display').classList.add('da-hidden');
+      document.getElementById('s8-secret-edit').classList.remove('da-hidden');
+    });
+    cancelSec.addEventListener('click', function () {
+      document.getElementById('s8-secret-edit').classList.add('da-hidden');
+      document.getElementById('s8-secret-display').classList.remove('da-hidden');
+    });
+  }
+
+  renderOverview();
+})();
+</script>
+<script src="comments.js"></script>
+<script src="prototype.js"></script>
+</body>
+</html>
