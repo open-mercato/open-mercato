@@ -2,6 +2,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
+import crypto from 'node:crypto'
 import {
   admitIdempotencyKey,
   canonicalRequestDigest,
@@ -56,6 +57,15 @@ describe('canonicalRequestDigest', () => {
     expect(canonicalRequestDigest('ledger.accounts.create', { nested: { a: 2, b: 1 }, number: '101-1' })).toBe(left)
     expect(canonicalRequestDigest('ledger.accounts.create', { number: '101-2', nested: { b: 1, a: 2 } })).not.toBe(left)
     expect(canonicalRequestDigest('ledger.accounts.import_default_chart', { number: '101-1', nested: { b: 1, a: 2 } })).not.toBe(left)
+  })
+
+  it('orders keys by UTF-16 code units, not by locale, so the digest is the same in every environment', () => {
+    const body = { b: 5, 'é': 6, Z: 2, a: 4, _: 3, B: 1 }
+    const expected = crypto
+      .createHash('sha256')
+      .update('["ledger.accounts.create",{"B":1,"Z":2,"_":3,"a":4,"b":5,"é":6}]')
+      .digest('hex')
+    expect(canonicalRequestDigest('ledger.accounts.create', body)).toBe(expected)
   })
 })
 
