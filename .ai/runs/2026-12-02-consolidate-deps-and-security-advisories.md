@@ -44,11 +44,11 @@ Resolve all 50 open GitHub Dependabot security alerts (`#562`–`#611`, covering
 
 ### Phase 1: Dependency Bumps & Security Resolutions
 
-- [x] 1.1 Update workspace manifests, security resolutions, and yarn.lock with zero low+ advisories — undefined
+- [x] 1.1 Update workspace manifests, security resolutions, and yarn.lock with zero low+ advisories — 24f31f8cf4
 
 ### Phase 2: Full Validation & Compatibility Verification
 
-- [ ] 2.1 Verify affected package test suites (create-app tar v8, gus-regon fast-xml-parser, scripts)
+- [x] 2.1 Verify affected package test suites (create-app tar v8, gus-regon fast-xml-parser, scripts) — a8399b82d0, 0d3f834930
 - [ ] 2.2 Run full configured validation.commands gate
 
 ### Phase 3: Review, Finalize & Close Superseded PRs
