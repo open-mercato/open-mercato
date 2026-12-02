@@ -4,6 +4,7 @@ import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withRequiredFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/core/modules/wms/commands/shared'
+import { invalidateWmsInventoryEnricherCache } from '@open-mercato/core/modules/wms/lib/invalidateInventoryEnricherCache'
 import {
   reRunReservationInputSchema,
   type ReRunReservationInput,
@@ -37,6 +38,7 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       )
     }
     await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
+    await invalidateWmsInventoryEnricherCache(ctx.container, input.tenantId, 'all')
     return { ok: true }
   },
   async buildLog({ input, ctx }) {

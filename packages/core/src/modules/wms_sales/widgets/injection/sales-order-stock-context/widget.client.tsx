@@ -24,6 +24,7 @@ import {
   resolveWarehouseLabel,
 } from '@open-mercato/core/modules/wms/components/backend/inventoryMutationLoaders'
 import { ReleaseReservationDialog } from '@open-mercato/core/modules/wms/components/backend/ReleaseReservationDialog'
+import { emitSalesDocumentDataRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 
 type ReservationStatus =
   | 'unreserved'
@@ -245,6 +246,7 @@ export default function SalesOrderStockContextWidget(
           mutationPayload,
         })
 
+        emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
         router.refresh()
         flash(
           warehouseId
@@ -286,6 +288,7 @@ export default function SalesOrderStockContextWidget(
         },
       )
       if (!response.ok) await raiseCrudError(response.response)
+      emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
       router.refresh()
       flash(
         t(
@@ -523,6 +526,9 @@ export default function SalesOrderStockContextWidget(
           reservation={releaseReservation}
           onSuccess={() => {
             setReleaseReservationId(null)
+            if (orderId) {
+              emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
+            }
             router.refresh()
           }}
         />

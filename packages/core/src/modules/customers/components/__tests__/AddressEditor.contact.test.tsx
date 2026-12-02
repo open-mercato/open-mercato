@@ -4,7 +4,13 @@
 import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { AddressEditor, type AddressEditorDraft } from '../AddressEditor'
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(async () => ({ ok: true, status: 200, result: { items: [] } })),
+  readApiResultOrThrow: jest.fn(async () => ({ items: [] })),
+}))
 
 // The two contact inputs, which no other suite reaches: every section that renders this editor mocks
 // it, so without this file the tax id and the phone have no coverage at any level.
@@ -108,5 +114,31 @@ describe('AddressEditor — the contact fields are the caller\'s to offer', () =
     // phone readable where the postcode directly above looks just like it.
     render({ value: { phone: '+48 600 100 200' }, showPhoneField: true, showTaxIdField: true })
     expect(screen.getByText('Phone')).toBeInTheDocument()
+  })
+
+  it('exposes accessible names for the address type selector and add button when Customers is enabled', () => {
+    render({ addressTypesEnabled: true })
+    expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add address type' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Manage address types' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/backend/config/customers'),
+    )
+  })
+
+  it('omits Customers dictionary requests and management controls when addressTypesEnabled is false', async () => {
+    const { readApiResultOrThrow } = jest.requireMock('@open-mercato/ui/backend/utils/apiCall') as {
+      readApiResultOrThrow: jest.Mock
+    }
+    readApiResultOrThrow.mockClear()
+    jest.mocked(apiCall).mockClear()
+
+    render({ addressTypesEnabled: false })
+
+    expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add address type' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Manage address types' })).not.toBeInTheDocument()
+    expect(readApiResultOrThrow).not.toHaveBeenCalled()
+    expect(apiCall).not.toHaveBeenCalled()
   })
 })

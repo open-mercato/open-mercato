@@ -384,4 +384,84 @@ describe.each(['order', 'quote'] as const)('sales %s update — customer assignm
       ...CLEARED_ADDRESSES,
     })
   })
+
+  it('preserves a manually edited customer snapshot when the same customer is resent (#7901)', async () => {
+    const manualSnapshot = {
+      customer: { id: CUSTOMER_ID, displayName: 'Manually Edited Buyer', primaryEmail: 'edited@example.com' },
+      contact: { id: CONTACT_ID, firstName: 'Jane' },
+    }
+    const document = await updateDocument(
+      kind,
+      {
+        customerEntityId: CUSTOMER_ID,
+        metadata: { customerEmail: 'billing@example.com', source: 'web' },
+      },
+      (stored) => {
+        stored.customerSnapshot = manualSnapshot
+      },
+    )
+
+    expect(document.customerSnapshot).toEqual(manualSnapshot)
+    expect(document.metadata).toEqual({ customerEmail: 'billing@example.com', source: 'web' })
+  })
+
+  it('preserves an external or cross-org buyer snapshot when the same customer id is resent (#7901)', async () => {
+    const externalCustomerId = '99999999-9999-4999-8999-999999999999'
+    const externalSnapshot = {
+      customer: { id: externalCustomerId, displayName: 'Parent Org Buyer' },
+      contact: { id: CONTACT_ID },
+    }
+    const document = await updateDocument(
+      kind,
+      { customerEntityId: externalCustomerId },
+      (stored) => {
+        stored.customerEntityId = externalCustomerId
+        stored.customerSnapshot = externalSnapshot
+      },
+    )
+
+    expect(document.customerEntityId).toBe(externalCustomerId)
+    expect(document.customerSnapshot).toEqual(externalSnapshot)
+  })
+
+  it('keeps the buyer snapshot when updating only customerContactId for an external buyer or without Customers (#7901)', async () => {
+    const externalCustomerId = '99999999-9999-4999-8999-999999999999'
+    const buyerSnapshot = {
+      customer: { id: externalCustomerId, displayName: 'External Buyer LLC' },
+      contact: { id: CONTACT_ID },
+    }
+
+    const withCustomers = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerEntityId = externalCustomerId
+        stored.customerSnapshot = buyerSnapshot
+      },
+      true,
+    )
+    expect(withCustomers.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(withCustomers.customerSnapshot).toEqual({
+      customer: { id: externalCustomerId, displayName: 'External Buyer LLC' },
+      contact: null,
+    })
+
+    const withoutCustomers = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerEntityId = CUSTOMER_ID
+        stored.customerSnapshot = {
+          customer: { id: CUSTOMER_ID, displayName: 'Manual Buyer' },
+          contact: { id: CONTACT_ID },
+        }
+      },
+      false,
+    )
+    expect(withoutCustomers.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(withoutCustomers.customerSnapshot).toEqual({
+      customer: { id: CUSTOMER_ID, displayName: 'Manual Buyer' },
+      contact: null,
+    })
+  })
 })

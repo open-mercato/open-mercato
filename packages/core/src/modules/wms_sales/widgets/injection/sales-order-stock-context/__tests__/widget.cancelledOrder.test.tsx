@@ -6,7 +6,9 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { emitSalesDocumentDataRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 import SalesOrderStockContextWidget, { type SalesOrderRecord } from '../widget.client'
 
 jest.mock('next/link', () => ({
@@ -42,7 +44,13 @@ jest.mock('@open-mercato/core/modules/wms/components/backend/inventoryMutationLo
   resolveCatalogVariantLabel: jest.fn(async () => null),
   resolveWarehouseLabel: jest.fn(async () => null),
 }))
-jest.mock('@open-mercato/core/modules/wms/components/backend/ReleaseReservationDialog', () => ({ ReleaseReservationDialog: () => null }))
+jest.mock('@open-mercato/core/modules/wms/components/backend/ReleaseReservationDialog', () => ({
+  ReleaseReservationDialog: ({ open, onSuccess }: { open: boolean; onSuccess?: () => void }) =>
+    open ? <button type="button" onClick={() => onSuccess?.()}>Confirm release</button> : null,
+}))
+jest.mock('@open-mercato/core/modules/sales/lib/frontend/documentDataEvents', () => ({
+  emitSalesDocumentDataRefresh: jest.fn(),
+}))
 
 function renderWidget(status: string | null) {
   const data: SalesOrderRecord = {
@@ -62,5 +70,45 @@ describe('SalesOrderStockContextWidget on a cancelled order (issue #4521)', () =
   it('keeps "Re-run reservation" for an active order', () => {
     renderWidget('confirmed')
     expect(screen.getByRole('button', { name: /Re-run reservation/ })).toBeInTheDocument()
+  })
+
+  it('refreshes the open sales order document after re-running a reservation (#11526)', async () => {
+    jest.mocked(apiCall).mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } } as never)
+    jest.mocked(emitSalesDocumentDataRefresh).mockClear()
+
+    renderWidget('confirmed')
+    fireEvent.click(screen.getByRole('button', { name: /Re-run reservation/ }))
+
+    await waitFor(() => {
+      expect(emitSalesDocumentDataRefresh).toHaveBeenCalledWith({
+        documentId: 'order-1',
+        kind: 'order',
+      })
+    })
+  })
+
+  it('refreshes the open sales order document after releasing a reservation (#11526)', async () => {
+    jest.mocked(emitSalesDocumentDataRefresh).mockClear()
+    const data: SalesOrderRecord = {
+      id: 'order-1',
+      status: 'confirmed',
+      _wms: {
+        reservationSummary: {
+          status: 'fully_reserved',
+          reservationIds: ['res-1'],
+          reservations: [{ id: 'res-1', reservationLabel: 'SKU-1 · Main · 3', quantity: '3' }],
+        },
+        stockSummary: [],
+      },
+    }
+    render(<SalesOrderStockContextWidget {...({ data } as never)} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Release/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm release' }))
+
+    expect(emitSalesDocumentDataRefresh).toHaveBeenCalledWith({
+      documentId: 'order-1',
+      kind: 'order',
+    })
   })
 })

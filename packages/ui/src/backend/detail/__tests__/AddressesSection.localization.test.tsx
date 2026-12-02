@@ -136,13 +136,14 @@ describe('localized shared addresses', () => {
   })
 
   it.each([
-    ['customers.people.detail.addresses', customerPolish, 'Format zgodny z ustawieniami adresów'],
-    ['staff.teamMembers.detail.addresses', staffPolish, 'Format oparty na ustawieniach adresu'],
-  ])('uses Polish format and cancel copy in the %s form', async (prefix, dictionary, hint) => {
+    ['customers.people.detail.addresses', customerPolish, 'Format zgodny z ustawieniami adresów', 'Wybierz typ'],
+    ['staff.teamMembers.detail.addresses', staffPolish, 'Format oparty na ustawieniach adresu', 'Typ adresu'],
+  ])('uses Polish format and cancel copy in the %s form', async (prefix, dictionary, hint, typeLabel) => {
     renderWithProviders(section(prefix), { locale: 'pl', dict: dictionary })
     fireEvent.click(await screen.findByRole('button', { name: 'Dodaj adres' }))
     expect(screen.getByText(hint)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Anuluj' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: typeLabel })).toBeInTheDocument()
     expect(screen.queryByText('Format based on address settings')).not.toBeInTheDocument()
   })
 })

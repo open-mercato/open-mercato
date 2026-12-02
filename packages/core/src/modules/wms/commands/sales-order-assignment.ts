@@ -86,8 +86,8 @@ function snapshotAssignment(
   assignment: SalesOrderWarehouseAssignment | null,
 ): AssignmentSnapshot | null {
   if (!assignment) return null
-  const warehouseRel = assignment.warehouse as { id?: string } | undefined
-  const warehouseId = warehouseRel?.id ?? ''
+  const warehouseRel = assignment.warehouse as { id?: string } | string | undefined
+  const warehouseId = typeof warehouseRel === 'string' ? warehouseRel : (warehouseRel?.id ?? '')
   return {
     id: assignment.id,
     salesOrderId: assignment.salesOrderId,
@@ -96,6 +96,25 @@ function snapshotAssignment(
     organizationId: assignment.organizationId,
     tenantId: assignment.tenantId,
   }
+}
+
+function unwrapAssignmentSnapshot(
+  value: unknown,
+  nestedKey: 'before' | 'after',
+): AssignmentSnapshot | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if (typeof record.id === 'string' && typeof record.salesOrderId === 'string') {
+    return record as unknown as AssignmentSnapshot
+  }
+  const nested = record[nestedKey]
+  if (nested && typeof nested === 'object') {
+    const nestedRecord = nested as Record<string, unknown>
+    if (typeof nestedRecord.id === 'string' && typeof nestedRecord.salesOrderId === 'string') {
+      return nestedRecord as unknown as AssignmentSnapshot
+    }
+  }
+  return null
 }
 
 const assignWarehouseHandler: CommandHandler<
@@ -165,11 +184,12 @@ const assignWarehouseHandler: CommandHandler<
     const scope = resolveScope(ctx, input)
     const em = resolveEm(ctx)
     const updated = await loadAssignment(em, input.salesOrderId, scope)
-    return { after: snapshotAssignment(updated) }
+    return snapshotAssignment(updated)
   },
 
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const { translate } = await resolveTranslations()
+    const snapshotBag = snapshots as { before?: unknown; after?: unknown } | undefined
     return {
       actionLabel: translate('wms.audit.salesOrder.assignWarehouse', 'Assign warehouse to order'),
       resourceKind: 'wms.sales_order_warehouse_assignment',
@@ -178,8 +198,8 @@ const assignWarehouseHandler: CommandHandler<
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       payload: {
         undo: {
-          before: (snapshots as { before?: AssignmentSnapshot | null })?.before ?? null,
-          after: (snapshots as { after?: AssignmentSnapshot | null })?.after ?? null,
+          before: unwrapAssignmentSnapshot(snapshotBag?.before, 'before'),
+          after: unwrapAssignmentSnapshot(snapshotBag?.after, 'after'),
         } satisfies AssignWarehouseUndoPayload,
       },
     }
@@ -190,11 +210,12 @@ const assignWarehouseHandler: CommandHandler<
     if (!payload) return
     const em = resolveEm(ctx)
 
-    const after = payload.after
-    const before = payload.before
+    const after = unwrapAssignmentSnapshot(payload.after, 'after')
+    const before = unwrapAssignmentSnapshot(payload.before, 'before')
 
     if (after) {
       const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      ensureAssignmentScope(ctx, scope)
       const assignment = await findOneWithDecryption(
         em,
         SalesOrderWarehouseAssignment,
@@ -232,6 +253,8 @@ const assignWarehouseHandler: CommandHandler<
 
       assignment.warehouse = previousWarehouse
       assignment.notes = before.notes ?? null
+      assignment.deletedAt = null
+      assignment.updatedAt = new Date()
       await em.flush()
       await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
     }

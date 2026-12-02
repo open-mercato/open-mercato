@@ -60,13 +60,25 @@ describe('wms.sales-order.re-run-reservation (issue #4521)', () => {
     expect(reserveInventoryForConfirmedOrderMock).not.toHaveBeenCalled()
   })
 
-  it('re-runs the reservation for an order that is not cancelled', async () => {
+  it('re-runs the reservation for an order that is not cancelled and invalidates the enricher cache (#11526)', async () => {
     isSalesOrderCancelledMock.mockResolvedValue(false)
+    const deleteByTags = jest.fn(async () => 1)
+    const cacheCtx = {
+      ...ctx,
+      container: {
+        resolve: jest.fn((name: string) => {
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          if (name === 'cache') return { deleteByTags }
+          return undefined
+        }),
+      },
+    }
     const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
-    await expect(handler!.execute!(input, ctx as never)).resolves.toEqual({ ok: true })
+    await expect(handler!.execute!(input, cacheCtx as never)).resolves.toEqual({ ok: true })
     expect(reserveInventoryForConfirmedOrderMock).toHaveBeenCalledWith(
       { orderId: input.salesOrderId, tenantId: input.tenantId, organizationId: input.organizationId },
       expect.objectContaining({ resolve: expect.any(Function) }),
     )
+    expect(deleteByTags).toHaveBeenCalled()
   })
 })

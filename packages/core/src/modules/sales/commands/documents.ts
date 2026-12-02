@@ -1191,56 +1191,83 @@ async function applyDocumentUpdate({
     (entity as SalesQuote).quoteNumber = input.quoteNumber;
   }
 
-  if (input.customerEntityId !== undefined) {
-    const nextCustomerEntityId = input.customerEntityId ?? null;
+  const hasCustomerInput = input.customerEntityId !== undefined;
+  const hasContactInput = input.customerContactId !== undefined;
+  if (hasCustomerInput || hasContactInput) {
+    const previousCustomerId = entity.customerEntityId ?? null;
+    const nextCustomerEntityId = hasCustomerInput
+      ? (input.customerEntityId ?? null)
+      : previousCustomerId;
     const customerChanged =
+      hasCustomerInput &&
       (nextCustomerEntityId?.toLowerCase() ?? null) !==
-      (entity.customerEntityId?.toLowerCase() ?? null);
-    const snapshotContactId =
-      input.customerContactId !== undefined
-        ? input.customerContactId
-        : customerChanged
-          ? null
-          : entity.customerContactId ?? null;
+        (previousCustomerId?.toLowerCase() ?? null);
+    const previousContactId = entity.customerContactId ?? null;
+    const nextContactId = hasContactInput
+      ? (input.customerContactId ?? null)
+      : customerChanged
+        ? null
+        : previousContactId;
+    const contactChanged =
+      (nextContactId?.toLowerCase() ?? null) !==
+      (previousContactId?.toLowerCase() ?? null);
+
     if (customerChanged) {
       entity.customerEntityId = nextCustomerEntityId;
-    }
-    const contactChanged =
-      snapshotContactId?.toLowerCase() !== entity.customerContactId?.toLowerCase();
-    const snapshot = await resolveCustomerSnapshot(
-      container,
-      em,
-      organizationId,
-      tenantId,
-      entity.customerEntityId ?? null,
-      snapshotContactId,
-    );
-    if (snapshot !== undefined || customerChanged || contactChanged) {
-      entity.customerSnapshot = snapshot ?? null;
-    }
-    if (customerChanged) {
-      entity.customerContactId = input.customerContactId ?? null;
+      entity.customerContactId = nextContactId;
       entity.billingAddressId = null;
       entity.shippingAddressId = null;
       entity.billingAddressSnapshot = null;
       entity.shippingAddressSnapshot = null;
-    }
-  }
-  if (input.customerContactId !== undefined) {
-    const contactChanged =
-      input.customerContactId?.toLowerCase() !== entity.customerContactId?.toLowerCase();
-    entity.customerContactId = input.customerContactId ?? null;
-    if (entity.customerEntityId) {
-      const snapshot = await resolveCustomerSnapshot(
-        container,
-        em,
-        organizationId,
-        tenantId,
-        entity.customerEntityId,
-        input.customerContactId,
-      );
-      if (snapshot !== undefined || contactChanged) {
+      if (!nextCustomerEntityId) {
+        entity.customerSnapshot = null;
+      } else {
+        const snapshot = await resolveCustomerSnapshot(
+          container,
+          em,
+          organizationId,
+          tenantId,
+          nextCustomerEntityId,
+          nextContactId,
+        );
         entity.customerSnapshot = snapshot ?? null;
+      }
+    } else if (contactChanged) {
+      entity.customerContactId = nextContactId;
+      if (entity.customerEntityId) {
+        const existingSnapshot =
+          entity.customerSnapshot &&
+          typeof entity.customerSnapshot === "object"
+            ? cloneJson(entity.customerSnapshot)
+            : null;
+        const snapshot = await resolveCustomerSnapshot(
+          container,
+          em,
+          organizationId,
+          tenantId,
+          entity.customerEntityId,
+          nextContactId,
+        );
+        if (snapshot) {
+          entity.customerSnapshot =
+            existingSnapshot && existingSnapshot.customer
+              ? {
+                  ...snapshot,
+                  ...existingSnapshot,
+                  contact: snapshot.contact ?? null,
+                }
+              : snapshot;
+        } else if (existingSnapshot) {
+          if (
+            nextContactId === null ||
+            Object.prototype.hasOwnProperty.call(existingSnapshot, "contact")
+          ) {
+            entity.customerSnapshot = {
+              ...existingSnapshot,
+              contact: null,
+            };
+          }
+        }
       }
     }
   }

@@ -669,6 +669,7 @@ function BillingAddressSectionField({ values, setFormValue, t, customersEnabled,
                 hidePrimaryToggle
                 showPhoneField
                 showTaxIdField
+                addressTypesEnabled={customersEnabled}
               />
               {customersEnabled ? <SwitchField
                 containerClassName="col-span-2"
@@ -1328,6 +1329,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
                   hidePrimaryToggle
                   showPhoneField
                   showTaxIdField
+                  addressTypesEnabled={customersEnabled}
                 />
                 {customersEnabled ? <SwitchField
                   containerClassName="col-span-2"

@@ -1172,6 +1172,7 @@ export function SalesDocumentAddressesSection({
                 format={addressFormat}
                 showPhoneField
                 showTaxIdField
+                addressTypesEnabled={customersEnabled}
                 t={t as Translator}
                 onChange={(next) => setShippingDraft(next)}
                 hidePrimaryToggle
@@ -1242,6 +1243,7 @@ export function SalesDocumentAddressesSection({
                     format={addressFormat}
                     showPhoneField
                     showTaxIdField
+                    addressTypesEnabled={customersEnabled}
                     t={t as Translator}
                     onChange={(next) => setBillingDraft(next)}
                     hidePrimaryToggle
@@ -1347,6 +1349,7 @@ export function SalesDocumentAddressesSection({
                     <AddressEditor
                       value={editingDraft}
                       format={addressFormat}
+                      addressTypesEnabled={customersEnabled}
                       t={t as Translator}
                       onChange={(next) => setEditingDraft(next)}
                       hidePrimaryToggle
@@ -1475,6 +1478,7 @@ export function SalesDocumentAddressesSection({
               <AddressEditor
                 value={additionalDraft}
                 format={addressFormat}
+                addressTypesEnabled={customersEnabled}
                 t={t as Translator}
                 onChange={(next) => setAdditionalDraft(next)}
                 hidePrimaryToggle
