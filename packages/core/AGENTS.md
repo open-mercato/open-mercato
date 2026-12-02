@@ -249,7 +249,7 @@ When one module needs another, pick the sanctioned mechanism by use-case:
 
 Optional integration (e.g. CRM deals optionally adjusting WMS stock): the **optional consumer** owns the glue (subscriber / enricher / widget) and resolves the peer's service with `tryResolve` from `@open-mercato/shared/lib/di/tryResolve` (`undefined` only when the peer is unregistered; construction errors propagate; never add a local copy) — then no-ops or degrades gracefully. Never declare a hard `requires` on an optional peer and never call an unconditional `container.resolve(...)` for it. The upstream/depended-on module MUST NOT import, resolve, or hard-require the consumer — inverting that direction breaks the upstream module's isomorphism.
 
-The cross-module ORM-relation and direct-business-logic-import bans already live at line 24 and root `AGENTS.md` § Architecture — do not restate them. Verify absent-module behavior with `packages/core/src/__tests__/module-decoupling.test.ts` (§ Testing with Disabled Modules).
+Modules that rotate/expire data MAY register a read-only `databaseUsageRetentionProviderKey(moduleId)` provider in `di.ts`; see `packages/enterprise/src/modules/database_usage/AGENTS.md`. ORM-relation/import bans: line 24 + root § Architecture. Verify absent-module behavior with `packages/core/src/__tests__/module-decoupling.test.ts` (§ Testing with Disabled Modules).
 
 ### ACL Grant Sync
 

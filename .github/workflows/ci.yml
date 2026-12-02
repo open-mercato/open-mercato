@@ -152,6 +152,8 @@ jobs:
       core_timezone_reason: ${{ steps.job-scope.outputs.core_timezone_reason }}
       run_documents_multi_instance: ${{ steps.job-scope.outputs.run_documents_multi_instance }}
       documents_multi_instance_reason: ${{ steps.job-scope.outputs.documents_multi_instance_reason }}
+      core_timezone_packages: ${{ steps.job-scope.outputs.core_timezone_packages }}
+      documents_multi_instance_packages: ${{ steps.job-scope.outputs.documents_multi_instance_packages }}
     env:
       # The integration runner builds with these two values: OM_INTEGRATION_TEST adds its test-only
       # modules (e.g. ratelimit_probe) and the Example overrides, and TC-UMES-010..012 need the
@@ -466,6 +468,7 @@ jobs:
           fi
 
           cat > "$SCOPE_DIR/job-scope.mjs" <<'DRIVER'
+          import { execFileSync } from 'node:child_process'
           import fs from 'node:fs'
           import path from 'node:path'
 
@@ -487,6 +490,35 @@ jobs:
             }
           }
 
+          const workspaces = () => {
+            const patterns = ['apps/*', 'packages/*']
+            const found = []
+            for (const pattern of Array.isArray(patterns) ? patterns : []) {
+              if (!pattern.endsWith('/*')) continue
+              const parent = pattern.slice(0, -2)
+              if (!fs.existsSync(parent)) continue
+              for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+                const manifest = path.join(parent, entry.name, 'package.json')
+                if (!entry.isDirectory() || !fs.existsSync(manifest)) continue
+                let text = ''
+                try {
+                  text = execFileSync('git', ['show', `HEAD^1:${manifest}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+                } catch {
+                  text = fs.readFileSync(manifest, 'utf8')
+                }
+                const name = JSON.parse(text).name
+                if (typeof name === 'string') found.push({ name, path: `${parent}/${entry.name}` })
+              }
+            }
+            return found
+          }
+          const affected = affectedPackages()
+          const workspaceList = affected === null ? [] : workspaces()
+          const areaModuleIds = (env.SCOPE_AREA_MODULES ?? '').split(',').filter((name) => name.length > 0)
+          const areaPackages = workspaceList
+            .filter((workspace) => areaModuleIds.some((moduleId) => fs.existsSync(path.join(workspace.path, 'src', 'modules', moduleId))))
+            .map((workspace) => workspace.name)
+
           const resolver = await import('./resolve-ci-scope.mts')
           if (typeof resolver.resolveJobScope !== 'function') {
             report('Package-scoped jobs: all run · the base resolver predates job scoping')
@@ -496,13 +528,16 @@ jobs:
           const decisions = resolver.resolveJobScope({
             level: env.SCOPE_LEVEL ?? '',
             changedFiles: read('changed-files.txt').split('\n').filter((line) => line.length > 0),
-            affectedPackages: affectedPackages(),
-            areaModules: (env.SCOPE_AREA_MODULES ?? '').split(',').filter((name) => name.length > 0),
+            affectedPackages: affected,
+            areaModules: areaModuleIds,
+            workspaces: workspaceList.length > 0 ? workspaceList : null,
+            areaPackages,
           }, config)
           const outputs = []
           for (const [jobId, decision] of Object.entries(decisions)) {
             const key = jobId.replaceAll('-', '_')
-            outputs.push(`run_${key}=${decision.run}`, `${key}_reason=${decision.reason.replace(/\s+/g, ' ')}`)
+            const packages = Array.isArray(decision.packages) ? decision.packages.join(',') : 'all'
+            outputs.push(`run_${key}=${decision.run}`, `${key}_reason=${decision.reason.replace(/\s+/g, ' ')}`, `${key}_packages=${packages}`)
             report(`Package-scoped job ${jobId}: ${decision.run ? 'runs' : 'no-op'} · ${decision.reason}`)
           }
           fs.appendFileSync(env.GITHUB_OUTPUT, `${outputs.join('\n')}\n`)
@@ -1320,6 +1355,9 @@ jobs:
       - name: Checkout repository
         if: env.IN_SCOPE == 'true'
         uses: actions/checkout@v7
+        with:
+          # Depth 2 brings in the merge commit's first parent for the related-test diff.
+          fetch-depth: 2
 
       - name: Setup Node.js
         if: env.IN_SCOPE == 'true'
@@ -1361,8 +1399,19 @@ jobs:
           name: build-artifacts
 
       - name: Run core suite at TZ=Pacific/Auckland
+        # Full core suite on push and whenever the job scope matched every suite (root test
+        # infrastructure, full level, or an old base resolver). Otherwise only the core tests
+        # closest to the change (plus ci-area:* modules) run at TZ=Pacific/Auckland.
         if: env.IN_SCOPE == 'true'
-        run: yarn workspace @open-mercato/core test:tz
+        env:
+          SCOPE_PACKAGES: ${{ needs.prepare.outputs.core_timezone_packages }}
+          AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ -z "$SCOPE_PACKAGES" ] || [ "$SCOPE_PACKAGES" = "all" ] || ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn workspace @open-mercato/core test:tz
+          else
+            TZ=Pacific/Auckland node scripts/ci/run-related-unit-tests.mts --workspace packages/core --area-modules "$AREA_MODULES"
+          fi
 
   # ── Documents multi-instance durability ────────────────────────────────────
   # The standard Documents Jest suite intentionally skips this infrastructure
@@ -1414,6 +1463,8 @@ jobs:
       # The audit gate below still runs first, so a failed or cancelled audit fails the job either way.
       IN_SCOPE: ${{ needs.prepare.outputs.run_documents_multi_instance != 'false' }}
       SCOPE_REASON: ${{ needs.prepare.outputs.documents_multi_instance_reason }}
+      # Matched packages from the job scope, comma-wrapped for contains(); ',,' (missing) or ',all,' runs every suite.
+      SCOPE_PACKAGES: ",${{ needs.prepare.outputs.documents_multi_instance_packages }},"
     steps:
       - name: Fail on failed audit
         id: audit-gate
@@ -1471,35 +1522,36 @@ jobs:
           name: build-artifacts
 
       - name: Run real two-sidecar durability regression
-        if: env.IN_SCOPE == 'true'
+        if: env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/documents,'))
         run: yarn workspace @open-mercato/documents test:multi-instance
 
       - name: Run advisory lock suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: yarn workspace @open-mercato/shared test:pg-integration
 
       - name: Run integrations module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
         run: yarn workspace @open-mercato/core test:pg-integration
 
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
 
       - name: Run checkout migration suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
         run: yarn workspace @open-mercato/checkout test:pg-integration
 
       - name: Run webhook delivery claim suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
         run: yarn workspace @open-mercato/webhooks test:pg-integration
 
       - name: Install Redis durability test client
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
 
       - name: Run webhook receipt and queue durability against real services
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        id: webhook-durability
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         env:
           OM_WEBHOOKS_TEST_DATABASE_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
           OM_QUEUE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.webhook_redis.ports[6379] }}
@@ -1511,7 +1563,7 @@ jobs:
           node scripts/ci/check-webhook-durability-results.mjs .ai/qa/test-results/webhook-durability/receipts.json .ai/qa/test-results/webhook-durability/queues.json
 
       - name: Upload webhook durability results
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: webhook-durability-results
@@ -1520,7 +1572,7 @@ jobs:
           if-no-files-found: error
 
       - name: Check OAuth grant import paths resolve against the built dist
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs
 
   # ── Autopay scheduled reconciliation (in-process worker lane) ───────────────
@@ -1966,11 +2018,10 @@ jobs:
   # integration — no longer sequenced after test — so it does not add to wall
   # time on PRs where Docker rebuilds are fast (GHA cache hit).
   #
-  # Skipped for CI/docs/scripts-only PRs (skip_integration == 'true'): those
-  # changes do not affect app source or Dockerfiles, so the Docker image is
-  # identical to the last build and there is nothing to validate. This avoids
-  # a 10+ min rebuild caused by Docker layer cache busting when files like
-  # turbo.json or scripts/ are the only things that changed.
+  # On PRs it runs only when apps/docs, a Dockerfile, docker/, .dockerignore or the
+  # root dependency and build configs change, or at the full level (push,
+  # stabilize/*, ci-full, ci.yml edits). Other app code is covered
+  # by the build and integration jobs; the post-merge push build still runs it.
   docker-build:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: prepare
