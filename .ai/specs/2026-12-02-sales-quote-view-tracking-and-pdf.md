@@ -153,7 +153,7 @@ This spec adds these capabilities in the `sales` module. It does not depend on c
    Only human visits are stored.
 3. **Backoffice tab (Phase 1).** An injected tab widget on `sales.document.detail.quote:tabs` and `…order:tabs` shows `KpiCard`s and a visits `DataTable`. It polls while someone is viewing.
 4. **Printable quote document (Phase 2).**
-   - The public page's markup moves into a reusable `QuoteDocumentView`, with the organization's name and document logo in the header and Tailwind `print:` variants.
+   - The public page's markup moves into a reusable `QuoteDocumentView`, with the organization's name and logo (a public `https:` `logoUrl`; the uploaded document logo is the Q3 follow-up) in the header and Tailwind `print:` variants.
    - "Save as PDF" calls `window.print()`. A `beforeprint` listener marks the visit as printed.
 5. **Portal pages (Phase 3).** `sales` contributes `/{orgSlug}/portal/quotes` and `/{orgSlug}/portal/quotes/{id}`, listing quotes addressed to the signed-in user (Q9). They reuse `QuoteDocumentView`, the tracker (channel `portal`) and a shared acceptance helper.
 6. **Portal routing (Phase 4).** When the organization opts in (`portal_links_enabled`), `resolveQuotePortalLink` chooses at send time between the portal URL (built with `urlForCustomerOrg`) and the public token URL. Portal password login gains a validated `returnTo`.
