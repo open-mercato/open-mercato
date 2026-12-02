@@ -17,7 +17,7 @@
 | 0 | 0.2 | Extract issueCustomerSessionResponse and refactor the three session routes | dispatch | done | pending |
 | 0 | 0.3 | Wire the gate before session creation in login, magic-link verify and invitation accept | dispatch | done | pending |
 | 0 | 0.4 | Document the mfa_required branch in the three routes' OpenAPI | dispatch:cheap | done | pending |
-| 0 | 0.5 | Portal login, magic-link and invite pages follow the mfa_required redirect | dispatch | todo | — |
+| 0 | 0.5 | Portal login, magic-link and invite pages follow the mfa_required redirect | dispatch | done | pending |
 | 0 | 0.6 | Add the customer_accounts.portal-user.detail:sections injection spot | dispatch:cheap | todo | — |
 | 0 | 0.7 | Guard tests for createSession call sites and customer_accounts decoupling | dispatch:cheap | todo | — |
 | 0 | 0.8 | OSS integration test TC-PORTAL-MFA-OSS-001 plus BC and upgrade notes | dispatch | todo | — |
