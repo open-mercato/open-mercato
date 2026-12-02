@@ -56,7 +56,7 @@ type ReauthAction =
   | { kind: 'regenerate' }
   | { kind: 'add'; providerType: string }
 
-type Notice = { status: 'success' | 'error'; message: string }
+type SecurityPageNotice = { status: 'success' | 'error'; message: string }
 
 function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
@@ -72,7 +72,7 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
   const { user, loading: authLoading } = auth
   const [data, setData] = React.useState<SecurityData | null>(null)
   const [loadFailed, setLoadFailed] = React.useState(false)
-  const [notice, setNotice] = React.useState<Notice | null>(null)
+  const [notice, setNotice] = React.useState<SecurityPageNotice | null>(null)
   const [reauthAction, setReauthAction] = React.useState<ReauthAction | null>(null)
   const [totpSetup, setTotpSetup] = React.useState<PortalTotpSetupData | null>(null)
   const [totpError, setTotpError] = React.useState<string | null>(null)
