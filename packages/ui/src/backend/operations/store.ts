@@ -220,9 +220,7 @@ export function dismissOperation(undoTokens: string | string[], options: { inclu
   if (tokenSet.size === 0) return
   updateState((prev) => {
     if (options.includeEarlier) {
-      const boundary = prev.stack.findLastIndex((entry) => (
-        tokenSet.has(entry.undoToken) || entry.bulkUndoTokens?.some((token) => tokenSet.has(token))
-      ))
+      const boundary = prev.stack.findLastIndex((entry) => tokenSet.has(entry.undoToken))
       return { stack: prev.stack.slice(boundary + 1), undone: prev.undone }
     }
     const nextStack: OperationEntry[] = []

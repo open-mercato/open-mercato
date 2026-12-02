@@ -173,6 +173,18 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     })
   })
 
+  it('preserves a newer bulk entry when an earlier member timer fires', () => {
+    pushOperation(makeMeta('displayed', 'displayed-token'))
+    pushOperation(makeMeta('newer', 'newer-token'))
+    coalesceLastOperations(2)
+    const batch = getLastOperation()
+
+    dismissOperation('displayed-token', { includeEarlier: true })
+
+    expect(getLastOperation()).toEqual(batch)
+    expect(getLastOperation()?.bulkUndoTokens).toEqual(['displayed-token', 'newer-token'])
+  })
+
   it('leaves history unchanged when the displayed operation has already been removed', () => {
     pushOperation(makeMeta('retained', 'retained-token'))
 

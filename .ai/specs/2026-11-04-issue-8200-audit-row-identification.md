@@ -73,6 +73,7 @@ Root/core/UI/backend/spec/QA guidance and BACKWARD_COMPATIBILITY were reviewed. 
 The existing DataTable guidance explicitly recommends stickyActionsColumn for this exact overflow case. External comparison with GitLab audit-event documentation was attempted but access redirected to an unavailable authentication endpoint. No external product behavior is assumed. This worktree has no test-environment descriptor or running app; current-screen screenshots/mockups are deferred until an isolated app is available.
 
 ## Changelog
+- 2026-12-02: Expiry matches only the displayed entry token. An old timer whose token was absorbed into a newer bulk entry leaves that group intact; store and real-banner regressions cover the passive-effect cleanup race.
 - 2026-12-01: Follow-up #8874 adds record-specific accessible names and success feedback to undo/redo controls; browser coverage checks both. Follow-up #8865 makes banner timeout dismiss the displayed operation and earlier history without hiding newer actions, with legacy token-only dismissal preserved by default. The banner is a polite live status.
 - 2026-11-04: Initial autonomous specification for #8200. Security: bounded allowlisted previews; performance: no requests or dependencies; commands/cache unchanged; risks documented. Implementation and runtime evidence pending.
 

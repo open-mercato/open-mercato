@@ -202,6 +202,37 @@ describe('LastOperationBanner', () => {
     expect(markUndoSuccess).toHaveBeenCalledWith(['tk-3'])
   })
 
+  it.each([false, true])('preserves newer work before stale timer cleanup, coalesced=%s', (coalesced) => {
+    const store = jest.requireActual<typeof import('../store')>('../store')
+    jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
+    jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
+    jest.useFakeTimers()
+    store.clearAllOperations()
+    const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
+    store.pushOperation({ ...entry, id: 'displayed', undoToken: 'displayed-token' })
+    const view = renderWithProviders(<LastOperationBanner />, { dict })
+
+    try {
+      act(() => { jest.advanceTimersByTime(9_999) })
+      act(() => {
+        store.pushOperation({ ...entry, id: 'newer', undoToken: 'newer-token' })
+        if (coalesced) store.coalesceLastOperations(2)
+        jest.advanceTimersByTime(1)
+      })
+
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+      if (coalesced) {
+        expect(store.getLastOperation()?.bulkUndoTokens).toEqual(['displayed-token', 'newer-token'])
+      } else {
+        expect(store.getLastOperation()?.undoToken).toBe('newer-token')
+      }
+    } finally {
+      view.unmount()
+      store.clearAllOperations()
+      jest.useRealTimers()
+    }
+  })
+
   it('auto-dismisses the banner after the configured timeout when no undo is in flight', () => {
     jest.useFakeTimers()
     try {
