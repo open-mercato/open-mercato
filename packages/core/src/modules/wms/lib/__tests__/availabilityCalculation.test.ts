@@ -387,3 +387,21 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
   })
 })
+
+describe('computeAvailability — lot eligibility', () => {
+  it('aggregates only balances whose lot reserve would allocate from', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '5' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+    const balanceCall = execute.mock.calls.find(([sql]) => String(sql).includes('wms_inventory_balances'))
+    const balanceSql = String(balanceCall?.[0] ?? '').replace(/\s+/g, ' ')
+    expect(balanceSql).toContain(
+      'left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id',
+    )
+    expect(balanceSql).toContain(
+      "(b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))",
+    )
+  })
+})
