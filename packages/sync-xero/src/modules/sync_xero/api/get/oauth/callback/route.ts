@@ -68,9 +68,16 @@ function reportCallbackError(error: unknown, code: string): void {
 
 const REVOCATION_IN_FLIGHT_MS = 60_000
 
-function revocationInFlight(inspection: OAuthGrantInspection): boolean {
-  if (inspection.status !== 'none' || inspection.lastDisconnect?.revocation !== 'pending') return false
-  return Date.now() - inspection.lastDisconnect.at.getTime() < REVOCATION_IN_FLIGHT_MS
+/**
+ * A Disconnect interrupts the Connect when its revoke from the last minute is still pending, or when
+ * it happened after this callback started the code exchange: Xero may already have revoked the
+ * tokens the exchange returned, so storing them would show Connected for a dead grant.
+ */
+function disconnectInterrupts(inspection: OAuthGrantInspection, exchangeStartedAt: Date): boolean {
+  if (inspection.status !== 'none' || !inspection.lastDisconnect) return false
+  const { at, revocation } = inspection.lastDisconnect
+  if (at.getTime() >= exchangeStartedAt.getTime()) return true
+  return revocation === 'pending' && Date.now() - at.getTime() < REVOCATION_IN_FLIGHT_MS
 }
 
 function redirectToTab(result: XeroCallbackResult): Response {
@@ -163,6 +170,7 @@ async function completeCallback(req: Request, auth: AuthContext | undefined): Pr
   const descriptor = createXeroDescriptor(endpoints)
   const grantService = container.resolve<IntegrationOAuthGrantService>('integrationOAuthGrantService')
 
+  const exchangeStartedAt = new Date()
   const tokenResponse = await exchangeAuthorizationCode(descriptor, client, {
     code,
     redirectUri: resolveOAuthRedirectUri(req, XERO_CALLBACK_PATH),
@@ -173,7 +181,9 @@ async function completeCallback(req: Request, auth: AuthContext | undefined): Pr
     if (!current || current.clientId !== client.clientId || current.clientSecret !== client.clientSecret) {
       return { result: 'connect_client_changed' as const }
     }
-    if (revocationInFlight(await grantService.inspectGrant(descriptor, owner))) return { result: 'connect_interrupted' as const }
+    if (disconnectInterrupts(await grantService.inspectGrant(descriptor, owner), exchangeStartedAt)) {
+      return { result: 'connect_interrupted' as const }
+    }
     const connect = await grantService.completeConnect(descriptor, owner, tokenResponse, {
       clientId: client.clientId,
       requestedScopes: XERO_SCOPES,

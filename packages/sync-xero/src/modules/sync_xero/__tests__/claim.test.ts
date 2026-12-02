@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
-import { claimCompanyMapping, xeroClaimLockKey } from '../lib/contacts/claim'
+import { claimAddressMapping, claimCompanyMapping, xeroClaimLockKey } from '../lib/contacts/claim'
 import { classifyXeroRunError } from '../lib/run-guard'
 
 type MappingRow = { externalId: string; internalEntityId: string }
@@ -148,5 +148,37 @@ describe('claimCompanyMapping', () => {
     const outcome = classifyXeroRunError(error, 'scheduled')
     expect(outcome).toMatchObject({ kind: 'fail', failure: { code: 'xero.claim_lock_unavailable' } })
     expect(outcome?.kind === 'fail' ? outcome.failure.message : '').toMatch(/^xero\.claim_lock_unavailable: /)
+  })
+})
+
+describe('claimAddressMapping', () => {
+  const ADDRESS_EXTERNAL_ID = `${EXTERNAL_ID}:STREET`
+
+  function claimAddress(addressId: string, previousAddressId: string | null) {
+    return claimAddressMapping({ em: requestEm, scope, addressExternalId: ADDRESS_EXTERNAL_ID, addressId, previousAddressId })
+  }
+
+  it('stores the mapping on the lock transaction when the address is still unmapped', async () => {
+    await expect(claimAddress('a-new', null)).resolves.toEqual({ outcome: 'won' })
+    expect(mappingRows).toEqual([{ externalId: ADDRESS_EXTERNAL_ID, internalEntityId: 'a-new' }])
+    expect(lockCalls).toEqual([expect.objectContaining({ em: requestEm, key: xeroClaimLockKey(scope) })])
+    expect(boundEms).toEqual([txEm])
+  })
+
+  it('re-points the mapping from the row the preload saw', async () => {
+    mappingRows = [{ externalId: ADDRESS_EXTERNAL_ID, internalEntityId: 'a-moved' }]
+    await expect(claimAddress('a-new', 'a-moved')).resolves.toEqual({ outcome: 'won' })
+    expect(mappingRows).toEqual([{ externalId: ADDRESS_EXTERNAL_ID, internalEntityId: 'a-new' }])
+  })
+
+  it('loses to a row an overlapping run mapped meanwhile and stores nothing', async () => {
+    mappingRows = [{ externalId: ADDRESS_EXTERNAL_ID, internalEntityId: 'a-other-run' }]
+    await expect(claimAddress('a-new', null)).resolves.toEqual({ outcome: 'lost', winnerAddressId: 'a-other-run' })
+    expect(storeCalls).toEqual([])
+  })
+
+  it('propagates an unavailable lock', async () => {
+    lockUnavailable = true
+    await expect(claimAddress('a-new', null)).rejects.toBeInstanceOf(AdvisoryLockUnavailableError)
   })
 })

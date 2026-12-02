@@ -3,7 +3,7 @@ import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entiti
 import { createExternalIdMappingService } from '@open-mercato/core/modules/data_sync/lib/id-mapping'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { XERO_COMPANY_MAPPING_TYPE, XERO_INTEGRATION_ID } from '../constants'
+import { XERO_ADDRESS_MAPPING_TYPE, XERO_COMPANY_MAPPING_TYPE, XERO_INTEGRATION_ID } from '../constants'
 import { formatContactExternalId } from '../external-ids'
 import type { XeroScope } from '../owner'
 
@@ -70,6 +70,40 @@ export async function claimCompanyMapping(input: ClaimCompanyMappingInput): Prom
       if (candidateExternalId && candidateExternalId !== externalId) return { outcome: 'lost', winnerEntityId: null }
       if (!(await companyExists(txEm, scope, candidateEntityId))) return { outcome: 'lost', winnerEntityId: null }
       await mappings.storeExternalIdMapping(XERO_INTEGRATION_ID, XERO_COMPANY_MAPPING_TYPE, candidateEntityId, externalId, scope)
+      return { outcome: 'won' }
+    },
+    { maxConcurrentHolders: XERO_CLAIM_MAX_HOLDERS },
+  )
+}
+
+export type ClaimAddressMappingInput = {
+  em: EntityManager
+  scope: XeroScope
+  addressExternalId: string
+  addressId: string
+  previousAddressId: string | null
+}
+
+export type ClaimAddressMappingOutcome = { outcome: 'won' } | { outcome: 'lost'; winnerAddressId: string }
+
+/**
+ * Points a Xero address's mapping at the row the item just created, under the claim lock, only while
+ * the mapping still names `previousAddressId` (the row the page preload saw, or none). When an
+ * overlapping run re-pointed it meanwhile, that run's row wins and the caller removes its own, so two
+ * runs never leave two Xero rows for one address.
+ */
+export async function claimAddressMapping(input: ClaimAddressMappingInput): Promise<ClaimAddressMappingOutcome> {
+  const { scope } = input
+  return withAdvisoryXactLock(
+    input.em,
+    xeroClaimLockKey(scope),
+    async (txEm): Promise<ClaimAddressMappingOutcome> => {
+      const mappings = createExternalIdMappingService(txEm)
+      const current = await mappings.lookupLocalId(XERO_INTEGRATION_ID, XERO_ADDRESS_MAPPING_TYPE, input.addressExternalId, scope)
+      if (current && current !== input.previousAddressId && current !== input.addressId) {
+        return { outcome: 'lost', winnerAddressId: current }
+      }
+      await mappings.storeExternalIdMapping(XERO_INTEGRATION_ID, XERO_ADDRESS_MAPPING_TYPE, input.addressId, input.addressExternalId, scope)
       return { outcome: 'won' }
     },
     { maxConcurrentHolders: XERO_CLAIM_MAX_HOLDERS },

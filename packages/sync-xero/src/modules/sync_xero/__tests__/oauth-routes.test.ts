@@ -501,9 +501,19 @@ describe('GET /api/sync_xero/oauth/callback', () => {
     expect(grants.state.status).toBe('none')
   })
 
+  it('stores no grant when a Disconnect finished while the code was being exchanged', async () => {
+    const started = await startConnect()
+    mockLockedCredentials.mockImplementation(async () => {
+      grants.state.lastDisconnect = { at: new Date(), disconnectId: 'd-1', revocation: 'confirmed' }
+      return clientConfiguration
+    })
+    expect(resultOf(await finishConnect(started))).toBe('connect_interrupted')
+    expect(grants.calls.some((call) => call.method === 'completeConnect')).toBe(false)
+  })
+
   it.each([
     ['a pending revoke older than a minute', { at: new Date(Date.now() - 5 * 60_000), disconnectId: 'd-1', revocation: 'pending' as const }],
-    ['a finished revoke', { at: new Date(), disconnectId: 'd-1', revocation: 'confirmed' as const }],
+    ['a finished revoke', { at: new Date(Date.now() - 5_000), disconnectId: 'd-1', revocation: 'confirmed' as const }],
   ])('stores the grant after %s', async (_label, lastDisconnect) => {
     const started = await startConnect()
     grants.state.lastDisconnect = lastDisconnect

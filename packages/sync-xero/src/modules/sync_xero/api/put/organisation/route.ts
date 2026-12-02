@@ -101,7 +101,7 @@ export async function PUT(req: Request, ctx?: XeroHandlerContext): Promise<Respo
   try {
     revisedAt = (
       await grant.grantService.updateProviderData(grant.descriptor, grant.owner, providerData, {
-        expectedRevisedAt: readOptimisticLockExpected(req),
+        expectedRevisedAt: readOptimisticLockExpected(req) ?? inspection.revisedAt,
         actorUserId: userId,
       })
     ).revisedAt

@@ -365,6 +365,20 @@ describe('PUT /api/sync_xero/organisation', () => {
     expect(grants.calls.some((call) => call.method === 'updateProviderData')).toBe(true)
   })
 
+  it('fences a save without the version header with the revision it read before the decision', async () => {
+    const unchanged = await putOrganisation(putRequest({ xeroOrganisationId: XERO_ORG_A }))
+    expect(unchanged.status).toBe(200)
+
+    const listConnections = connectionsHandler
+    connectionsHandler = (...args: Parameters<typeof listConnections>) => {
+      grants.state.revisedAt = new Date(grants.state.revisedAt.getTime() + 5_000)
+      return listConnections(...args)
+    }
+    const raced = await putOrganisation(putRequest({ xeroOrganisationId: XERO_ORG_A }))
+    expect(raced.status).toBe(409)
+    expect(await json(raced)).toMatchObject({ code: 'optimistic_lock_conflict' })
+  })
+
   it('answers the core 409 for a stale revision', async () => {
     const response = await putOrganisation(putRequest({ xeroOrganisationId: XERO_ORG_A }, '2020-01-01T00:00:00.000Z'))
     expect(response.status).toBe(409)

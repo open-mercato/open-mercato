@@ -8,8 +8,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ZodError } from 'zod'
-import { createExternalIdMappingService } from '@open-mercato/core/modules/data_sync/lib/id-mapping'
-import { XERO_ADDRESS_MAPPING_TYPE, XERO_INTEGRATION_ID } from '../constants'
+import { XERO_INTEGRATION_ID } from '../constants'
 import { formatAddressExternalId, formatContactExternalId } from '../external-ids'
 import type { XeroContactRecord } from '../keyset'
 import type { XeroScope } from '../owner'
@@ -22,7 +21,7 @@ import {
   type MappedXeroAddress,
   type XeroAddressWarning,
 } from './addresses'
-import { claimCompanyMapping } from './claim'
+import { claimAddressMapping, claimCompanyMapping } from './claim'
 import { buildCompanyCreateInput, diffCompanyUpdate, resolveCompanyStatus, type CompanySnapshot, type CompanyWriteInput } from './compare'
 import { parseXeroContact, type XeroContact } from './contact'
 import { loadXeroCompanyIndexSources, normalizeTaxNumber, type XeroCompanyIndexes } from './indexes'
@@ -116,6 +115,8 @@ function isRejectedInput(error: unknown): boolean {
   return isCrudHttpError(error) && (error.status === 400 || error.status === 422)
 }
 
+type AddressWrite = 'written' | 'unchanged' | 'company_deleted'
+
 function isMissingRow(error: unknown): boolean {
   return isCrudHttpError(error) && error.status === 404
 }
@@ -177,16 +178,18 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
    * the mapping re-pointed to it. Every other address row of the Company is the user's. An address's
    * warnings are logged whether or not it is written.
    */
-  async function writeAddresses(contact: XeroContact, entityId: string): Promise<boolean> {
-    let written = false
+  async function writeAddresses(contact: XeroContact, entityId: string): Promise<AddressWrite> {
+    let outcome: AddressWrite = 'unchanged'
     for (const address of mapXeroAddresses(contact)) {
       const addressExternalId = formatAddressExternalId(xeroOrganisationId, contact.ContactID, address.addressType)
-      if (await writeAddress(address, addressExternalId, entityId)) written = true
+      const written = await writeAddress(address, addressExternalId, entityId)
+      if (written === 'company_deleted') return written
+      if (written === 'written') outcome = 'written'
       for (const warning of address.warnings) {
         await log('warn', warning.code, { sourceIdentifier: addressExternalId, entityIds: [entityId], field: warning.field })
       }
     }
-    return written
+    return outcome
   }
 
   /**
@@ -194,51 +197,66 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
    * and the update itself names the expected owner, which the customers command checks under a row
    * lock. A row that now belongs to another customer is left untouched: the Company gets a new row.
    */
-  async function writeAddress(address: MappedXeroAddress, addressExternalId: string, entityId: string): Promise<boolean> {
+  async function writeAddress(address: MappedXeroAddress, addressExternalId: string, entityId: string): Promise<AddressWrite> {
     const mappedAddressId = pageAddresses.addressIdByExternalId.get(addressExternalId) ?? null
     const known = mappedAddressId ? pageAddresses.addresses.get(mappedAddressId) ?? null : null
     if (known && known.entityId === entityId) {
-      if (!diffAddress(address, known)) return false
+      if (!diffAddress(address, known)) return 'unchanged'
       const current = await loadXeroAddressRow(deps.em.fork(), scope, known.id)
       if (current) pageAddresses.addresses.set(current.id, current)
       else pageAddresses.addresses.delete(known.id)
       if (current && current.entityId === entityId) {
         const update = diffAddress(address, current)
-        if (!update) return false
+        if (!update) return 'unchanged'
         if (await updateExistingAddress(current.id, entityId, update)) {
           pageAddresses.addresses.set(current.id, { ...current, ...update })
-          return true
+          return 'written'
         }
         pageAddresses.addresses.delete(current.id)
       }
     }
-    await createOwnedAddress(address, addressExternalId, entityId)
-    return true
+    return createOwnedAddress(address, addressExternalId, entityId, mappedAddressId)
   }
 
-  async function createOwnedAddress(address: MappedXeroAddress, addressExternalId: string, entityId: string): Promise<void> {
-    const created = await execute<{ addressId: string }>('customers.addresses.create', {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      entityId,
-      purpose: XERO_ADDRESS_PURPOSE[address.addressType],
-      isPrimary: false,
-      ...address.values,
-    })
+  /**
+   * Creates the Xero row and claims the address's mapping for it. A 404 means the Company was deleted
+   * after the page was read, which the item reports as `xero.company_deleted_in_om`. When an
+   * overlapping run claimed the mapping first, the row created here is removed and the winner's used.
+   */
+  async function createOwnedAddress(
+    address: MappedXeroAddress,
+    addressExternalId: string,
+    entityId: string,
+    previousAddressId: string | null,
+  ): Promise<AddressWrite> {
+    let created: { addressId: string }
     try {
-      await createExternalIdMappingService(deps.em.fork()).storeExternalIdMapping(
-        XERO_INTEGRATION_ID,
-        XERO_ADDRESS_MAPPING_TYPE,
-        created.addressId,
-        addressExternalId,
-        scope,
-      )
+      created = await execute<{ addressId: string }>('customers.addresses.create', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        entityId,
+        purpose: XERO_ADDRESS_PURPOSE[address.addressType],
+        isPrimary: false,
+        ...address.values,
+      })
+    } catch (error) {
+      if (isMissingRow(error)) return 'company_deleted'
+      throw error
+    }
+    let addressId = created.addressId
+    try {
+      const claim = await claimAddressMapping({ em: deps.em, scope, addressExternalId, addressId, previousAddressId })
+      if (claim.outcome === 'lost') {
+        await deleteUnmappedAddress(created.addressId)
+        addressId = claim.winnerAddressId
+      }
     } catch (error) {
       await deleteUnmappedAddress(created.addressId)
       throw error
     }
-    pageAddresses.addressIdByExternalId.set(addressExternalId, created.addressId)
-    pageAddresses.addresses.set(created.addressId, { id: created.addressId, entityId, ...address.values })
+    pageAddresses.addressIdByExternalId.set(addressExternalId, addressId)
+    pageAddresses.addresses.set(addressId, { id: addressId, entityId, ...address.values })
+    return 'written'
   }
 
   async function updateExistingAddress(addressId: string, entityId: string, update: Record<string, unknown>): Promise<boolean> {
@@ -266,8 +284,9 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
       pageSnapshots.delete(entityId)
     }
     await logValueWarnings(company, externalId, entityId)
-    const addressesWritten = await writeAddresses(contact, entityId)
-    return item(externalId, update || addressesWritten ? 'update' : 'skip', { localId: entityId })
+    const addresses = await writeAddresses(contact, entityId)
+    if (addresses === 'company_deleted') return refuseDeleted(externalId, entityId)
+    return item(externalId, update || addresses === 'written' ? 'update' : 'skip', { localId: entityId })
   }
 
   async function updateExistingCompany(entityId: string, input: Record<string, unknown>): Promise<boolean> {
@@ -378,7 +397,7 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
         if (taxKey) indexes.recordTaxNumberClaim(taxKey, contactId)
         if (created) {
           await logValueWarnings(company, externalId, candidate)
-          await writeAddresses(contact, candidate)
+          if ((await writeAddresses(contact, candidate)) === 'company_deleted') return refuseDeleted(externalId, candidate)
           return item(externalId, 'create', { localId: candidate })
         }
         if (matchedByNumber) {

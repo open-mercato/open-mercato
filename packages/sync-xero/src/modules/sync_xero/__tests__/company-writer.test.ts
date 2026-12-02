@@ -18,6 +18,7 @@ const mockLoadIndexSources = jest.fn()
 const mockLoadAddressState = jest.fn()
 const mockLoadAddressRow = jest.fn()
 const mockStoreMapping = jest.fn()
+const mockClaimAddress = jest.fn()
 
 jest.mock('../lib/contacts/preload', () => ({
   ...jest.requireActual('../lib/contacts/preload'),
@@ -39,6 +40,7 @@ jest.mock('../lib/contacts/indexes', () => ({
 jest.mock('../lib/contacts/claim', () => ({
   ...jest.requireActual('../lib/contacts/claim'),
   claimCompanyMapping: (...args: unknown[]) => mockClaim(...args),
+  claimAddressMapping: (...args: unknown[]) => mockClaimAddress(...args),
 }))
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
@@ -253,6 +255,10 @@ beforeEach(() => {
   })
   mockStoreMapping.mockReset().mockImplementation(async (_integrationId: string, _type: string, localId: string, externalId: string) => {
     addressMappings.set(externalId, localId)
+  })
+  mockClaimAddress.mockReset().mockImplementation(async (input: { addressId: string; addressExternalId: string }) => {
+    await mockStoreMapping('sync_xero', 'xero_address', input.addressId, input.addressExternalId)
+    return { outcome: 'won' }
   })
 })
 
@@ -771,6 +777,32 @@ describe('createXeroContactWriter', () => {
       expect(commands.at(-1)).toEqual({ id: 'customers.addresses.delete', input: { id: expect.stringMatching(/^a-/) } })
       expect(addresses.size).toBe(0)
       expect(addressMappings.size).toBe(0)
+    })
+
+    it('refuses the item as xero.company_deleted_in_om when the Company is deleted before its address is created', async () => {
+      const entityId = mappedCompany('c1')
+      failNextCommand = new CrudHttpError(404, { error: 'Customer not found' })
+
+      const [item] = await writePage(createWriter(), [record('c1', { Addresses: [street] })])
+
+      expect(commands.map((command) => command.id)).toEqual(['customers.addresses.create'])
+      expect(addressMappings.size).toBe(0)
+      expect(item).toMatchObject({ action: 'skip', data: { localId: entityId, errorCode: 'xero.company_deleted_in_om' } })
+      expect(logWrites).toEqual([expect.objectContaining({ level: 'warn', code: 'xero.company_deleted_in_om', payload: { sourceIdentifier: externalIdOf('c1'), entityIds: [entityId] } })])
+    })
+
+    it('claims the address mapping against the row the preload saw, and removes its own row when an overlapping run won', async () => {
+      const entityId = mappedCompany('c1')
+      mockClaimAddress.mockResolvedValueOnce({ outcome: 'lost', winnerAddressId: 'a-winner' })
+
+      const [item] = await writePage(createWriter(), [record('c1', { Addresses: [street] })])
+
+      expect(mockClaimAddress).toHaveBeenCalledWith(expect.objectContaining({ addressExternalId: `${externalIdOf('c1')}:STREET`, previousAddressId: null }))
+      const created = commands.find((command) => command.id === 'customers.addresses.create')
+      expect(created?.input).toMatchObject({ entityId })
+      expect(commands.at(-1)).toEqual({ id: 'customers.addresses.delete', input: { id: expect.stringMatching(/^a-/) } })
+      expect(addresses.size).toBe(0)
+      expect(item).toMatchObject({ action: 'update', data: { localId: entityId } })
     })
 
     it('updates a mapped row only where a Xero value differs and reports the item as updated', async () => {
