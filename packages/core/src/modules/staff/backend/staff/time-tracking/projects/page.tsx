@@ -4,7 +4,7 @@ import { extensionPoints } from '@open-mercato/core/modules/staff/extension-poin
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -231,6 +231,7 @@ function mapApiProject(item: Record<string, unknown>): ProjectRow {
 
 export default function TimesheetProjectsPage() {
   const t = useT()
+  const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
@@ -580,10 +581,11 @@ export default function TimesheetProjectsPage() {
       const params = new URLSearchParams(searchParams.toString())
       if (id === 'all') params.delete('tab')
       else params.set('tab', id)
-      router.replace(`?${params.toString()}`)
+      const query = params.toString()
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
       setPage(1)
     },
-    [router, searchParams],
+    [pathname, router, searchParams],
   )
 
   const handleViewModeChange = React.useCallback(
@@ -592,9 +594,10 @@ export default function TimesheetProjectsPage() {
       const params = new URLSearchParams(searchParams.toString())
       if (next === 'table') params.delete('view')
       else params.set('view', next)
-      router.replace(`?${params.toString()}`)
+      const query = params.toString()
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
     },
-    [router, searchParams, setViewMode],
+    [pathname, router, searchParams, setViewMode],
   )
 
   const handleSearchChange = React.useCallback((value: string) => {

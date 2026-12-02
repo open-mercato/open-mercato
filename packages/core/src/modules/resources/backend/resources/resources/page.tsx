@@ -260,7 +260,7 @@ export default function ResourcesResourcesPage() {
     if (!hasResourceType && params.has('resourceTypeId')) {
       params.delete('resourceTypeId')
       const query = params.toString()
-      router.replace(query ? `${pathname}?${query}` : pathname)
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
     }
   }, [pathname, router, searchParams])
 
@@ -272,7 +272,7 @@ export default function ResourcesResourcesPage() {
     if (params.has('resourceTypeId')) {
       params.delete('resourceTypeId')
       const query = params.toString()
-      router.replace(query ? `${pathname}?${query}` : pathname)
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
     }
   }, [pathname, router, searchParams])
 

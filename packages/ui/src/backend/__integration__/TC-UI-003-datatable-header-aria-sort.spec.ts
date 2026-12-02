@@ -7,8 +7,8 @@ async function expectSortAnnouncements(page: Page, firstColumn: string, secondCo
   const table = page.getByRole('table');
   const headers = table.getByRole('columnheader');
   const announcedHeaders = table.locator('thead th[aria-sort]');
-  const firstSortButton = table.getByRole('button', { name: firstColumn, exact: true });
-  const secondSortButton = table.getByRole('button', { name: secondColumn, exact: true });
+  const firstSortButton = page.getByRole('button', { name: firstColumn, exact: true });
+  const secondSortButton = page.getByRole('button', { name: secondColumn, exact: true });
   const firstHeader = headers.filter({ has: firstSortButton });
   const secondHeader = headers.filter({ has: secondSortButton });
 

@@ -224,6 +224,8 @@ export default function SyncRunsDashboardPage() {
   const { canRunSync, canConfigureSync } = useDataSyncRunAccess()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const searchParams = useSearchParams()
+  const searchQueryRef = React.useRef(searchParams?.toString() ?? '')
+  searchQueryRef.current = searchParams?.toString() ?? ''
   const fromRunId = searchParams?.get('from') ?? null
   /**
    * The seed is applied eagerly AND left for the two pre-existing reset effects
@@ -602,13 +604,13 @@ export default function SyncRunsDashboardPage() {
 
       // Drop the parameter so a re-render or a back-navigation cannot re-seed
       // over edits the operator has since made, while keeping other params (e.g. ?search).
-      const nextParams = new URLSearchParams(searchParams?.toString() ?? '')
+      const nextParams = new URLSearchParams(searchQueryRef.current)
       nextParams.delete('from')
       const nextQuery = nextParams.toString()
       router.replace(nextQuery ? `/backend/data-sync?${nextQuery}` : '/backend/data-sync', { scroll: false })
     }
     void seed()
-  }, [fromRunId, isLoadingOptions, options, router, searchParams])
+  }, [fromRunId, isLoadingOptions, options, router])
 
   React.useEffect(() => {
     seedMountedRef.current = true
@@ -1435,7 +1437,11 @@ export default function SyncRunsDashboardPage() {
               ...(canRunSync && row.status === 'completed' ? [{
                 id: 'run-again',
                 label: t('data_sync.dashboard.actions.runAgain', 'Run again…'),
-                onSelect: () => { router.push(`/backend/data-sync?from=${encodeURIComponent(row.id)}`) },
+                onSelect: () => {
+                  const params = new URLSearchParams(searchQueryRef.current)
+                  params.set('from', row.id)
+                  router.push(`/backend/data-sync?${params.toString()}`, { scroll: false })
+                },
               }] : []),
             ]} />
           )}

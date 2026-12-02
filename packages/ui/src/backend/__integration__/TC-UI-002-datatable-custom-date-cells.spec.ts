@@ -107,22 +107,30 @@ async function expectTooltipShowsFormattedValue(page: Page, cell: Locator, expec
     sheet.replaceSync(`td[${attribute}] div.text-ellipsis { max-width: 48px !important; }`);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   }, NARROW_CELL_ATTRIBUTE);
-  await expect
-    .poll(async () => {
-      const node = cell.locator('div.text-ellipsis').first();
-      return node.evaluate((el) => el.scrollWidth > el.clientWidth && el.hasAttribute('data-state')).catch(() => false);
-    }, { timeout: 10_000 })
-    .toBe(true);
-  await expect
-    .poll(async () => {
-      await page.keyboard.press('Escape').catch(() => undefined);
-      const node = cell.locator('div.text-ellipsis').first();
-      await node.scrollIntoViewIfNeeded();
-      await node.hover();
-      return page.getByRole('tooltip').first().textContent({ timeout: 1_500 }).catch(() => null);
-    }, { timeout: 15_000 })
-    .toBe(expected);
-  await page.keyboard.press('Escape').catch(() => undefined);
+  try {
+    await expect
+      .poll(async () => {
+        const node = cell.locator('div.text-ellipsis').first();
+        return node.evaluate((el) => el.scrollWidth > el.clientWidth && el.hasAttribute('data-state')).catch(() => false);
+      }, { timeout: 10_000 })
+      .toBe(true);
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await page.mouse.move(0, 0);
+        const node = cell.locator('div.text-ellipsis').first();
+        await node.scrollIntoViewIfNeeded();
+        await node.hover();
+        return page.getByRole('tooltip').first().textContent({ timeout: 1_500 }).catch(() => null);
+      }, { timeout: 15_000 })
+      .toBe(expected);
+  } finally {
+    await page.keyboard.press('Escape').catch(() => undefined);
+    await page.mouse.move(0, 0);
+    await cell.evaluate((element, attribute) => {
+      element.removeAttribute(attribute);
+    }, NARROW_CELL_ATTRIBUTE).catch(() => undefined);
+  }
 }
 
 async function expectReachableOnMobile(page: Page, cell: Locator, expected: string): Promise<void> {
