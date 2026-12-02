@@ -16,3 +16,6 @@
 
 ## 2026-12-02T10:45:49Z — checkpoint 2 (Steps 0.6–0.8 (Phase 0 close))
 - Phase 0 closed; core unit tests 1383 green, typecheck clean. TC-PORTAL-MFA-OSS-001 gated (needs a non-security boot).
+
+## 2026-12-02T11:06:03Z — checkpoint 3 (Steps 1.1–1.4 (Phase 1 close))
+- Phase 1 closed; security 630 unit tests + enterprise typecheck green. The backoffice integration regression is deferred to the Phase 3 ephemeral boot. Follow-up: add portal.security.mfa.manage to the customer role editor's feature list in 3.3.

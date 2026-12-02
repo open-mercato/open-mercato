@@ -1,16 +1,16 @@
 # Handoff — 2026-12-02-customer-portal-mfa
 
-**Last updated:** 2026-12-02T10:45:49Z
+**Last updated:** 2026-12-02T11:06:03Z
 **Branch:** feat/customer-portal-mfa
 **PR:** https://github.com/open-mercato/open-mercato/pull/11510 (draft, claimed: run 7d68b56a-79f9-43d4-83c7-a05d4d7acd48, lock refs/om-locks/pr-11510 @7361bf5e9e, claim comment 7342006178)
-**Current phase/step:** Step 1.1
-**Last commit:** b6dea20eda — test(customer_accounts): pin OSS portal sign-in without the second-factor gate
+**Current phase/step:** Step 2.1
+**Last commit:** 6d4d98ea71 — feat(security): guard backoffice MFA subscribers and clean up deleted customer principals
 
 ## What just happened
-- Checkpoint 2: Steps 0.6–0.8 (Phase 0 close) verified (4a38ca590c..b6dea20eda).
+- Checkpoint 3: Steps 1.1–1.4 (Phase 1 close) verified (5aad1ef112..6d4d98ea71).
 
 ## Next concrete action
-- Step 1.1: principal_type/audience columns, constants and migration
+- Step 2.1: CustomerMfaPrincipalResolver
 
 ## Blockers / open questions
 - none

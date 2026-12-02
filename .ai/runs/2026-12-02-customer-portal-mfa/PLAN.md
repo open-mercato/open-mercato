@@ -21,10 +21,10 @@
 | 0 | 0.6 | Add the customer_accounts.portal-user.detail:sections injection spot | dispatch:cheap | done | 4a38ca590c |
 | 0 | 0.7 | Guard tests for createSession call sites and customer_accounts decoupling | dispatch:cheap | done | c8d3b79dd1 |
 | 0 | 0.8 | OSS integration test TC-PORTAL-MFA-OSS-001 plus BC and upgrade notes | dispatch | done | b6dea20eda |
-| 1 | 1.1 | Add principal_type and audience columns, constants and migration | dispatch:capable | done | pending |
-| 1 | 1.2 | Make MFA services principal-aware with MfaPrincipal overloads | dispatch:capable | done | pending |
-| 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | done | pending |
-| 1 | 1.4 | Subscriber principal guards and customer-user deletion cleanup | dispatch | done | pending |
+| 1 | 1.1 | Add principal_type and audience columns, constants and migration | dispatch:capable | done | 5aad1ef112 |
+| 1 | 1.2 | Make MFA services principal-aware with MfaPrincipal overloads | dispatch:capable | done | bdf3e8127a |
+| 1 | 1.3 | Add portal MFA ACL features and default role grants | dispatch:cheap | done | 4c98cccd18 |
+| 1 | 1.4 | Subscriber principal guards and customer-user deletion cleanup | dispatch | done | 6d4d98ea71 |
 | 2 | 2.1 | Add CustomerMfaPrincipalResolver | dispatch | todo | — |
 | 2 | 2.2 | Add the portal MFA pending token library | dispatch | todo | — |
 | 2 | 2.3 | Implement PortalMfaGate and the per-principal failure limiter (unregistered) | dispatch:capable | todo | — |
