@@ -136,5 +136,6 @@
   "data_exit.status.running": "En curso",
   "data_exit.status.scheduled": "Programada",
   "data_exit.status.skipped": "Omitida",
-  "data_exit.title": "Exportación de datos"
+  "data_exit.title": "Exportación de datos",
+  "notifications.categories.data_exit": "Exportación de datos"
 }

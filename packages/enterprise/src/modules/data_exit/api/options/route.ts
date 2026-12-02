@@ -55,7 +55,7 @@ export async function GET(req: Request) {
     },
     modules: getModules()
       .map((module) => module.id)
-      .sort(),
+      .sort((left, right) => left.localeCompare(right)),
     schedulerAvailable: hasDataExitScheduler(ctx.container),
     retention: { days: config.retentionDays, plainHours: config.plainRetentionHours },
     partSize: {

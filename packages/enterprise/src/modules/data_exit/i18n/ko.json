@@ -136,5 +136,6 @@
   "data_exit.status.running": "실행 중",
   "data_exit.status.scheduled": "예약됨",
   "data_exit.status.skipped": "건너뜀",
-  "data_exit.title": "데이터 반출"
+  "data_exit.title": "데이터 반출",
+  "notifications.categories.data_exit": "데이터 내보내기"
 }
