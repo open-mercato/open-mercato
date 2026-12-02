@@ -132,24 +132,26 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
       expect(wrongTenantHrd.status()).toBe(200)
       expect((await wrongTenantHrd.json()) as { hasSso: boolean }).toMatchObject({ hasSso: false })
 
-      // Direct unbound ?configId initiation is rejected by default
+      // Direct unbound ?configId initiation is rejected by default (redirects to /login?error=sso_failed)
       const unboundInit = await request.get(`${BASE_URL}/api/sso/initiate?configId=${encodeURIComponent(configId)}`, {
         maxRedirects: 0,
       })
-      expect(unboundInit.status()).toBe(400)
+      expect([302, 307]).toContain(unboundInit.status())
+      expect(unboundInit.headers()['location'] ?? '').toContain('/login?error=sso_failed')
 
       // Invalid handoff token is rejected
       const badHandoff = await request.get(`${BASE_URL}/api/sso/initiate?handoff=invalid-handoff-token`, {
         maxRedirects: 0,
       })
-      expect(badHandoff.status()).toBe(400)
+      expect([302, 307]).toContain(badHandoff.status())
+      expect(badHandoff.headers()['location'] ?? '').toContain('/login?error=sso_failed')
 
       // Valid bound handoff token redirects to the IdP and sets the OIDC state cookie
       const boundInit = await request.get(
         `${BASE_URL}/api/sso/initiate?handoff=${encodeURIComponent(hrdBody.initiationToken!)}`,
         { maxRedirects: 0 },
       )
-      expect(boundInit.status()).toBe(302)
+      expect([302, 307]).toContain(boundInit.status())
       const location = boundInit.headers()['location'] ?? ''
       expect(location).toContain('accounts.google.com')
 
@@ -165,6 +167,7 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
   })
 
   test('allows overlapping candidate domains across active configs, retains proofs across deactivation, and releases on removal', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
     const token = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenScope(token)
     expect(tenantId).toBeTruthy()
@@ -182,7 +185,7 @@ test.describe('TC-SSO-009: Verified Email Domains & Bound HRD Initiation', () =>
         name: `SSO Overlap Org ${stamp}`,
         tenantId,
       })
-      fixtureA = await createSsoConfigFixture(request, token, { issuer: 'https://accounts.google.com' })
+      fixtureA = await createSsoConfigFixture(request, adminToken, { issuer: 'https://accounts.google.com' })
       fixtureB = await createSsoConfigFixture(request, token, {
         issuer: 'https://accounts.google.com',
         organizationId: orgBId,

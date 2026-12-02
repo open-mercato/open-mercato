@@ -107,7 +107,7 @@ test.describe('TC-SSO-UI-002: Verified Email Domains UI & Login SSO Action', () 
       await emailInput.fill(`alice@${domain}`)
       await emailInput.blur()
 
-      const ssoButton = page.getByTestId('sso-continue-button')
+      const ssoButton = page.getByTestId('sso-login-continue-button')
       await expect(ssoButton).toBeVisible({ timeout: 15_000 })
       await expect(passwordInput).toBeVisible()
       await expect(page.locator('button[type="submit"]')).toBeVisible()
