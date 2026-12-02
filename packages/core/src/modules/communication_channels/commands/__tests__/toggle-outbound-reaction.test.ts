@@ -272,7 +272,7 @@ describe('toggleOutboundReactionCommand duplicate add', () => {
       flush: jest.fn(),
     }
     mockFindOneWithDecryption
-      .mockResolvedValueOnce({ id: messageId })
+      .mockResolvedValueOnce({ id: messageId, senderUserId: userId })
       .mockResolvedValueOnce({ id: 'link-1', providerKey: 'test', channelType: 'chat' })
       .mockResolvedValueOnce({ channelId: 'channel-1' })
       .mockResolvedValueOnce({ id: 'channel-1', userId: null, capabilities: { multiReactionPerUser } })
