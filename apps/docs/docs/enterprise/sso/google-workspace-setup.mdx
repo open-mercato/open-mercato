@@ -83,18 +83,18 @@ Google's OIDC discovery document is at `https://accounts.google.com/.well-known/
    - **Issuer URL**: `https://accounts.google.com`
    - **Client ID**: (paste from Google Cloud Console)
    - **Client Secret**: (paste from Google Cloud Console)
-5. Add your Workspace domain as an allowed domain (e.g., `company.com`)
+5. Add your Workspace domain as an allowed domain (e.g., `company.com`) in the **Domains** tab and complete [DNS TXT domain ownership verification](./index.mdx#domain-ownership-verification)
 6. Enable **JIT Provisioning** (recommended — creates accounts on first login)
 7. Enable **Auto-link by email** (recommended — links existing accounts by email match)
 8. Click **Verify Discovery** to test the OIDC configuration
-9. Save and activate the configuration
+9. Save and activate the configuration (requires at least one verified domain)
 
 ## 6. Verify OIDC Login
 
 1. Open a private/incognito browser window
 2. Go to the Open Mercato login page
 3. Enter an email address with your Workspace domain (e.g., `user@company.com`)
-4. The login page should detect SSO and show "Continue with SSO"
+4. The login page detects the verified SSO domain and shows **Continue with SSO** alongside the local password form
 5. Click it — you'll be redirected to Google's login page
 6. Authenticate with your Google Workspace account
 7. You should be redirected back to Open Mercato and logged in

@@ -813,3 +813,7 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## 2026-12-02 — Enterprise SSO verified email domains (#10684)
+
+STABLE SSO endpoints (`/api/sso/hrd`, `/api/sso/initiate`, `/api/sso/callback/oidc`, `/api/sso/config/:id/activate`): enforcing DNS TXT domain ownership and HRD-bound `?handoff=` initiation closes cross-tenant SSO domain hijacking and unbound direct initiation. Retaining unverified discovery or unbound `?configId=` initiation by default keeps domain spoofing reachable; temporary opt-in migration bridges (`OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true`, default-off `OM_SSO_LEGACY_INITIATION=true`) are documented for staged rollout only. Named maintainer waiver pending for retiring unbound direct initiation and unverified discovery under the Emergency Security Exception. [Migration](UPGRADE_NOTES.md#enterprise-sso-verified-email-domains-10684) · [Spec](.ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md#migration--backward-compatibility).

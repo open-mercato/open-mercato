@@ -1,5 +1,30 @@
 # Upgrade Notes
 
+## Enterprise SSO verified email domains (#10684)
+
+Enterprise SSO now enforces DNS TXT domain ownership verification (`_open-mercato-sso.<domain>`) by default before an email domain can route staff users to an organization's identity provider or activate an SSO configuration. Historical configured domains are **not** auto-verified on upgrade. Apply the new `@open-mercato/enterprise` migration (`Migration20261202170000_sso_domain_proofs`) before starting upgraded web/worker processes.
+
+### What changes by default
+
+- **Activation & discovery**: Activating an SSO configuration requires at least one verified domain (`code: 'no_verified_domains'`). `POST /api/sso/hrd` only matches active configurations that hold a verified, unreleased `sso_domain_proofs` claim for the email's domain (scoped to any resolved `tenantId`). Active configurations without verified domains remain visible in **Settings -> Single Sign-On** with a readiness warning and do not route until verified.
+- **Bound initiation**: `POST /api/sso/hrd` now returns a short-lived signed `initiationToken` alongside existing fields. `GET /api/sso/initiate` requires `?handoff=<initiationToken>` in enforcement mode and rejects unbound `?configId=<uuid>` direct initiation unless the temporary legacy bridge is enabled. The OIDC callback and account-linking flow recheck verified ownership and tenant scope before linking or provisioning a user.
+- **Independent local sign-in**: On `/login`, detecting a verified SSO domain displays a separate **Continue with SSO** action without hiding or removing the password form, **Remember me**, or **Forgot password** controls.
+- **Claim ownership & super-admin release**: Multiple configurations may add the same unverified candidate domain, while verified ownership is globally exclusive via a partial unique index. Deactivating a configuration preserves verified proofs; removing a verified domain releases the claim. Platform super-admins can release stale claims with an audited reason via `POST /api/sso/config/:id/domains/release`.
+
+### Operator rollout and temporary compatibility mode
+
+1. Apply database migrations (`yarn db:migrate`) to create `sso_domain_proofs`.
+2. If existing active SSO configurations have not yet completed DNS TXT verification, you may temporarily set `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` (exact `true` only; unset, empty, `false`, or any other value enforces ownership) across web/worker instances while completing verification. Compatibility mode restores pre-cutover activation, discovery, direct initiation, and callback behavior without DNS proof and leaves unverified domain routing exposed until disabled.
+3. Follow the [Pre-Cutover Rollout & Independent Recovery Checklist](apps/docs/docs/enterprise/sso/index.mdx#pre-cutover-rollout--independent-recovery-checklist): inventory active configs, verify `_open-mercato-sso.<domain>` TXT records in **Settings -> Single Sign-On -> `<config>` -> Domains**, exercise an independent operator recovery path without the IdP, and record release-owner sign-off.
+4. Clear `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION` across all instances and restart. Existing verified proof records immediately take effect.
+
+### Client migration and `OM_SSO_LEGACY_INITIATION` bridge
+
+- **Built-in login widget**: Already migrated to call `GET /api/sso/initiate?handoff=<initiationToken>`.
+- **Custom clients**: Update custom SSO login integrations that called `GET /api/sso/initiate?configId=<id>` to first call `POST /api/sso/hrd` (passing `email` and optional `tenantId`) and redirect using the returned `initiationToken` (`GET /api/sso/initiate?handoff=<initiationToken>&returnUrl=...`).
+- **Temporary bridge (supported for one minor release window)**: For same-origin browser clients that already call `POST /api/sso/hrd` before redirecting to `GET /api/sso/initiate?configId=<id>`, operators may temporarily set `OM_SSO_LEGACY_INITIATION=true` (default off). When enabled, `POST /api/sso/hrd` also sets a short-lived HttpOnly `sso_hrd_binding` cookie that authorizes `?configId=<id>` only when it matches the discovered configuration and domain. Clients that never call `POST /api/sso/hrd` cannot use the bridge and must migrate. The bridge is scheduled for removal after the next minor release.
+- **Backport lines (`v0.9`, `v0.10`)**: Release owners must confirm equivalent behavior, rollout readiness, and compatibility sign-off separately before scheduling backports to `v0.9` or `v0.10`.
+
 ## Message audit history visibility
 
 Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
