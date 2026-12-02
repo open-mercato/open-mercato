@@ -113,7 +113,8 @@ test.describe('TC-SEC-PORTAL-011: admin portal-user MFA status and reset', () =>
         token: actorUser.token,
         data: { reason: 'TC-SEC-PORTAL-011 out of scope' },
       })
-      expect(outOfScopeReset.status, 'an out-of-scope reset is not found').toBe(404)
+      expect(outOfScopeReset.status, 'an out-of-scope reset without sudo reveals nothing about the target').toBe(403)
+      expect(outOfScopeReset.body.error).toBe('sudo_required')
 
       const withoutSudo = await fetchJson<ErrorBody>(request, 'POST', resetPath(targetFixture.user.id), {
         token: actorUser.token,

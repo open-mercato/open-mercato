@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode, generateTotpCode } from './helpers/securityFixtures'
 import {
   PORTAL_MFA_BASE_PATH,
   createDedicatedPortalOrganization,
@@ -92,7 +92,7 @@ test.describe('TC-SEC-PORTAL-014: portal security page manages the second factor
       await page.getByRole('button', { name: /^Remove / }).click()
       const removeDialog = page.getByRole('dialog')
       await expect(removeDialog).toBeVisible()
-      await removeDialog.getByLabel('Verification code', { exact: true }).fill(generateTotpCode(secret))
+      await removeDialog.getByLabel('Verification code', { exact: true }).fill(generateNextTotpCode(secret))
       await removeDialog.getByRole('button', { name: 'Confirm', exact: true }).click()
       await expect(removeDialog).toBeHidden({ timeout: 15_000 })
 

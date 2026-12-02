@@ -4,7 +4,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { customerTestPassword } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   createPortalMfaUserFixture,
   deletePortalMfaUserFixture,
@@ -58,7 +58,7 @@ test.describe('TC-SEC-PORTAL-007: password reset keeps the portal second factor'
         expect(oldPasswordLogin.status(), 'the old password no longer works').toBe(401)
 
         const pending = await startPortalMfaSignIn(portal, enrolledFixture, newPassword)
-        const verifyResponse = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const verifyResponse = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(verifyResponse.status(), 'the pre-reset authenticator still completes sign-in').toBe(200)
         const session = readSessionFromResponse(verifyResponse, 'post-reset TOTP verify')
 

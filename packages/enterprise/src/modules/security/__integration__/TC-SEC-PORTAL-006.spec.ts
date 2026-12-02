@@ -3,7 +3,7 @@ import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   PORTAL_MFA_BASE_PATH,
   PORTAL_PROFILE_PATH,
@@ -59,7 +59,7 @@ test.describe('TC-SEC-PORTAL-006: magic-link sign-in of an enrolled portal user 
         expect(challenge?.flow).toBe('magic_link')
         expect(challenge?.step).toBe('challenge')
 
-        const verifyResponse = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const verifyResponse = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(verifyResponse.status(), 'TOTP completes the magic-link sign-in').toBe(200)
         const session = readSessionFromResponse(verifyResponse, 'magic-link TOTP verify')
         const profileResponse = await portalSessionFetch(portal, 'GET', PORTAL_PROFILE_PATH, session)

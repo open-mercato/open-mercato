@@ -26,7 +26,7 @@ import {
   type CustomerUserFixture,
   type PortalSession,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
-import { createSuperadminApiToken, fetchJson, generateTotpCode, loginViaApi } from './securityFixtures'
+import { createSuperadminApiToken, fetchJson, generateNextTotpCode, generateTotpCode, loginViaApi } from './securityFixtures'
 import { buildSudoScopeCookie, createPasswordSudoConfig, initiateSudoChallenge, verifySudoChallenge } from './sudoFixtures'
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
@@ -407,13 +407,20 @@ export async function submitPortalRecoveryCode(
   })
 }
 
+export async function waitForNextTotpWindow(): Promise<void> {
+  const currentStep = Math.floor(Date.now() / TOTP_PERIOD_MS)
+  while (Math.floor(Date.now() / TOTP_PERIOD_MS) === currentStep) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
 export async function completePortalTotpSignIn(
   request: APIRequestContext,
   fixture: PortalMfaUserFixture,
   secret: string,
 ): Promise<PortalSession> {
   const pending = await startPortalMfaSignIn(request, fixture)
-  const verifyResponse = await verifyPortalChallenge(request, pending, generateTotpCode(secret))
+  const verifyResponse = await verifyPortalChallenge(request, pending, generateNextTotpCode(secret))
   expect(verifyResponse.status(), 'portal TOTP verify').toBe(200)
   return readSessionFromResponse(verifyResponse, 'portal TOTP verify')
 }

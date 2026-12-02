@@ -50,6 +50,7 @@
 | 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | pending |
 | 6 | 6.1-review-fix-2 | Harden portal recovery, enrolment confirm and reset scoping | inline | done | pending |
 | 6 | 6.1-review-fix-3 | Re-review follow-ups (passwordless first factor, recovery codes on partial confirm, gate DI, customer-mode policy) | inline | done | pending |
+| 6 | 6.1-review-fix-4 | Portal specs: next-window TOTP after enrolment (replay protection from #9642), sudo-first reset assertion | inline | done | pending |
 
 ## Goal
 

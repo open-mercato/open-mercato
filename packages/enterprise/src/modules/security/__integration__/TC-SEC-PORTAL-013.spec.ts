@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   createPortalMfaUserFixture,
   deletePortalMfaUserFixture,
@@ -46,7 +46,7 @@ test.describe('TC-SEC-PORTAL-013: portal sign-in UI goes through the MFA challen
       const enrollment = await enrollPortalTotp(fixture)
 
       await signInToChallenge(page, orgSlug, fixture)
-      await page.getByLabel('Verification code', { exact: true }).fill(generateTotpCode(enrollment.secret))
+      await page.getByLabel('Verification code', { exact: true }).fill(generateNextTotpCode(enrollment.secret))
       await page.getByRole('button', { name: 'Verify', exact: true }).click()
 
       await expectDashboard(page, orgSlug)

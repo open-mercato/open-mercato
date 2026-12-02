@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   CUSTOMER_AUTH_COOKIE,
   createPortalMfaUserFixture,
@@ -62,7 +62,7 @@ test.describe('TC-SEC-PORTAL-004: wrong second-factor codes exhaust the portal c
 
         await exhaustChallenge(portal, pending, enrollment.secret, maxAttempts)
 
-        const correctAfterExhaustion = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const correctAfterExhaustion = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(correctAfterExhaustion.status(), 'even a correct code cannot revive an exhausted challenge').toBe(410)
         expect(readSetCookieValue(correctAfterExhaustion, CUSTOMER_AUTH_COOKIE) ?? '').toBe('')
 
@@ -104,7 +104,7 @@ test.describe('TC-SEC-PORTAL-004: wrong second-factor codes exhaust the portal c
         }
 
         const pending = await startPortalMfaSignIn(portal, enrolledFixture)
-        const limitedVerify = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const limitedVerify = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(limitedVerify.status(), 'correct code after a correct password is still limited').toBe(429)
         expect(readSetCookieValue(limitedVerify, CUSTOMER_AUTH_COOKIE) ?? '').toBe('')
 

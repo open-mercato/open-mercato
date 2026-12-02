@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   PORTAL_MFA_BASE_PATH,
   createDedicatedPortalOrganization,
@@ -19,6 +19,7 @@ import {
   readSessionFromResponse,
   startPortalMfaSignIn,
   verifyPortalChallenge,
+  waitForNextTotpWindow,
   type DedicatedPortalOrganization,
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
@@ -81,7 +82,7 @@ test.describe('TC-SEC-PORTAL-010: organization portal policy overrides the tenan
         const challengeTypes = (challenge.body.available_methods ?? []).map((method) => method.type)
         expect(challengeTypes, 'the existing TOTP factor is still challenged').toContain('totp')
 
-        const verify = await verifyPortalChallenge(portal, challenge, generateTotpCode(enrollment.secret))
+        const verify = await verifyPortalChallenge(portal, challenge, generateNextTotpCode(enrollment.secret))
         const pending = await expectPortalMfaEnrollment(verify, 'TOTP verified under the overdue passkey-only policy')
         const providers = await readPendingPortalProviders(portal, pending)
         expect(providers.policy?.enforced, 'the organization policy is the effective one').toBe(true)
@@ -104,9 +105,10 @@ test.describe('TC-SEC-PORTAL-010: organization portal policy overrides the tenan
       await deleteEnforcementPolicy(request, organization.superadminToken, organizationPolicyId)
       organizationPolicyId = null
 
+      await waitForNextTotpWindow()
       await withCredentialIsolatedRequest(async (portal) => {
         const pending = await startPortalMfaSignIn(portal, enrolledFixture)
-        const verify = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const verify = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(verify.status(), 'the TOTP method is usable again once the restriction is gone').toBe(200)
         readSessionFromResponse(verify, 'TOTP verify after the organization policy is removed')
       })

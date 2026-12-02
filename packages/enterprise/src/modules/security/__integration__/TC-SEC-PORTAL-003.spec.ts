@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { generateTotpCode } from './helpers/securityFixtures'
+import { generateNextTotpCode } from './helpers/securityFixtures'
 import {
   PORTAL_MFA_BASE_PATH,
   PORTAL_MFA_PENDING_COOKIE,
@@ -54,7 +54,7 @@ test.describe('TC-SEC-PORTAL-003: portal TOTP challenge completes sign-in once',
         expect(challenge?.availableMethods?.map((method) => method.type)).toEqual(['totp'])
         expect(challenge?.allowRecoveryCode).toBe(true)
 
-        const verifyResponse = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const verifyResponse = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(verifyResponse.status(), 'valid TOTP verify').toBe(200)
         const verifyBody = await readJsonSafe<VerifyBody>(verifyResponse)
         expect(verifyBody?.ok).toBe(true)
@@ -66,7 +66,7 @@ test.describe('TC-SEC-PORTAL-003: portal TOTP challenge completes sign-in once',
         const profileResponse = await portalSessionFetch(portal, 'GET', PORTAL_PROFILE_PATH, session)
         expect(profileResponse.status(), 'profile with the new session').toBe(200)
 
-        const replayResponse = await verifyPortalChallenge(portal, pending, generateTotpCode(enrollment.secret))
+        const replayResponse = await verifyPortalChallenge(portal, pending, generateNextTotpCode(enrollment.secret))
         expect(replayResponse.status(), 'replaying the spent challenge').toBe(410)
         const replayBody = await readJsonSafe<VerifyBody>(replayResponse)
         expect(replayBody?.ok).toBe(false)
