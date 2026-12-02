@@ -39,6 +39,7 @@ type SalesShipmentsSectionProps = {
   documentUpdatedAt?: string | null
   onActionChange?: (action: SectionAction | null) => void
   onAddComment?: (body: string) => Promise<void>
+  onDocumentChanged?: () => Promise<void>
 }
 
 // One date formatter for this page rather than three with incompatible semantics.
@@ -117,6 +118,7 @@ export function SalesShipmentsSection({
   documentUpdatedAt,
   onActionChange,
   onAddComment,
+  onDocumentChanged,
 }: SalesShipmentsSectionProps) {
   const t = useT()
   const locale = useLocale()
@@ -586,6 +588,7 @@ export function SalesShipmentsSection({
         computeAvailable={computeAvailable}
         shippingAddressSnapshot={shippingAddressSnapshot}
         onClose={() => setDialogState(null)}
+        onDocumentChanged={onDocumentChanged}
         onSaved={async () => {
           setDialogState(null)
           await loadShipments()

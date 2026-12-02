@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -313,6 +314,7 @@ function ScopedDealsTimelineBoard({
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const currentUserId = useCurrentUserId()
+  const staffEnabled = useModuleEnabled('staff') === true
   const todayKey = React.useMemo(() => toUtcDateKey(new Date()) ?? '', [])
   const { bucket, groupBy, filters } = state
   const fromKey = resolveTimelineFrom(state, todayKey)

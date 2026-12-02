@@ -657,6 +657,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API odmówił podążenia za przekierowaniem {status} do {location}",
   "workflows.errors.createFailed": "Nie udało się utworzyć przepływu",
   "workflows.errors.fetchFailed": "Nie udało się pobrać przepływu",
+  "workflows.errors.invokeAgent.triggerGrantRequired": "Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.",
   "workflows.errors.loadFailed": "Nie udało się załadować przepływu. Spróbuj ponownie.",
   "workflows.errors.notFound": "Nie znaleziono przepływu pracy.",
   "workflows.errors.updateFailed": "Nie udało się zaktualizować przepływu",

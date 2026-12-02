@@ -4458,6 +4458,7 @@ export default function SalesDocumentDetailPage({
             shippingAddressSnapshot={shippingSnapshot ?? null}
             onActionChange={handleSectionActionChange}
             onAddComment={appendShipmentComment}
+            onDocumentChanged={refreshDocumentTotals}
           />
           <InjectionSpot
             spotId={extensionPoints.hosts.orderShipping.spotId}

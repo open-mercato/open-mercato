@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import { randomInt } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteAgentEvalCasesByIds } from './helpers/agentPerfFixtures'
 import { createApprovedEvalCase, firstRegisteredAgentId, loginAs } from './helpers/evalReportFixtures'
@@ -142,6 +143,44 @@ test.describe('TC-AGENT-EVAL-SET-003: eval-set import and export on the Evaluati
     }
   })
 
+  test('shows an import conflict after a case is edited following export', async ({ page, request }) => {
+    const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
+    const agentId = await firstRegisteredAgentId(request, token)
+    const caseName = `QA eval-set-003 concurrency ${uniqueSuffix()}`
+    const caseId = await createApprovedEvalCase(request, token, agentId, caseName)
+    try {
+      const exported = await apiRequest(
+        request, 'GET', `/api/agent_orchestrator/eval-sets/current/export?agentDefinitionId=${encodeURIComponent(agentId)}&includeCaseVersions=true`, { token },
+      )
+      expect(exported.status(), await exported.text()).toBe(200)
+      const file = await exported.json() as { cases: Array<{ key: string; updatedAt?: string }> }
+      const editedCase = file.cases.find((entry) => entry.key === caseId)
+      expect(editedCase?.updatedAt).toBeTruthy()
+      expect(editedCase).toBeDefined()
+
+      const response = await apiRequest(request, 'PUT', '/api/agent_orchestrator/eval-cases', {
+        token,
+        data: { id: caseId, expected: { changedAfterExport: true } },
+        headers: buildOptimisticLockHeader(editedCase?.updatedAt),
+      })
+      expect(response.status(), await response.text()).toBe(200)
+      await loginAs(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+      await openCases(page, agentId)
+      await page.getByTestId('eval-set-import-trigger').click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('textbox').fill(JSON.stringify({ ...file, cases: [editedCase] }))
+      const refused = page.waitForResponse((response) =>
+        response.request().method() === 'POST' && response.url().endsWith('/api/agent_orchestrator/eval-sets/import'),
+      )
+      await dialog.getByTestId('eval-set-import-submit').click()
+      expect((await refused).status()).toBe(409)
+      await expect(dialog.getByTestId('eval-set-import-error')).toContainText(caseId)
+      await expect(dialog).toBeVisible()
+    } finally {
+      await deleteAgentEvalCasesByIds([caseId])
+    }
+  })
+
   test('downloads the current eval set as a JSON file', async ({ page, request }) => {
     const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
     const agentId = await firstRegisteredAgentId(request, token)
@@ -159,11 +198,11 @@ test.describe('TC-AGENT-EVAL-SET-003: eval-set import and export on the Evaluati
       const exported = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
         format?: string
         agentId?: string
-        cases?: Array<{ key?: string; name?: string }>
+        cases?: Array<{ key?: string; name?: string; updatedAt?: string }>
       }
       expect(exported.format).toBe(EVAL_SET_FORMAT)
       expect(exported.agentId).toBe(agentId)
-      expect((exported.cases ?? []).map((entry) => entry.key)).toContain(caseId)
+      expect(exported.cases?.find((entry) => entry.key === caseId)?.updatedAt).toBeTruthy()
     } finally {
       await deleteAgentEvalCasesByIds([caseId])
     }
