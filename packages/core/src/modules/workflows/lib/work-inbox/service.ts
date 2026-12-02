@@ -11,15 +11,19 @@
  *
  * A source that fails is reported as degraded and the page is re-selected over
  * the remaining sources: one module's outage must not hide another module's
- * work, and it must not leave holes in the window either. A source without the
- * bounded capability is reported (`bounded-pagination-unsupported`) and never
- * asked for a prefix.
+ * work, and it must not leave holes in the window either.
+ *
+ * A source without the bounded capability is reported
+ * (`bounded-pagination-unsupported`) but still read through its deprecated
+ * `list` prefix for one minor release (BC bridge). While such a source is
+ * present the bounded sources are read as the same `offset + limit` prefix and
+ * the window is merged in memory, exactly as before #8165.
  */
 
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { selectWorkInboxSources } from './provider'
+import { selectWorkInboxSources, sortWorkInboxRows } from './provider'
 import type {
   WorkInboxBoundedPreparation,
   WorkInboxQuery,
@@ -152,27 +156,36 @@ export async function listWorkInbox(
     sourceIssues.push({ moduleId: entry.moduleId, kind: entry.provider.kind, code })
   }
 
-  const empty = (): WorkInboxListResult => ({
-    rows: [],
-    total: 0,
-    entityHidden: [],
-    kinds,
-    degradedKinds,
-    sourceIssues,
-    candidateCount: 0,
-  })
-
-  const supported = entries.filter((entry) => {
-    if (entry.provider.bounded) return true
-    logger.warn('Work inbox source lacks bounded pagination and is excluded', {
-      component: 'work-inbox',
-      moduleId: entry.moduleId,
-      kind: entry.provider.kind,
-    })
-    markIssue(entry, 'bounded-pagination-unsupported')
-    return false
-  })
-  if (supported.length === 0) return empty()
+  const supported = entries.filter((entry) => Boolean(entry.provider.bounded))
+  const legacy = await listLegacyPrefixSources(
+    entries.filter((entry) => !entry.provider.bounded),
+    query,
+    context,
+    { kinds, degradedKinds, sourceIssues },
+  )
+  const finish = (page: {
+    rows: WorkInboxRow[]
+    total: number
+    entityHidden: TaskEntityHiddenMarker[]
+    candidateCount: number
+  }): WorkInboxListResult => {
+    if (!legacy) return { ...page, kinds, degradedKinds, sourceIssues }
+    const total = page.total + legacy.total
+    return {
+      rows: sortWorkInboxRows([...page.rows, ...legacy.rows]).slice(query.offset, query.offset + query.limit),
+      total,
+      entityHidden: [...page.entityHidden, ...legacy.entityHidden],
+      kinds,
+      degradedKinds,
+      sourceIssues,
+      candidateCount: Math.min(query.limit, Math.max(0, total - query.offset)),
+    }
+  }
+  const emptyPage = (total: number) => finish({ rows: [], total, entityHidden: [], candidateCount: 0 })
+  if (supported.length === 0) return emptyPage(0)
+  const window = legacy
+    ? { limit: query.offset + query.limit, offset: 0 }
+    : { limit: query.limit, offset: query.offset }
 
   const session = resolveReadSession(context)
   const requestEm = context.resolve<EntityManager>('em')
@@ -206,8 +219,8 @@ export async function listWorkInbox(
     for (;;) {
       const active = prepared.filter((source) => !excluded.has(source))
       const total = active.reduce((sum, source) => sum + source.total, 0)
-      if (active.length === 0 || query.offset >= total) {
-        return { ...empty(), total }
+      if (active.length === 0 || (!legacy && query.offset >= total)) {
+        return emptyPage(total)
       }
 
       const keys = await session.selectKeyPage(
@@ -217,7 +230,7 @@ export async function listWorkInbox(
           kind: source.entry.provider.kind,
           relation: source.preparation.keys,
         })),
-        { limit: query.limit, offset: query.offset },
+        window,
       )
 
       const bySource = new Map<string, { source: PreparedSource; ids: string[] }>()
@@ -263,17 +276,54 @@ export async function listWorkInbox(
         .map((key: WorkInboxSelectedKey) => hydrated.get(`${sourceKey(key.moduleId, key.kind)}\u0000${key.id}`))
         .filter((row): row is WorkInboxRow => Boolean(row))
 
-      return {
-        rows,
-        total,
-        entityHidden,
-        kinds,
-        degradedKinds,
-        sourceIssues,
-        candidateCount: keys.length,
-      }
+      return finish({ rows, total, entityHidden, candidateCount: keys.length })
     }
   })
+}
+
+type LegacyPrefixPage = {
+  rows: WorkInboxRow[]
+  total: number
+  entityHidden: TaskEntityHiddenMarker[]
+}
+
+/**
+ * BC bridge for providers that only implement the deprecated `list` (#8165):
+ * each is asked for the `offset + limit` prefix, as before, and reported as
+ * `bounded-pagination-unsupported` so operators can see the source still needs
+ * migrating. Returns null when no such provider is admitted.
+ */
+async function listLegacyPrefixSources(
+  entries: WorkInboxSourceEntry[],
+  query: WorkInboxQuery,
+  context: WorkInboxSourceContext,
+  report: { kinds: string[]; degradedKinds: string[]; sourceIssues: WorkInboxSourceIssue[] },
+): Promise<LegacyPrefixPage | null> {
+  if (entries.length === 0) return null
+  const page: LegacyPrefixPage = { rows: [], total: 0, entityHidden: [] }
+  for (const entry of entries) {
+    const issue = { moduleId: entry.moduleId, kind: entry.provider.kind }
+    logger.warn('Work inbox source lacks bounded pagination; reading its deprecated prefix listing', {
+      component: 'work-inbox',
+      ...issue,
+    })
+    report.degradedKinds.push(entry.provider.kind)
+    report.sourceIssues.push({ ...issue, code: 'bounded-pagination-unsupported' })
+    try {
+      const result = await entry.provider.list(
+        { ...query, offset: 0, limit: query.offset + query.limit },
+        { ...context, administrativeQueueFeature: entry.provider.administrativeQueueFeature ?? null },
+      )
+      page.rows.push(...result.rows)
+      page.total += result.total
+      if (result.entityHidden) page.entityHidden.push(...result.entityHidden)
+      report.kinds.push(entry.provider.kind)
+    } catch (error) {
+      reportSourceFailure(entry, 'list', error)
+      report.sourceIssues.push({ ...issue, code: 'source-failed' })
+    }
+  }
+  return page
 }
 
 /**

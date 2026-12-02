@@ -227,8 +227,9 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 
 - **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
   the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
-  loading ONLY those ids. Never add a prefix fallback to `list`: list-only sources are reported
-  `bounded-pagination-unsupported` and skipped. SQL lives behind `workInboxReadSession`.
+  loading ONLY those ids. List-only sources are reported `bounded-pagination-unsupported` and read
+  through the deprecated `list` prefix only as a one-minor BC bridge; never route a bounded source
+  through it. SQL lives behind `workInboxReadSession`.
 
 ## Task Completion Guards (issue #7178)
 

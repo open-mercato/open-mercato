@@ -490,3 +490,9 @@ regressions and SQL spike evidence are future gates, not inferred passes.
   reworked provider/administrative-queue/route suites, and
   `TC-WF-8165-bounded-work-inbox-pagination.spec.ts`. Capability archive into
   `.ai/specs/capabilities/` is deferred until the ⚠ approvals are recorded.
+- 2026-12-02: Added the deprecation bridge required by `BACKWARD_COMPATIBILITY.md`:
+  a list-only provider is still reported `bounded-pagination-unsupported`, but for
+  one minor release it is read through `list({ offset: 0, limit: offset + limit })`
+  and merged in memory with the bounded sources' same prefix. A provider without
+  `bounded` therefore keeps its rows; the bounded fast path applies only when every
+  admitted source is bounded.

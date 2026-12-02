@@ -4,7 +4,7 @@
  * Pins the coordinator contract from `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`:
  * one global page of keys is selected before anything is hydrated, records
  * loaded stay ≤ limit whatever the offset, legacy prefix providers are reported
- * and never called, and a failing source is removed and the SAME window is
+ * and bridged through their deprecated `list`, and a failing source is removed and the SAME window is
  * re-selected over the survivors. The SQL half of the contract runs against
  * PostgreSQL in `work-inbox-bounded.pg.test.ts`.
  */
@@ -224,21 +224,70 @@ describe('bounded coordinator', () => {
     expect(session.selectedWindows).toEqual([])
   })
 
-  test('a legacy prefix-only provider is reported and never asked for rows', async () => {
+  test('a legacy prefix-only provider is reported and still merged through the deprecated list bridge', async () => {
     const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => ({
+      rows: [makeRow({ id: 'legacy-1', kind: 'legacy_kind', moduleId: 'legacy_module', priority: 'high' })],
+      total: 1,
+    }))
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow({ id: 'task-1' })])
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+
+    const result = await listWorkInbox(makeQuery({ limit: 10, offset: 0 }), makeContext(session))
+
+    expect(legacy.list).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 0, limit: 10 }),
+      expect.anything(),
+    )
+    expect(result.rows.map((row) => row.id)).toEqual(['legacy-1', 'task-1'])
+    expect(result.total).toBe(2)
+    expect(result.kinds).toEqual(expect.arrayContaining(['user_task', 'legacy_kind']))
+    expect(result.degradedKinds).toEqual(['legacy_kind'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
+    ])
+  })
+
+  test('the legacy bridge reads the bounded sources as the same prefix and pages the merged window', async () => {
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => ({
+      rows: seriesRows('legacy_kind', 'legacy_module', 3, 1, 2),
+      total: 3,
+    }))
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 3, 0, 2))
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+
+    const all = sortWorkInboxRows([
+      ...seriesRows('legacy_kind', 'legacy_module', 3, 1, 2),
+      ...seriesRows('user_task', 'workflows', 3, 0, 2),
+    ])
+    const result = await listWorkInbox(makeQuery({ limit: 2, offset: 2 }), makeContext(session))
+
+    expect(legacy.list).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 4 }), expect.anything())
+    expect(session.selectedWindows).toEqual([{ limit: 4, offset: 0, sources: ['user_task'] }])
+    expect(result.rows.map((row) => row.id)).toEqual(all.slice(2, 4).map((row) => row.id))
+    expect(result.total).toBe(6)
+    expect(result.candidateCount).toBe(2)
+  })
+
+  test('a failing legacy provider is reported as failed and does not hide bounded work', async () => {
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => {
+      throw new Error('legacy outage')
+    })
     const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow({ id: 'task-1' })])
     registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
     registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
 
     const result = await listWorkInbox(makeQuery(), makeContext(session))
 
-    expect(legacy.list).not.toHaveBeenCalled()
     expect(result.rows.map((row) => row.id)).toEqual(['task-1'])
-    expect(result.total).toBe(1)
     expect(result.kinds).toEqual(['user_task'])
-    expect(result.degradedKinds).toEqual(['legacy_kind'])
     expect(result.sourceIssues).toEqual([
       { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'source-failed' },
     ])
   })
 

@@ -406,14 +406,14 @@ describe('GET /api/workflows/work-inbox — merge and row shape', () => {
     ])
   })
 
-  test('reports a prefix-only provider as unsupported without calling it (#8165)', async () => {
+  test('reports a prefix-only provider as unsupported and still reads it through the list bridge (#8165)', async () => {
     mockEm.findAndCount.mockResolvedValue([[makeTask()], 1])
     const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
     registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
 
     const body = await (await runList()).json()
 
-    expect(legacy.list).not.toHaveBeenCalled()
+    expect(legacy.list).toHaveBeenCalledTimes(1)
     expect(body.data).toHaveLength(1)
     expect(body.meta.degradedKinds).toEqual(['legacy_kind'])
     expect(body.meta.sourceIssues).toEqual([

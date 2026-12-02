@@ -246,14 +246,15 @@ export type WorkInboxSourceProvider = {
   administrativeQueueFeature?: string
   /**
    * Bounded pagination capability. The Work Inbox coordinator reads a source
-   * ONLY through it; a source without it is reported as degraded
-   * (`bounded-pagination-unsupported`) and contributes nothing (#8165).
+   * through it; a source without it is reported as degraded
+   * (`bounded-pagination-unsupported`) and, for one minor release, still read
+   * through the deprecated `list` prefix (#8165).
    */
   bounded?: WorkInboxBoundedSource
   /**
    * @deprecated Prefix listing (`offset + limit` rows per source) amplifies deep
-   * pages (#8165). The Work Inbox no longer calls it; implement `bounded`.
-   * Kept so existing providers still type-check and direct callers keep working.
+   * pages (#8165); implement `bounded`. The Work Inbox calls it only for a source
+   * without `bounded`, as a bridge kept for one minor release.
    */
   list: (query: WorkInboxQuery, context: WorkInboxSourceContext) => Promise<WorkInboxSourceResult>
 }
