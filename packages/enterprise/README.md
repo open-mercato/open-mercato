@@ -115,7 +115,11 @@ protected commands. Keep recovery artifacts and keys in operator-controlled stor
 
 Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
 
-See the [Enterprise roadmap](ROADMP.md) for upcoming features, including the Scalability Toolkit and Compliance Bundle.
+### Enterprise Scalability Toolkit
+
+- **Managed cloud cache providers** — Implemented as opt-in Enterprise adapters for Azure Managed Redis, Amazon ElastiCache (node-based Valkey) and Google Cloud Memorystore (Valkey cluster). All three passed container preflight. Live qualification and production support are pending for each profile. [Managed cache provider setup and profile matrix](https://docs.openmercato.com/architecture/cache-providers#enterprise-managed-cloud-cache-providers)
+
+See the [Enterprise roadmap](ROADMP.md) for the remaining Scalability Toolkit work and upcoming Compliance Bundle features.
 
 ## Sandboxes
 
