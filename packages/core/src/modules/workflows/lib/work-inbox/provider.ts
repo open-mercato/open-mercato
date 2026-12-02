@@ -432,23 +432,25 @@ function compareNullableTimestampMs(
   return leftMs < rightMs ? -1 : leftMs > rightMs ? 1 : 0
 }
 
-const utf8Encoder = new TextEncoder()
-
 /**
  * Deterministic UTF-8 byte comparison matching PostgreSQL `COLLATE "C"`.
- * Unlike JS `<`/`>` (UTF-16 code units), UTF-8 byte ordering agrees with
- * PostgreSQL even for supplementary Unicode code points (U+10000+).
+ * UTF-8 preserves Unicode scalar value order, so comparing code points matches
+ * PostgreSQL byte-for-byte (including supplementary code points U+10000+ vs
+ * BMP U+E000..U+FFFF where JS UTF-16 `<` disagrees) without depending on
+ * `TextEncoder` or Node's `Buffer`.
  */
 export function compareWorkInboxUtf8(left: string, right: string): number {
   if (left === right) return 0
-  const leftBytes = utf8Encoder.encode(left)
-  const rightBytes = utf8Encoder.encode(right)
-  const minLength = Math.min(leftBytes.length, rightBytes.length)
-  for (let index = 0; index < minLength; index += 1) {
-    const diff = leftBytes[index] - rightBytes[index]
-    if (diff !== 0) return diff < 0 ? -1 : 1
+  let leftIndex = 0
+  let rightIndex = 0
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftCp = left.codePointAt(leftIndex)!
+    const rightCp = right.codePointAt(rightIndex)!
+    if (leftCp !== rightCp) return leftCp < rightCp ? -1 : 1
+    leftIndex += leftCp > 0xffff ? 2 : 1
+    rightIndex += rightCp > 0xffff ? 2 : 1
   }
-  return leftBytes.length < rightBytes.length ? -1 : leftBytes.length > rightBytes.length ? 1 : 0
+  return leftIndex < left.length ? 1 : rightIndex < right.length ? -1 : 0
 }
 
 /**

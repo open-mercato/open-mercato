@@ -18,6 +18,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { serializeWorkInboxRow } from '../../lib/work-inbox/provider'
 import { parseWorkInboxQuery } from '../../lib/work-inbox/query'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../data/pagination'
@@ -102,21 +103,25 @@ export async function GET(request: NextRequest) {
         total: result.total,
         limit: query.limit,
         offset: query.offset,
-        hasMore: query.offset + result.rows.length < result.total,
+        hasMore: query.offset + result.candidateCount < result.total,
       },
       meta: {
         kinds: result.kinds,
         degradedKinds: result.degradedKinds,
+        ...(result.sourceIssues.length > 0 ? { sourceIssues: result.sourceIssues } : {}),
       },
       // Only ever populated for a caller who already knows the rows are there —
       // a `workflows.tasks.view_all` holder or a superadmin. Its absence for
       // everyone else discloses nothing, because the entity gate removed those
-      // rows in SQL before the query ran (design §3.6).
+      // rows in SQL before the query ran (design §3.6). Since #8165, diagnostics
+      // are explicitly scoped to the selected candidate page.
       ...(result.entityHidden.length > 0
         ? {
             diagnostics: {
               entityHidden: result.entityHidden,
               entityHiddenCount: result.entityHidden.length,
+              scope: 'page' as const,
+              candidateCount: result.candidateCount,
             },
           }
         : {}),
@@ -125,6 +130,14 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing the work inbox', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'workflows',
+        code: 'workflows.work_inbox_list_failed',
+      })
+    } catch {
+      // ignore secondary telemetry errors
+    }
     return NextResponse.json(
       {
         error: 'Failed to list the work inbox',

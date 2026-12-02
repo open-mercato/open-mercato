@@ -2,97 +2,300 @@
  * Work Inbox — the `workInboxService` DI implementation (BC §9: new DI keys are
  * free to add).
  *
- * It merges every registered source into one queue. A source that throws is
- * logged and contributes nothing rather than failing the whole inbox: one
- * module's outage must not hide another module's work — the same fail-soft
- * stance the response-enricher registry takes.
+ * Bounded pagination (#8165, `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`):
+ * every admitted source contributes a typed KEY relation; the read session
+ * counts each one with aggregates inside its own savepoint, unions healthy
+ * relations inside PostgreSQL, orders once in canonical order, and returns only
+ * the requested page of keys. Only those ids are hydrated, so materialized
+ * records stay proportional to page size and admitted source count, independent
+ * of offset.
+ *
+ * A source that fails is reported as degraded and the page is re-selected over
+ * surviving sources so one module's outage never hides another module's work or
+ * leaves arbitrary holes in the window. A legacy provider lacking `bounded` is
+ * reported explicitly (`bounded-pagination-unsupported`) without ever calling
+ * its prefix `list` method.
  */
 
+import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import {
-  selectWorkInboxSources,
-  sortWorkInboxRows,
-} from './provider'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { selectWorkInboxSources } from './provider'
 import type {
+  WorkInboxBoundedPreparation,
   WorkInboxQuery,
   WorkInboxRow,
   WorkInboxSourceContext,
+  WorkInboxSourceEntry,
+  WorkInboxSourceIssue,
+  WorkInboxSourceIssueCode,
 } from './provider'
+import { sqlWorkInboxReadSession } from './read-session'
+import type { WorkInboxReadSession, WorkInboxSelectedKey } from './read-session'
 import type { TaskEntityHiddenMarker } from '../task-visibility-request'
 
 const logger = createLogger('workflows')
 
 export type WorkInboxListResult = {
   rows: WorkInboxRow[]
+  /** Exact candidate count over the healthy sources. */
   total: number
-  /** Entity-gated rows, merged across sources — see `WorkInboxSourceResult`. */
+  /** Entity-gated rows among THIS page's candidates (page-scoped since #8165). */
   entityHidden: TaskEntityHiddenMarker[]
   /** Kinds that actually answered — the UI offers exactly these as filters. */
   kinds: string[]
-  /** Kinds whose provider failed, so the caller can say the view is partial. */
+  /** Kinds whose provider failed or lacks bounded pagination. */
   degradedKinds: string[]
+  /** One entry per excluded source with registry identity and fixed code. */
+  sourceIssues: WorkInboxSourceIssue[]
+  /** Candidate keys consumed by this page (visible rows plus hidden/filtered ones), ≤ limit. */
+  candidateCount: number
+}
+
+type PreparedSource = {
+  entry: WorkInboxSourceEntry
+  preparation: WorkInboxBoundedPreparation
+  total: number
+}
+
+function resolveReadSession(context: WorkInboxSourceContext): WorkInboxReadSession {
+  try {
+    const session = context.resolve<WorkInboxReadSession | null | undefined>('workInboxReadSession')
+    if (session && typeof session.selectKeyPage === 'function') return session
+  } catch {
+    // Unregistered in this container: fall back to the default PostgreSQL read session.
+  }
+  return sqlWorkInboxReadSession
+}
+
+function sourceContext(
+  context: WorkInboxSourceContext,
+  entry: WorkInboxSourceEntry,
+  em: EntityManager,
+): WorkInboxSourceContext {
+  return {
+    ...context,
+    resolve: <T,>(name: string): T => (name === 'em' ? (em as T) : context.resolve<T>(name)),
+    administrativeQueueFeature: entry.provider.administrativeQueueFeature ?? null,
+  }
+}
+
+function sourceKey(moduleId: string, kind: string): string {
+  return `${moduleId}\u0000${kind}`
+}
+
+function reportSourceFailure(entry: WorkInboxSourceEntry, phase: string, error: unknown): void {
+  logger.error('Work inbox source failed', {
+    component: 'work-inbox',
+    moduleId: entry.moduleId,
+    kind: entry.provider.kind,
+    phase,
+    err: error,
+  })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'workflows',
+      code: 'workflows.work_inbox_source_failed',
+      attributes: { moduleId: entry.moduleId, kind: entry.provider.kind, phase },
+    })
+  } catch (reportingError) {
+    logger.warn('Failed to report work inbox source failure', { err: reportingError })
+  }
+}
+
+class WorkInboxHydrationContractError extends Error {
+  constructor(message: string) {
+    super(`[internal] ${message}`)
+    this.name = 'WorkInboxHydrationContractError'
+  }
+}
+
+function assertHydrationWithinPage(
+  ids: readonly string[],
+  rows: WorkInboxRow[],
+  entityHidden: TaskEntityHiddenMarker[],
+): void {
+  const requested = new Set(ids)
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (!requested.has(row.id) || seen.has(row.id)) {
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration returned a row outside the selected page',
+      )
+    }
+    seen.add(row.id)
+  }
+  const seenHidden = new Set<string>()
+  for (const marker of entityHidden) {
+    if (!requested.has(marker.id) || seen.has(marker.id) || seenHidden.has(marker.id)) {
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration reported a hidden row outside the selected page',
+      )
+    }
+    seenHidden.add(marker.id)
+  }
 }
 
 /**
- * Merge, sort, then page.
+ * Select, then hydrate, one globally ordered page.
  *
- * Each source is asked for `offset + limit` rows and reports its own true
- * total; the merged window is ordered with the canonical comparator and sliced.
- * With one source that is exactly a normal page. With several it is the honest
- * phase-1 read-model behavior — a cross-source ordered index needs the `Task`
- * entity that resolved question #1 defers.
+ * Healthy operation returns ≤ limit keys and loads ≤ limit records. Each
+ * attributable hydration failure removes that source once and re-selects the
+ * same window over the surviving sources, so at most (S + 1) rounds run.
  */
 export async function listWorkInbox(
   query: WorkInboxQuery,
   context: WorkInboxSourceContext,
 ): Promise<WorkInboxListResult> {
-  // Administrative-queue sources are dropped before they are asked for rows: a
-  // caller without the declared feature must not pay for a query whose every row
-  // the rule would then refuse.
+  // Administrative-queue sources are dropped before they are asked for anything:
+  // a caller without the declared feature must not pay for a query whose every
+  // row the rule would then refuse.
   const entries = selectWorkInboxSources(query, context.scope.visibility.principal)
-
-  const collected: WorkInboxRow[] = []
-  const entityHidden: TaskEntityHiddenMarker[] = []
   const kinds: string[] = []
   const degradedKinds: string[] = []
-  let total = 0
+  const sourceIssues: WorkInboxSourceIssue[] = []
 
-  for (const entry of entries) {
-    try {
-      // Each source is handed its OWN declaration, so a provider serving
-      // `UserTask` rows applies its queue feature as the unassigned-queue arm
-      // without importing the registry it is registered in.
-      const result = await entry.provider.list(query, {
-        ...context,
-        administrativeQueueFeature: entry.provider.administrativeQueueFeature ?? null,
-      })
-      collected.push(...result.rows)
-      if (result.entityHidden) entityHidden.push(...result.entityHidden)
-      total += result.total
-      kinds.push(entry.provider.kind)
-    } catch (error) {
-      degradedKinds.push(entry.provider.kind)
-      logger.error('Work inbox source failed', {
-        component: 'work-inbox',
-        moduleId: entry.moduleId,
-        kind: entry.provider.kind,
-        err: error,
-      })
-    }
+  const markIssue = (entry: WorkInboxSourceEntry, code: WorkInboxSourceIssueCode) => {
+    degradedKinds.push(entry.provider.kind)
+    sourceIssues.push({ moduleId: entry.moduleId, kind: entry.provider.kind, code })
   }
 
-  const ordered = sortWorkInboxRows(collected)
-
-  return {
-    rows: ordered.slice(query.offset, query.offset + query.limit),
+  const empty = (total = 0): WorkInboxListResult => ({
+    rows: [],
     total,
-    // NOT sliced with the page: a marker is a diagnosis about the whole result,
-    // and paging it would make an administrator hunt for the explanation of a
-    // gap they can already see.
-    entityHidden,
+    entityHidden: [],
     kinds,
     degradedKinds,
-  }
+    sourceIssues,
+    candidateCount: 0,
+  })
+
+  const supported = entries.filter((entry) => {
+    if (entry.provider.bounded) return true
+    logger.warn('Work inbox source lacks bounded pagination and is excluded', {
+      component: 'work-inbox',
+      moduleId: entry.moduleId,
+      kind: entry.provider.kind,
+    })
+    markIssue(entry, 'bounded-pagination-unsupported')
+    return false
+  })
+  if (supported.length === 0) return empty(0)
+
+  const session = resolveReadSession(context)
+  const requestEm = context.resolve<EntityManager>('em')
+
+  return session.run(requestEm, async (em) => {
+    const prepared: PreparedSource[] = []
+
+    for (const entry of supported) {
+      try {
+        const outcome = await session.isolate(em, async (isolated) => {
+          const preparation = await entry.provider.bounded!.prepare(
+            query,
+            sourceContext(context, entry, isolated),
+          )
+          if (!preparation) return null
+          const count = await session.countKeys(isolated, {
+            moduleId: entry.moduleId,
+            kind: entry.provider.kind,
+            relation: preparation.keys,
+          })
+          if (count.distinctIds !== count.total) {
+            throw new WorkInboxHydrationContractError('work inbox key relation returned duplicate ids')
+          }
+          return { preparation, total: count.total }
+        })
+        kinds.push(entry.provider.kind)
+        if (outcome) prepared.push({ entry, ...outcome })
+      } catch (error) {
+        reportSourceFailure(entry, 'prepare', error)
+        markIssue(entry, 'source-failed')
+      }
+    }
+
+    const excluded = new Set<PreparedSource>()
+    for (;;) {
+      const active = prepared.filter((source) => !excluded.has(source))
+      const total = active.reduce((sum, source) => sum + source.total, 0)
+      if (active.length === 0 || query.offset >= total) {
+        return empty(total)
+      }
+
+      const keys = await session.selectKeyPage(
+        em,
+        active.map((source) => ({
+          moduleId: source.entry.moduleId,
+          kind: source.entry.provider.kind,
+          relation: source.preparation.keys,
+        })),
+        { limit: query.limit, offset: query.offset },
+      )
+
+      const bySource = new Map<string, { source: PreparedSource; ids: string[] }>()
+      for (const source of active) {
+        bySource.set(sourceKey(source.entry.moduleId, source.entry.provider.kind), {
+          source,
+          ids: [],
+        })
+      }
+      for (const key of keys) {
+        const bucket = bySource.get(sourceKey(key.moduleId, key.kind))
+        if (!bucket) {
+          throw new Error('[internal] work inbox key page returned an unknown source')
+        }
+        bucket.ids.push(key.id)
+      }
+
+      const hydrated = new Map<string, WorkInboxRow>()
+      const entityHidden: TaskEntityHiddenMarker[] = []
+      let failed: PreparedSource | null = null
+
+      for (const { source, ids } of bySource.values()) {
+        if (ids.length === 0) continue
+        try {
+          const result = await session.isolate(em, (isolated) =>
+            source.preparation.hydrate(ids, sourceContext(context, source.entry, isolated)),
+          )
+          const hidden = result.entityHidden ?? []
+          assertHydrationWithinPage(ids, result.rows, hidden)
+          const prefix = `${sourceKey(source.entry.moduleId, source.entry.provider.kind)}\u0000`
+          for (const row of result.rows) {
+            hydrated.set(`${prefix}${row.id}`, row)
+          }
+          entityHidden.push(...hidden)
+        } catch (error) {
+          reportSourceFailure(source.entry, 'hydrate', error)
+          failed = source
+          break
+        }
+      }
+
+      if (failed) {
+        excluded.add(failed)
+        const kindIdx = kinds.indexOf(failed.entry.provider.kind)
+        if (kindIdx >= 0) kinds.splice(kindIdx, 1)
+        markIssue(failed.entry, 'source-failed')
+        continue
+      }
+
+      const rows = keys
+        .map((key: WorkInboxSelectedKey) =>
+          hydrated.get(`${sourceKey(key.moduleId, key.kind)}\u0000${key.id}`),
+        )
+        .filter((row): row is WorkInboxRow => Boolean(row))
+
+      return {
+        rows,
+        total,
+        entityHidden,
+        kinds,
+        degradedKinds,
+        sourceIssues,
+        candidateCount: keys.length,
+      }
+    }
+  })
 }
 
 /**
