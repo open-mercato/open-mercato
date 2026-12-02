@@ -33,6 +33,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const { createResolver } = await import('./lib/resolver.js')
     const resolver = createResolver()
     const appDir = resolver.getAppDir()
+    const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
+    await bootstrapQueueProviders(appDir)
 
     if (mode === 'dev-supervisor') {
       const {
@@ -126,6 +128,10 @@ async function main(): Promise<void> {
   // Postgres driver it pulls in — loads only after initTelemetry() above.
   const { run } = await import('./mercato.js')
   const code = await run(process.argv)
+  if (bootstrapMode !== 'none') {
+    const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
+    await closeQueueProviders()
+  }
   // Flush the coalesced browser broadcasts, then spans/logs, for commands that
   // return (workers block forever and flush via their own shutdown handler instead).
   await flushBeforeExit()

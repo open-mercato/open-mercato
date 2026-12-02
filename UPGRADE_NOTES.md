@@ -8,6 +8,10 @@
 
 **Action:** run `yarn db:migrate`. An app that **overrides** `customerGroupsService` through `entry.overrides.di` keeps type-checking: `resolveTerms` may return the pre-Release 5 shape (`LegacyResolvedTerms`), and the module's own consumers fill the four missing fields with their tenant defaults through `normalizeResolvedTerms`. Overrides should still return the four new `ResolvedTerms` fields and their `sources` entries, and honour `organizationId` for the base-currency fallback; code outside the module that reads the four fields from a possibly overridden service should call `normalizeResolvedTerms` first. Code that resolves `sources` values as group ids must skip `'base_currency'`. Callers of the shipped service need no change.
 
+## Message audit history visibility
+
+Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
