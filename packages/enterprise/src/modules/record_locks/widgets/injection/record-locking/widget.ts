@@ -25,6 +25,7 @@ type CrudInjectionContext = {
   query?: string
   kind?: string
   operation?: 'create' | 'update' | 'delete'
+  mutationSurface?: 'customer_portal'
   personId?: string
   companyId?: string
   dealId?: string
@@ -67,6 +68,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
   Widget: RecordLockingWidget,
   eventHandlers: {
     async onBeforeSave(data, context) {
+      if (context.mutationSurface === 'customer_portal') return { ok: true }
       if (context.formId) {
         rememberLockedOperation(context.formId, context.retryLastMutation)
         const currentState = getRecordLockFormState(context.formId)
@@ -186,7 +188,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
       }
     },
     async onAfterSave(_data, context) {
-      if (!context.formId) return
+      if (context.mutationSurface === 'customer_portal' || !context.formId) return
       forgetLockedOperation(context.formId)
       const state = getRecordLockFormState(context.formId)
       if (!state?.resourceKind || !state.resourceId) {

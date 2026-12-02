@@ -129,6 +129,20 @@ jobs:
     outputs:
       skip_integration: ${{ steps.integration-scope.outputs.skip }}
       affected_modules: ${{ steps.integration-scope.outputs.modules }}
+      area_modules: ${{ steps.integration-scope.outputs.area_modules }}
+      integration_specs: ${{ steps.integration-scope.outputs.specs }}
+      # Step-level scope flags from resolveStepScope (fail-open: anything other than 'false' runs).
+      run_full_unit_tests: ${{ steps.integration-scope.outputs.run_full_unit_tests }}
+      run_typecheck: ${{ steps.integration-scope.outputs.run_typecheck }}
+      run_redis_tests: ${{ steps.integration-scope.outputs.run_redis_tests }}
+      run_markitdown: ${{ steps.integration-scope.outputs.run_markitdown }}
+      run_packed_kernel: ${{ steps.integration-scope.outputs.run_packed_kernel }}
+      run_ds_scaffold: ${{ steps.integration-scope.outputs.run_ds_scaffold }}
+      run_create_app_parity: ${{ steps.integration-scope.outputs.run_create_app_parity }}
+      run_documents_bundles: ${{ steps.integration-scope.outputs.run_documents_bundles }}
+      run_docker_build: ${{ steps.integration-scope.outputs.run_docker_build }}
+      run_auth_rate_limit: ${{ steps.integration-scope.outputs.run_auth_rate_limit }}
+      run_configs_omitted: ${{ steps.integration-scope.outputs.run_configs_omitted }}
       # shard-plan sizes the matrix; it is skipped (and the integration-scope value, never
       # consumed, takes over) only when integration is skipped altogether.
       shard_matrix: ${{ steps.shard-plan.outputs.shard_matrix || steps.integration-scope.outputs.shard_matrix }}
@@ -198,7 +212,20 @@ jobs:
             echo "level=full" >> "$GITHUB_OUTPUT"
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "modules=" >> "$GITHUB_OUTPUT"
+            echo "area_modules=" >> "$GITHUB_OUTPUT"
+            echo "specs=" >> "$GITHUB_OUTPUT"
             echo "shard_matrix=${FULL_SHARDS}" >> "$GITHUB_OUTPUT"
+            echo "run_full_unit_tests=true" >> "$GITHUB_OUTPUT"
+            echo "run_typecheck=true" >> "$GITHUB_OUTPUT"
+            echo "run_redis_tests=true" >> "$GITHUB_OUTPUT"
+            echo "run_markitdown=true" >> "$GITHUB_OUTPUT"
+            echo "run_packed_kernel=true" >> "$GITHUB_OUTPUT"
+            echo "run_ds_scaffold=true" >> "$GITHUB_OUTPUT"
+            echo "run_create_app_parity=true" >> "$GITHUB_OUTPUT"
+            echo "run_documents_bundles=true" >> "$GITHUB_OUTPUT"
+            echo "run_docker_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_auth_rate_limit=true" >> "$GITHUB_OUTPUT"
+            echo "run_configs_omitted=true" >> "$GITHUB_OUTPUT"
             echo "CI scope: full · ${EVENT_NAME} event" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -228,7 +255,7 @@ jobs:
           cat > "$SCOPE_DIR/run.mjs" <<'DRIVER'
           import fs from 'node:fs'
           import path from 'node:path'
-          import { CiScopeError, parseCiScopeConfig, resolveCiScope } from './resolve-ci-scope.mts'
+          import * as resolver from './resolve-ci-scope.mts'
 
           const env = process.env
           const read = (name) => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8')
@@ -240,25 +267,70 @@ jobs:
           }
 
           try {
-            const config = parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
-            const result = resolveCiScope({
+            const config = resolver.parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
+            const changedFiles = lines('changed-files.txt')
+            const result = resolver.resolveCiScope({
               event: 'pull_request',
-              changedFiles: lines('changed-files.txt'),
+              changedFiles,
               labels: lines('labels.txt'),
               headRef: env.HEAD_REF ?? '',
               baseRef: env.BASE_REF ?? '',
               isFork: env.HEAD_REPO !== env.REPOSITORY,
             }, config)
-            const full = !result.skipIntegration && result.modules.length === 0
+            const areaModules = Array.isArray(result.areaModules) ? result.areaModules : []
+            const resolvedSpecs = Array.isArray(result.integrationSpecs) ? result.integrationSpecs : []
+            const existingSpecs = resolvedSpecs.filter((specPath) => fs.existsSync(specPath))
+            let skip = result.skipIntegration
+            let summary = result.summary
+            if (resolvedSpecs.length > 0 && existingSpecs.length === 0) {
+              skip = true
+              summary = `${result.level} · no integration tests (all changed specs were deleted)`
+            }
+            const stepScope = typeof resolver.resolveStepScope === 'function'
+              ? resolver.resolveStepScope({
+                  level: result.level,
+                  changedFiles,
+                  changedModules: Array.isArray(result.changedModules) ? result.changedModules : [],
+                  areaModules,
+                  integrationSpecs: existingSpecs,
+                  reasons: Array.isArray(result.reasons) ? result.reasons : undefined,
+                }, config)
+              : {
+                  runFullUnitTests: true,
+                  runTypecheck: true,
+                  runRedisTests: true,
+                  runMarkitdown: true,
+                  runPackedKernel: true,
+                  runDsScaffold: true,
+                  runCreateAppParity: true,
+                  runDocumentsBundles: true,
+                  runDockerBuild: true,
+                  runAuthRateLimit: true,
+                  runConfigsOmitted: true,
+                }
+            const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,
-              `skip=${result.skipIntegration}`,
+              `skip=${skip}`,
               `modules=${result.modules.join(',')}`,
+              `area_modules=${areaModules.join(',')}`,
+              `specs=${existingSpecs.join(',')}`,
               `shard_matrix=${full ? env.FULL_SHARDS : env.SINGLE_SHARD}`,
+              `run_full_unit_tests=${stepScope.runFullUnitTests}`,
+              `run_typecheck=${stepScope.runTypecheck}`,
+              `run_redis_tests=${stepScope.runRedisTests}`,
+              `run_markitdown=${stepScope.runMarkitdown}`,
+              `run_packed_kernel=${stepScope.runPackedKernel}`,
+              `run_ds_scaffold=${stepScope.runDsScaffold}`,
+              `run_create_app_parity=${stepScope.runCreateAppParity}`,
+              `run_documents_bundles=${stepScope.runDocumentsBundles}`,
+              `run_docker_build=${stepScope.runDockerBuild}`,
+              `run_auth_rate_limit=${stepScope.runAuthRateLimit}`,
+              `run_configs_omitted=${stepScope.runConfigsOmitted}`,
             ].join('\n') + '\n')
-            writeSummary(result.summary)
+            writeSummary(summary)
           } catch (error) {
-            if (!(error instanceof CiScopeError)) throw error
+            if (!(error instanceof resolver.CiScopeError)) throw error
             console.log(`::error title=CI scope::${error.message}`)
             writeSummary(`error · ${error.message}`)
             process.exit(1)
@@ -318,8 +390,14 @@ jobs:
         if: steps.integration-scope.outputs.skip != 'true'
         env:
           SCOPE_MODULES: ${{ steps.integration-scope.outputs.modules }}
+          SCOPE_SPECS: ${{ steps.integration-scope.outputs.specs }}
           SCOPE_SHARD_MATRIX: ${{ steps.integration-scope.outputs.shard_matrix }}
         run: |
+          if [ -n "$SCOPE_SPECS" ]; then
+            echo 'shard_matrix=["1/1"]' >> "$GITHUB_OUTPUT"
+            echo "Integration shards: 1 shard (scoped specs) · specs ${SCOPE_SPECS}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "$SCOPE_MODULES" ]; then
             echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
             exit 0
@@ -365,6 +443,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE_LEVEL: ${{ steps.integration-scope.outputs.level }}
+          SCOPE_AREA_MODULES: ${{ steps.integration-scope.outputs.area_modules }}
           NM_CACHE_HIT: ${{ steps.nm-cache.outputs.cache-hit }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -418,6 +497,7 @@ jobs:
             level: env.SCOPE_LEVEL ?? '',
             changedFiles: read('changed-files.txt').split('\n').filter((line) => line.length > 0),
             affectedPackages: affectedPackages(),
+            areaModules: (env.SCOPE_AREA_MODULES ?? '').split(',').filter((name) => name.length > 0),
           }, config)
           const outputs = []
           for (const [jobId, decision] of Object.entries(decisions)) {
@@ -471,7 +551,7 @@ jobs:
         # OM_INTEGRATION_TEST modules included), not a production build. Those
         # extras can only add to the measured size, so the budget is stricter
         # here than in production, never looser.
-        if: steps.integration-scope.outputs.skip != 'true'
+        if: steps.integration-scope.outputs.skip != 'true' && steps.integration-scope.outputs.run_documents_bundles != 'false'
         run: yarn documents:check-bundles
 
       - name: Upload build artifacts
@@ -920,7 +1000,7 @@ jobs:
       # Shared by the queue coalescing suite and the explicit Redis cache test step.
       # Their fixtures use separate Redis databases.
       redis:
-        image: redis:7-alpine
+        image: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}
         ports:
           - 6379:6379
         # Without a health gate the first enqueue can beat the server's startup and fail
@@ -983,6 +1063,7 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
 
       - name: Cache pip packages
+        if: needs.prepare.outputs.run_markitdown != 'false'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pip
@@ -996,11 +1077,13 @@ jobs:
         # does NOT help because the newer resolver only takes effect on the next
         # invocation. Splitting the upgrade out lets the install below run on the
         # modern resolver.
+        if: needs.prepare.outputs.run_markitdown != 'false'
         run: python3 -m pip install --upgrade pip
 
       - name: Install markitdown CLI
         # Pin the version so resolution is deterministic and a future
         # markitdown/markdownify release cannot break CI without an explicit bump.
+        if: needs.prepare.outputs.run_markitdown != 'false'
         run: python3 -m pip install 'markitdown==0.1.6'
 
       - name: Install dependencies
@@ -1040,6 +1123,7 @@ jobs:
         run: yarn check:module-coupling --fail
 
       - name: Boot packed standalone kernel
+        if: needs.prepare.outputs.run_packed_kernel != 'false'
         timeout-minutes: 30
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] \
@@ -1068,6 +1152,7 @@ jobs:
       - name: Checking types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
         # Other PRs scope to packages/app that changed against the base commit they merge onto.
+        if: needs.prepare.outputs.run_typecheck != 'false'
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
             yarn typecheck
@@ -1085,6 +1170,7 @@ jobs:
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Test Redis cache against real Redis
+        if: needs.prepare.outputs.run_redis_tests != 'false'
         timeout-minutes: 5
         env:
           CACHE_REDIS_URL: redis://127.0.0.1:6379/1
@@ -1097,9 +1183,13 @@ jobs:
             src/lib/crud/__tests__/crud-factory.redis.live.test.ts
 
       - name: Test
-        # Same scoping as typecheck, including full gates for workflow edits.
+        # Full-suite runs execute `yarn test`; scoped PRs run only the closest unit tests
+        # (plus any modules expanded via ci-area:* labels).
+        env:
+          RUN_FULL_UNIT_TESTS: ${{ needs.prepare.outputs.run_full_unit_tests }}
+          AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ] || [ "$RUN_FULL_UNIT_TESTS" != "false" ]; then
             yarn test
           elif ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
             echo "::warning::PR base commit HEAD^1 is not in the checkout; running the full unit suite"
@@ -1107,11 +1197,12 @@ jobs:
           elif ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml; then
             yarn test
           else
-            yarn turbo run test --filter='[HEAD^1]...'
+            node scripts/ci/run-related-unit-tests.mts --area-modules "$AREA_MODULES"
           fi
 
       - name: Test scripts
-        # Turbo never picks up root-level scripts — run explicitly.
+        # Turbo never picks up root-level scripts — run unconditionally on every PR
+        # as a cheap repo-wide guard.
         run: yarn test:scripts
 
       - name: Check DS token snapshot drift (always, unfiltered)
@@ -1141,7 +1232,8 @@ jobs:
         # and never pulls in create-mercato-app when only apps/mercato changes — so on
         # PRs the parity tests can silently skip while the post-merge push build (full,
         # unfiltered `yarn test`) turns main red (see #3779). Run the create-app unit
-        # suite unconditionally here so template drift fails the PR, not main.
+        # suite whenever apps/mercato or packages/create-app change (or on full runs).
+        if: needs.prepare.outputs.run_create_app_parity != 'false'
         run: yarn workspace create-mercato-app test
 
       - name: Scaffold-and-lint DS module UI (always, unfiltered)
@@ -1154,6 +1246,7 @@ jobs:
         # uses --target packages/core because the backend-page rules in
         # eslint.ds.config.mjs scope their `files` globs to packages/**, so an
         # apps-target probe would skip them.
+        if: needs.prepare.outputs.run_ds_scaffold != 'false'
         run: |
           trap 'rm -rf packages/core/src/modules/scaffold_ci' EXIT
           yarn mercato module scaffold scaffold_ci --entity ci_probe --fields "name:text:required,status:select(open|closed),notes:textarea" --with-ui --target packages/core
@@ -1586,13 +1679,14 @@ jobs:
 
       - name: Install Playwright browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
 
       - name: Run ephemeral integration tests with code coverage
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
+          OM_INTEGRATION_SPECS: ${{ needs.prepare.outputs.integration_specs }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
@@ -1626,7 +1720,9 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify staff and portal auth rate limits
-        if: steps.shard-meta.outputs.shard_index == '1'
+        if: >-
+          steps.shard-meta.outputs.shard_index == '1' &&
+          needs.prepare.outputs.run_auth_rate_limit != 'false'
         env:
           OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1'
           OM_TEST_RATE_LIMIT_MODE: enabled
@@ -1641,9 +1737,7 @@ jobs:
         # Rebuild the registry and app after all steps using the default profile.
         if: >-
           steps.shard-meta.outputs.shard_index == '1' &&
-          (needs.prepare.outputs.affected_modules == '' ||
-          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
-          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',configs,'))
+          needs.prepare.outputs.run_configs_omitted != 'false'
         run: bash scripts/ci/test-configs-omitted.sh
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
@@ -1742,9 +1836,9 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: prepare
     # Only run on non-fork PRs and direct pushes (forks don't have access to GHA cache).
-    # Also skip for CI/docs-only PRs — no app code changed, image is unchanged.
+    # Gated by resolveStepScope's run_docker_build (fail-open != 'false').
     if: |
-      needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.run_docker_build != 'false' &&
       (github.event_name == 'push' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     steps:
