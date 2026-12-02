@@ -123,8 +123,6 @@ export function toAzureRespSettings(config: AzureManagedRedisSettings): RespSett
 export function redactAzureManagedRedisSettings(config: AzureManagedRedisSettings): Record<string, unknown> {
   return {
     clusteringPolicy: config.clusteringPolicy,
-    host: config.host,
-    port: config.port,
     auth: {
       kind: config.auth.kind,
       identity: config.auth.identity,
@@ -132,7 +130,7 @@ export function redactAzureManagedRedisSettings(config: AzureManagedRedisSetting
       objectId: config.auth.objectId !== undefined ? '[redacted]' : 'from-token',
       reauthIntervalMs: config.auth.reauthIntervalMs,
     },
-    tls: redactManagedTls(config.host, config.tls),
+    tls: redactManagedTls(config.tls),
     ...redactManagedTuning(config),
   }
 }

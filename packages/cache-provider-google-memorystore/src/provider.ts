@@ -110,9 +110,8 @@ export function redactGoogleMemorystoreSettings(config: GoogleMemorystoreSetting
   return {
     product: config.product,
     clusterMode: config.clusterMode,
-    discoveryEndpoint: `${config.discoveryEndpoint.host}:${config.discoveryEndpoint.port}`,
     auth: { kind: config.auth.kind, credentials: config.auth.credentials, reauthIntervalMs: config.auth.reauthIntervalMs },
-    tls: redactManagedTls(config.discoveryEndpoint.host, config.tls),
+    tls: redactManagedTls(config.tls),
     ...redactManagedTuning(config),
   }
 }

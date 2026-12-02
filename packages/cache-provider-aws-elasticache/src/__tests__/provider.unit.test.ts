@@ -83,7 +83,8 @@ describe('aws elasticache settings', () => {
     const redacted = JSON.stringify(provider.redact?.(settings.parse({ ...base, tls: { ca: 'CA-PEM-MATERIAL' } })))
     expect(redacted).not.toContain('"om-cache"')
     expect(redacted).not.toContain('CA-PEM-MATERIAL')
-    expect(redacted).toContain('om-cache-rg')
+    expect(redacted).not.toContain(base.host)
+    expect(redacted).not.toContain('om-cache-rg')
   })
 })
 

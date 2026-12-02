@@ -62,7 +62,7 @@ describe('azure managed redis settings', () => {
     })))
     expect(redacted).not.toContain(OBJECT_ID)
     expect(redacted).not.toContain('CA-PEM-MATERIAL')
-    expect(redacted).toContain(base.host)
+    expect(redacted).not.toContain(base.host)
     expect(redacted).toContain('"hostnameVerification":true')
   })
 })

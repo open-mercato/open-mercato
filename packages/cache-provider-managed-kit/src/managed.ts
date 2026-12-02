@@ -65,11 +65,11 @@ export function toRespTls(host: string, tls: ManagedTlsSettings | undefined): No
   }
 }
 
-export function redactManagedTls(host: string, tls: ManagedTlsSettings | undefined): Record<string, unknown> {
+export function redactManagedTls(tls: ManagedTlsSettings | undefined): Record<string, unknown> {
   return {
     enabled: true,
     ca: tls?.ca !== undefined ? 'configured' : 'system',
-    servername: defaultServername(host, tls) ?? null,
+    servername: tls?.servername === undefined ? 'default' : 'configured',
     hostnameVerification: true,
   }
 }

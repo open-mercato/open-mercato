@@ -35,7 +35,7 @@ const createProvider = (options: { env?: CacheProviderEnv } = {}) => createManag
     refreshSkewMs: 0,
     reauthIntervalMs: MANAGED_REAUTH_LIMITS.minMs,
   }),
-  redact: (config) => ({ host: config.host, port: config.port, tls: redactManagedTls(config.host, config.tls), ...redactManagedTuning(config) }),
+  redact: (config) => ({ tls: redactManagedTls(config.tls), ...redactManagedTuning(config) }),
 })
 
 defineEnterpriseGateSuite({

@@ -207,17 +207,14 @@ export function redactAwsElastiCacheSettings(config: AwsElastiCacheSettings): Re
     engine: config.engine,
     deployment: config.deployment,
     clusterMode: config.clusterMode,
-    host: config.host,
-    port: config.port,
     auth: {
       kind: config.auth.kind,
       userId: '[redacted]',
-      replicationGroupId: config.auth.replicationGroupId,
       region: config.auth.region,
       credentials: config.auth.credentials,
       reauthIntervalMs: config.auth.reauthIntervalMs,
     },
-    tls: redactManagedTls(config.host, config.tls),
+    tls: redactManagedTls(config.tls),
     ...redactManagedTuning(config),
   }
 }

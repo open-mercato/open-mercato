@@ -20,10 +20,11 @@ describe('managed TLS helpers', () => {
     expect(managedTlsWithCaSchema.safeParse({ ca: CA }).success).toBe(true)
   })
 
-  it('redacts CA material', () => {
-    const redacted = redactManagedTls('cache.example.internal', { ca: CA })
-    expect(redacted).toEqual({ enabled: true, ca: 'configured', servername: 'cache.example.internal', hostnameVerification: true })
+  it('redacts CA material and TLS server names', () => {
+    const redacted = redactManagedTls({ ca: CA, servername: 'cache.example.internal' })
+    expect(redacted).toEqual({ enabled: true, ca: 'configured', servername: 'configured', hostnameVerification: true })
     expect(JSON.stringify(redacted)).not.toContain('FIXTURE')
-    expect(redactManagedTls('10.0.0.3', undefined)).toMatchObject({ ca: 'system', servername: null })
+    expect(JSON.stringify(redacted)).not.toContain('cache.example.internal')
+    expect(redactManagedTls(undefined)).toMatchObject({ ca: 'system', servername: 'default' })
   })
 })

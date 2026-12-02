@@ -50,7 +50,7 @@ describe('google memorystore settings', () => {
   it('redacts CA material', () => {
     const redacted = JSON.stringify(provider.redact?.(settings.parse(base)))
     expect(redacted).not.toContain('SERVER-CA-MATERIAL')
-    expect(redacted).toContain('10.128.0.7:6379')
+    expect(redacted).not.toContain(base.discoveryEndpoint.host)
     expect(redacted).toContain('"ca":"configured"')
   })
 })
