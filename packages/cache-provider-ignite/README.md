@@ -216,7 +216,9 @@ images pinned: `apacheignite/ignite:2.17.0-arm64`, reference `redis:7.4-alpine`.
 | `ignite.packed.container.test.ts`: pack and install in a fresh app outside the workspace → registration + `resolveCacheProvider` → workflow on Ignite and consumer type-check | `apacheignite/ignite:2.17.0-arm64` | 1 node | none / none | 4/4 pass |
 | Unit (Docker-free, default `yarn test`): settings schema, redaction, transport warnings, key/record layout, CAS retry semantics on a fake transport, oversize overwrite drops the previous copy | none | none | none | 41/41 pass |
 
-Latest full run (2026-11-24, after the oversize and transport-warning changes): `test:containers` 50/50 in 33.6 s plus unit 41/41. An earlier full sequential run of all seven suites passed 89/89 in 42.8 s. Two earlier full runs that day
+Linux AMD64 verification (2026-12-01) used `apacheignite/ignite:2.17.0` and passed all 50 container tests.
+
+Original full run (2026-11-24, after the oversize and transport-warning changes): `test:containers` 50/50 in 33.6 s plus unit 41/41. An earlier full sequential run of all seven suites passed 89/89 in 42.8 s. Two earlier full runs that day
 failed: one with 20 failures, one with 2, all connect errors or timeouts. Both ran while another
 engine's container was using about 230% CPU on the same 8 GB Docker VM. Every suite passed when rerun
 on a quieter host. Treat the container suites as sensitive to Docker host contention.

@@ -45,12 +45,18 @@ function freePort(): Promise<number> {
   })
 }
 
-function tlsServerConfig(keystorePassword: string): string {
+function tlsServerConfig(keystorePassword: string, seedName?: string): string {
   const raw = execFileSync('docker', ['run', '--rm', '--entrypoint', 'cat', INFINISPAN_IMAGE, `${CONFIG_DIR}/infinispan.xml`], { encoding: 'utf8', timeout: 120_000 })
   const identities = `<server-identities><ssl><keystore path="server.p12" relative-to="infinispan.server.config.path" password="${keystorePassword}" alias="server"/></ssl></server-identities>`
   const patched = raw.replace(/<!-- Uncomment to enable TLS on the realm -->\s*<!-- server-identities>[\s\S]*?<\/server-identities-->/, identities)
   if (patched === raw) throw new Error('[internal] could not enable TLS in the stock Infinispan server configuration')
-  return patched
+  if (!seedName) return patched
+  return patched.replace('<cache-container', `<jgroups>
+      <stack name="test-tcp" extends="tcp">
+         <TCPPING initial_hosts="${seedName}[7800]" stack.combine="REPLACE" stack.position="MPING"/>
+      </stack>
+   </jgroups>
+   <cache-container`).replace('stack="${infinispan.cluster.stack:tcp}"', 'stack="test-tcp"')
 }
 
 export function hotRodAdminOptions(cluster: { tls: TlsMaterial | null }, cacheName?: string) {
@@ -89,16 +95,18 @@ function restGet(server: InfinispanServerAddress, tls: TlsMaterial, route: strin
 export async function startInfinispanCluster(options: { nodes: number; tls: TlsMaterial | null; workDir: string; fixedPorts?: boolean }): Promise<InfinispanCluster> {
   const network: StartedNetwork = await new Network().start()
   const containers: StartedTestContainer[] = []
+  const nodeName = (index: number) => `${network.getName()}-ispn${index + 1}`
   let configFile: string | null = null
-  if (options.tls) {
-    configFile = path.join(options.workDir, 'infinispan-tls.xml')
-    writeFileSync(configFile, tlsServerConfig(options.tls.keystorePassword))
-  }
   try {
+    if (options.tls) {
+      configFile = path.join(options.workDir, 'infinispan-tls.xml')
+      const seedName = options.nodes > 1 ? nodeName(0) : undefined
+      writeFileSync(configFile, tlsServerConfig(options.tls.keystorePassword, seedName))
+    }
     for (let index = 0; index < options.nodes; index++) {
       let container = new GenericContainer(INFINISPAN_IMAGE)
         .withNetwork(network)
-        .withNetworkAliases(`ispn${index + 1}`)
+        .withName(nodeName(index))
         .withEnvironment({
           USER: ADMIN_USER,
           PASS: ADMIN_PASSWORD,

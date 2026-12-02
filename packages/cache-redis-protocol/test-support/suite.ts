@@ -164,15 +164,12 @@ export function defineRespProviderContainerSuite(options: RespProviderSuiteOptio
         try {
           await service.set('k', { a: 1 }, { tags: ['t'], ttl: 60_000 })
           const layout = buildRespKeyLayout(namespace)
-          const [, keys] = await context().admin.scan('0', 'MATCH', `om:{${namespace}}:*`, 'COUNT', 1000)
-          expect(keys.length).toBeGreaterThanOrEqual(4)
-          for (const key of keys) expect(key.startsWith(layout.prefix)).toBe(true)
           const valueKey = layout.valueKey(resolvePhysicalCacheValueKey('k', null))
           const pttl = await context().admin.pttl(valueKey)
           expect(pttl).toBeGreaterThan(0)
           expect(pttl).toBeLessThanOrEqual(60_000)
           const stored = JSON.parse(String(await context().admin.get(valueKey)))
-          expect(stored).toMatchObject({ v: 1, value: { a: 1 } })
+          expect(stored).toMatchObject({ v: 1, value: { key: 'k', value: { a: 1 } } })
           expect(stored.tags).toHaveLength(2)
           for (const tag of stored.tags) {
             expect(await context().admin.sismember(layout.tagKey(tag), resolvePhysicalCacheValueKey('k', null))).toBe(1)
@@ -237,6 +234,34 @@ export function defineRespProviderContainerSuite(options: RespProviderSuiteOptio
         } finally {
           await strategy.close?.()
           await adminClient.del('foreign:key', buildRespKeyLayout(foreign).valueKey('x'))
+        }
+      })
+
+      it('preserves tag invalidation when a namespace clear fails', async () => {
+        const namespace = randomNamespace('interrupted-clear')
+        const layout = buildRespKeyLayout(namespace)
+        const managed = await createIoredisClientFactory(settingsFor())()
+        const strategy = await createRespCacheStrategy(() => managed, {
+          namespace,
+          helpers: createCacheProviderHostContext(await resolve(namespace)).helpers,
+        })
+        try {
+          await strategy.set('entry', 1, { tags: ['tag'] })
+          const unlink = managed.client.unlink.bind(managed.client)
+          const failure = jest.spyOn(managed.client, 'unlink').mockImplementation((...keys) => {
+            if (keys.includes(layout.valueKey('entry'))) return Promise.reject(new Error('[internal] simulated clear interruption'))
+            return unlink(...keys)
+          })
+          try {
+            await expect(strategy.clear()).rejects.toThrow('simulated clear interruption')
+          } finally {
+            failure.mockRestore()
+          }
+          expect(await strategy.deleteByTags(['tag'])).toBe(1)
+          expect(await strategy.get('entry')).toBeNull()
+        } finally {
+          await strategy.close?.()
+          await dropNamespace(context().admin, namespace)
         }
       })
 

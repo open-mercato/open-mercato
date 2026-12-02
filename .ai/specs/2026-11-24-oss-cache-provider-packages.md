@@ -78,6 +78,8 @@ All packages are explicit opt-ins. Follow the shared coordinated cutover and rol
 
 ## Verification
 
+Run `yarn test:cache-providers:containers` from the repository root with Yarn dependencies installed, Docker running, and OpenSSL available. The runner starts isolated engine containers for each suite, uses temporary directories for packed-install checks, and prints a result for each workspace before returning a nonzero exit status if any suite fails. KeyDB selects the native AMD64 or ARM64 image.
+
 - Run the shared v1 conformance kit and the row-specific tests against pinned engine container images with isolated namespaces. Use Testcontainers or the repo's Docker harness. Required tests cannot pass by skipping or substituting an emulator. Capture version, topology, auth/transport profile, suite results and cleanup.
 - Exercise two processes, tenant/global/foreign namespace isolation, TTL and overrides, current-tag union, batch limits, retagging and concurrent invalidation, process failover/reconnect, logical enumeration, cleanup and corrupt values. Check the exact readiness and authenticated cache stats/purge APIs and the existing cache-management page through the v1 app smoke. Verify a committed CRUD write invalidates another process's cached list.
 - Pack and install each provider into a fresh standalone app without sibling adapters. Verify that the package types support the `cacheProviders` registration in `src/providers/cache.ts`. Verify selection, startup and a basic cache workflow. Run the package build, tests and template parity checks where applicable.

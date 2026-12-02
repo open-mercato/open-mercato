@@ -5,7 +5,7 @@ import IgniteClient from 'apache-ignite-client'
 import { defineCacheProviderConformance, randomNamespace } from '@open-mercato/cache/testing/conformance'
 import { igniteCacheName, type IgniteCacheProviderSettingsInput } from '../index'
 import { buildConformanceChild } from './support/build-child'
-import { containerTestsEnabled, startIgnite, type StartedIgnite } from './support/ignite-container'
+import { IGNITE_IMAGE, containerTestsEnabled, startIgnite, type StartedIgnite } from './support/ignite-container'
 import { createIgniteService, spawnIgniteChild } from './support/service'
 import { createThrowawayTls, type ThrowawayTls } from './support/tls'
 
@@ -134,7 +134,7 @@ describeContainer('Apache Ignite 2.x authenticated TLS profile (container)', () 
   })
 
   defineCacheProviderConformance({
-    name: 'open-mercato/ignite (apacheignite/ignite:2.17.0-arm64, single node, persistence, authentication, TLS)',
+    name: `open-mercato/ignite (${IGNITE_IMAGE}, single node, persistence, authentication, TLS)`,
     createService: (namespace, options) => createIgniteService(namespace, secureSettings(), options),
     createIndependentProcess: (namespace) => spawnIgniteChild(childModule, namespace, secureSettings()),
     corrupt: async ({ namespace, physicalKey }) => writeRaw(namespace, physicalKey, 'not-a-record'),

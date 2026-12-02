@@ -69,14 +69,15 @@ user om-cache on >… ~om:* resetchannels -@all +@read +@write +@keyspace +@scri
 
 | Engine image | Topology | Auth / transport | Status |
 |---|---|---|---|
-| `eqalpha/keydb:arm64_v6.3.4` | standalone, single writable endpoint | ACL user (default user disabled) + TLS with CA verification | **Supported** (32/32 real-engine tests) |
+| `eqalpha/keydb:arm64_v6.3.4` | standalone, single writable endpoint | ACL user (default user disabled) + TLS with CA verification | **Supported** (33/33 real-engine tests) |
+| `eqalpha/keydb:x86_64_v6.3.4` | standalone, single writable endpoint | ACL user (default user disabled) + TLS with CA verification | **Supported** (34/34 real-engine tests) |
 
 First profile: One writable KeyDB endpoint (standalone), ACL username + password, TLS (server verification against a configured CA), bounded connect/command timeouts.
 
 ### Unverified profiles (not supported until qualified)
 
 - **Active-active / multi-master replication** — not qualified; do not point two writable replicas at one namespace.
-- KeyDB FLASH storage, cluster mode, the x86_64 image tag (`eqalpha/keydb:x86_64_v6.3.4`) — only the arm64 6.3.4 image was run (same release).
+- KeyDB FLASH storage and cluster mode.
 - Mutual TLS (client certificates) — supported by the settings but not exercised.
 
 ## Licensing
@@ -95,11 +96,12 @@ KeyDB is BSD-3-Clause. `ioredis` (client) is MIT. KeyDB upstream activity is low
 
 ## Evidence
 
-Manual runs on a developer machine (macOS arm64, Docker Desktop), not CI. No CI job runs the container suites yet (see `packages/cache-redis-protocol/README.md` → *Proposed CI job*). Command: `yarn workspace @open-mercato/cache-provider-keydb test:containers` (or `yarn test:cache-providers:containers` from the repo root).
+Manual Testcontainers runs on macOS ARM64 and Linux AMD64. No CI job runs the container suites yet (see `packages/cache-redis-protocol/README.md` → *Proposed CI job*). Command: `yarn workspace @open-mercato/cache-provider-keydb test:containers` (or `yarn test:cache-providers:containers` from the repo root).
 
 | Image | Topology | Auth / TLS | Suite | Date |
 |---|---|---|---|---|
 | `eqalpha/keydb:arm64_v6.3.4` (linux/arm64) | standalone | ACL user fenced to `~om:*`, default user off, TLS-only listener with throwaway CA | **33 passed / 0 failed / 33 total** container tests; unit (Docker-free default `yarn test`): 5 passed, container tests skipped there | 2026-11-24 |
+| `eqalpha/keydb:x86_64_v6.3.4` (linux/amd64) | standalone | ACL user fenced to `~om:*`, default user off, TLS-only listener with throwaway CA | **34/34 passed**, including the interrupted-clear regression | 2026-12-01 |
 
 Container suite (`OM_CACHE_PROVIDER_CONTAINER_TESTS=1 yarn workspace @open-mercato/cache-provider-keydb test:containers`, Testcontainers, real engine — no emulator, nothing skipped):
 
