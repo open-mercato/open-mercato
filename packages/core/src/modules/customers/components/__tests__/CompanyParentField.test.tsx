@@ -54,4 +54,10 @@ describe('CompanyParentField', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove parent company' }))
     expect(onChange).toHaveBeenCalledWith(null)
   })
+
+  it('says so when the stored parent cannot be loaded', async () => {
+    mockReadApiResultOrThrow.mockRejectedValue(new Error('offline'))
+    render(<CompanyParentField value={PARENT_ID} onChange={jest.fn()} excludeCompanyId={SELF_ID} />)
+    expect((await screen.findByRole('alert')).textContent).toBe('Failed to load companies.')
+  })
 })

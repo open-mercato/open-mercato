@@ -38,6 +38,7 @@ export function buildCompanyParentSearchUrl(query: string): string {
 export function CompanyParentField({ value, onChange, excludeCompanyId, disabled }: CompanyParentFieldProps) {
   const t = useT()
   const [selectedLabel, setSelectedLabel] = React.useState<{ id: string; label: string } | null>(null)
+  const [labelLoadFailed, setLabelLoadFailed] = React.useState(false)
   const inactiveBadge = t('customers.companies.hierarchy.inactive', 'Inactive')
   const loadError = t('customers.companies.hierarchy.picker.loadError', 'Failed to load companies.')
 
@@ -51,6 +52,7 @@ export function CompanyParentField({ value, onChange, excludeCompanyId, disabled
   )
 
   React.useEffect(() => {
+    setLabelLoadFailed(false)
     if (!value || selectedLabel?.id === value) return
     let cancelled = false
     readApiResultOrThrow<CompanyListPayload>(
@@ -65,7 +67,9 @@ export function CompanyParentField({ value, onChange, excludeCompanyId, disabled
         const label = match.isActive ? match.displayName : `${match.displayName} (${inactiveBadge})`
         setSelectedLabel({ id: value, label })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setLabelLoadFailed(true)
+      })
     return () => {
       cancelled = true
     }
@@ -92,17 +96,22 @@ export function CompanyParentField({ value, onChange, excludeCompanyId, disabled
   )
 
   return (
-    <LookupSelect
-      value={value}
-      onChange={(next) => onChange(next ?? null)}
-      fetchItems={fetchItems}
-      minQuery={1}
-      disabled={disabled}
-      selectedHintLabel={selectedHintLabel}
-      searchPlaceholder={t('customers.companies.hierarchy.picker.placeholder', 'Search companies…')}
-      clearLabel={t('customers.companies.hierarchy.picker.clear', 'Remove parent company')}
-      emptyLabel={t('customers.companies.hierarchy.picker.empty', 'No matching companies')}
-    />
+    <div className="space-y-1">
+      <LookupSelect
+        value={value}
+        onChange={(next) => onChange(next ?? null)}
+        fetchItems={fetchItems}
+        minQuery={1}
+        disabled={disabled}
+        selectedHintLabel={selectedHintLabel}
+        searchPlaceholder={t('customers.companies.hierarchy.picker.placeholder', 'Search companies…')}
+        clearLabel={t('customers.companies.hierarchy.picker.clear', 'Remove parent company')}
+        emptyLabel={t('customers.companies.hierarchy.picker.empty', 'No matching companies')}
+      />
+      {labelLoadFailed ? (
+        <p role="alert" className="text-xs text-status-error-text">{loadError}</p>
+      ) : null}
+    </div>
   )
 }
 

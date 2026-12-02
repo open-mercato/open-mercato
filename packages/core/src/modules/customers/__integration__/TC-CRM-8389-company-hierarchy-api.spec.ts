@@ -110,6 +110,7 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
     let parentId: string | null = null
     let childId: string | null = null
     let personId: string | null = null
+    let orphanId: string | null = null
     try {
       parentId = await createCompany(request, token, `QA Hier Parent ${stamp}`)
       childId = await createCompany(request, token, `QA Hier Child ${stamp}`, { parentCompanyId: parentId })
@@ -143,6 +144,7 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
         token,
         data: { displayName: `QA Hier Orphan ${stamp}`, parentCompanyId: MISSING_ID },
       })
+      if (createWithMissing.ok()) orphanId = (await readJsonSafe<{ id?: string }>(createWithMissing))?.id ?? null
       expect(createWithMissing.status()).toBe(404)
       expect(await readParent(request, token, childId)).toBe(parentId)
 
@@ -151,7 +153,7 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
       expect((await readHierarchy(request, token, parentId)).total).toBe(0)
     } finally {
       await deleteEntityByBody(request, token, '/api/customers/people', personId)
-      await cleanup(request, token, [childId, parentId])
+      await cleanup(request, token, [orphanId, childId, parentId])
     }
   })
 
