@@ -1,5 +1,10 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  beginTransactionLifetime,
+  completeTransactionLifetime,
+  type TransactionOutcome,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -130,19 +135,48 @@ async function buildParentFieldError(
   return new CrudHttpError(status, { error: message, fieldErrors: { parentCompanyId: message } })
 }
 
+type LifetimeSettler = (outcome: TransactionOutcome) => Promise<void>
+
+/**
+ * Registers a managed transaction lifetime for the lock transaction, so transactional
+ * writers (custom fields) accept `txEm`. Completion runs in the context that began it and
+ * waits for the real outcome, which is only known after the lock helper commits.
+ */
+function trackLockTransactionLifetime(txEm: EntityManager): LifetimeSettler {
+  const lifetime = beginTransactionLifetime(txEm)
+  let resolveOutcome: (outcome: TransactionOutcome) => void = () => undefined
+  const outcome = new Promise<TransactionOutcome>((resolve) => {
+    resolveOutcome = resolve
+  })
+  const completion = (async () => completeTransactionLifetime(txEm, lifetime, await outcome))()
+  return async (settled) => {
+    resolveOutcome(settled)
+    await completion
+  }
+}
+
 /**
  * Runs `fn` inside the per-organization company-topology lock. Every write that can change
  * the parent/child graph goes through here so reciprocal moves and attach/delete races
- * serialize. `fn` receives the lock transaction's EntityManager and must do all I/O on it.
+ * serialize. `fn` receives the lock transaction's EntityManager and must do all I/O on it;
+ * that EntityManager carries a managed transaction lifetime whose completion callbacks run
+ * after the lock transaction commits or rolls back.
  */
 export async function withCompanyHierarchyLock<T>(
   em: EntityManager,
   scope: CompanyHierarchyScope,
   fn: (txEm: EntityManager) => Promise<T>,
 ): Promise<T> {
+  const lifetime: { settle: LifetimeSettler | null } = { settle: null }
   try {
-    return await withAdvisoryXactLock(em, companyHierarchyLockKey(scope), fn)
+    const value = await withAdvisoryXactLock(em, companyHierarchyLockKey(scope), async (txEm) => {
+      lifetime.settle = trackLockTransactionLifetime(txEm)
+      return fn(txEm)
+    })
+    await lifetime.settle?.('committed')
+    return value
   } catch (error) {
+    await lifetime.settle?.('rolled_back')
     if (!(error instanceof AdvisoryLockUnavailableError)) throw error
     if (error.reason !== 'deadline') {
       getTelemetryRuntime()?.reportError(error, {

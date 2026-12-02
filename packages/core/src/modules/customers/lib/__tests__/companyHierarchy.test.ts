@@ -28,6 +28,11 @@ jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import {
+  getTransactionLifetime,
+  onTransactionLifetimeComplete,
+  type TransactionOutcome,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   COMPANY_HIERARCHY_COMMIT_UNKNOWN_CODE,
@@ -89,6 +94,48 @@ describe('withCompanyHierarchyLock', () => {
     const result = await withCompanyHierarchyLock(em, SCOPE, async (txEm) => `ran:${String(txEm)}`)
     expect(result).toBe('ran:tx')
     expect(mockWithAdvisoryXactLock).toHaveBeenCalledWith(em, 'customers_company_hierarchy:tenant-1:org-1', expect.any(Function))
+  })
+
+  it('gives the lock transaction a managed lifetime that completes only after the commit', async () => {
+    const txEm = {} as EntityManager
+    const events: string[] = []
+    mockWithAdvisoryXactLock.mockImplementation(async (_em, _key, fn) => {
+      const value = await fn(txEm)
+      events.push('commit')
+      return value
+    })
+    const { em } = makeEm()
+    await withCompanyHierarchyLock(em, SCOPE, async (lockEm) => {
+      expect(getTransactionLifetime(lockEm)).not.toBeNull()
+      onTransactionLifetimeComplete(lockEm, (outcome: TransactionOutcome) => {
+        events.push(outcome)
+      })
+      return null
+    })
+    expect(events).toEqual(['commit', 'committed'])
+  })
+
+  it.each([
+    ['the callback throws', async () => {
+      throw new Error('boom')
+    }, false],
+    ['the commit outcome is unknown', async () => null, true],
+  ] as const)('completes the lock transaction lifetime as rolled back when %s', async (_label, body, failAfterCallback) => {
+    const txEm = {} as EntityManager
+    const outcomes: TransactionOutcome[] = []
+    mockWithAdvisoryXactLock.mockImplementation(async (_em, _key, fn) => {
+      const value = await fn(txEm)
+      if (failAfterCallback) throw new AdvisoryLockUnavailableError('commit_unknown', 'key')
+      return value
+    })
+    const { em } = makeEm()
+    await expect(withCompanyHierarchyLock(em, SCOPE, async (lockEm) => {
+      onTransactionLifetimeComplete(lockEm, (outcome: TransactionOutcome) => {
+        outcomes.push(outcome)
+      })
+      return body()
+    })).rejects.toBeDefined()
+    expect(outcomes).toEqual(['rolled_back'])
   })
 
   it('maps lock contention to a 409 busy conflict without reporting it', async () => {

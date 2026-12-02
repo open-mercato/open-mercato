@@ -1,7 +1,15 @@
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/db/advisoryLock'),
   withAdvisoryXactLock: jest.fn(async (em: any, _key: string, fn: (txEm: any) => Promise<unknown>) =>
-    em.transactional((txEm: any) => fn(txEm))),
+    em.transactional(async (txEm: any) => {
+      const outside = txEm.isInTransaction
+      txEm.isInTransaction = () => true
+      try {
+        return await fn(txEm)
+      } finally {
+        txEm.isInTransaction = outside
+      }
+    })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

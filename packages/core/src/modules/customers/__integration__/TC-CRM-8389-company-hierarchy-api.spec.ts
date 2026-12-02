@@ -12,6 +12,7 @@ import { expectOperation, undoOk, undoTestsDisabled } from '@open-mercato/core/h
  */
 
 const COMPANIES_PATH = '/api/customers/companies'
+const DEFINITIONS_PATH = '/api/entities/definitions'
 const MISSING_ID = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
 
 type HierarchyRef = { id: string; displayName: string; isActive: boolean; updatedAt: string }
@@ -154,6 +155,44 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
     } finally {
       await deleteEntityByBody(request, token, '/api/customers/people', personId)
       await cleanup(request, token, [orphanId, childId, parentId])
+    }
+  })
+
+  test('writes custom fields in the same request as a parent change', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    const key = `hier_cf_${stamp}`
+    let definitionCreated = false
+    let firstParentId: string | null = null
+    let secondParentId: string | null = null
+    let childId: string | null = null
+    const readCustomField = async (id: string) => {
+      const response = await apiRequest(request, 'GET', `${COMPANIES_PATH}/${id}`, { token })
+      return (await readJsonSafe<{ customFields?: Record<string, unknown> }>(response))?.customFields?.[key]
+    }
+    try {
+      const definition = await apiRequest(request, 'POST', DEFINITIONS_PATH, {
+        token,
+        data: { entityId: 'customers:company', key, kind: 'integer', label: `Hierarchy CF ${stamp}`, formEditable: true },
+      })
+      expect(definition.status(), 'custom field definition').toBeLessThan(300)
+      definitionCreated = true
+
+      firstParentId = await createCompany(request, token, `QA Hier CF Parent A ${stamp}`)
+      secondParentId = await createCompany(request, token, `QA Hier CF Parent B ${stamp}`)
+      childId = await createCompany(request, token, `QA Hier CF Child ${stamp}`, { parentCompanyId: firstParentId, [`cf_${key}`]: 5 })
+      expect(await readParent(request, token, childId)).toBe(firstParentId)
+      expect(await readCustomField(childId)).toBe(5)
+
+      const moved = await updateCompany(request, token, { id: childId, parentCompanyId: secondParentId, [`cf_${key}`]: 7 })
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200)
+      expect(await readParent(request, token, childId)).toBe(secondParentId)
+      expect(await readCustomField(childId)).toBe(7)
+    } finally {
+      await cleanup(request, token, [childId, secondParentId, firstParentId])
+      if (definitionCreated) {
+        await apiRequest(request, 'DELETE', `${DEFINITIONS_PATH}?entityId=customers:company&key=${key}`, { token }).catch(() => undefined)
+      }
     }
   })
 
