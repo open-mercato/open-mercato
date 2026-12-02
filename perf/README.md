@@ -162,6 +162,22 @@ Steps:
    - Leave this tunnel open whenever you `run`, `report` or `compare`.
 7. **Check exposure.** `perf/bin/perf build`. **Then free the build cache on the VPS:** `ssh perf@<sut-public-ip> docker builder prune -af`. The cache takes 10–20 GB, and the M tier needs that space on a small disk (the 301 GB disk of `vps-8c16g` has room, but the cache is never needed again). Then run `perf/bin/perf up --yes-this-is-a-perf-target`. Then, from a host other than the tester's laptop, run `nmap -Pn -p- <sut-public-ip>`: it must show only SSH. From the laptop, `curl -sk https://<sut-public-ip>:8443/api/healthz` must return 200.
 
+### Generator on a VPS (optional, instead of the laptop)
+
+A VPS can run k6 in place of the laptop. It removes the Wi-Fi and VPN noise that every round 1 report flagged. Nothing in the harness changes except the target file and where the commands run.
+
+- **Requirements.** 4 vCPU and 8 GB RAM are enough for protocol load (about 200 VUs are fine; the profiles go to about 46). Linux with Docker Engine and the compose plugin. Keep browser VUs at 2–5. Prefer dedicated vCPUs; with shared ones read the generator CPU and steal in the report. It must be a different machine from the SUT.
+- **Candidate.** Row `vps-4c8g` of `config/hardware.md` (4 vCPU EPYC-Milan, 8 GB, 100 GB NVMe). Round trip to the SUT measured with `ping -c 100`: avg 44.6 ms, jitter 0.27 ms, no loss.
+- **Setup on the generator.**
+  1. Clone this branch, then `cp perf/config/target.laptop-vps.example.env perf/config/target.local.env` and fill in the `<...>` values.
+  2. Set `GENERATOR_NETWORK=host` and `PROM_RW_URL=http://127.0.0.1:19090/api/v1/write`.
+  3. Set `GENERATOR_LOCATION` to a fixed name for this machine (for example `vps-4c8g-<provider>`) and never change it within a round.
+  4. Give the generator its own SSH key for the `perf` user on the SUT. Do not copy the laptop key.
+  5. In the SUT's cloud firewall allow `PERF_TLS_PORT` and SSH from the **generator's** public IP instead of the laptop's.
+  6. Open the tunnel from the generator: `ssh -N -L 19090:127.0.0.1:9090 -L 13300:127.0.0.1:3300 perf@<sut-public-ip>`. Run it in `tmux` or `screen` so a dropped SSH session does not kill a long run.
+- **Comparability.** `compare` refuses runs from different generator locations, so round 1 (laptop) cannot be compared with runs from the VPS. Repeat the baseline (and smoke) from the VPS first, and compare later runs against that.
+- **Check after the first run.** `dropped_iterations` is 0, the generator CPU stays under 70% and its steal is low. Otherwise the step is invalid.
+
 ## Phase 3 — datasets on the VPS (S first, then M)
 
 **One tier is seeded at a time:** run the S phases first, then switch to M (round 1 kept the S backups on the 301 GB disk of `vps-8c16g`). **Tier L cannot run on `vps-8c16g`** (≈ 540 GB of disk; see `config/hardware.md`).
