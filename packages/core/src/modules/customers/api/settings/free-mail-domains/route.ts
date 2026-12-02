@@ -229,6 +229,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Current free-mail domain policy', schema: freeMailDomainsResponseSchema },
         { status: 401, description: 'Unauthorized', schema: freeMailDomainsErrorSchema },
         { status: 400, description: 'Organization context missing', schema: freeMailDomainsErrorSchema },
+        { status: 403, description: 'Missing feature or organization access', schema: freeMailDomainsErrorSchema },
+        { status: 500, description: 'Unexpected failure while loading the policy', schema: freeMailDomainsErrorSchema },
       ],
     },
     PUT: {
@@ -242,7 +244,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Updated free-mail domain policy', schema: freeMailDomainsResponseSchema },
         { status: 400, description: 'Invalid domain entries or organization context missing', schema: freeMailDomainsErrorSchema },
         { status: 401, description: 'Unauthorized', schema: freeMailDomainsErrorSchema },
+        { status: 403, description: 'Missing feature or organization access', schema: freeMailDomainsErrorSchema },
         { status: 409, description: 'The policy was changed by someone else', schema: freeMailDomainsConflictSchema },
+        { status: 500, description: 'Unexpected failure while saving the policy', schema: freeMailDomainsErrorSchema },
       ],
     },
   },

@@ -402,6 +402,14 @@ describe('customerContactMatchService.matchContacts', () => {
     }
   })
 
+  it('strips every leading www label from the email domain', async () => {
+    store.companies.push({ id: 'acme', domain: 'acme.com', hashed: false, createdAt: 1 })
+    const [result] = await createService().matchContacts([{ key: 'c1', emails: ['jan@www.www.acme.com'] }], scope)
+    expect(result.company).toEqual({
+      type: 'existing', domain: 'acme.com', companies: [{ entityId: 'acme', displayName: 'Company acme' }],
+    })
+  })
+
   it('finds a URL-shaped stored company domain through the session window', async () => {
     store.companies.push({ id: 'acme', domain: 'https://www.Acme.com/about', createdAt: 1 })
     const [result] = await createService().matchContacts([{ key: 'c1', emails: ['jan@acme.com'] }], scope)

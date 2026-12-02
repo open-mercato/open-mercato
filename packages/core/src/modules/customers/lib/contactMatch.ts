@@ -1,13 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerCompanyProfile, CustomerEntity, CustomerSettings } from '../data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerCompanyProfile, CustomerEntity } from '../data/entities'
 import { MATCH_CANDIDATE_LIMIT, reportFallbackScanOutcome } from './findBlindIndexMatches'
 import { findCompaniesByDomains, normalizeDomains } from './findCompaniesByDomains'
 import { findPeopleByAddresses, normalizeAddresses } from './findPeopleByAddresses'
+import { readFreeMailDomainOverrides } from './freeMailDomainSettingsStore'
 import {
   isFreeMailDomain,
-  parseFreeMailDomainOverrides,
   resolveFreeMailPolicy,
   type FreeMailPolicy,
 } from './freeMailDomains'
@@ -109,7 +109,7 @@ export function normalizeStoredCompanyDomain(value: string): string | null {
 }
 
 function normalizeEmailDomain(email: string): string | null {
-  const domain = email.slice(email.lastIndexOf('@') + 1).replace(/\.+$/, '')
+  const domain = email.slice(email.lastIndexOf('@') + 1).replace(/\.+$/, '').replace(/^(www\.)+/i, '')
   const [normalized] = normalizeDomains([domain])
   return normalized ?? null
 }
@@ -227,16 +227,7 @@ function createSession(
   const excludedDomains: ReadonlySet<string> = new Set(normalizeDomains(options?.excludeDomains ?? []))
   const personMemo = new Map<string, string>()
   const companyMemo = new Map<string, string[]>()
-  const loadPolicy = memoizeOnSuccess(async () => {
-    const settings = await findOneWithDecryption(
-      em,
-      CustomerSettings,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      undefined,
-      decryptScope,
-    )
-    return resolveFreeMailPolicy(parseFreeMailDomainOverrides(settings?.freeMailDomainOverrides ?? null))
-  })
+  const loadPolicy = memoizeOnSuccess(async () => resolveFreeMailPolicy(await readFreeMailDomainOverrides(em, scope)))
 
   const loadPeopleWindow = memoizeOnSuccess(async () => {
     const rows = await findWithDecryption(
