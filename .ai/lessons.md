@@ -24,7 +24,7 @@ This catalog indexes 203 focused lessons. Route the task first, then read only r
 
 - [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,source-verification,branch-replacements
 
-- [Tie timer expiry to the displayed entry identity](lessons/tie-timer-expiry-to-displayed-entry-identity.md) — area:backend-ui,testing; module:ui,audit_logs; topic:timers,undo,bulk-operations,stale-callbacks
+- [Tie timer expiry to the displayed entry identity](lessons/tie-timer-expiry-to-displayed-entry-identity.md) — area:backend-ui,testing; module:ui,audit_logs; topic:timers,undo,bulk-operations,stale-callbacks,test-timeouts
 
 - [Redact URL authority credentials before telemetry export](lessons/redact-url-authority-credentials-before-telemetry-export.md) — area:architecture,testing; module:telemetry; topic:network-security,telemetry,testing
 

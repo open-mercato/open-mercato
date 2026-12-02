@@ -104,7 +104,6 @@ test('TC-AUD-8200: identify and undo the intended organization from a laptop aud
 })
 
 test('TC-AUD-8865: banner expiry does not offer older operations', async ({ page, request }, testInfo) => {
-  test.setTimeout(60_000)
   const token = await getAuthToken(request, 'superadmin')
   const { tenantId } = getTokenContext(token)
   const recordIds: string[] = []
