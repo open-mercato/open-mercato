@@ -111,21 +111,23 @@ test('production Docker stage includes the telemetry workspace before focusing d
   assert.ok(productionFocusIndex > telemetryManifestIndex, 'expected telemetry manifest before production focus')
 })
 
-test('Docker stages install and seed the stock npm cache providers', async () => {
-  const [dockerfile, manifestSource, entrypoint, ...composeFiles] = await Promise.all([
+test('Docker stages install and seed the default npm cache and queue providers', async () => {
+  const [dockerfile, cacheManifest, queueManifest, entrypoint, ...composeFiles] = await Promise.all([
     readFile(path.join(repoRoot, 'Dockerfile'), 'utf8'),
     readFile(path.join(repoRoot, 'packages/cache/package.json'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages/queue/package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'docker/scripts/dev-entrypoint.sh'), 'utf8'),
     readFile(path.join(repoRoot, 'docker-compose.fullapp.dev.yml'), 'utf8'),
     readFile(path.join(repoRoot, 'starters/docker/compose.fullapp.dev.yml'), 'utf8'),
   ])
-  const stockPackages = Object.keys(JSON.parse(manifestSource).dependencies)
-    .filter((dependency) => dependency.startsWith('@open-mercato/cache-provider-'))
+  const defaultPackages = [cacheManifest, queueManifest]
+    .flatMap((source) => Object.keys(JSON.parse(source).dependencies))
+    .filter((dependency) => /^@open-mercato\/(cache|queue)-provider-/.test(dependency))
     .map((dependency) => dependency.slice('@open-mercato/'.length))
   const productionFocus = dockerfile.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
   const seedPackages = entrypoint.match(/for pkg in ([\s\S]+?); do/)?.[1].split(/\s+/) ?? []
 
-  for (const packageName of stockPackages) {
+  for (const packageName of defaultPackages) {
     const workspace = `packages/${packageName}`
     const manifestCopy = `COPY ${workspace}/package.json ./${workspace}/`
     const productionCopy = dockerfile.indexOf(`COPY --from=builder /app/${workspace}/package.json ./${workspace}/`)
@@ -138,6 +140,17 @@ test('Docker stages install and seed the stock npm cache providers', async () =>
       assert.equal(compose.split(`${volumeName}:/app/${workspace}/dist`).length - 1, 2, `${packageName} must share one dist volume between app and MCP`)
       assert.ok(compose.includes(`\n  ${volumeName}:\n`), `${packageName} must declare its dist volume`)
     }
+  }
+})
+
+test('production focus can resolve optional queue driver workspace dependencies', async () => {
+  const dockerfile = await readFile(path.join(repoRoot, 'Dockerfile'), 'utf8')
+  const productionFocus = dockerfile.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
+  const directories = await readdir(path.join(repoRoot, 'packages'))
+  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-'))) {
+    const workspace = `packages/${packageName}`
+    const productionCopy = dockerfile.indexOf(`COPY --from=builder /app/${workspace}/package.json ./${workspace}/`)
+    assert.ok(productionCopy >= 0 && productionCopy < productionFocus, `${packageName} must be available to opt-in app dependencies`)
   }
 })
 
