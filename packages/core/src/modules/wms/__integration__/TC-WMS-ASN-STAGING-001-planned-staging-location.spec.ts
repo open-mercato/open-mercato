@@ -157,7 +157,7 @@ test.describe('TC-WMS-ASN-STAGING-001: ASN lines only accept a staging or dock l
       )
       await dialog.getByTestId('create-asn-submit').click()
       const response = await responsePromise
-      const body = await readJsonSafe<ErrorBody & { id?: string }>(response)
+      const body = (await response.json()) as ErrorBody & { id?: string }
       if (body?.id) track('/api/wms/asns', body.id)
 
       expect(response.status()).toBe(422)
