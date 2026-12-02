@@ -75,9 +75,9 @@ PR: #11550
 
 ### Phase 2: Optional bounded contract, SQL read session & adapters
 
-- [ ] 2.1 Add optional bounded capability types and canonical comparator in provider.ts
-- [ ] 2.2 Implement sqlWorkInboxReadSession and register workInboxReadSession in di.ts
-- [ ] 2.3 Add bounded adapters to userTaskWorkInboxSource and agentDispositionWorkInboxSource
+- [x] 2.1 Add optional bounded capability types and canonical comparator in provider.ts — 8c8d6afd35
+- [x] 2.2 Implement sqlWorkInboxReadSession and register workInboxReadSession in di.ts — f840bfe7cf
+- [x] 2.3 Add bounded adapters to userTaskWorkInboxSource and agentDispositionWorkInboxSource — 5b9cf16cfd
 
 ### Phase 3: Bounded coordinator, API route/OpenAPI & unit/PostgreSQL suites
 
