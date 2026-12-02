@@ -31,6 +31,17 @@ const mockEm: Record<string, jest.Mock> = {
   getKysely: jest.fn(() => createSalesDocumentLockKyselyFixture('quote-lock')),
 }
 
+jest.mock('../../lib/quoteViewTracking', () => ({
+  ...jest.requireActual('../../lib/quoteViewTracking'),
+  loadPublicViewTracking: jest.fn(async ({ controllerName }: { controllerName: string }) => ({
+    mode: 'off',
+    controllerName,
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+  })),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))

@@ -34,6 +34,17 @@ const mockEm: Record<string, jest.Mock> = {
   transactional: jest.fn().mockImplementation(async (callback: (trx: unknown) => Promise<unknown>) => callback(mockEm)),
 }
 
+jest.mock('../../lib/quoteViewTracking', () => ({
+  ...jest.requireActual('../../lib/quoteViewTracking'),
+  loadPublicViewTracking: jest.fn(async ({ controllerName }: { controllerName: string }) => ({
+    mode: 'off',
+    controllerName,
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+  })),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {

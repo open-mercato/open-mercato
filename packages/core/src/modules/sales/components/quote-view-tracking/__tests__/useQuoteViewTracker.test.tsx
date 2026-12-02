@@ -1,0 +1,366 @@
+/** @jest-environment jsdom */
+
+type MockResponse = { ok: boolean; status: number; result: unknown; response: Record<string, never>; cacheStatus: null }
+type Responder = (url: string, body: Record<string, unknown>) => MockResponse
+
+const apiCallMock = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (...args: unknown[]) => apiCallMock(...args),
+}))
+
+import { act, renderHook } from '@testing-library/react'
+import { useQuoteViewTracker } from '../useQuoteViewTracker'
+import type { QuoteViewTrackingBlock, QuoteViewTrackingRefetchResult } from '../types'
+
+const TOKEN = '6f1c8a0e-4b7a-4f7a-9a52-1f0c3f1b2a10'
+const START_URL = '/api/sales/quote-views'
+const OBJECTION_URL = '/api/sales/quote-views/objections'
+
+let clock = 0
+let visibility: DocumentVisibilityState = 'visible'
+
+function reply(status: number, result: unknown = null): MockResponse {
+  return { ok: status >= 200 && status < 300, status, result, response: {}, cacheStatus: null }
+}
+
+function block(overrides: Partial<QuoteViewTrackingBlock> = {}): QuoteViewTrackingBlock {
+  return {
+    mode: 'notice',
+    controllerName: 'Acme',
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+    ...overrides,
+  }
+}
+
+function useResponder(responder: Responder) {
+  apiCallMock.mockImplementation(async (url: string, init: RequestInit) => {
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}
+    return responder(url, body)
+  })
+}
+
+const defaultResponder: Responder = (url) => {
+  if (url === START_URL) return reply(201, { viewId: 'view-1', secret: 'secret-1', pulseSeconds: 10 })
+  if (url.endsWith('/pulse')) return reply(200, { accepted: true })
+  return reply(204)
+}
+
+function callsTo(suffix: string) {
+  return apiCallMock.mock.calls.filter(([url]) => typeof url === 'string' && url.endsWith(suffix))
+}
+
+function bodyOf(call: unknown[]): Record<string, unknown> {
+  const init = call[1] as RequestInit
+  return JSON.parse(String(init.body)) as Record<string, unknown>
+}
+
+function startCalls() {
+  return apiCallMock.mock.calls.filter(([url]) => url === START_URL)
+}
+
+async function flush() {
+  for (let index = 0; index < 10; index += 1) {
+    await Promise.resolve()
+  }
+}
+
+async function advance(seconds: number) {
+  for (let index = 0; index < seconds; index += 1) {
+    clock += 1000
+    await act(async () => {
+      jest.advanceTimersByTime(1000)
+      await flush()
+    })
+  }
+}
+
+async function setVisibility(next: DocumentVisibilityState) {
+  visibility = next
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+  })
+}
+
+function renderTracker(viewTracking: QuoteViewTrackingBlock, refetch?: () => Promise<QuoteViewTrackingRefetchResult>) {
+  const refetchViewTracking = jest.fn(refetch ?? (async () => ({ status: 'ok' as const, viewTracking })))
+  const hook = renderHook(() =>
+    useQuoteViewTracker({
+      viewTracking,
+      startUrl: START_URL,
+      startBody: { token: TOKEN },
+      objectionUrl: OBJECTION_URL,
+      objectionBody: { token: TOKEN },
+      refetchViewTracking,
+    }),
+  )
+  return { ...hook, refetchViewTracking }
+}
+
+describe('useQuoteViewTracker', () => {
+  beforeEach(() => {
+    clock = 0
+    visibility = 'visible'
+    jest.useFakeTimers({ doNotFake: ['performance'] })
+    jest.spyOn(performance, 'now').mockImplementation(() => clock)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+    Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false })
+    apiCallMock.mockReset()
+    useResponder(defaultResponder)
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  })
+
+  it('starts lazily once 3 s of active time accumulated, with the tick-credited counters', async () => {
+    renderTracker(block())
+    await advance(2)
+    expect(startCalls()).toHaveLength(0)
+    await advance(1)
+    expect(startCalls()).toHaveLength(1)
+    expect(bodyOf(startCalls()[0])).toEqual({ token: TOKEN, activeSeconds: 3, tabSeconds: 3, maxScrollPercent: 0 })
+  })
+
+  it('credits a delayed tick by its real delta capped at 2 s', async () => {
+    renderTracker(block())
+    clock += 5000
+    await act(async () => {
+      jest.advanceTimersByTime(1000)
+      await flush()
+    })
+    expect(startCalls()).toHaveLength(0)
+    await advance(1)
+    expect(startCalls()).toHaveLength(1)
+    expect(bodyOf(startCalls()[0])).toMatchObject({ activeSeconds: 3, tabSeconds: 3 })
+  })
+
+  it('stops crediting active time 30 s after the last activity signal while tab time keeps counting', async () => {
+    renderTracker(block())
+    await advance(43)
+    await setVisibility('hidden')
+    const pulses = callsTo('/pulse')
+    const finalPulse = pulses[pulses.length - 1]
+    expect(bodyOf(finalPulse)).toMatchObject({ activeSeconds: 30, tabSeconds: 43 })
+    expect((finalPulse[1] as RequestInit).keepalive).toBe(true)
+  })
+
+  it('counts passive reading for 30 s after the page becomes visible again', async () => {
+    renderTracker(block())
+    await advance(3)
+    await setVisibility('hidden')
+    await advance(100)
+    await setVisibility('visible')
+    await advance(40)
+    await setVisibility('hidden')
+    const pulses = callsTo('/pulse')
+    expect(bodyOf(pulses[pulses.length - 1])).toMatchObject({ activeSeconds: 33, tabSeconds: 43 })
+  })
+
+  it('never starts when navigator.webdriver is true', async () => {
+    Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => true })
+    renderTracker(block())
+    await advance(20)
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing in consent mode before Allow and drops print and scroll seen before it', async () => {
+    const { result } = renderTracker(block({ mode: 'consent' }))
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'))
+      window.dispatchEvent(new Event('beforeprint'))
+    })
+    await advance(20)
+    expect(apiCallMock).not.toHaveBeenCalled()
+    act(() => result.current.allow())
+    await advance(3)
+    expect(startCalls()).toHaveLength(1)
+    expect(bodyOf(startCalls()[0])).toEqual({ token: TOKEN, activeSeconds: 3, tabSeconds: 3, maxScrollPercent: 0, consent: true })
+  })
+
+  it('buffers a print before the start and sends it in the start body in notice mode', async () => {
+    renderTracker(block())
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeprint'))
+    })
+    await advance(3)
+    expect(bodyOf(startCalls()[0])).toMatchObject({ printed: true })
+  })
+
+  it('sends printed with an immediate pulse once the visit exists', async () => {
+    renderTracker(block())
+    await advance(3)
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeprint'))
+      await flush()
+    })
+    const pulses = callsTo('/pulse')
+    expect(pulses).toHaveLength(1)
+    expect(bodyOf(pulses[0])).toMatchObject({ printed: true, secret: 'secret-1' })
+  })
+
+  it('pulses every 10 s while active and every 60 s while idle', async () => {
+    renderTracker(block())
+    await advance(3)
+    await advance(10)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    await advance(10)
+    expect(callsTo('/pulse')).toHaveLength(2)
+    await advance(20)
+    const afterIdle = callsTo('/pulse').length
+    await advance(59)
+    expect(callsTo('/pulse').length - afterIdle).toBeLessThanOrEqual(1)
+    await advance(61)
+    expect(callsTo('/pulse').length - afterIdle).toBeGreaterThanOrEqual(2)
+    expect(callsTo('/pulse').length - afterIdle).toBeLessThanOrEqual(3)
+  })
+
+  it('passes referrerPolicy no-referrer on every tracking request', async () => {
+    const { result } = renderTracker(block())
+    await advance(14)
+    await act(async () => {
+      await result.current.object()
+    })
+    expect(apiCallMock.mock.calls.length).toBeGreaterThanOrEqual(3)
+    apiCallMock.mock.calls.forEach((call) => {
+      expect((call[1] as RequestInit).referrerPolicy).toBe('no-referrer')
+    })
+  })
+
+  it('calls discard after Allow once the visit exists, then stops all requests', async () => {
+    const { result } = renderTracker(block({ mode: 'consent' }))
+    act(() => result.current.allow())
+    await advance(4)
+    await act(async () => {
+      await result.current.object()
+    })
+    expect(callsTo('/view-1/discard')).toHaveLength(1)
+    expect(bodyOf(callsTo('/view-1/discard')[0])).toEqual({ secret: 'secret-1' })
+    expect(result.current.decision).toBe('objected')
+    const total = apiCallMock.mock.calls.length
+    await advance(30)
+    await setVisibility('hidden')
+    expect(apiCallMock.mock.calls.length).toBe(total)
+  })
+
+  it('calls the objection route when recording is stopped before the visit row exists', async () => {
+    const { result } = renderTracker(block({ mode: 'consent' }))
+    act(() => result.current.allow())
+    await advance(1)
+    await act(async () => {
+      await result.current.object()
+    })
+    expect(apiCallMock.mock.calls.map(([url]) => url)).toEqual([OBJECTION_URL])
+    expect(bodyOf(apiCallMock.mock.calls[0])).toEqual({ token: TOKEN })
+    await advance(10)
+    expect(apiCallMock.mock.calls).toHaveLength(1)
+  })
+
+  it('keeps the buttons and reports choiceNotSaved when the objection answers 503', async () => {
+    useResponder((url) => (url === OBJECTION_URL ? reply(503, { error: 'x' }) : defaultResponder(url, {})))
+    const { result } = renderTracker(block())
+    let saved = true
+    await act(async () => {
+      saved = await result.current.object()
+    })
+    expect(saved).toBe(false)
+    expect(result.current.choiceNotSaved).toBe(true)
+    expect(result.current.decision).toBe('none')
+    await advance(10)
+    expect(startCalls()).toHaveLength(0)
+  })
+
+  it('stops for the page load on a 204 start and re-fetches the block once', async () => {
+    useResponder((url) => (url === START_URL ? reply(204) : defaultResponder(url, {})))
+    const { refetchViewTracking } = renderTracker(block(), async () => ({
+      status: 'ok',
+      viewTracking: block({ objected: true }),
+    }))
+    await advance(3)
+    expect(startCalls()).toHaveLength(1)
+    expect(refetchViewTracking).toHaveBeenCalledTimes(1)
+    await advance(30)
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it('marks the link invalid on a 404 start', async () => {
+    useResponder((url) => (url === START_URL ? reply(404) : defaultResponder(url, {})))
+    const { result } = renderTracker(block())
+    await advance(3)
+    expect(result.current.linkInvalid).toBe(true)
+    await advance(10)
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it('restarts a new visit after { accepted: false } in notice mode with fresh counters', async () => {
+    let accepted = false
+    useResponder((url) => {
+      if (url.endsWith('/pulse')) return reply(200, { accepted })
+      return defaultResponder(url, {})
+    })
+    const { refetchViewTracking } = renderTracker(block())
+    await advance(13)
+    expect(callsTo('/pulse')).toHaveLength(1)
+    expect(refetchViewTracking).toHaveBeenCalledTimes(1)
+    accepted = true
+    await advance(2)
+    expect(startCalls()).toHaveLength(1)
+    await advance(1)
+    expect(startCalls()).toHaveLength(2)
+    expect(bodyOf(startCalls()[1])).toMatchObject({ activeSeconds: 3, tabSeconds: 3 })
+  })
+
+  it('restarts with consent: true after expiry in consent mode once consent was given', async () => {
+    let accepted = false
+    useResponder((url) => {
+      if (url.endsWith('/pulse')) return reply(200, { accepted })
+      return defaultResponder(url, {})
+    })
+    const { result } = renderTracker(block({ mode: 'consent' }))
+    act(() => result.current.allow())
+    await advance(13)
+    accepted = true
+    await advance(3)
+    expect(startCalls()).toHaveLength(2)
+    expect(bodyOf(startCalls()[1])).toMatchObject({ consent: true })
+  })
+
+  it('stops when the re-fetch after { accepted: false } reports mode off', async () => {
+    useResponder((url) => (url.endsWith('/pulse') ? reply(200, { accepted: false }) : defaultResponder(url, {})))
+    renderTracker(block(), async () => ({ status: 'ok', viewTracking: block({ mode: 'off' }) }))
+    await advance(13)
+    const total = apiCallMock.mock.calls.length
+    await advance(30)
+    expect(apiCallMock.mock.calls.length).toBe(total)
+  })
+
+  it('keeps its cumulative counters after a 429 pulse and sends them on the next one', async () => {
+    let pulseCount = 0
+    useResponder((url) => {
+      if (url.endsWith('/pulse')) {
+        pulseCount += 1
+        return pulseCount === 1 ? reply(429, { error: 'rate' }) : reply(200, { accepted: true })
+      }
+      return defaultResponder(url, {})
+    })
+    renderTracker(block())
+    await advance(23)
+    const pulses = callsTo('/pulse')
+    expect(pulses).toHaveLength(2)
+    const first = bodyOf(pulses[0])
+    const second = bodyOf(pulses[1])
+    expect(first).toMatchObject({ activeSeconds: 13, tabSeconds: 13 })
+    expect(second).toMatchObject({ activeSeconds: 23, tabSeconds: 23 })
+  })
+
+  it('does nothing when the mode is off or the quote was objected', async () => {
+    renderTracker(block({ mode: 'off' }))
+    renderTracker(block({ objected: true }))
+    await advance(20)
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+})
