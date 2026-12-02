@@ -13,6 +13,7 @@ import type {
 } from '../../commands/dispose'
 import { invalidateAgentProposalCache } from '../crudCache'
 import { resolveTenantAutoApprovalPolicy } from './tenantAutoApprovalPolicy'
+import { resolveServerActionRisk } from '../runtime/actionVocabulary'
 import {
   autoApprovable,
   evaluateAutoApproval,
@@ -126,6 +127,7 @@ export class DispositionServiceImpl implements DispositionService {
     const decision = evaluateAutoApproval({
       options,
       onResult,
+      trustedActionRisk: (action) => resolveServerActionRisk(action.type),
       ...(await this.resolvePolicyEvidence(proposal)),
     })
     if (decision.kind === 'approve') {

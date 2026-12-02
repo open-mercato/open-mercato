@@ -49,6 +49,16 @@ New, additive surfaces:
 
 Accounts without a local password (SSO-provisioned users) now receive 403 with a message pointing them to their identity provider or administrator when they try to change their email or set a password from the profile form, instead of 400 "Current password is incorrect". Clients that branched on the 400 for such users should handle 403. Administrator edits through `auth.users.update` are unchanged. No database migration or configuration change is required; keep an outbound email transport configured to deliver the notice.
 
+## Instigator audit chain is self-only without `audit_logs.view_tenant` (#10599)
+
+`GET /api/agent_orchestrator/audit/by-instigator/:humanUserId` now returns 403 when the caller asks for another user's chain without `audit_logs.view_tenant` in every organization the read covers (wildcard grants count; a tenant-wide read needs a grant that is not organization-restricted). Reading your own chain still needs only `agent_orchestrator.identity.read`. This is the rule the audit_logs module already applies to other actors' entries. The default `employee` role holds only `audit_logs.view_self`, so it can no longer read other users' trails. No database migration is required.
+
+## Agent auto-approval reads action risk from the server, not the agent (#10605)
+
+The agent auto-approval risk ceiling no longer trusts the `risk` an agent writes into its own proposal. Each action now counts at the higher of the agent's value and a server-side tier, read from the new optional `risk` field (`'low' | 'medium' | 'high'`) on `WorkflowSafeCommandDefinition` (`@open-mercato/shared/modules/workflows/safe-commands`) for the command the action type names. An action type no module declares counts as `high`. `AutoApprovalInput` gains an optional `trustedActionRisk` resolver; omitted, every action is server-undeclared. An explicit `actionRisk` now only raises the tier.
+
+Proposals whose actions have no server-side tier stop auto-approving under the default ceiling (`medium`) and go to a person. To keep unattended approval, declare `risk` on the workflow-safe commands your module registers, or raise the tenant ceiling to `high` at **Settings → Auto-approval** if that is an informed decision. No database migration is required.
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
