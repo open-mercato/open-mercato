@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
     return NextResponse.json(result)
   } catch (error) {
     logger.error('Data exit estimate failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.estimate_failed' })
     return apiError('estimate_failed', 500)
   }
 }

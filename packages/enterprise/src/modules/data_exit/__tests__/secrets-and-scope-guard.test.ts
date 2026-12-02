@@ -70,6 +70,10 @@ describe('data exit secrets guard', () => {
       omitted: ['password_hash', 'email_hash'],
     })
     expect(partitionColumns(['email_lookup'], new Set(['email_lookup'])).omitted).toEqual(['email_lookup'])
+    expect(partitionColumns(['id', 'oauth_refresh_token', 'smtp_password', 'api_secret', 'input_tokens'])).toEqual({
+      exported: ['id', 'input_tokens'],
+      omitted: ['oauth_refresh_token', 'smtp_password', 'api_secret'],
+    })
   })
 
   it('denies whole credential tables', () => {

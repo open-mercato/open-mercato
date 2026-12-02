@@ -41,6 +41,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   tenant_required: 'Select a tenant first.',
   forbidden: 'You do not have permission to export this scope.',
   organization_not_found: 'The organization was not found in this tenant.',
+  tenant_not_found: 'The tenant was not found.',
   plain_forbidden: 'You do not have permission to export decrypted (plain) data.',
   not_found: 'The data exit was not found.',
   run_limit: 'A data exit for this scope is already scheduled, queued or running.',
@@ -110,6 +111,13 @@ export async function listTenants(em: EntityManager): Promise<NamedRef[]> {
   return rows.map((row) => ({ id: String(row.id), name: String(row.name ?? row.id) }))
 }
 
+async function tenantExists(em: EntityManager, tenantId: string): Promise<boolean> {
+  const rows = (await em
+    .getConnection()
+    .execute('select 1 as "found" from tenants where id = ? and deleted_at is null', [tenantId])) as unknown[]
+  return rows.length > 0
+}
+
 export type ScopeRequest = { tenantId?: string | null; organizationId?: string | null; mode?: 'encrypted' | 'plain' }
 export type AuthorizedScope = { tenantId: string; organizationId: string | null }
 
@@ -119,6 +127,9 @@ export async function authorizeScope(
 ): Promise<{ ok: true; scope: AuthorizedScope } | { ok: false; response: NextResponse }> {
   const tenantId = resolveTargetTenantId(request.tenantId ?? null, ctx.access)
   if (!tenantId) return { ok: false, response: await apiError(request.tenantId ? 'forbidden' : 'tenant_required', request.tenantId ? 403 : 400) }
+  if (tenantId !== ctx.auth.tenantId && !(await tenantExists(ctx.em, tenantId))) {
+    return { ok: false, response: await apiError('tenant_not_found', 404) }
+  }
   const organizationIds = await listTenantOrganizationIds(ctx.em, tenantId)
   const organizationId = request.organizationId ?? null
   if (organizationId) {
@@ -143,8 +154,14 @@ export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: stri
   return canAccessRunScope(run, ctx.access, organizationIds) ? run : null
 }
 
-export async function authorizeRunAction(ctx: DataExitRequestContext, run: DataExitRun): Promise<boolean> {
-  return hasDataExitFeature(ctx, run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant')
+export async function authorizeRunAction(
+  ctx: DataExitRequestContext,
+  run: DataExitRun,
+  action: 'cancel' | 'resume' = 'cancel',
+): Promise<boolean> {
+  if (!(await hasDataExitFeature(ctx, run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant'))) return false
+  if (action === 'resume' && run.mode === 'plain') return hasDataExitFeature(ctx, 'data_exit.export_plain')
+  return true
 }
 
 function userFeatures(auth: NonNullable<AuthContext>): string[] {

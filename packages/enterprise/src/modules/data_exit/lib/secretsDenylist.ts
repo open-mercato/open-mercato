@@ -84,7 +84,8 @@ export function isTableDenied(tableName: string): boolean {
 }
 
 export function isColumnDenied(column: string, extraDenied: ReadonlySet<string> = new Set()): boolean {
-  return DENIED_COLUMNS.has(column) || extraDenied.has(column)
+  if (DENIED_COLUMNS.has(column) || extraDenied.has(column)) return true
+  return SECRET_COLUMN_PATTERN.test(column) && !Object.prototype.hasOwnProperty.call(ALLOWED_SECRET_LIKE_COLUMNS, column)
 }
 
 export function isSecretLikeColumnAccountedFor(column: string): boolean {

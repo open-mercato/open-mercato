@@ -16,6 +16,7 @@ const RUN_ID = '55555555-5555-4555-8555-555555555555'
 
 let run: Record<string, unknown> | null
 let part: Record<string, unknown> | null
+let grantedFeatures: string[]
 
 const em = {
   fork: () => em,
@@ -27,7 +28,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
       if (name === 'em') return em
-      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: false, features: [], organizations: [ORG_A] }), userHasAllFeatures: async () => true }
+      if (name === 'rbacService') {
+        return {
+          loadAcl: async () => ({ isSuperAdmin: false, features: [], organizations: [ORG_A] }),
+          userHasAllFeatures: async (_user: string, required: string[]) => required.every((feature) => grantedFeatures.includes(feature)),
+        }
+      }
       if (name === 'actionLogService') return { log: mockLog }
       return undefined
     },
@@ -43,6 +49,7 @@ function call(seq = '1') {
 
 beforeEach(() => {
   mockAuth.mockResolvedValue({ sub: USER, tenantId: TENANT, orgId: ORG_A })
+  grantedFeatures = ['data_exit.view', 'data_exit.download', 'data_exit.export_plain']
   run = { id: RUN_ID, tenantId: TENANT, organizationId: ORG_A, status: 'completed', mode: 'plain' }
   part = { runId: RUN_ID, seq: 1, storageKey: 'data_exit/key', sizeBytes: '5', deletedAt: null }
   mockOpen.mockReset().mockResolvedValue(Readable.from([Buffer.from('hello')]))
@@ -67,6 +74,19 @@ describe('GET /api/data_exit/runs/:id/parts/:seq', () => {
       expect.objectContaining({ commandId: 'data_exit.part.download', resourceId: RUN_ID, actorUserId: USER, context: expect.objectContaining({ seq: 1 }) }),
     )
     expect(mockEmit).toHaveBeenCalledWith('data_exit.part.downloaded', expect.objectContaining({ runId: RUN_ID, seq: 1 }), expect.anything())
+  })
+
+  it('refuses a plain part to a caller without export_plain', async () => {
+    grantedFeatures = ['data_exit.view', 'data_exit.download']
+    const response = await call()
+    expect(response.status).toBe(403)
+    expect(mockOpen).not.toHaveBeenCalled()
+  })
+
+  it('serves an encrypted part without export_plain', async () => {
+    grantedFeatures = ['data_exit.view', 'data_exit.download']
+    run = { ...run, mode: 'encrypted' }
+    expect((await call()).status).toBe(200)
   })
 
   it('returns 404 for a run outside the caller access without touching storage', async () => {

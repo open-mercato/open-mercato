@@ -44,5 +44,6 @@ export async function recordPartDownload(container: AwilixContainer, download: P
     )
   } catch (error) {
     logger.warn('Failed to emit data_exit.part.downloaded', { err: error, runId: download.runId })
+    getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.download_event_failed' })
   }
 }

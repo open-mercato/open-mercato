@@ -24,7 +24,9 @@ export async function handleRunAction(
   const { ctx } = resolved
   const run = await loadAccessibleRun(ctx, id)
   if (!run) return apiError('not_found', 404)
-  if (!(await authorizeRunAction(ctx, run))) return apiError('forbidden', 403)
+  if (!(await authorizeRunAction(ctx, run, action))) {
+    return apiError(action === 'resume' && run.mode === 'plain' ? 'plain_forbidden' : 'forbidden', 403)
+  }
   const guarded = await runDataExitGuards(ctx, req, {
     resourceId: run.id,
     operation: 'update',

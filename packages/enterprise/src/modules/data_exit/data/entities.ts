@@ -95,6 +95,9 @@ export class DataExitRun {
   @Property({ type: 'integer', default: 0 })
   attempt: number = 0
 
+  @Property({ name: 'lease_id', type: 'uuid', nullable: true })
+  leaseId?: string | null
+
   @Property({ name: 'last_heartbeat_at', type: Date, nullable: true })
   lastHeartbeatAt?: Date | null
 

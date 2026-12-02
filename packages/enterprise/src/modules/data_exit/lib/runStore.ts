@@ -1,4 +1,5 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { randomUUID } from 'node:crypto'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem } from '../data/entities'
 import { DATA_EXIT_ACTIVE_STATUSES, type DataExitRunStatus } from './constants'
 import type { ManifestFileChunk, ManifestPartRef } from './manifest'
@@ -183,16 +184,29 @@ export function totalsOf(states: readonly ExecutorItemState[], parts: number) {
   }
 }
 
+export const DATA_EXIT_LEASE_LOST = 'lease_lost'
+
+export function isLeaseLost(error: unknown): boolean {
+  return error instanceof DataExitError && error.code === DATA_EXIT_LEASE_LOST
+}
+
+async function loadLeasedRun(tx: EntityManager, runId: string, leaseId: string | null | undefined): Promise<DataExitRun> {
+  const run = await tx.findOneOrFail(DataExitRun, { id: runId }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+  if (leaseId && run.leaseId !== leaseId) throw new DataExitError(DATA_EXIT_LEASE_LOST)
+  return run
+}
+
 export async function persistSeal(
   em: EntityManager,
   runId: string,
   sealed: SealedPart,
   storageKey: string,
   checkpoint: ExecutorCheckpoint,
+  leaseId?: string | null,
   now: Date = new Date(),
 ): Promise<void> {
   await em.fork().transactional(async (tx) => {
-    const run = await tx.findOneOrFail(DataExitRun, { id: runId })
+    const run = await loadLeasedRun(tx, runId, leaseId)
     tx.persist(
       tx.create(DataExitPart, {
         runId,
@@ -226,12 +240,13 @@ export async function finalizeRun(
     errorCode?: string | null
     resumable?: boolean
     retentionExpiresAt?: Date | null
+    leaseId?: string | null
     now?: Date
   },
 ): Promise<DataExitRun> {
   const now = input.now ?? new Date()
   return em.fork().transactional(async (tx) => {
-    const run = await tx.findOneOrFail(DataExitRun, { id: runId })
+    const run = await loadLeasedRun(tx, runId, input.leaseId)
     if (input.items) {
       await writeItemStates(tx, runId, input.items)
       run.totals = totalsOf(input.items, input.parts ?? run.totals?.parts ?? 0)
@@ -242,6 +257,7 @@ export async function finalizeRun(
     run.resumable = input.resumable ?? false
     run.retentionExpiresAt = input.retentionExpiresAt ?? null
     run.lastHeartbeatAt = now
+    run.leaseId = null
     await tx.flush()
     return run
   })
@@ -282,6 +298,7 @@ export async function claimRun(
     run.startedAt = run.startedAt ?? now
     run.lastHeartbeatAt = now
     run.errorCode = null
+    run.leaseId = randomUUID()
     await tx.flush()
     return { kind: 'claimed', run }
   })
@@ -291,15 +308,16 @@ export async function recordHeartbeat(
   em: EntityManager,
   runId: string,
   totals: { records: number; files: number; bytes: number; parts: number },
+  leaseId?: string | null,
   now: Date = new Date(),
 ): Promise<boolean> {
-  const fork = em.fork()
-  const run = await fork.findOne(DataExitRun, { id: runId })
-  if (!run) return true
-  run.lastHeartbeatAt = now
-  run.totals = totals
-  await fork.flush()
-  return run.cancelRequested
+  return em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    run.lastHeartbeatAt = now
+    run.totals = totals
+    await tx.flush()
+    return run.cancelRequested
+  })
 }
 
 export async function isCancelRequested(em: EntityManager, runId: string): Promise<boolean> {
@@ -307,12 +325,14 @@ export async function isCancelRequested(em: EntityManager, runId: string): Promi
   return run?.cancelRequested ?? true
 }
 
-export async function markRetrying(em: EntityManager, runId: string, errorCode: string): Promise<void> {
+export async function markRetrying(em: EntityManager, runId: string, errorCode: string, leaseId?: string | null): Promise<void> {
   const fork = em.fork()
   const run = await fork.findOne(DataExitRun, { id: runId })
   if (!run || run.status !== 'running') return
+  if (leaseId && run.leaseId !== leaseId) return
   run.status = 'queued'
   run.errorCode = errorCode
+  run.leaseId = null
   await fork.flush()
 }
 
@@ -367,6 +387,7 @@ export async function requestResume(em: EntityManager, run: DataExitRun, now: Da
     current.finishedAt = null
     current.retentionExpiresAt = null
     current.errorCode = null
+    current.leaseId = null
     await tx.flush()
     return { ok: true, run: current, enqueue: true }
   })

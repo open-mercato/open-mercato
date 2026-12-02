@@ -21,7 +21,7 @@ Exports run in the background on the `data-exit-run` queue, so a worker process 
 | `data_exit.view` | See runs, estimates and the Data exit settings page. |
 | `data_exit.export_organization` | Start an export of one organization the user can access. |
 | `data_exit.export_tenant` | Start an export of the whole tenant (all organizations). Superadmins can pick another tenant. |
-| `data_exit.export_plain` | Choose **Decrypt (plain)** mode. |
+| `data_exit.export_plain` | Choose **Decrypt (plain)** mode, resume a plain run, and download plain archive parts. |
 | `data_exit.download` | Download archive parts. |
 
 Only the superadmin role receives `data_exit.*` by default. Grant the features to other roles explicitly — a regular administrator does not see the page until you do.
@@ -107,6 +107,7 @@ export default dataExit
 ```
 
 - `exclude` drops derived or operational tables. A reason is required and is written to the manifest.
+- Columns whose names look like secrets (`password`, `secret`, `token`, `hash`, `private_key`, `credential`) are omitted automatically unless the platform allow-lists them as harmless (for example usage counters).
 - `denyFields` removes columns that hold secrets.
 - `strategies` replace the default table export for the listed entities with your own `estimate` and `export` functions, for example to write nested documents.
 

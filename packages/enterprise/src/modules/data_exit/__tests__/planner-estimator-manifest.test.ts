@@ -47,6 +47,11 @@ describe('buildDataExitPlan', () => {
     expect(plan.items.some((item) => item.kind === 'table' && item.entityId === 'sales:sales_order')).toBe(false)
   })
 
+  it('keeps claimed entities readable for their strategy with the same scope rule and denylist', () => {
+    expect(plan.readable?.['sales:sales_order']).toMatchObject({ table: expect.objectContaining({ entityId: 'sales:sales_order' }) })
+    expect(plan.readable?.['auth:session']).toBeUndefined()
+  })
+
   it('applies declared exclusions, credential tables and global tables', () => {
     const reasons = Object.fromEntries(plan.skipped.map((skip) => [skip.table, skip.reason]))
     expect(reasons.sales_caches).toBe('declared_exclusion')
@@ -102,14 +107,14 @@ describe('estimatePlan', () => {
     expect(result.estimatedParts).toBeGreaterThanOrEqual(1)
   })
 
-  it('falls back to reltuples when the exact count times out', async () => {
+  it('never reports whole-table statistics when the scoped count times out', async () => {
     const plan = buildDataExitPlan({ tables: tables.slice(0, 1), declarations: [], scope: { tenantId: TENANT, organizationId: null } })
     const exec: SqlExecutor = jest.fn(async (sql: string) => {
       if (sql.includes('pg_class')) return [{ reltuples: '1000', bytes: '512000' }]
-      throw new Error('canceling statement due to statement timeout')
+      throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
     })
     const result = await estimatePlan({ exec, plan, scope: { tenantId: TENANT, organizationId: null }, includeFiles: false, partSizeBytes: 1024 })
-    expect(result.modules[0]).toMatchObject({ records: 1000, exact: false })
+    expect(result.modules[0]).toMatchObject({ records: 0, exact: false })
   })
 
   it('computes part counts from compressed JSON plus file bytes', () => {

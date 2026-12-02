@@ -219,6 +219,45 @@ describe('processDataExitRun', () => {
     expect(harness.finals).toEqual([{ status: 'cancelled', errorCode: undefined, resumable: true }])
   })
 
+  it('stops without finalizing when another worker took over the run lease', async () => {
+    const harness = makeHarness()
+    harness.ports.heartbeat = async () => {
+      throw new DataExitError('lease_lost')
+    }
+    const outcome = await processDataExitRun(harness.run.id, deps(harness))
+    expect(outcome).toEqual({ outcome: 'skipped', reason: 'superseded' })
+    expect(harness.finals).toEqual([])
+    expect(harness.retrying).toEqual([])
+  })
+
+  it('does not retry or fail a run when a seal write is fenced by a newer lease', async () => {
+    const harness = makeHarness()
+    harness.ports.persistSeal = async () => {
+      throw new DataExitError('lease_lost')
+    }
+    const outcome = await processDataExitRun(harness.run.id, deps(harness))
+    expect(outcome).toEqual({ outcome: 'skipped', reason: 'superseded' })
+    expect(harness.finals).toEqual([])
+    expect(harness.retrying).toEqual([])
+  })
+
+  it('keeps the run alive with a background heartbeat while a part upload is slow', async () => {
+    const harness = makeHarness()
+    let beats = 0
+    harness.ports.heartbeat = async () => {
+      beats++
+      return false
+    }
+    const upload = harness.storage.upload
+    harness.storage.upload = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      return upload(...args)
+    }
+    const outcome = await processDataExitRun(harness.run.id, { ...deps(harness), heartbeatIntervalMs: 20 })
+    expect(outcome.outcome).toBe('completed')
+    expect(beats).toBeGreaterThanOrEqual(3)
+  })
+
   it('finalizes a run cancelled before it started and skips runs that are not runnable', async () => {
     const cancelled = makeHarness({ cancelRequested: true })
     expect(await processDataExitRun(cancelled.run.id, deps(cancelled))).toEqual({ outcome: 'skipped', reason: 'cancelled' })

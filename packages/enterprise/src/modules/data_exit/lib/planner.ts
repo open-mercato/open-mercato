@@ -44,6 +44,7 @@ export type DataExitPlan = {
   items: PlannedItem[]
   skipped: PlanSkip[]
   omittedColumns: Record<string, string[]>
+  readable?: Record<string, TableExportPlan>
 }
 
 export type PlanInput = {
@@ -68,6 +69,7 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
   const moduleFilter = input.moduleIds && input.moduleIds.length > 0 ? new Set(input.moduleIds) : null
   const declarationByModule = new Map(declarations.map((declaration) => [declaration.moduleId, declaration]))
   const claimed = new Map<string, string>()
+  const readable: Record<string, TableExportPlan> = {}
   const items: PlannedItem[] = []
   const skipped: PlanSkip[] = []
   const omittedColumns: Record<string, string[]> = {}
@@ -95,7 +97,6 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
     const table = entry.table
     const declaration = declarationByModule.get(table.moduleId)
     const base = { moduleId: table.moduleId, table: table.tableName, entityId: table.entityId }
-    if (table.entityId && claimed.has(table.entityId)) continue
     if (table.tableName in DENIED_TABLES) {
       skipped.push({ ...base, reason: 'credential_table' })
       continue
@@ -123,6 +124,18 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
     ])
     const { exported, omitted } = partitionColumns(table.columns, extraDenied)
     if (omitted.length > 0) omittedColumns[table.entityId ?? table.tableName] = omitted
+    const tablePlan: TableExportPlan = {
+      table,
+      rule: entry.rule,
+      exportedColumns: exported,
+      omittedColumns: omitted,
+      includeTenantSharedRows: declaration?.includeTenantSharedRowsInOrgScope === true,
+    }
+    if (table.entityId && claimed.has(table.entityId)) {
+      readable[table.entityId] = tablePlan
+      continue
+    }
+    if (table.entityId) readable[table.entityId] = tablePlan
     items.push({
       kind: 'table',
       moduleId: table.moduleId,
@@ -131,16 +144,10 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
       entityId: table.entityId,
       file: tableFileName(table),
       unmapped: table.entityId === null,
-      plan: {
-        table,
-        rule: entry.rule,
-        exportedColumns: exported,
-        omittedColumns: omitted,
-        includeTenantSharedRows: declaration?.includeTenantSharedRowsInOrgScope === true,
-      },
+      plan: tablePlan,
     })
   }
 
   items.sort((left, right) => left.moduleId.localeCompare(right.moduleId) || left.strategyId.localeCompare(right.strategyId))
-  return { items, skipped, omittedColumns }
+  return { items, skipped, omittedColumns, readable }
 }

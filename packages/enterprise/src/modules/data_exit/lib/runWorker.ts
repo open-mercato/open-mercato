@@ -14,9 +14,10 @@ import {
   type ExecutorProgress,
   type ExecutorResult,
 } from './runExecutor'
-import type { ClaimResult } from './runStore'
+import { isLeaseLost, type ClaimResult } from './runStore'
 import { DataExitError } from './tableJsonExporter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SealedPart } from './zipPartWriter'
 
 const logger = createLogger('data_exit').child({ component: 'run-worker' })
@@ -32,10 +33,14 @@ export type RunWorkerPorts = {
   loadRuntime(run: DataExitRun): Promise<RunRuntime>
   ensureItems(run: DataExitRun, plan: DataExitPlan): Promise<void>
   loadCheckpoint(run: DataExitRun): Promise<ExecutorCheckpoint | null>
-  persistSeal(runId: string, part: SealedPart, storageKey: string, checkpoint: ExecutorCheckpoint): Promise<void>
-  heartbeat(runId: string, totals: { records: number; files: number; bytes: number; parts: number }): Promise<boolean>
+  persistSeal(runId: string, part: SealedPart, storageKey: string, checkpoint: ExecutorCheckpoint, leaseId?: string | null): Promise<void>
+  heartbeat(
+    runId: string,
+    totals: { records: number; files: number; bytes: number; parts: number },
+    leaseId?: string | null,
+  ): Promise<boolean>
   isCancelRequested(runId: string): Promise<boolean>
-  markRetrying(runId: string, errorCode: string): Promise<void>
+  markRetrying(runId: string, errorCode: string, leaseId?: string | null): Promise<void>
   finalize(
     runId: string,
     input: {
@@ -45,6 +50,7 @@ export type RunWorkerPorts = {
       errorCode?: string | null
       resumable?: boolean
       retentionExpiresAt?: Date | null
+      leaseId?: string | null
     },
   ): Promise<DataExitRun>
   freeBytes(dir: string): Promise<number>
@@ -86,8 +92,13 @@ export function errorCodeOf(error: unknown): string {
   return 'internal_error'
 }
 
-export function runWorkspaceDir(config: DataExitRuntimeConfig, runId: string): string {
-  return path.join(config.workspaceDir, `data-exit-${runId}`)
+export function runWorkspaceDir(config: DataExitRuntimeConfig, runId: string, leaseId?: string | null): string {
+  return path.join(config.workspaceDir, leaseId ? `data-exit-${runId}-${leaseId}` : `data-exit-${runId}`)
+}
+
+function reportRunError(error: unknown, runId: string, code: string): void {
+  logger.error('Data exit run failed', { err: error, runId, code })
+  getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: `data_exit.${code}` })
 }
 
 export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Promise<RunWorkerOutcome> {
@@ -107,9 +118,49 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
   }
 
   const run = claim.run
+  const leaseId = run.leaseId ?? null
   const scope = runScope(run)
   const partSizeBytes = Number(run.partSizeBytes)
-  const workspace = runWorkspaceDir(config, run.id)
+  const workspace = runWorkspaceDir(config, run.id, leaseId)
+  const superseded = (): RunWorkerOutcome => ({ outcome: 'skipped', reason: 'superseded' })
+
+  let leaseLost = false
+  let cancelFromProgress = false
+  let lastBeat = now().getTime()
+  let beating = false
+  let latest: ExecutorProgress | null = null
+  const beat = async () => {
+    if (beating || leaseLost) return
+    beating = true
+    lastBeat = now().getTime()
+    try {
+      const progress = latest
+      const cancelled = await ports.heartbeat(
+        run.id,
+        {
+          records: progress?.recordsDone ?? run.totals?.records ?? 0,
+          files: progress?.filesDone ?? run.totals?.files ?? 0,
+          bytes: progress?.bytesDone ?? run.totals?.bytes ?? 0,
+          parts: progress?.partsSealed ?? run.totals?.parts ?? 0,
+        },
+        leaseId,
+      )
+      const hookCancelled = progress ? await hooks?.onProgress?.(run, progress) : undefined
+      if (cancelled || hookCancelled === true) cancelFromProgress = true
+    } catch (error) {
+      if (isLeaseLost(error)) leaseLost = true
+      else logger.warn('Data exit heartbeat failed', { err: error, runId: run.id })
+    } finally {
+      beating = false
+    }
+  }
+  const keepAlive =
+    heartbeatIntervalMs > 0
+      ? setInterval(() => {
+          if (now().getTime() - lastBeat >= heartbeatIntervalMs) void beat()
+        }, heartbeatIntervalMs)
+      : null
+  keepAlive?.unref?.()
 
   try {
     await fs.mkdir(config.workspaceDir, { recursive: true })
@@ -125,12 +176,11 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
         await ports.recordEstimate(run, runtime)
       } catch (error) {
         logger.warn('Data exit estimate failed; progress continues without a total', { err: error, runId: run.id })
+        getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.estimate_failed' })
       }
     }
     await hooks?.onStarted?.(run, resume !== null)
 
-    let lastBeat = 0
-    let cancelFromProgress = false
     const { plan, ...runtimeDeps } = runtime
     const result = await executeDataExit(
       {
@@ -148,26 +198,22 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
         now,
         onSeal: async (part, checkpoint) => {
           const storageKey = await partStorage.upload(run.id, scope, part)
-          await ports.persistSeal(run.id, part, storageKey, checkpoint)
+          await ports.persistSeal(run.id, part, storageKey, checkpoint, leaseId)
           await fs.rm(part.filePath, { force: true })
         },
         onProgress: async (progress) => {
-          const current = now().getTime()
-          if (current - lastBeat < heartbeatIntervalMs) return
-          lastBeat = current
-          const cancelled = await ports.heartbeat(run.id, {
-            records: progress.recordsDone,
-            files: progress.filesDone,
-            bytes: progress.bytesDone,
-            parts: progress.partsSealed,
-          })
-          const hookCancelled = await hooks?.onProgress?.(run, progress)
-          if (cancelled || hookCancelled === true) cancelFromProgress = true
+          latest = progress
+          if (now().getTime() - lastBeat < heartbeatIntervalMs) return
+          await beat()
         },
-        isCancelled: async () => cancelFromProgress || (await ports.isCancelRequested(run.id)),
+        isCancelled: async () => leaseLost || cancelFromProgress || (await ports.isCancelRequested(run.id)),
       },
     )
 
+    if (leaseLost) {
+      await fs.rm(workspace, { recursive: true, force: true })
+      return superseded()
+    }
     const finishedAt = now()
     const status: FinalStatus = result.status
     const finished = await ports.finalize(run.id, {
@@ -176,24 +222,33 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       parts: result.parts.length,
       resumable: status === 'cancelled',
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
+      leaseId,
     })
     await fs.rm(workspace, { recursive: true, force: true })
     await hooks?.onFinished?.(finished, status, null)
     return { outcome: status, result }
   } catch (error) {
-    const code = errorCodeOf(error)
     await fs.rm(workspace, { recursive: true, force: true }).catch(() => undefined)
+    if (leaseLost || isLeaseLost(error)) {
+      logger.warn('Data exit run was taken over by another worker; stopping', { runId: run.id })
+      return superseded()
+    }
+    const code = errorCodeOf(error)
+    reportRunError(error, run.id, code)
     if (run.attempt >= maxAttempts) {
       const failed = await ports.finalize(run.id, {
         status: 'failed',
         errorCode: code,
         resumable: true,
         retentionExpiresAt: retentionExpiry(run, config, now()),
+        leaseId,
       })
       await hooks?.onFinished?.(failed, 'failed', code)
       return { outcome: 'failed' }
     }
-    await ports.markRetrying(run.id, code)
+    await ports.markRetrying(run.id, code, leaseId)
     throw error
+  } finally {
+    if (keepAlive) clearInterval(keepAlive)
   }
 }

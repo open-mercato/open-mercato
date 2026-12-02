@@ -1,4 +1,6 @@
 import type { DataExitContext, DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
 import { quoteIdentifier } from './scope'
 import { buildCountQuery, buildTenantSharedCountQuery, type SqlExecutor } from './tableJsonExporter'
@@ -24,6 +26,15 @@ export type DataExitEstimateResult = {
 export const JSON_COMPRESSION_RATIO = 0.3
 const DEFAULT_ROW_BYTES = 512
 const COUNT_TIMEOUT_MS = 5000
+const STATEMENT_TIMEOUT_SQLSTATE = '57014'
+
+const logger = createLogger('data_exit').child({ component: 'estimator' })
+
+function reportEstimateError(error: unknown, code: string): void {
+  if ((error as { code?: unknown } | null)?.code === STATEMENT_TIMEOUT_SQLSTATE) return
+  logger.warn('Data exit estimate query failed', { err: error, code })
+  getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: `data_exit.${code}` })
+}
 
 function toNumber(value: unknown): number {
   const parsed = typeof value === 'number' ? value : Number(value)
@@ -34,7 +45,8 @@ async function countWithTimeout(exec: SqlExecutor, sql: string, params: unknown[
   try {
     const rows = await exec(sql, params, { statementTimeoutMs: COUNT_TIMEOUT_MS })
     return toNumber(rows[0]?.count)
-  } catch {
+  } catch (error) {
+    reportEstimateError(error, 'estimate_count_failed')
     return null
   }
 }
@@ -48,7 +60,8 @@ async function tableStats(exec: SqlExecutor, tableName: string): Promise<{ reltu
     const reltuples = toNumber(rows[0]?.reltuples)
     const bytes = toNumber(rows[0]?.bytes)
     return { reltuples, rowBytes: reltuples > 0 ? Math.max(64, Math.round(bytes / reltuples)) : DEFAULT_ROW_BYTES }
-  } catch {
+  } catch (error) {
+    reportEstimateError(error, 'estimate_stats_failed')
     return { reltuples: 0, rowBytes: DEFAULT_ROW_BYTES }
   }
 }
@@ -60,7 +73,8 @@ async function estimateFiles(exec: SqlExecutor, item: PlannedItem, scope: DataEx
   try {
     const rows = await exec(sql, count.params)
     return { files: toNumber(rows[0]?.count), bytes: toNumber(rows[0]?.bytes) }
-  } catch {
+  } catch (error) {
+    reportEstimateError(error, 'estimate_files_failed')
     return { files: 0, bytes: 0 }
   }
 }
@@ -89,7 +103,7 @@ export async function estimateItem(input: {
   const stats = await tableStats(exec, item.plan.table.tableName)
   const count = buildCountQuery(item.plan, scope)
   const exactCount = await countWithTimeout(exec, count.sql, count.params)
-  const records = exactCount ?? stats.reltuples
+  const records = exactCount ?? 0
   const shared = buildTenantSharedCountQuery(item.plan, scope)
   const excludedTenantShared = shared ? await countWithTimeout(exec, shared.sql, shared.params) : null
   const files = includeFiles ? await estimateFiles(exec, item, scope) : { files: 0, bytes: 0 }

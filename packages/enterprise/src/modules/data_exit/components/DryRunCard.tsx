@@ -108,7 +108,7 @@ export function DryRunCard({ request, ready }: { request: DryRunRequest; ready: 
         </div>
       ) : null}
       {estimate && estimate.modules.some((entry) => !entry.exact) ? (
-        <p className="text-xs text-muted-foreground">{t('data_exit.form.dryRun.approximate', '~ marks approximate counts from database statistics.')}</p>
+        <p className="text-xs text-muted-foreground">{t('data_exit.form.dryRun.approximate', '~ marks modules whose count took too long; their numbers are not exact.')}</p>
       ) : null}
     </div>
   )

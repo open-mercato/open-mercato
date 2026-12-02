@@ -56,12 +56,17 @@ export function isSafeAttachmentId(id: string): boolean {
   return UUID.test(id)
 }
 
-export async function loadAttachmentRows(exec: SqlExecutor, ids: readonly string[], tenantId: string): Promise<AttachmentFileRow[]> {
+export async function loadAttachmentRows(
+  exec: SqlExecutor,
+  ids: readonly string[],
+  tenantId: string,
+  organizationId: string | null = null,
+): Promise<AttachmentFileRow[]> {
   const safeIds = ids.filter(isSafeAttachmentId)
   if (safeIds.length === 0) return []
   const placeholders = safeIds.map(() => '?').join(', ')
-  const sql = `select "id", "tenant_id", "organization_id", "partition_code", "file_name", "mime_type", "file_size", "storage_driver", "storage_path", "entity_id", "record_id", "created_at" from ${quoteIdentifier('attachments')} where "tenant_id" = ? and "id" in (${placeholders})`
-  const rows = await exec(sql, [tenantId, ...safeIds])
+  const sql = `select "id", "tenant_id", "organization_id", "partition_code", "file_name", "mime_type", "file_size", "storage_driver", "storage_path", "entity_id", "record_id", "created_at" from ${quoteIdentifier('attachments')} where "tenant_id" = ?${organizationId ? ' and "organization_id" = ?' : ''} and "id" in (${placeholders})`
+  const rows = await exec(sql, organizationId ? [tenantId, organizationId, ...safeIds] : [tenantId, ...safeIds])
   return rows.map((row) => ({
     ...(row as unknown as AttachmentFileRow),
     file_size: Number(row.file_size ?? 0),

@@ -122,10 +122,10 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
     loadRuntime: (run) => loadRunRuntime(container, run, config),
     ensureItems: (run, plan) => ensureRunItems(em.fork(), run, plan),
     loadCheckpoint: (run) => loadCheckpoint(em.fork(), run),
-    persistSeal: (runId, part, storageKey, checkpoint) => persistSeal(em, runId, part, storageKey, checkpoint),
-    heartbeat: (runId, totals) => recordHeartbeat(em, runId, totals),
+    persistSeal: (runId, part, storageKey, checkpoint, leaseId) => persistSeal(em, runId, part, storageKey, checkpoint, leaseId),
+    heartbeat: (runId, totals, leaseId) => recordHeartbeat(em, runId, totals, leaseId),
     isCancelRequested: (runId) => isCancelRequested(em, runId),
-    markRetrying: (runId, errorCode) => markRetrying(em, runId, errorCode),
+    markRetrying: (runId, errorCode, leaseId) => markRetrying(em, runId, errorCode, leaseId),
     finalize: (runId, input) => finalizeRun(em, runId, input),
     freeBytes: freeWorkspaceBytes,
     async recordEstimate(run, runtime) {

@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import crypto from 'node:crypto'
 import type { Readable } from 'node:stream'
 import type { DataExitBatch, DataExitContext, DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
@@ -202,7 +203,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
     for (const id of Array.from(new Set(committedAttachmentIds))) if (written.has(id)) settleAttachment(index, id)
     const ids = Array.from(new Set(committedAttachmentIds))
     if (ids.length === 0) return
-    const rows = await loadAttachmentRows(deps.exec, ids, input.scope.tenantId)
+    const rows = await loadAttachmentRows(deps.exec, ids, input.scope.tenantId, input.scope.organizationId)
     const found = new Set(rows.map((row) => row.id))
     for (const id of ids) {
       if (found.has(id)) continue
@@ -240,7 +241,8 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
   const openAttachment = async (row: AttachmentFileRow): Promise<Readable | null> => {
     try {
       return await deps.readAttachment!(row)
-    } catch {
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.attachment_unreadable' })
       if (!failedFiles.some((failure) => failure.attachmentId === row.id)) {
         failedFiles.push({ attachmentId: row.id, reason: 'unreadable' })
       }

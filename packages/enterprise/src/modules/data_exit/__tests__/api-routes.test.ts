@@ -60,6 +60,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 import { POST as createRun, GET as listRuns } from '../api/runs/route'
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as cancelRun } from '../api/runs/[id]/cancel/route'
+import { POST as resumeRun } from '../api/runs/[id]/resume/route'
 
 function postRequest(url: string, body: unknown) {
   return new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -147,6 +148,13 @@ describe('POST /api/data_exit/runs', () => {
     expect(response.status).toBe(403)
   })
 
+  it('returns 404 when a superadmin targets a tenant that does not exist', async () => {
+    acl = { isSuperAdmin: true, features: [], organizations: null }
+    const response = await createRun(postRequest('http://x/api/data_exit/runs', { tenantId: '99999999-9999-4999-8999-999999999999' }))
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'tenant_not_found' }))
+  })
+
   it('maps an active run for the scope to 409 run_limit', async () => {
     const { DataExitError } = jest.requireActual('../lib/tableJsonExporter')
     mockCreateRunRecord.mockRejectedValue(new DataExitError('run_limit'))
@@ -232,5 +240,14 @@ describe('POST /api/data_exit/runs/:id/cancel', () => {
     mockRequestCancel.mockResolvedValue({ ok: false, code: 'not_cancellable' })
     const response = await cancelRun(postRequest(`http://x/api/data_exit/runs/${RUN_ID}/cancel`, {}), { params: Promise.resolve({ id: RUN_ID }) })
     expect(response.status).toBe(409)
+  })
+})
+
+describe('POST /api/data_exit/runs/:id/resume', () => {
+  it('refuses to resume a plain run without export_plain', async () => {
+    storedRun = makeRun({ status: 'failed', resumable: true, mode: 'plain' })
+    const response = await resumeRun(postRequest(`http://x/api/data_exit/runs/${RUN_ID}/resume`, {}), { params: Promise.resolve({ id: RUN_ID }) })
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
   })
 })

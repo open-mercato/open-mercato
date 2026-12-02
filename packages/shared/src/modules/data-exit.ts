@@ -14,7 +14,6 @@ export type DataExitBatch = {
 }
 
 export type DataExitReadRowsOptions = {
-  where?: Record<string, unknown>
   after?: unknown
   limit?: number
 }

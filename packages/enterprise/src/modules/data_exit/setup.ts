@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { DATA_EXIT_DISPATCH_QUEUE, DATA_EXIT_EXPIRE_QUEUE } from './lib/constants'
@@ -74,6 +75,7 @@ export const setup: ModuleSetupConfig = {
       await registerDataExitSchedules(container as unknown as ContainerLike)
     } catch (error) {
       logger.warn('Failed to register data exit schedules', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.schedule_registration_failed' })
     }
   },
 }

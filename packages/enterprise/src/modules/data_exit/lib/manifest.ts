@@ -109,6 +109,8 @@ export function buildReadme(input: {
     '  encryption/maps.json             Encrypted mode only: encrypted fields per entity and key identifiers.',
     '',
     'Consistency: rows are read in short per-batch transactions; see generatedAt in manifest.json.',
+    'Authoritative files: only files listed in manifest.json. A module restarted after a failure (manifest restartedItems)',
+    'may leave superseded chunks in earlier parts; ignore files the manifest does not list.',
     '',
   ].join('\n')
 }

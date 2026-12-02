@@ -5,7 +5,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import { DataExitPart } from '../../../../../data/entities'
 import { dataExitRunIdSchema } from '../../../../../data/validators'
-import { apiError, loadAccessibleRun, resolveDataExitRequest } from '../../../../../lib/apiContext'
+import { apiError, hasDataExitFeature, loadAccessibleRun, resolveDataExitRequest } from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { recordPartDownload } from '../../../../../lib/downloadAudit'
 import { createContainerPartStorage } from '../../../../../lib/runService'
@@ -30,6 +30,7 @@ export async function GET(req: Request, route: RouteContext) {
   const { ctx } = resolved
   const run = await loadAccessibleRun(ctx, params.id)
   if (!run) return apiError('not_found', 404)
+  if (run.mode === 'plain' && !(await hasDataExitFeature(ctx, 'data_exit.export_plain'))) return apiError('plain_forbidden', 403)
   const part = await ctx.em.findOne(DataExitPart, { runId: run.id, seq: seq.data })
   if (!part) return apiError('not_found', 404)
   if (part.deletedAt || run.status === 'expired') return apiError('part_expired', 410)

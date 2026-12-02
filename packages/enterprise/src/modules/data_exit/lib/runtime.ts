@@ -14,7 +14,7 @@ import { createAttachmentFileReader, type AttachmentFileReader } from './fileStr
 import { buildTableInventory, listUnmappedTenantTables, readPhysicalSchema, reconcileWithPhysicalSchema } from './inventory'
 import { buildDataExitPlan, type DataExitPlan, type PlannedItem } from './planner'
 import { createEmSqlExecutor } from './sql'
-import { readTableBatch, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
+import { readTableBatch, type RowDecryptor, type SqlExecutor, type TableExportPlan } from './tableJsonExporter'
 import { DATA_EXIT_BATCH_SIZE } from './constants'
 
 export type DataExitRuntime = {
@@ -78,9 +78,10 @@ export function createStrategyContextFactory(input: {
   mode: DataExitMode
   decrypt: RowDecryptor
 }): (item: PlannedItem | null, cursor: unknown | null, signal: AbortSignal) => DataExitContext {
-  const tablesByEntity = new Map(
-    input.plan.items.flatMap((entry) => (entry.kind === 'table' && entry.entityId ? [[entry.entityId, entry] as const] : [])),
-  )
+  const readable = new Map<string, TableExportPlan>(Object.entries(input.plan.readable ?? {}))
+  for (const entry of input.plan.items) {
+    if (entry.kind === 'table' && entry.entityId && !readable.has(entry.entityId)) readable.set(entry.entityId, entry.plan)
+  }
   return (_item, cursor, signal) => ({
     scope: input.scope,
     mode: input.mode,
@@ -89,12 +90,12 @@ export function createStrategyContextFactory(input: {
     container: input.container,
     signal,
     async readRows(entityId, opts) {
-      const tableItem = tablesByEntity.get(entityId)
-      if (!tableItem || tableItem.kind !== 'table') throw new Error(`[internal] Entity ${entityId} is not readable in this data exit`)
+      const tablePlan = readable.get(entityId)
+      if (!tablePlan) throw new Error(`[internal] Entity ${entityId} is not readable in this data exit`)
       const after = Array.isArray(opts?.after) ? (opts?.after as unknown[]) : opts?.after == null ? null : [opts.after]
       const batch = await readTableBatch({
         exec: input.exec,
-        plan: tableItem.plan,
+        plan: tablePlan,
         scope: input.scope,
         mode: input.mode,
         after,
