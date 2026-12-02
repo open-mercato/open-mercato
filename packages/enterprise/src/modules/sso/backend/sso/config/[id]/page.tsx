@@ -8,7 +8,9 @@ import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { Alert } from '@open-mercato/ui/primitives/alert'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -119,6 +121,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [showActivationBanner, setShowActivationBanner] = React.useState(searchParams?.get('created') === '1')
   const [activationError, setActivationError] = React.useState<string | null>(null)
   const [isActivating, setIsActivating] = React.useState(false)
+  const [isDeleting, setIsDeleting] = React.useState(false)
+  const [isMutatingDomains, setIsMutatingDomains] = React.useState(false)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: `sso-config:${configId ?? 'pending'}`,
@@ -133,6 +137,11 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     },
     [configId, retryLastMutation, runMutation],
   )
+  const runConfigMutation = <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) =>
+    runMutationWithContext(
+      () => withScopedApiRequestHeaders(buildOptimisticLockHeader(config?.updatedAt), operation),
+      mutationPayload,
+    )
 
   // General tab form state
   const [name, setName] = React.useState('')
@@ -163,11 +172,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setName(c.name ?? '')
       setIssuer(c.issuer ?? '')
       setClientId(c.clientId ?? '')
+      setNewClientSecret('')
+      setShowSecretField(false)
       setJitEnabled(c.jitEnabled)
       setAutoLinkByEmail(c.autoLinkByEmail)
       setMfaAcrInput(joinAssuranceValues(c.mfaAssuranceAcrValues))
       setMfaAmrInput(joinAssuranceValues(c.mfaAssuranceAmrValues))
       setSaveError(null)
+      setActivationError(null)
+      setDomainError('')
       setError(null)
     } else if (call.status === 404) {
       setIsNotFound(true)
@@ -178,6 +191,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }, [configId, t])
 
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
+  React.useEffect(() => () => { dismissRecordConflict() }, [])
 
   const fetchDomainVerification = React.useCallback(async () => {
     const call = await apiCall<DomainVerificationState>(`/api/sso/config/${configId}/domains`)
@@ -241,6 +255,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleSave = async () => {
+    if (isSaving) return
     setIsSaving(true)
     setSaveError(null)
     try {
@@ -255,7 +270,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       }
       if (newClientSecret) payload.clientSecret = newClientSecret
 
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow<SsoConfigDetail>(
           `/api/sso/config/${configId}`,
           {
@@ -267,10 +282,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         payload,
       )
+      dismissRecordConflict()
       flash(t('sso.admin.saved', 'SSO configuration saved'), 'success')
-      setNewClientSecret('')
-      setShowSecretField(false)
-      fetchConfig()
+      await fetchConfig()
     } catch (err) {
       setSaveError(surfaceSsoAdminError(err, t, t('sso.admin.error.saveFailed', 'Failed to save SSO configuration'), { onRefresh: fetchConfig }))
     } finally {
@@ -279,11 +293,11 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleToggleActivation = async () => {
-    if (!config) return
+    if (!config || isActivating) return
     setActivationError(null)
     setIsActivating(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/activate`,
           {
@@ -295,6 +309,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { active: !config.isActive },
       )
+      dismissRecordConflict()
       flash(
         config.isActive
           ? t('sso.admin.deactivated', 'SSO configuration deactivated')
@@ -302,7 +317,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         'success',
       )
       setShowActivationBanner(false)
-      fetchConfig()
+      await fetchConfig()
     } catch (err) {
       const message = err instanceof Error ? err.message : ''
       const isNoDomains = message.toLowerCase().includes('no allowed domains')
@@ -339,7 +354,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleDelete = async () => {
-    if (!config) return
+    if (!config || isDeleting) return
     if (config.isActive) {
       flash(t('sso.admin.error.deleteActive', 'Cannot delete an active SSO configuration — deactivate it first'), 'error')
       return
@@ -352,8 +367,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     })
     if (!confirmed) return
 
+    setIsDeleting(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(`/api/sso/config/${configId}`, { method: 'DELETE' }, {
           errorMessage: t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'),
         }),
@@ -362,12 +378,16 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'), { onRefresh: fetchConfig })
       return
+    } finally {
+      setIsDeleting(false)
     }
+    dismissRecordConflict()
     flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
     router.push('/backend/sso')
   }
 
   const handleAddDomain = async () => {
+    if (isMutatingDomains) return
     const normalized = domainInput.trim().toLowerCase()
     if (!normalized) return
 
@@ -377,8 +397,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       return
     }
 
+    setIsMutatingDomains(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/domains`,
           {
@@ -390,16 +411,20 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { domain: normalized },
       )
+      dismissRecordConflict()
       setDomainInput('')
       setDomainError('')
       await handleIssueChallenge(normalized)
-      fetchConfig()
+      await fetchConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
+    } finally {
+      setIsMutatingDomains(false)
     }
   }
 
   const handleRemoveDomain = async (domain: string) => {
+    if (isMutatingDomains) return
     const confirmed = await confirm({
       title: t('sso.admin.domains.remove.title', 'Remove domain'),
       text: t('sso.admin.domains.remove.confirm', 'Users with this email domain will no longer be routed to this identity provider, and its ownership proof is released. Re-adding the domain requires a new DNS verification.'),
@@ -407,8 +432,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       variant: 'destructive',
     })
     if (!confirmed) return
+    setIsMutatingDomains(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/domains?domain=${encodeURIComponent(domain)}`,
           { method: 'DELETE' },
@@ -416,9 +442,12 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { domain },
       )
-      fetchConfig()
+      dismissRecordConflict()
+      await fetchConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain'), { onRefresh: fetchConfig })
+    } finally {
+      setIsMutatingDomains(false)
     }
   }
 
@@ -503,12 +532,13 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   variant={config.isActive ? 'outline' : 'default'}
                   size="sm"
                   onClick={handleToggleActivation}
+                  disabled={isActivating}
                 >
                   {config.isActive
                     ? t('sso.admin.action.deactivate', 'Deactivate')
                     : t('sso.admin.action.activate', 'Activate')}
                 </Button>
-                <Button type="button" variant="outline" size="sm" onClick={handleDelete} className="text-destructive">
+                <Button type="button" variant="outline" size="sm" onClick={handleDelete} disabled={isDeleting} className="text-destructive">
                   {t('common.delete', 'Delete')}
                 </Button>
               </div>
@@ -528,14 +558,14 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
           )}
 
           {/* Tabs */}
-          <div className="flex gap-1 border-b">
+          <div className="flex gap-1 overflow-x-auto border-b">
             {tabs.map((tab) => (
               <Button
                 key={tab.id}
                 type="button"
                 variant="ghost"
                 size="sm"
-                className={`h-auto rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
+                className={`h-auto shrink-0 whitespace-nowrap rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
                   activeTab === tab.id
                     ? 'border-accent-indigo text-foreground'
                     : 'border-transparent text-muted-foreground'
@@ -578,8 +608,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.clientId', 'Client ID')}</label>
+                  <label htmlFor="sso-config-client-id" className="block text-sm font-medium mb-1">{t('sso.admin.field.clientId', 'Client ID')}</label>
                   <input
+                    id="sso-config-client-id"
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={clientId}
@@ -702,7 +733,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   onChange={(e) => { setDomainInput(e.target.value); setDomainError('') }}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddDomain() } }}
                 />
-                <Button type="button" variant="outline" onClick={handleAddDomain}>
+                <Button type="button" variant="outline" onClick={handleAddDomain} disabled={isMutatingDomains}>
                   {t('common.add', 'Add')}
                 </Button>
               </div>
@@ -740,7 +771,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                                   : t('sso.admin.domains.verification.check', 'Check DNS')}
                               </Button>
                             )}
-                            <Button type="button" variant="ghost" size="sm" onClick={() => handleRemoveDomain(domain)}>
+                            <Button type="button" variant="ghost" size="sm" disabled={isMutatingDomains} onClick={() => handleRemoveDomain(domain)}>
                               {t('common.remove', 'Remove')}
                             </Button>
                           </div>
@@ -793,7 +824,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                 configId={configId}
                 appRoleMappings={config.appRoleMappings ?? {}}
                 onSaved={fetchConfig}
-                runMutationWithContext={runMutationWithContext}
+                runConfigMutation={runConfigMutation}
               />
             </div>
           )}
@@ -820,12 +851,12 @@ function RoleMappingsTab({
   configId,
   appRoleMappings,
   onSaved,
-  runMutationWithContext,
+  runConfigMutation,
 }: {
   configId: string
   appRoleMappings: Record<string, string>
-  onSaved: () => void
-  runMutationWithContext: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
+  onSaved: () => Promise<void>
+  runConfigMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
 }) {
   const t = useT()
   const [mappings, setMappings] = React.useState<Record<string, string>>(appRoleMappings)
@@ -895,10 +926,11 @@ function RoleMappingsTab({
   }
 
   const handleSave = async () => {
+    if (isSaving) return
     setIsSaving(true)
     setSaveError(null)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}`,
           {
@@ -910,8 +942,9 @@ function RoleMappingsTab({
         ),
         { appRoleMappings: mappings },
       )
+      dismissRecordConflict()
       flash(t('sso.admin.roles.saved', 'Role mappings saved'), 'success')
-      onSaved()
+      await onSaved()
     } catch (err) {
       setSaveError(surfaceSsoAdminError(err, t, t('sso.admin.roles.error.saveFailed', 'Failed to save role mappings'), { onRefresh: onSaved }))
     } finally {
