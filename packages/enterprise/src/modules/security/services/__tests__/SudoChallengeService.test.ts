@@ -697,6 +697,60 @@ describe('SudoChallengeService', () => {
       await service.deleteConfig(config.id, platformAdmin)
       expect(config.deletedAt).toBeInstanceOf(Date)
     })
+
+    test('an organization-restricted operator cannot write tenant-wide configurations', async () => {
+      const { service, configs } = createServiceContext()
+      const restricted = { ...operator, allowedOrganizationIds: ['org-1'] }
+      const forbidden = { name: 'SudoChallengeServiceError', statusCode: 403 }
+      const tenantWide = await service.createConfig({ ...policy, tenantId: operator.tenantId }, 'user-1', operator)
+
+      await expect(service.createConfig({ ...policy, targetIdentifier: 'other.target', tenantId: operator.tenantId }, 'user-2', restricted))
+        .rejects.toMatchObject(forbidden)
+      await expect(service.updateConfig(tenantWide.id, { isEnabled: false }, 'user-2', restricted)).rejects.toMatchObject(forbidden)
+      await expect(service.deleteConfig(tenantWide.id, restricted)).rejects.toMatchObject(forbidden)
+      expect(tenantWide).toMatchObject({ isEnabled: true, configuredBy: 'user-1', deletedAt: null })
+      expect(configs.some((row) => row.targetIdentifier === 'other.target')).toBe(false)
+
+      const ownOrganization = await service.createConfig({ ...policy, ...operator }, 'user-2', restricted)
+      await expect(service.updateConfig(ownOrganization.id, { ttlSeconds: 240 }, 'user-2', restricted))
+        .resolves.toMatchObject({ ttlSeconds: 240 })
+      await expect(service.updateConfig(ownOrganization.id, { organizationId: null }, 'user-2', restricted))
+        .rejects.toMatchObject(forbidden)
+    })
+  })
+
+  describe('protection precedence', () => {
+    const target = 'finance.transfers.approve'
+    const base = { targetIdentifier: target, ttlSeconds: 180, challengeMethod: ChallengeMethod.AUTO }
+    const platformAdmin = { tenantId: null, isSuperAdmin: true }
+
+    test('an organization config cannot disable a tenant-wide mandate', async () => {
+      const { service } = createServiceContext()
+      const tenantMandate = await service.createConfig({ ...base, tenantId: 'tenant-1', isEnabled: true }, 'admin', platformAdmin)
+      await service.createConfig({ ...base, tenantId: 'tenant-1', organizationId: 'org-1', isEnabled: false }, 'admin', platformAdmin)
+
+      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: tenantMandate })
+    })
+
+    test('a tenant config cannot disable a platform mandate', async () => {
+      const { service } = createServiceContext()
+      const platformMandate = await service.createConfig({ ...base, isEnabled: true }, 'admin', platformAdmin)
+      await service.createConfig({ ...base, tenantId: 'tenant-1', isEnabled: false }, 'admin', platformAdmin)
+
+      await expect(service.isProtected(target, 'tenant-1', 'org-1')).resolves.toEqual({ protected: true, config: platformMandate })
+    })
+
+    test('a tenant config can still opt out of a developer default', async () => {
+      const { service } = createServiceContext()
+      await service.createConfig(
+        { ...base, targetIdentifier: 'security.sudo.manage', tenantId: 'tenant-1', isEnabled: false },
+        'admin',
+        platformAdmin,
+      )
+
+      await expect(service.isProtected('security.sudo.manage', 'tenant-1', 'org-1')).resolves.toEqual({ protected: false })
+      await expect(service.isProtected('security.sudo.manage', 'tenant-2', null)).resolves.toMatchObject({ protected: true })
+    })
   })
 
   describe('signed token payload shape validation', () => {
