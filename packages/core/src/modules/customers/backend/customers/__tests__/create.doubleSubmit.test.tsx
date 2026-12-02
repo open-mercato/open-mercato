@@ -65,7 +65,11 @@ jest.mock('../../../components/formConfig', () => {
     createPersonFormSchema: () => undefined,
     createCompanyFormFields: createFields,
     createPersonFormFields: createFields,
-    createCompanyFormGroups: () => undefined,
+    createCompanyFormGroups: () => [
+      { id: 'details', title: 'Details', column: 1, fields: ['displayName', 'addresses'] },
+    ],
+    createCompanyHierarchyGroup: () => ({ id: 'hierarchy', title: 'Hierarchy', column: 1, fields: ['parentCompanyId'] }),
+    createCompanyParentField: () => ({ id: 'parentCompanyId', label: 'Parent company', type: 'text' }),
     createPersonFormGroups: () => undefined,
     buildCompanyPayload: (values: Record<string, unknown>) => values,
     buildPersonPayload: (values: Record<string, unknown>) => values,

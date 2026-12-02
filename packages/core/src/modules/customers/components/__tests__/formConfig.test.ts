@@ -54,6 +54,7 @@ describe('detail page zone1 group layouts', () => {
       'contact',
       'classification',
       'businessProfile',
+      'hierarchy',
       'notes',
       'customFields',
     ])

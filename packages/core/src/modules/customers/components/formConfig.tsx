@@ -47,6 +47,7 @@ import {
   type DictionarySelectLabels,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { RolesSection } from './detail/RolesSection'
+import { CompanyParentField } from './CompanyParentField'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEmailDuplicateCheck } from '../backend/hooks/useEmailDuplicateCheck'
 import { lookupPhoneDuplicate } from '../utils/phoneDuplicates'
@@ -127,6 +128,7 @@ export type CompanyFormValues = {
   sizeBucket?: string
   annualRevenue?: string
   taxId?: string
+  parentCompanyId?: string | null
   description?: string
   addresses?: CustomerAddressValue[]
 } & Record<string, unknown>
@@ -1344,6 +1346,7 @@ export const createCompanyFormSchema = () =>
         .or(z.literal(''))
         .transform((val) => (val === '' ? undefined : val))
         .optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .passthrough()
 
@@ -1577,6 +1580,26 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
   },
 ]
 
+export const createCompanyParentField = (t: Translator): CrudField => ({
+  id: 'parentCompanyId',
+  label: t('customers.companies.hierarchy.parent.label', 'Parent company'),
+  type: 'custom',
+  component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+    <CompanyParentField
+      value={typeof value === 'string' && value.length ? value : null}
+      onChange={(next) => setValue(next)}
+      excludeCompanyId={typeof values?.id === 'string' ? values.id : null}
+    />
+  ),
+})
+
+export const createCompanyHierarchyGroup = (t: Translator): CrudFormGroup => ({
+  id: 'hierarchy',
+  title: t('customers.companies.form.groups.hierarchy', 'Hierarchy'),
+  column: 1,
+  fields: ['parentCompanyId'],
+})
+
 export function buildCompanyPayload(
   values: CompanyFormValues | CompanyEditFormValues,
   organizationId?: string | null,
@@ -1610,6 +1633,7 @@ export function buildCompanyPayload(
   assign('industry', typeof values.industry === 'string' ? values.industry : undefined)
   assign('sizeBucket', typeof values.sizeBucket === 'string' ? values.sizeBucket : undefined)
   assign('description', typeof values.description === 'string' ? values.description : undefined)
+  assign('parentCompanyId', typeof values.parentCompanyId === 'string' ? values.parentCompanyId : undefined)
 
   const rawRevenue = typeof values.annualRevenue === 'string' ? values.annualRevenue.trim() : ''
   if (rawRevenue.length) {
@@ -1818,7 +1842,7 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
       } as CrudField
     }
     return field
-  })
+  }).concat(createCompanyParentField(t))
 }
 
 export const createPersonEditFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
@@ -1881,6 +1905,7 @@ export const createCompanyEditGroups = (t: Translator): CrudFormGroup[] => [
     column: 1,
     fields: ['legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
   },
+  createCompanyHierarchyGroup(t),
   {
     id: 'notes',
     title: t('customers.companies.form.groups.notes'),
@@ -1924,6 +1949,10 @@ export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] =>
     title: t('customers.companies.form.groups.businessProfile', 'Profil biznesowy').toUpperCase(),
     column: 1,
     fields: ['industry', 'sizeBucket', 'annualRevenue'],
+  },
+  {
+    ...createCompanyHierarchyGroup(t),
+    title: t('customers.companies.form.groups.hierarchy', 'Hierarchy').toUpperCase(),
   },
   {
     id: 'notes',
@@ -2095,6 +2124,11 @@ export function buildCompanyEditPayload(
     (typeof annualRevenueRaw === 'string' && annualRevenueRaw.trim().length === 0)
   if (annualRevenueBlank) payload.annualRevenue = null
 
+  if (values.parentCompanyId !== undefined) {
+    const parentCompanyId = typeof values.parentCompanyId === 'string' ? values.parentCompanyId.trim() : ''
+    payload.parentCompanyId = parentCompanyId.length ? parentCompanyId : null
+  }
+
   return payload
 }
 
@@ -2174,6 +2208,7 @@ export type CompanyOverview = {
     sizeBucket?: string | null
     taxId?: string | null
     annualRevenue?: string | null
+    parentCompanyId?: string | null
   } | null
   customFields: Record<string, unknown>
   tags: TagSummary[]
@@ -2314,6 +2349,7 @@ export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Parti
     sizeBucket: overview.profile?.sizeBucket ?? '',
     taxId: overview.profile?.taxId ?? '',
     annualRevenue: overview.profile?.annualRevenue ?? '',
+    parentCompanyId: overview.profile?.parentCompanyId ?? null,
     ...extractCustomFieldEntries({ customFields: overview.customFields }),
   }
 }

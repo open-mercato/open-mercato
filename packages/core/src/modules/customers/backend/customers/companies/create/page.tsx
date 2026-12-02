@@ -16,6 +16,8 @@ import {
   buildCompanyPayload,
   createCompanyFormFields,
   createCompanyFormGroups,
+  createCompanyHierarchyGroup,
+  createCompanyParentField,
   createCompanyFormSchema,
   type CompanyFormValues,
 } from '../../../../components/formConfig'
@@ -31,8 +33,15 @@ export default function CreateCompanyPage() {
   const { organizationId } = useOrganizationScopeDetail()
 
   const formSchema = React.useMemo(() => createCompanyFormSchema(), [])
-  const fields = React.useMemo(() => createCompanyFormFields(t), [t])
-  const groups = React.useMemo(() => createCompanyFormGroups(t), [t])
+  const fields = React.useMemo(() => [...createCompanyFormFields(t), createCompanyParentField(t)], [t])
+  const groups = React.useMemo(() => {
+    const baseGroups = createCompanyFormGroups(t)
+    const profileIndex = baseGroups.findIndex((group) => group.id === 'profile')
+    const hierarchyGroup = createCompanyHierarchyGroup(t)
+    return profileIndex >= 0
+      ? [...baseGroups.slice(0, profileIndex + 1), hierarchyGroup, ...baseGroups.slice(profileIndex + 1)]
+      : [...baseGroups, hierarchyGroup]
+  }, [t])
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
 

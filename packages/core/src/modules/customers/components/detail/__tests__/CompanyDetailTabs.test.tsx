@@ -58,6 +58,20 @@ describe('CompanyDetailTabs', () => {
     expect(onTabChange).not.toHaveBeenCalled()
   })
 
+  it('offers the built-in Hierarchy tab last and keeps a hierarchy deep link', () => {
+    mockGrantedFeatures = ['customers.*']
+    const onTabChange = jest.fn()
+    render(
+      <CompanyDetailTabs activeTab={resolveLegacyTab('hierarchy')} onTabChange={onTabChange}>
+        <div>content</div>
+      </CompanyDetailTabs>,
+    )
+
+    expect(resolveLegacyTab('hierarchy')).toBe('hierarchy')
+    expect(tabOrder().at(-1)).toBe('Hierarchy')
+    expect(onTabChange).not.toHaveBeenCalled()
+  })
+
   it('preserves a pending injected selection and native defaults while sorting deduplicated tabs', () => {
     const onTabChange = jest.fn()
     const { rerender } = render(

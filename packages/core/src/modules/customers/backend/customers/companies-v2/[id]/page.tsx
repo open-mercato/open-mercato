@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { Building2, Hash, Users, BarChart3, StickyNote } from 'lucide-react'
+import { Building2, Hash, Users, BarChart3, StickyNote, Network } from 'lucide-react'
 import { updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -41,6 +41,7 @@ import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
+import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
   buildCompanyEditPayload,
@@ -112,6 +113,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     { id: 'contact', icon: Hash, label: t('customers.companies.form.sections.contact', 'Contact') },
     { id: 'classification', icon: Users, label: t('customers.companies.form.sections.classification', 'Classification') },
     { id: 'businessProfile', icon: BarChart3, label: t('customers.companies.form.sections.businessProfile', 'Business profile') },
+    { id: 'hierarchy', icon: Network, label: t('customers.companies.form.groups.hierarchy', 'Hierarchy') },
     { id: 'notes', icon: StickyNote, label: t('customers.companies.form.groups.notes', 'Notes') },
     { id: 'customFields', icon: Hash, label: t('customers.companies.form.groups.customAttributes', 'Custom attributes') },
   ], [t])
@@ -620,6 +622,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     onActionChange={setSectionAction}
                     translator={detailTranslator}
                     runGuardedMutation={runMutationWithContext}
+                  />
+                )}
+
+                {activeTab === 'hierarchy' && companyId && (
+                  <CompanyHierarchySection
+                    companyId={companyId}
+                    companyName={companyDisplayName}
+                    refreshKey={data.profile?.parentCompanyId ?? null}
                   />
                 )}
 

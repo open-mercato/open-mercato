@@ -216,6 +216,10 @@ jest.mock('../../../../../components/detail/ComingSoonPlaceholder', () => ({
   ComingSoonPlaceholder: ({ label }: { label: string }) => <div>{label}</div>,
 }))
 
+jest.mock('../../../../../components/detail/CompanyHierarchySection', () => ({
+  CompanyHierarchySection: () => <div>hierarchy</div>,
+}))
+
 jest.mock('../../../../../components/detail/ChangelogTab', () => ({
   ChangelogTab: () => <div>changelog</div>,
 }))
