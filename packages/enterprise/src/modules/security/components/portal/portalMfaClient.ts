@@ -94,8 +94,8 @@ export function isPortalMfaGraceActive(status: PortalMfaStatus | null, now: numb
   return Number.isFinite(deadline) && deadline > now
 }
 
-export function resolvePortalRedirect(value: unknown, fallback: string): string {
-  return isSafeRelativePortalPath(value) ? value : fallback
+export function resolvePortalRedirect(value: unknown, fallback: string, orgSlug?: string | null): string {
+  return isSafeRelativePortalPath(value, orgSlug) ? value : fallback
 }
 
 function readNonEmptyString(value: unknown): string | null {

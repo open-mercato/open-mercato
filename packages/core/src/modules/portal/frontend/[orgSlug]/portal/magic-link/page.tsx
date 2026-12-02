@@ -34,7 +34,7 @@ export default function PortalMagicLinkPage({ params }: Props) {
         body: JSON.stringify({ token }),
       })
       if (result.ok && result.result?.ok) {
-        const mfaRedirect = resolveMfaRedirect(result.result)
+        const mfaRedirect = resolveMfaRedirect(result.result, orgSlug)
         if (mfaRedirect) {
           replaceWithPageReload(mfaRedirect)
           return

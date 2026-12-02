@@ -71,8 +71,8 @@ export default function PortalMfaChallengePage({ orgSlug }: PortalMfaChallengePa
   }, [loginPath])
 
   const handleVerified = React.useCallback((result: MfaChallengeVerifiedResult) => {
-    replaceWithPageReload(resolvePortalRedirect(result.redirect, dashboardPath))
-  }, [dashboardPath])
+    replaceWithPageReload(resolvePortalRedirect(result.redirect, dashboardPath, orgSlug))
+  }, [dashboardPath, orgSlug])
 
   const handleVerifyError = React.useCallback((error: unknown): string | null => {
     const status = readErrorStatus(error)

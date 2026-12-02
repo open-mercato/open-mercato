@@ -137,12 +137,20 @@ async function confirmForPendingEnrollment(
   if (policyError) return policyError
 
   const existingMethods = await listPortalActiveMethods(context)
-  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
   const firstMethod = existingMethods.length === 0
-  const recoveryCodes = firstMethod ? await context.mfaService.generateRecoveryCodes(context.principal) : null
+  const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
 
   const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
   if (!claimed) return portalMfaChallengeGone()
+
+  let recoveryCodes: string[] | null
+  try {
+    await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+    recoveryCodes = firstMethod ? await context.mfaService.generateRecoveryCodes(context.principal) : null
+  } catch (error) {
+    await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
+    throw error
+  }
 
   if (firstMethod) {
     await context.resolver.getSessionService()?.revokeOtherUserSessions(context.claims.sub, null)
@@ -197,7 +205,7 @@ export const openApi = buildSecurityOpenApi({
     },
     PUT: {
       summary: 'Confirm portal MFA provider setup',
-      description: 'Customer-authenticated, or pending-authenticated during forced enrolment (`step: "enroll"`). Recovery codes are generated and returned only for the first active method; confirming the first method also revokes every other portal session of the customer user. In forced enrolment the enrolment challenge is consumed, the pending cookie is cleared and the customer session is issued (`user`, `resolvedFeatures`, `redirect`).',
+      description: 'Customer-authenticated, or pending-authenticated during forced enrolment (`step: "enroll"`). Recovery codes are generated and returned only for the first active method; confirming the first method also revokes every other portal session of the customer user. In forced enrolment the enrolment challenge is claimed before the method is confirmed (a concurrent confirm gets 410 instead of leaving an orphaned method; a failed confirmation releases the claim), the pending cookie is cleared and the customer session is issued (`user`, `resolvedFeatures`, `redirect`).',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',

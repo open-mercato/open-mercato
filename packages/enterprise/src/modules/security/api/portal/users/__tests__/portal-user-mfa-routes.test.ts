@@ -238,13 +238,26 @@ describe('admin portal user MFA routes', () => {
     expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })
 
-  test('reset returns 404 for another tenant user without challenging sudo', async () => {
+  test('reset challenges sudo before looking up the customer user', async () => {
+    const harness = setupHarness({ customerUser: null })
+    mockedRequireSudo.mockRejectedValueOnce(new SudoRequiredError('security.admin.portal_mfa.reset') as never)
+
+    const result = await resetRequest({ reason: 'Lost device' }).response
+
+    expect(result.status).toBe(403)
+    expect(harness.resolver.findTenantUser).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('reset leaves tenant and organization scoping of the target to the command', async () => {
     const harness = setupHarness({ customerUser: null })
 
     const result = await resetRequest({ reason: 'Lost device' }).response
 
-    expect(result.status).toBe(404)
-    expect(mockedRequireSudo).not.toHaveBeenCalled()
-    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+    expect(result.status).toBe(200)
+    expect(harness.resolver.findTenantUser).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).toHaveBeenCalledWith('security.admin.portal_mfa.reset', expect.objectContaining({
+      input: { customerUserId: CUSTOMER_ID, reason: 'Lost device' },
+    }))
   })
 })

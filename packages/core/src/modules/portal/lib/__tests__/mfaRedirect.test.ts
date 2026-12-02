@@ -56,3 +56,31 @@ describe('isSafeRelativePortalPath', () => {
     expect(isSafeRelativePortalPath('https://evil.com')).toBe(false)
   })
 })
+
+describe('portal-root restriction with an org slug', () => {
+  it.each([
+    ['the org portal challenge page', '/acme/portal/mfa/challenge'],
+    ['the org portal setup page with a query', '/acme/portal/mfa/setup?from=login'],
+    ['the slugless portal root used when the org slug is unknown', '/portal/mfa/challenge'],
+  ])('accepts %s', (_label, redirect) => {
+    expect(resolveMfaRedirect({ mfa_required: true, redirect }, 'acme')).toBe(redirect)
+    expect(isSafeRelativePortalPath(redirect, 'acme')).toBe(true)
+  })
+
+  it.each([
+    ['another organization portal', '/other/portal/mfa/challenge'],
+    ['a backoffice page', '/backend/users'],
+    ['the bare portal root without a trailing segment', '/acme/portal'],
+    ['a dot-segment escape', '/acme/portal/../../backend'],
+    ['an encoded dot-segment escape', '/acme/portal/%2e%2e/%2E%2E/backend'],
+    ['a slug prefix collision', '/acme-evil/portal/mfa/challenge'],
+  ])('rejects %s', (_label, redirect) => {
+    expect(resolveMfaRedirect({ mfa_required: true, redirect }, 'acme')).toBeNull()
+    expect(isSafeRelativePortalPath(redirect, 'acme')).toBe(false)
+  })
+
+  it('keeps the same-origin check only when no org slug is given', () => {
+    expect(isSafeRelativePortalPath('/backend/users')).toBe(true)
+    expect(isSafeRelativePortalPath('/backend/users', null)).toBe(true)
+  })
+})

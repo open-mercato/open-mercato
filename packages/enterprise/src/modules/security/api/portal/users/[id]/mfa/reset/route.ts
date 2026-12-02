@@ -6,7 +6,6 @@ import { securityApiError } from '../../../../../i18n'
 import { portalMfaAdminResetSchema } from '../../../../../../data/validators'
 import { requireSudo } from '../../../../../../lib/sudo-middleware'
 import { mapSecurityUsersError, resolveSecurityUsersContext } from '../../../../../users/_shared'
-import { resolvePortalUserTarget } from '../../../_shared'
 
 const PORTAL_MFA_RESET_SUDO_TARGET = 'security.admin.portal_mfa.reset'
 
@@ -44,12 +43,11 @@ export async function POST(req: Request, routeContext: { params: Promise<{ id: s
   }
 
   try {
-    const target = await resolvePortalUserTarget(context, parsedParams.data.id)
     await requireSudo(req, PORTAL_MFA_RESET_SUDO_TARGET)
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     await commandBus.execute('security.admin.portal_mfa.reset', {
       input: {
-        customerUserId: target.customerUser.id,
+        customerUserId: parsedParams.data.id,
         reason: parsedBody.data.reason,
       },
       ctx: context.commandContext,
@@ -65,7 +63,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Reset portal MFA for a customer user',
-      description: 'Removes every portal MFA method and recovery code of the customer user, invalidates open challenges and signs the user out of all portal sessions. Requires a sudo token for security.admin.portal_mfa.reset.',
+      description: 'Removes every portal MFA method and recovery code of the customer user, invalidates open challenges and signs the user out of all portal sessions. Requires a sudo token for security.admin.portal_mfa.reset; the sudo check runs before the customer user is looked up, and the command enforces the tenant and the actor\'s organization scope (404 outside it).',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',

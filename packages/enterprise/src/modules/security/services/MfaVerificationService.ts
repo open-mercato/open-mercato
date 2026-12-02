@@ -56,6 +56,13 @@ type ChallengeCreationResult = {
   availableMethods: AvailableMethod[]
 }
 
+export const RECOVERY_CODE_METHOD_TYPE = 'recovery_code'
+
+export type RecoveryChallengeResult =
+  | { status: 'verified' }
+  | { status: 'invalid'; attemptsRemaining: number }
+  | { status: 'gone' }
+
 export type MfaVerificationAuthScope = {
   userId: string
   principalType?: MfaPrincipalType
@@ -159,6 +166,15 @@ export class MfaVerificationService {
       [new Date(), methodType ?? null, challengeId, filter.userId, filter.principalType],
     )
     return rows.length > 0
+  }
+
+  async releaseChallengeClaim(challengeId: string, principalInput: string | MfaPrincipal): Promise<void> {
+    const principal = toMfaPrincipal(principalInput)
+    const filter = principalFilter(principal)
+    await this.em.getConnection().execute(
+      'UPDATE mfa_challenges SET verified_at = NULL, method_type = NULL WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NOT NULL',
+      [challengeId, filter.userId, filter.principalType],
+    )
   }
 
   /**
@@ -336,6 +352,50 @@ export class MfaVerificationService {
   async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
   async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
     return this.mfaService.verifyRecoveryCode(toMfaPrincipal(principalInput), code)
+  }
+
+  async verifyRecoveryCodeForChallenge(
+    challengeId: string,
+    principalInput: string | MfaPrincipal,
+    code: string,
+  ): Promise<RecoveryChallengeResult> {
+    const principal = toMfaPrincipal(principalInput)
+    const filter = principalFilter(principal)
+    const maxAttempts = this.securityConfig.mfa.maxAttempts
+    const result = await this.em.transactional(async (transactionalEm): Promise<RecoveryChallengeResult> => {
+      const now = new Date()
+      const [challenge] = await transactionalEm.execute<Array<{ id: string; attempts: number }>>(
+        'SELECT id, attempts FROM mfa_challenges WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL AND expires_at > ? AND attempts < ? FOR UPDATE',
+        [challengeId, filter.userId, filter.principalType, now, maxAttempts],
+      )
+      if (!challenge) return { status: 'gone' }
+
+      if (!(await this.mfaService.claimRecoveryCode(principal, code, transactionalEm))) {
+        const attempts = Number(challenge.attempts) + 1
+        if (attempts >= maxAttempts) {
+          await transactionalEm.execute(
+            'UPDATE mfa_challenges SET attempts = ?, expires_at = ? WHERE id = ? AND user_id = ? AND principal_type = ?',
+            [attempts, now, challengeId, filter.userId, filter.principalType],
+          )
+        } else {
+          await transactionalEm.execute(
+            'UPDATE mfa_challenges SET attempts = ? WHERE id = ? AND user_id = ? AND principal_type = ?',
+            [attempts, challengeId, filter.userId, filter.principalType],
+          )
+        }
+        return { status: 'invalid', attemptsRemaining: Math.max(0, maxAttempts - attempts) }
+      }
+
+      await transactionalEm.execute(
+        'UPDATE mfa_challenges SET verified_at = ?, method_type = ? WHERE id = ? AND user_id = ? AND principal_type = ?',
+        [now, RECOVERY_CODE_METHOD_TYPE, challengeId, filter.userId, filter.principalType],
+      )
+      return { status: 'verified' }
+    })
+    if (result.status === 'verified') {
+      await this.mfaService.emitRecoveryCodeUsed(principal)
+    }
+    return result
   }
 
   async getChallengeForPrincipal(

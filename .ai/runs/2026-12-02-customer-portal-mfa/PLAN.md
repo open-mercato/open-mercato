@@ -48,6 +48,7 @@
 | 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | e8312d0217 |
 | 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | 9eafbe98f4 |
 | 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | pending |
+| 6 | 6.1-review-fix-2 | Harden portal recovery, enrolment confirm and reset scoping | inline | done | pending |
 
 ## Goal
 

@@ -342,13 +342,19 @@ export class MfaService {
   async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
   async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
     const principal = toMfaPrincipal(principalInput)
+    if (!(await this.claimRecoveryCode(principal, code))) return false
+    await this.emitRecoveryCodeUsed(principal)
+    return true
+  }
+
+  async claimRecoveryCode(principal: MfaPrincipal, code: string, em: EntityManager = this.em): Promise<boolean> {
     const userId = principal.id
     const candidates = this.buildRecoveryCodeCandidates(code)
     if (candidates.length === 0) {
       return false
     }
 
-    const recoveryCodes = await this.em.find(
+    const recoveryCodes = await em.find(
       MfaRecoveryCode,
       {
         ...principalFilter(principal),
@@ -368,17 +374,19 @@ export class MfaService {
         }
       }
       if (!valid) continue
-      const claimed = await this.em.execute<Array<{ id: string }>>(
+      const claimed = await em.execute<Array<{ id: string }>>(
         'UPDATE mfa_recovery_codes SET is_used = true, used_at = ? WHERE id = ? AND user_id = ? AND principal_type = ? AND tenant_id = ? AND is_used = false RETURNING id',
         [new Date(), recoveryCode.id, userId, principalFilter(principal).principalType, recoveryCode.tenantId],
       )
-      if (claimed.length === 0) return false
-      const remaining = await this.em.count(MfaRecoveryCode, { ...principalFilter(principal), isUsed: false })
-      await emitSecurityEvent('security.recovery.used', { userId, principalType: principal.type, remaining })
-      return true
+      return claimed.length > 0
     }
 
     return false
+  }
+
+  async emitRecoveryCodeUsed(principal: MfaPrincipal): Promise<void> {
+    const remaining = await this.em.count(MfaRecoveryCode, { ...principalFilter(principal), isUsed: false })
+    await emitSecurityEvent('security.recovery.used', { userId: principal.id, principalType: principal.type, remaining })
   }
 
   private createRecoveryCode(): string {

@@ -509,6 +509,29 @@ describe('MfaService', () => {
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
   })
 
+  test('claimRecoveryCode uses the given entity manager and leaves the event to the caller', async () => {
+    const { service, em } = createServiceContext()
+    const [code] = await service.generateRecoveryCodes('user-1')
+    mockedEmitSecurityEvent.mockClear()
+    const transactionalEm = {
+      find: jest.fn(em.find.getMockImplementation()),
+      execute: jest.fn(em.execute.getMockImplementation()),
+    }
+    em.find.mockClear()
+    em.execute.mockClear()
+
+    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never)).resolves.toBe(true)
+
+    expect(transactionalEm.find).toHaveBeenCalledTimes(1)
+    expect(transactionalEm.execute).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE mfa_recovery_codes SET is_used = true'),
+      expect.any(Array),
+    )
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.execute).not.toHaveBeenCalled()
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
   test('confirmMethod emits enrollment only after the transaction commits', async () => {
     const { service, em, provider } = createServiceContext()
     await service.setupMethod('user-1', 'totp', {})

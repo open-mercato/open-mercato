@@ -111,7 +111,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
   }, [])
 
   const completeEnrollment = React.useCallback((result: PortalMfaConfirmResult) => {
-    const target = resolvePortalRedirect(result.redirect, dashboardPath)
+    const target = resolvePortalRedirect(result.redirect, dashboardPath, orgSlug)
     const codes = Array.isArray(result.recoveryCodes) ? result.recoveryCodes : []
     if (codes.length === 0) {
       replaceWithPageReload(target)
@@ -121,7 +121,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
     setRecoveryCodes(codes)
     setAcknowledged(false)
     setStep('codes')
-  }, [dashboardPath])
+  }, [dashboardPath, orgSlug])
 
   const chooseTotp = React.useCallback(async () => {
     setWorking(true)

@@ -76,7 +76,7 @@ export default function PortalInvitePage({ params }: Props) {
         })
 
         if (result.ok && result.result?.ok) {
-          const mfaRedirect = resolveMfaRedirect(result.result)
+          const mfaRedirect = resolveMfaRedirect(result.result, orgSlug)
           if (mfaRedirect) {
             replaceWithPageReload(mfaRedirect)
             return

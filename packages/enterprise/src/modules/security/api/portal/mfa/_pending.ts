@@ -5,6 +5,8 @@ import { buildPortalRootUrl } from '@open-mercato/core/modules/customer_accounts
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { applySecondFactorGateDecision } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { PrincipalType } from '../../../data/constants'
 import type { MfaChallenge } from '../../../data/entities'
@@ -28,6 +30,7 @@ import {
   portalMfaRateLimitIdentifier,
 } from '../../../lib/portal-mfa-rate-limits'
 import { readSecurityModuleConfig } from '../../../lib/security-config'
+import type { CustomerMfaPrincipalResolver } from '../../../services/CustomerMfaPrincipalResolver'
 import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
 import type { MfaService } from '../../../services/MfaService'
 import type { MfaVerificationService } from '../../../services/MfaVerificationService'
@@ -41,6 +44,8 @@ import {
   type PortalMfaCustomerContext,
   type PortalMfaCustomerContextOptions,
 } from './_shared'
+
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
 const logger = createLogger('security').child({ component: 'portal-mfa' })
 
@@ -204,16 +209,26 @@ export function buildPortalDashboardRedirect(orgSlug: string | null): string {
   return `${buildPortalRootUrl('', orgSlug)}/dashboard`
 }
 
+type PortalMfaSignInServices = {
+  resolver: CustomerMfaPrincipalResolver
+  mfaService: MfaService
+  mfaVerificationService: MfaVerificationService
+  mfaEnforcementService: MfaEnforcementService
+}
+
+export const PORTAL_MFA_SIGN_IN_OPERATION = 'customer-portal-mfa-sign-in'
+
 async function continueToRequiredEnrollment(
   context: PortalMfaPendingContext,
+  services: PortalMfaSignInServices,
   user: CustomerUser,
   req: Request,
 ): Promise<NextResponse | null> {
   const gate = new PortalMfaGate(
-    context.mfaService,
-    context.mfaVerificationService,
-    context.mfaEnforcementService,
-    context.resolver,
+    services.mfaService,
+    services.mfaVerificationService,
+    services.mfaEnforcementService,
+    services.resolver,
   )
   const decision = await gate.evaluate({
     user,
@@ -227,24 +242,25 @@ async function continueToRequiredEnrollment(
   return applySecondFactorGateDecision(decision, NextResponse.json(decision.body, { status: decision.status }))
 }
 
-export async function completePortalMfaSignIn(
+async function issuePortalMfaSession(
   context: PortalMfaPendingContext,
-  challenge: Pick<MfaChallenge, 'organizationId'>,
+  container: Pick<RequestContainer, 'resolve'>,
+  user: CustomerUser,
   req: Request,
-  extraBody: Record<string, unknown> = {},
+  extraBody: Record<string, unknown>,
 ): Promise<NextResponse> {
-  const user = await context.resolver.loadActiveUser(context.claims.sub, context.tenantId)
-  if (!user || user.tenantId !== context.tenantId) return portalMfaSignInExpired()
-  const challengeOrganizationId = challenge.organizationId ?? null
-  if (challengeOrganizationId && user.organizationId !== challengeOrganizationId) return portalMfaSignInExpired()
-
-  const customerSessionService = context.resolver.getSessionService()
-  if (!customerSessionService) return portalMfaSignInExpired()
-
-  await context.failureLimiter.reset(portalMfaFailurePrincipal(context))
+  const resolver = container.resolve<CustomerMfaPrincipalResolver>('customerMfaPrincipalResolver')
+  const customerSessionService = resolver.getSessionService()
+  const customerRbacService = resolver.getRbacService()
+  if (!customerSessionService || !customerRbacService) return portalMfaSignInExpired()
 
   if (context.claims.step === 'challenge') {
-    const continuation = await continueToRequiredEnrollment(context, user, req)
+    const continuation = await continueToRequiredEnrollment(context, {
+      resolver,
+      mfaService: container.resolve<MfaService>('mfaService'),
+      mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
+      mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
+    }, user, req)
     if (continuation) return continuation
   }
 
@@ -252,7 +268,7 @@ export async function completePortalMfaSignIn(
     request: req,
     user,
     tenantId: context.tenantId,
-    services: { customerSessionService, customerRbacService: context.rbacService },
+    services: { customerSessionService, customerRbacService },
     extraBody: { ...extraBody, redirect: buildPortalDashboardRedirect(context.claims.orgSlug) },
     onEventError: (error) => logger.warn('Portal MFA sign-in event emission failed', { err: error }),
   })
@@ -265,4 +281,30 @@ export async function completePortalMfaSignIn(
     maxAge: clearCookie.maxAgeSeconds,
   })
   return response
+}
+
+export async function completePortalMfaSignIn(
+  context: PortalMfaPendingContext,
+  challenge: Pick<MfaChallenge, 'organizationId'>,
+  req: Request,
+  extraBody: Record<string, unknown> = {},
+): Promise<NextResponse> {
+  const user = await context.resolver.loadActiveUser(context.claims.sub, context.tenantId)
+  if (!user || user.tenantId !== context.tenantId) return portalMfaSignInExpired()
+  const challengeOrganizationId = challenge.organizationId ?? null
+  if (challengeOrganizationId && user.organizationId !== challengeOrganizationId) return portalMfaSignInExpired()
+
+  await context.failureLimiter.reset(portalMfaFailurePrincipal(context))
+
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: context.tenantId, source: 'public-token', operation: PORTAL_MFA_SIGN_IN_OPERATION },
+    async () => {
+      const tenantContainer = await createRequestContainer()
+      try {
+        return await issuePortalMfaSession(context, tenantContainer, user, req, extraBody)
+      } finally {
+        await tenantContainer.dispose?.()
+      }
+    },
+  )
 }

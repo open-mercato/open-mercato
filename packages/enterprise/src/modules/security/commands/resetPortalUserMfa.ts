@@ -1,12 +1,11 @@
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PrincipalType } from '../data/constants'
 import { portalMfaAdminResetSchema } from '../data/validators'
 import type { MfaAdminService } from '../services/MfaAdminService'
-import type { CustomerMfaPrincipalResolver } from '../services/CustomerMfaPrincipalResolver'
+import { resolveScopedPortalUser } from '../lib/portal-user-scope'
 
 export const commandId = 'security.admin.portal_mfa.reset'
 
@@ -26,10 +25,6 @@ function isMfaAdminServiceError(error: unknown): error is MfaAdminServiceErrorLi
   return error.name === 'MfaAdminServiceError' && typeof maybe.statusCode === 'number'
 }
 
-function normalizeTenantId(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
 registerCommand({
   id: commandId,
   async execute(rawInput, ctx) {
@@ -42,16 +37,11 @@ registerCommand({
       throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
     }
 
-    const tenantId = normalizeTenantId(ctx.auth.tenantId)
-    const resolver = tryResolve<CustomerMfaPrincipalResolver>(ctx.container, 'customerMfaPrincipalResolver') ?? null
-    if (!tenantId || !resolver || !resolver.isAvailable()) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
-
-    const customerUser = await resolver.findTenantUser(parsed.data.customerUserId, tenantId)
-    if (!customerUser || customerUser.tenantId !== tenantId) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    const { resolver, customerUser, tenantId, organizationId } = await resolveScopedPortalUser(
+      ctx.container,
+      ctx.auth,
+      parsed.data.customerUserId,
+    )
 
     const mfaAdminService = ctx.container.resolve<MfaAdminService>('mfaAdminService')
     try {
@@ -61,7 +51,7 @@ registerCommand({
           reason: parsed.data.reason,
           actorId: ctx.auth.sub,
           tenantId,
-          organizationId: customerUser.organizationId ?? null,
+          organizationId,
         },
       )
     } catch (error) {

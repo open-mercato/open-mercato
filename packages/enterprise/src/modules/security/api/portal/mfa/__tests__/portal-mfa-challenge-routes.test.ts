@@ -3,6 +3,7 @@ import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimi
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import {
   PORTAL_MFA_PENDING_COOKIE,
   signPortalMfaPendingToken,
@@ -50,6 +51,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  runWithDatabaseExecutionContext: jest.fn((_context: unknown, callback: () => unknown) => callback()),
+}))
+
 jest.mock('../../../../lib/portal-mfa-failure-limiter', () => ({
   createPortalMfaFailureLimiter: () => mockFailureLimiter,
 }))
@@ -82,7 +87,7 @@ type HarnessOptions = {
   userOrganizationId?: string
   verifyResult?: boolean | Error
   attemptsAfterFailure?: number
-  recoveryResult?: boolean
+  recoveryOutcome?: 'verified' | 'invalid' | 'exhausted' | 'gone'
   markResult?: boolean
   policy?: { isEnforced: boolean; allowedMethods: string[] | null; enforcementDeadline: Date | null }
 }
@@ -168,8 +173,14 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return verified
     }),
-    verifyRecoveryCode: jest.fn(async () => options.recoveryResult ?? true),
+    verifyRecoveryCodeForChallenge: jest.fn(async () => {
+      const outcome = options.recoveryOutcome ?? 'verified'
+      if (outcome === 'invalid') return { status: 'invalid', attemptsRemaining: MAX_ATTEMPTS - 1 }
+      if (outcome === 'exhausted') return { status: 'invalid', attemptsRemaining: 0 }
+      return { status: outcome }
+    }),
     markChallengeVerified: jest.fn(async () => options.markResult ?? true),
+    releaseChallengeClaim: jest.fn(async () => undefined),
     createChallenge: jest.fn(async () => ({
       challengeId: ENROLL_CHALLENGE_ID,
       availableMethods: [{ type: 'passkey', label: 'Passkey', icon: 'key' }],
@@ -529,6 +540,35 @@ describe('POST /portal/mfa/verify', () => {
     expect(cookies).toMatch(/customer_mfa_pending=;[^,]*Max-Age=0/)
   })
 
+  test('issues the session under the tenant database execution context', async () => {
+    const harness = createHarness()
+    let createdInsideContext = false
+    jest.mocked(runWithDatabaseExecutionContext).mockImplementationOnce((_context, callback) => {
+      expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+      return Promise.resolve(callback()).then((result) => {
+        createdInsideContext = harness.sessionService.createSession.mock.calls.length === 1
+        return result
+      }) as never
+    })
+
+    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(response.status).toBe(200)
+    expect(runWithDatabaseExecutionContext).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId: TENANT_ID, source: 'public-token', operation: 'customer-portal-mfa-sign-in' },
+      expect.any(Function),
+    )
+    expect(createdInsideContext).toBe(true)
+  })
+
+  test('does not enter the tenant database context when the challenge fails', async () => {
+    createHarness({ verifyResult: false })
+
+    await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
+
+    expect(runWithDatabaseExecutionContext).not.toHaveBeenCalled()
+  })
+
   test('falls back to the slug-less portal dashboard redirect', async () => {
     createHarness()
 
@@ -698,15 +738,12 @@ describe('POST /portal/mfa/recovery', () => {
 
     expect(response.status).toBe(200)
     expect((await readBody(response)).redirect).toBe('/acme/portal/dashboard')
-    expect(harness.mfaVerificationService.verifyRecoveryCode).toHaveBeenCalledWith(
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).toHaveBeenCalledWith(
+      CHALLENGE_ID,
       { type: 'customer_user', id: CUSTOMER_ID },
       'AAAAA11111',
     )
-    expect(harness.mfaVerificationService.markChallengeVerified).toHaveBeenCalledWith(
-      CHALLENGE_ID,
-      { type: 'customer_user', id: CUSTOMER_ID },
-      'recovery_code',
-    )
+    expect(harness.mfaVerificationService.markChallengeVerified).not.toHaveBeenCalled()
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
     expect(mockFailureLimiter.reset).toHaveBeenCalled()
     expect(setCookieHeader(response)).toContain('customer_auth_token=customer-jwt')
@@ -718,10 +755,10 @@ describe('POST /portal/mfa/recovery', () => {
     const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: { code: 'AAAAA11111' } }))
 
     expect(response.status).toBe(200)
-    expect(harness.mfaVerificationService.markChallengeVerified).toHaveBeenCalledWith(
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).toHaveBeenCalledWith(
       CHALLENGE_ID,
       { type: 'customer_user', id: CUSTOMER_ID },
-      'recovery_code',
+      'AAAAA11111',
     )
   })
 
@@ -733,18 +770,28 @@ describe('POST /portal/mfa/recovery', () => {
     }))
 
     expect(response.status).toBe(401)
-    expect(harness.mfaVerificationService.verifyRecoveryCode).not.toHaveBeenCalled()
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).not.toHaveBeenCalled()
   })
 
-  test('records the failure on an invalid code', async () => {
-    const harness = createHarness({ recoveryResult: false })
+  test('records the failure against the limiter and the challenge on an invalid code', async () => {
+    const harness = createHarness({ recoveryOutcome: 'invalid' })
 
     const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: recoveryBody }))
 
     expect(response.status).toBe(401)
-    expect(await readBody(response)).toEqual({ ok: false, error: 'Invalid recovery code.' })
+    expect(await readBody(response)).toEqual({ ok: false, error: 'Invalid recovery code.', attemptsRemaining: MAX_ATTEMPTS - 1 })
     expect(mockFailureLimiter.recordFailure).toHaveBeenCalledWith({ tenantId: TENANT_ID, customerUserId: CUSTOMER_ID })
-    expect(harness.mfaVerificationService.markChallengeVerified).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+  })
+
+  test('returns 410 when the invalid code exhausts the challenge attempts', async () => {
+    const harness = createHarness({ recoveryOutcome: 'exhausted' })
+
+    const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: recoveryBody }))
+
+    expect(response.status).toBe(410)
+    expect(await readBody(response)).toEqual(expect.objectContaining({ ok: false, attemptsRemaining: 0 }))
+    expect(mockFailureLimiter.recordFailure).toHaveBeenCalled()
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 
@@ -755,11 +802,11 @@ describe('POST /portal/mfa/recovery', () => {
     const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: recoveryBody }))
 
     expect(response.status).toBe(429)
-    expect(harness.mfaVerificationService.verifyRecoveryCode).not.toHaveBeenCalled()
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).not.toHaveBeenCalled()
   })
 
   test('returns 410 when the challenge was consumed concurrently', async () => {
-    const harness = createHarness({ markResult: false })
+    const harness = createHarness({ recoveryOutcome: 'gone' })
 
     const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: recoveryBody }))
 
@@ -773,7 +820,7 @@ describe('POST /portal/mfa/recovery', () => {
     const response = await verifyRecovery(buildRequest('/recovery', 'POST', { body: recoveryBody }))
 
     expect(response.status).toBe(410)
-    expect(harness.mfaVerificationService.verifyRecoveryCode).not.toHaveBeenCalled()
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).not.toHaveBeenCalled()
   })
 
   test('rejects an enrolment-step pending token', async () => {
@@ -785,7 +832,7 @@ describe('POST /portal/mfa/recovery', () => {
     }))
 
     expect(response.status).toBe(401)
-    expect(harness.mfaVerificationService.verifyRecoveryCode).not.toHaveBeenCalled()
+    expect(harness.mfaVerificationService.verifyRecoveryCodeForChallenge).not.toHaveBeenCalled()
   })
 })
 
@@ -1021,7 +1068,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
     expect(cookies).toMatch(/customer_mfa_pending=;[^,]*Max-Age=0/)
   })
 
-  test('PUT confirm returns 410 and issues no session when the enrolment challenge was consumed concurrently', async () => {
+  test('PUT confirm returns 410 without confirming the method when the enrolment challenge was claimed concurrently', async () => {
     const harness = createHarness({ challenge: { step: 'enroll' }, methods: [], markResult: false })
 
     const response = await confirmProvider(
@@ -1030,6 +1077,30 @@ describe('forced enrolment under a step=enroll pending token', () => {
     )
 
     expect(response.status).toBe(410)
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+    expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+  })
+
+  test('PUT confirm releases the enrolment claim when the confirmation fails', async () => {
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [] })
+    harness.mfaService.confirmMethod.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid TOTP code'), { name: 'MfaServiceError', statusCode: 400 }),
+    )
+
+    const response = await confirmProvider(
+      buildRequest('/provider/totp', 'PUT', { body: { setupId: 'setup-1', payload: { code: '000000' } }, cookie: enrollCookie() }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(400)
+    expect(harness.mfaVerificationService.markChallengeVerified.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.mfaService.confirmMethod.mock.invocationCallOrder[0])
+    expect(harness.mfaVerificationService.releaseChallengeClaim).toHaveBeenCalledWith(
+      CHALLENGE_ID,
+      { type: 'customer_user', id: CUSTOMER_ID },
+    )
+    expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 

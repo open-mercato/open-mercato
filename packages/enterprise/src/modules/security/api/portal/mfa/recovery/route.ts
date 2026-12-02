@@ -16,8 +16,6 @@ import {
   resolvePortalMfaPendingContext,
 } from '../_pending'
 
-const RECOVERY_METHOD_TYPE = 'recovery_code'
-
 const sessionResponseSchema = z.object({
   ok: z.literal(true),
   user: z.object({
@@ -67,18 +65,20 @@ export async function POST(req: Request) {
     const challenge = await loadPortalPendingChallenge(context)
     if (challenge instanceof NextResponse) return challenge
 
-    const verified = await context.mfaVerificationService.verifyRecoveryCode(context.principal, parsed.data.code)
-    if (!verified) {
-      await context.failureLimiter.recordFailure(failurePrincipal)
-      return securityApiError(401, PORTAL_MFA_INVALID_RECOVERY_CODE_MESSAGE, { ok: false })
-    }
-
-    const claimed = await context.mfaVerificationService.markChallengeVerified(
+    const result = await context.mfaVerificationService.verifyRecoveryCodeForChallenge(
       challenge.id,
       context.principal,
-      RECOVERY_METHOD_TYPE,
+      parsed.data.code,
     )
-    if (!claimed) return portalMfaChallengeGone({ attemptsRemaining: 0 })
+    if (result.status === 'gone') return portalMfaChallengeGone({ attemptsRemaining: 0 })
+    if (result.status === 'invalid') {
+      await context.failureLimiter.recordFailure(failurePrincipal)
+      if (result.attemptsRemaining <= 0) return portalMfaChallengeGone({ attemptsRemaining: 0 })
+      return securityApiError(401, PORTAL_MFA_INVALID_RECOVERY_CODE_MESSAGE, {
+        ok: false,
+        attemptsRemaining: result.attemptsRemaining,
+      })
+    }
 
     return await completePortalMfaSignIn(context, challenge, req)
   } catch (error) {
@@ -91,7 +91,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Complete the portal MFA sign-in with a recovery code',
-      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). `challengeId` is optional (the pending cookie binds the challenge); when sent it must match. The recovery code is consumed, the challenge is marked used, the pending cookie is cleared and the customer session cookies are issued — unless the effective portal policy is overdue and none of the enrolled methods is in its `allowedMethods`, in which case a `step: "enroll"` pending cookie and challenge replace the spent one and the body carries `mfa_step: "enroll"` with the setup-page `redirect`. Failures count against the per-principal failure limiter.',
+      description: 'Pending-authenticated (`step: "challenge"` customer_mfa_pending cookie). `challengeId` is optional (the pending cookie binds the challenge); when sent it must match. The recovery code is consumed and the challenge is marked used in one transaction (a lost race never burns a code), the pending cookie is cleared and the customer session cookies are issued — unless the effective portal policy is overdue and none of the enrolled methods is in its `allowedMethods`, in which case a `step: "enroll"` pending cookie and challenge replace the spent one and the body carries `mfa_step: "enroll"` with the setup-page `redirect`. Failures count against the challenge attempt cap (410 once exhausted) and the per-principal failure limiter.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaRecoveryRequestSchema,
@@ -99,7 +99,7 @@ export const openApi = buildSecurityOpenApi({
       responses: [{ status: 200, description: 'Recovery code accepted; customer session issued, or the forced-enrolment continuation when only methods outside an overdue portal policy are enrolled', schema: z.union([sessionResponseSchema, enrollContinuationSchema]) }],
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
-        { status: 401, description: 'Invalid recovery code, or pending sign-in missing, expired, tampered, or no longer valid for this user', schema: pendingErrorSchema },
+        { status: 401, description: 'Invalid recovery code (with attemptsRemaining), or pending sign-in missing, expired, tampered, or no longer valid for this user', schema: pendingErrorSchema },
         { status: 403, description: 'Cross-site request', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
         { status: 410, description: 'Challenge already used, expired, exhausted, or invalidated', schema: pendingErrorSchema },
