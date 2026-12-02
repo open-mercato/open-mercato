@@ -28,4 +28,50 @@ The docs will be available at `http://localhost:3000`. Content lives under `docs
 
 ## Deployment
 
-Build the site with `yarn build` and serve the generated `build/` directory from your preferred static hosting provider or CDN.
+The site runs as a Cloudflare Worker that serves only static assets. It is configured in `wrangler.jsonc` and published at `https://docs.openmercato.com`.
+
+`.github/workflows/docs-deploy.yml` builds the site and deploys it on every push to `main` that changes any of these:
+
+- `apps/docs/**`
+- the workflow file
+- `package.json`, `yarn.lock` or `.yarnrc.yml` in the repository root
+
+You can also start it by hand from *Actions → Docs Deploy → Run workflow*. The job deploys only from `main`, so a run started on any other branch is skipped.
+
+- Files in `build/` are served directly. Unknown paths return `404.html` with status 404.
+- Pages are served without a trailing slash, matching the canonical URLs Docusaurus emits. A URL ending in `/` redirects to the same URL without it.
+- `wrangler` is a devDependency of this workspace, so the workflow deploys with the version locked in `yarn.lock`.
+
+Local check of the deployed setup:
+
+```bash
+yarn build && yarn wrangler dev   # http://localhost:8787
+```
+
+The `Dockerfile` still builds a self-hosted image. It is not the production path.
+
+### One-time setup (repository owner)
+
+1. **Cloudflare API token and Account ID.**
+   1. In the Cloudflare dashboard, go to *avatar → My Profile → API Tokens → Create Token*. Start from the **Edit Cloudflare Workers** template.
+   2. Set these permissions:
+      - *Account › Workers Scripts › Edit*
+      - *Zone › Workers Routes › Edit*
+      - *Zone › DNS › Edit*
+      - *Zone › Zone › Read*
+   3. Set the resources:
+      - Account Resources: the Open Mercato account.
+      - Zone Resources: *Specific zone › openmercato.com*.
+   4. Create the token and copy it. Cloudflare shows it only once.
+   5. Find the **Account ID** on the *openmercato.com zone → Overview* page, in the right sidebar under *API*.
+2. **GitHub secrets.** Go to *Settings → Secrets and variables → Actions → New repository secret* and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+3. **Domain cutover.** Cloudflare refuses to attach the custom domain while another DNS record exists for that hostname.
+   1. In the *openmercato.com* zone, go to *DNS → Records* and delete the existing `docs` record, which points to the previous host.
+   2. Right after that, merge the PR that introduces the workflow, or run *Docs Deploy* by hand. The site is unavailable between deleting the record and the end of the first deploy.
+   3. Watch *Actions → Docs Deploy*. When it finishes, check these URLs:
+      - `https://docs.openmercato.com/` returns 200.
+      - `https://docs.openmercato.com/installation/prerequisites` returns 200.
+      - The same URL with a trailing `/` redirects to the URL without it.
+      - An unknown path returns 404.
+
+To rotate the token, update the `CLOUDFLARE_API_TOKEN` secret and run the workflow again.
