@@ -294,6 +294,23 @@ services:
       REDIS_URL: ${REDIS_URL:-}
       QUEUE_REDIS_URL: ${QUEUE_REDIS_URL:-}
       QUEUE_STRATEGY: ${QUEUE_STRATEGY:-local}
+      # External queue driver (Enterprise). Install and register it in src/providers/queue.ts,
+      # regenerate, then rebuild the app image with OM_ENABLE_ENTERPRISE_MODULES=true.
+      # Use the same selection, routes, and credential references in app and worker containers.
+      # RabbitMQ example in the Compose .env file (provision RabbitMQ 4.3 with TLS first):
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-rabbitmq
+      # QUEUE_ROUTES='{"baseline":"async","queues":{"example-todos-bulk-complete":{"broker":"amqps://rabbitmq.example.test/%2F","source":"todo-work","deadLetter":"todo-dead","urlEnv":"QUEUE_RABBITMQ_URL"}}}'
+      # Uncomment these environment entries to pass the route and RabbitMQ secret into the container.
+      # QUEUE_ROUTES: ${QUEUE_ROUTES:-}
+      # QUEUE_RABBITMQ_URL: ${QUEUE_RABBITMQ_URL:-}
+      # The secret AMQPS URI must use the same host, port, and vhost as the broker in the route.
+      # Set QUEUE_REDIS_URL or REDIS_URL for the async baseline, or use local for single-instance workloads.
+      # Managed alternatives use different route JSON and workload identity:
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-sqs
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-azure-storage
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-gcp-pubsub
+      # Setup, provider-specific route settings, and QA:
+      # https://docs.openmercato.com/framework/events/queue-workers#enterprise-queue-drivers
       NEXT_PUBLIC_QUEUE_STRATEGY: ${NEXT_PUBLIC_QUEUE_STRATEGY:-local}
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis

@@ -47,6 +47,8 @@ Implementation and revised local verification complete for #8913. All eight conf
 
 ## Changelog
 
+- 2026-12-01 — Project the whole selected row even when the table has a `source` column. PostgreSQL coverage checks both encrypted `source` values and encrypted sibling fields (#11423).
+
 - 2026-12-01 — Require successful database setup before full-app Compose starts. Reduce candidate scan work on scalar-only tables and distinguish redacted budget failures (#11367).
 
 - 2026-11-06: Defined read-only fail-closed preflight and operator recovery policy for follow-up #8908.
