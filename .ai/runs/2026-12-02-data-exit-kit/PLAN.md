@@ -30,8 +30,8 @@
 | 4 | 4.1 | API routes: estimate, runs, detail, cancel, resume | inline | done | 1349e1bc1a |
 | 4 | 4.2 | Part download route with audit log | inline | done | bbf2e22562 |
 | 4 | 4.3 | Runs list page | inline | done | 5c16f8551b |
-| 4 | 4.4 | New data exit page with dry run | inline | done | pending |
-| 4 | 4.5 | Run detail page | inline | todo | — |
+| 4 | 4.4 | New data exit page with dry run | inline | done | 4cbfd67941 |
+| 4 | 4.5 | Run detail page | inline | done | pending |
 | 4 | 4.6 | Playwright integration tests TC-DATAEXIT-001..005 | inline | todo | — |
 | 5 | 5.1 | Module declarations for entities, sales, attachments, audit_logs, query_index | inline | todo | — |
 | 5 | 5.2 | Docs page for the Data Exit Kit | inline | todo | — |
