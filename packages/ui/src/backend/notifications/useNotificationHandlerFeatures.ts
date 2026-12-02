@@ -18,7 +18,7 @@ export function useNotificationHandlerFeatures() {
 
     let request: AbortController | undefined
     let retryTimer: number | undefined
-    let retryIndex: number | undefined
+    let retryIndex = 0
     let disposed = false
 
     const stopListening = () => {
@@ -56,7 +56,7 @@ export function useNotificationHandlerFeatures() {
         request = undefined
       }
 
-      if (disposed || !navigator.onLine || retryIndex === undefined) return
+      if (disposed || !navigator.onLine) return
       const delay = RETRY_DELAYS_MS[retryIndex]
       if (delay === undefined) return
       retryIndex += 1
@@ -67,11 +67,7 @@ export function useNotificationHandlerFeatures() {
     }
 
     const retry = () => {
-      if (retryTimer !== undefined || !navigator.onLine) return
-      if (request) {
-        retryIndex ??= 0
-        return
-      }
+      if (retryTimer !== undefined || request || !navigator.onLine) return
       retryIndex = 0
       void loadFeatures()
     }
