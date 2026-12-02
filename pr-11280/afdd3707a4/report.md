@@ -1,0 +1,29 @@
+## 📸 Browser QA — PARTIAL
+
+QA head: `afdd3707a49cf01c26535dcd93f44a250a30e9da`
+
+WMS stock and access checks, Catalog price editing, and Sales quote creation passed in the isolated production build. All six packed presets passed. The Customers-free quote form passed after one timeout. Some complex QA coverage remains open.
+
+| # / Priority | Route and action | Expected | Observed | Result / Evidence |
+| --- | --- | --- | --- | --- |
+| 1 / P1 | Open Warehouses on a fresh production build | Loading shell gives way to the empty state | Saw Loading and No warehouses. Add warehouse was available. | PASS · [Screenshot](step-01-empty-warehouses.png) |
+| 2 / P1 | Submit a blank warehouse, cancel, then create using Ctrl+Enter | Blank save leaves the dialog open. Escape cancels. Keyboard submit creates one warehouse. | QA North Warehouse appeared with the supplied code and city. | PASS · [Screenshot](step-02-created-warehouse.png) |
+| 3 / P1 | Reload Warehouses at 390 × 844 | The row and Add warehouse remain reachable within the viewport | The row survived reload. Document and viewport widths were both 390 px. | PASS · [Screenshot](step-03-mobile-warehouse.png) |
+| 4 / P1 | Enable WMS tracking on a Catalog product and save | A default UOM is required. The saved product retains the profile. | The first save required a UOM. The product then saved and reopened with WMS tracking and ea. | PASS · [Screenshot](step-05-saved-inventory-profile.png) |
+| 5 / P1 | Create a bin from Locations | Warehouse picker offers the new warehouse. The saved bin appears. | Created QA-BIN-01 in QA North Warehouse. | PASS · [Screenshot](step-06-warehouse-bin.png) |
+| 6 / P0 | Receive seven, attempt to reserve eight, then reserve two via the inventory API | Over-reservation returns 409. Valid reservation leaves five available. | Receipt and valid reserve returned 200. Over-reservation returned 409. The API and UI showed five available and two reserved. | PASS · [Screenshot](step-07-stock-reserved.png) |
+| 7 / P0 | Cancel release with Escape, then release with Ctrl+Enter and repeat via API | Cancel leaves the active reservation. Release restores availability once. | Availability returned to seven, reserved to zero. Repeat release returned 409 and left balances unchanged. | PASS · [Screenshot](step-08-stock-released.png) |
+| 8 / P0 | Use a fresh user with no WMS grants | Direct warehouse page and reserve action refuse access | The page showed Access Denied. Direct reserve returned 403. | PASS · [Screenshot](step-11-wms-permission-denied.png) |
+| 9 / P0 | Create a Polish Catalog price and reopen it | Invalid decimal is rejected. Decimal comma input saves without changing value. | 12,3,4 was refused. 12,50 persisted as 12.5; the 23% tax calculation persisted 15.375 gross. The edit inputs display decimal points on reload. | PASS · [Screenshot](step-10-polish-price-reloaded.png) |
+| 10 / P0 | Save a price from a second role while the first session has an old version | The stale write is refused. Reopening preserves the other edit and allows retry. | Second user set max quantity to 50. Stale save returned 409 with a Polish conflict message. Admin reopened and saved 13 net and 15.99 gross without changing the limit. | PASS · [Screenshot](step-16-two-user-price-conflict.png) |
+| 11 / P1 | Simulate a price API outage and recover | The Polish form shows a load error with save unavailable, then recovers | A simulated 503 produced a localized message with no save button. The form reopened normally after removal of the stub. | PASS · [Screenshot](step-17-price-load-error.png) |
+| 12 / P1 | Create a person inline, then create a Sales quote | The person becomes the quote customer and their email is retained | Quote creation returned 201. The saved record displayed QA WMS Buyer and the fixture email. | PASS · [Screenshot](step-13-quote-saved.png) |
+| 13 / P0 | Add two units of the tracked product to the quote and inspect mobile | Line and total reconcile. The quote remains usable at narrow width. | The line showed $25.00 gross and $20.33 net, matching the $25.00 document total. Mobile page width was 390 px. | PASS · [Screenshot](step-15-mobile-quote.png) |
+| 14 / P0 | Run packed inventory, fulfillment without Customers, and legacy WMS | The three module combinations pass real-browser and integration tests | All six packed jobs passed. Inventory ran without Sales or Customers. Fulfillment reserved and released order stock. Legacy ASN vendor resolution passed. The Customers-free quote browser case passed on its first retry. | PASS |
+| 15 / P0 | Repeat the Customers-free quote submission ten times | The cold-submit result is consistent | The hosted test initially timed out waiting for the quote POST. Its retry passed. Ten independent successful cold runs were not exercised. | not exercised |
+| 16 / P0 | Exercise a second tenant across all touched API routes | Foreign records and mutations are refused | Same-organization RBAC and two browser actors were exercised. A distinct tenant and the complete route matrix remain unexercised. | not exercised |
+| 17 / P1 | Complete the extended complex QA matrix | Observe every changed screen in two languages, secondary consumers and reverse paths | Representative WMS, Catalog, and Sales paths were exercised. Full translation, long-content, repeated-submit, undo/delete, export and background variants were not exercised. | not exercised |
+
+[Packed preset workflow](https://github.com/open-mercato/open-mercato/actions/runs/46852427300) · [Main CI](https://github.com/open-mercato/open-mercato/actions/runs/46852427304)
+
+The local quote showed a query-index coverage warning after inline customer creation. The quote and linked customer were still readable. The environment used disposable fixtures and was stopped after QA.
