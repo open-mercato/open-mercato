@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { expect, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { test } from './helpers/recurringStatusFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { createShipmentFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
@@ -64,14 +65,14 @@ async function createRecurringOrder(
   return (await readJson(response)).id as string
 }
 
-async function insertPeriod(orderId: string, startsOn: string): Promise<void> {
+async function insertPeriod(orderId: string, startsOn: string, periodIndex = 0): Promise<void> {
   await withClient(async (client) => {
     const result = await client.query(
       `insert into sales_recurring_periods
          (organization_id, tenant_id, order_id, period_index, period_start, period_end, created_at, updated_at)
-       select organization_id, tenant_id, id, 0, $2::date, ($2::date + interval '1 month' - interval '1 day')::date, now(), now()
+       select organization_id, tenant_id, id, $3, $2::date, ($2::date + interval '1 month' - interval '1 day')::date, now(), now()
          from sales_orders where id = $1`,
-      [orderId, startsOn],
+      [orderId, startsOn, periodIndex],
     )
     expect(result.rowCount, 'the ledger fixture row should be inserted').toBe(1)
   })
@@ -85,14 +86,6 @@ async function deletePeriods(orderId: string | null): Promise<void> {
 async function firstLineId(request: APIRequestContext, token: string, orderId: string): Promise<string> {
   const response = await apiRequest(request, 'GET', `/api/sales/order-lines?orderId=${orderId}&pageSize=10`, { token })
   return (((await readJson(response)).items ?? []) as JsonRecord[])[0]?.id as string
-}
-
-async function orderStatusEntryId(request: APIRequestContext, token: string, value: string): Promise<string | null> {
-  const response = await apiRequest(request, 'GET', '/api/sales/order-statuses?pageSize=100', { token })
-  if (!response.ok()) return null
-  const items = ((await readJson(response)).items ?? []) as JsonRecord[]
-  const entry = items.find((item) => item.value === value)
-  return typeof entry?.id === 'string' ? entry.id : null
 }
 
 async function createPaymentMethod(request: APIRequestContext, token: string): Promise<string> {
@@ -125,7 +118,7 @@ function expectCode(response: APIResponse, body: JsonRecord, status: number, cod
 }
 
 test.describe('TC-SALES-046 recurring order locks and status guards', () => {
-  test('locks billing-relevant edits and deletion once a period exists', async ({ request }) => {
+  test('locks billing-relevant edits and deletion once a period exists', async ({ request, recurringOrderStatuses }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
     const startsOn = isoDayFromToday(3)
@@ -141,6 +134,8 @@ test.describe('TC-SALES-046 recurring order locks and status guards', () => {
       const lineId = await firstLineId(request, token, orderId)
 
       await insertPeriod(orderId, startsOn)
+      expect((await readOrder(request, token, orderId)).recurrence).toMatchObject({ locked: true })
+      await insertPeriod(orderId, isoDayFromToday(40), 1)
       expect((await readOrder(request, token, orderId)).recurrence).toMatchObject({ locked: true })
 
       const attempts: Array<[string, () => Promise<APIResponse>]> = [
@@ -194,8 +189,7 @@ test.describe('TC-SALES-046 recurring order locks and status guards', () => {
       expect(echoed.status(), 'sending the current schedule back with an unlocked edit still saves').toBe(200)
 
       for (const value of ['canceled', 'on_hold']) {
-        const statusEntryId = await orderStatusEntryId(request, token, value)
-        if (!statusEntryId) continue
+        const { id: statusEntryId } = await recurringOrderStatuses.ensure(value)
         const response = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, statusEntryId } })
         expectCode(response, await readJson(response), 409, 'recurring_order_invoiced_stop', `status ${value}`)
       }
@@ -209,14 +203,13 @@ test.describe('TC-SALES-046 recurring order locks and status guards', () => {
     }
   })
 
-  test('refuses canceled and on-hold statuses on an unfinished recurring order', async ({ request }) => {
+  test('refuses canceled and on-hold statuses on an unfinished recurring order', async ({ request, recurringOrderStatuses }) => {
     const token = await getAuthToken(request, 'admin')
     let orderId: string | null = null
     try {
       orderId = await createRecurringOrder(request, token, isoDayFromToday(10))
       for (const value of ['canceled', 'on_hold']) {
-        const statusEntryId = await orderStatusEntryId(request, token, value)
-        test.skip(!statusEntryId, `order status "${value}" is not seeded`)
+        const { id: statusEntryId } = await recurringOrderStatuses.ensure(value)
         const response = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, statusEntryId } })
         expectCode(response, await readJson(response), 409, 'recurring_order_use_cancel', `status ${value}`)
       }
@@ -227,17 +220,24 @@ test.describe('TC-SALES-046 recurring order locks and status guards', () => {
 
   test('deletes an unbilled recurring order and keeps its recurrence only as a removed row', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
-    const orderId = await createRecurringOrder(request, token, isoDayFromToday(10))
-    const deletion = await apiRequest(request, 'DELETE', `/api/sales/orders?id=${encodeURIComponent(orderId)}`, { token })
-    expect(deletion.status()).toBe(200)
-    const remaining = await withClient(async (client) => {
-      const result = await client.query(
-        'select count(*) filter (where deleted_at is null)::int as live, count(*)::int as total from sales_order_recurrences where order_id = $1',
-        [orderId],
-      )
-      return result.rows[0] as { live: number; total: number }
-    })
-    expect(remaining, 'the removed row keeps the schedule version for an undo').toEqual({ live: 0, total: 1 })
+    let orderId: string | null = null
+    let deleted = false
+    try {
+      orderId = await createRecurringOrder(request, token, isoDayFromToday(10))
+      const deletion = await apiRequest(request, 'DELETE', `/api/sales/orders?id=${encodeURIComponent(orderId)}`, { token })
+      expect(deletion.status()).toBe(200)
+      deleted = true
+      const remaining = await withClient(async (client) => {
+        const result = await client.query(
+          'select count(*) filter (where deleted_at is null)::int as live, count(*)::int as total from sales_order_recurrences where order_id = $1',
+          [orderId],
+        )
+        return result.rows[0] as { live: number; total: number }
+      })
+      expect(remaining, 'the removed row keeps the schedule version for an undo').toEqual({ live: 0, total: 1 })
+    } finally {
+      if (!deleted) await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+    }
   })
 
   test('refuses returns that would change a locked order', async ({ request }) => {
@@ -265,7 +265,9 @@ test.describe('TC-SALES-046 recurring order locks and status guards', () => {
         token,
         data: { orderId, reason: 'QA TC-SALES-046 second return', lines: [{ orderLineId, quantity: 1 }] },
       })
-      expectCode(another, await readJson(another), 409, 'recurring_order_locked', 'create return')
+      const refusedReturn = await readJson(another)
+      expectCode(another, refusedReturn, 409, 'recurring_order_locked', 'create return')
+      expect(refusedReturn.error).toContain('Issue a credit memo')
 
       const deletion = await apiRequest(request, 'DELETE', '/api/sales/returns', { token, data: { id: returnId, orderId } })
       expectCode(deletion, await readJson(deletion), 409, 'recurring_order_locked', 'delete return')

@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { expect, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { test } from './helpers/recurringStatusFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
@@ -59,14 +60,6 @@ async function readOrder(request: APIRequestContext, token: string, id: string):
   const response = await apiRequest(request, 'GET', `/api/sales/orders?id=${encodeURIComponent(id)}`, { token })
   expect(response.status()).toBe(200)
   return (((await readJson(response)).items ?? []) as JsonRecord[])[0] ?? {}
-}
-
-async function orderStatusEntryId(request: APIRequestContext, token: string, value: string): Promise<string> {
-  const response = await apiRequest(request, 'GET', '/api/sales/order-statuses?pageSize=100', { token })
-  const items = response.ok() ? (((await readJson(response)).items ?? []) as JsonRecord[]) : []
-  const entry = items.find((item) => item.value === value)
-  test.skip(typeof entry?.id !== 'string', `order status "${value}" is not seeded`)
-  return entry?.id as string
 }
 
 async function createQuoteWithLine(request: APIRequestContext, token: string, data: JsonRecord = {}): Promise<string> {
@@ -145,10 +138,11 @@ async function sendWhileAnotherWriterCommits(
 }
 
 test.describe('TC-SALES-053 recurring order state integrity', () => {
-  test('refuses a stopped order carrying a new recurrence on create and update', async ({ request }) => {
+  test('refuses a stopped order carrying a new recurrence on create and update', async ({ request, recurringOrderStatuses }) => {
     const token = await getAuthToken(request, 'admin')
-    const onHold = await orderStatusEntryId(request, token, 'on_hold')
-    const canceled = await orderStatusEntryId(request, token, 'canceled')
+    const { id: onHold } = await recurringOrderStatuses.ensure('on_hold')
+    const { id: canceled } = await recurringOrderStatuses.ensure('canceled')
+    const { id: rejected } = await recurringOrderStatuses.ensure('rejected')
     const recurrence = { frequency: 'monthly', startsOn: isoDayFromToday(10) }
     let orderId: string | null = null
     try {
@@ -171,15 +165,29 @@ test.describe('TC-SALES-053 recurring order state integrity', () => {
       const added = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, recurrence } })
       expectCode(added, await readJson(added), 409, 'recurring_order_use_cancel', 'add a recurrence to an on-hold order')
       expect((await readOrder(request, token, orderId)).recurrence).toBeNull()
+
+      const cleared = await apiRequest(request, 'PUT', '/api/sales/orders', {
+        token,
+        data: { id: orderId, statusEntryId: null, recurrence },
+      })
+      const clearedBody = await readJson(cleared)
+      expect(cleared.status(), JSON.stringify(clearedBody).slice(0, 300)).toBe(200)
+      const updated = await readOrder(request, token, orderId)
+      expect(updated.status).toBeNull()
+      expect(updated.recurrence).toMatchObject(recurrence)
+
+      const reject = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, statusEntryId: rejected } })
+      expectCode(reject, await readJson(reject), 409, 'recurring_order_use_cancel', 'reject a recurring order')
+      expect(await readOrder(request, token, orderId)).toMatchObject({ status: null, recurrence })
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
     }
   })
 
-  test('re-checks a payment status change after a concurrent recurrence write', async ({ request }) => {
+  test('re-checks a payment status change after a concurrent recurrence write', async ({ request, recurringOrderStatuses }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
-    const onHold = await orderStatusEntryId(request, token, 'on_hold')
+    const { id: onHold } = await recurringOrderStatuses.ensure('on_hold')
     let orderId: string | null = null
     try {
       orderId = await createOrder(request, token)
@@ -204,10 +212,10 @@ test.describe('TC-SALES-053 recurring order state integrity', () => {
     }
   })
 
-  test('re-checks a shipment status change after a concurrent recurrence write', async ({ request }) => {
+  test('re-checks a shipment status change after a concurrent recurrence write', async ({ request, recurringOrderStatuses }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
-    const onHold = await orderStatusEntryId(request, token, 'on_hold')
+    const { id: onHold } = await recurringOrderStatuses.ensure('on_hold')
     let orderId: string | null = null
     try {
       orderId = await createOrder(request, token)
@@ -267,42 +275,77 @@ test.describe('TC-SALES-053 recurring order state integrity', () => {
     }
   })
 
-  test('refuses converting a canceled recurring quote and keeps the quote', async ({ request }) => {
+  test('refuses quote send when a concurrent edit removes the recipient', async ({ request }) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
-    const canceled = await orderStatusEntryId(request, token, 'canceled')
-    const quoteIds: string[] = []
-    const orderIds: string[] = []
+    const quoteId = await createQuoteWithLine(request, token, {
+      metadata: { customerEmail: 'previous-recipient@example.test' },
+      recurrence: { frequency: 'monthly', startsOn: isoDayFromToday(5) },
+    })
     try {
-      const recurringQuoteId = await createQuoteWithLine(request, token, {
-        recurrence: { frequency: 'monthly', startsOn: isoDayFromToday(10) },
-      })
-      quoteIds.push(recurringQuoteId)
-      const plainQuoteId = await createQuoteWithLine(request, token)
-      quoteIds.push(plainQuoteId)
-      for (const quoteId of quoteIds) {
-        const update = await apiRequest(request, 'PUT', '/api/sales/quotes', { token, data: { id: quoteId, statusEntryId: canceled } })
-        expect(update.status(), 'cancel the quote').toBe(200)
-      }
+      const response = await sendWhileAnotherWriterCommits(
+        'sales_quotes',
+        quoteId,
+        () => apiRequest(request, 'POST', '/api/sales/quotes/send', { token, data: { quoteId } }),
+        async (client) => {
+          const updated = await client.query(
+            'update sales_quotes set metadata = null, customer_snapshot = null where id = $1',
+            [quoteId],
+          )
+          expect(updated.rowCount).toBe(1)
+        },
+      )
 
-      const refused = await apiRequest(request, 'POST', '/api/sales/quotes/convert', { token, data: { quoteId: recurringQuoteId } })
-      expectCode(refused, await readJson(refused), 409, 'recurring_order_use_cancel', 'convert a canceled recurring quote')
-      const left = await withClient(async (client) => ({
-        quotes: (await client.query('select count(*)::int as count from sales_quotes where id = $1 and deleted_at is null', [recurringQuoteId])).rows[0].count,
-        orders: (await client.query('select count(*)::int as count from sales_orders where id = $1', [recurringQuoteId])).rows[0].count,
-        recurrences: (await client.query('select count(*)::int as count from sales_quote_recurrences where quote_id = $1', [recurringQuoteId])).rows[0].count,
-      }))
-      expect(left, 'the refused conversion leaves the quote and its schedule untouched').toEqual({ quotes: 1, orders: 0, recurrences: 1 })
-
-      const converted = await apiRequest(request, 'POST', '/api/sales/quotes/convert', { token, data: { quoteId: plainQuoteId } })
-      const convertedBody = await readJson(converted)
-      expect(converted.status(), `a canceled quote without a schedule still converts: ${JSON.stringify(convertedBody).slice(0, 200)}`).toBeLessThan(300)
-      orderIds.push(convertedBody.orderId as string)
-      quoteIds.pop()
+      expect(response.status()).toBe(400)
+      expect((await readJson(response)).error).toBe('Customer email is required to send a quote.')
+      const quote = await withClient((client) => client.query(
+        'select sent_at, acceptance_token from sales_quotes where id = $1',
+        [quoteId],
+      ))
+      expect(quote.rows[0]).toEqual({ sent_at: null, acceptance_token: null })
     } finally {
-      for (const orderId of orderIds) await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
-      for (const quoteId of quoteIds) await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
     }
   })
+
+  for (const status of ['canceled', 'rejected']) {
+    test(`refuses converting a ${status} recurring quote and keeps the quote`, async ({ request, recurringOrderStatuses }) => {
+      const token = await getAuthToken(request, 'admin')
+      const { id: statusEntryId } = await recurringOrderStatuses.ensure(status)
+      const quoteIds: string[] = []
+      const orderIds: string[] = []
+      try {
+        const recurringQuoteId = await createQuoteWithLine(request, token, {
+          recurrence: { frequency: 'monthly', startsOn: isoDayFromToday(10) },
+        })
+        quoteIds.push(recurringQuoteId)
+        const plainQuoteId = await createQuoteWithLine(request, token)
+        quoteIds.push(plainQuoteId)
+        for (const quoteId of quoteIds) {
+          const update = await apiRequest(request, 'PUT', '/api/sales/quotes', { token, data: { id: quoteId, statusEntryId } })
+          expect(update.status(), `set the quote to ${status}`).toBe(200)
+        }
+
+        const refused = await apiRequest(request, 'POST', '/api/sales/quotes/convert', { token, data: { quoteId: recurringQuoteId } })
+        expectCode(refused, await readJson(refused), 409, 'recurring_order_use_cancel', `convert a ${status} recurring quote`)
+        const left = await withClient(async (client) => ({
+          quotes: (await client.query('select count(*)::int as count from sales_quotes where id = $1 and deleted_at is null', [recurringQuoteId])).rows[0].count,
+          orders: (await client.query('select count(*)::int as count from sales_orders where id = $1', [recurringQuoteId])).rows[0].count,
+          recurrences: (await client.query('select count(*)::int as count from sales_quote_recurrences where quote_id = $1', [recurringQuoteId])).rows[0].count,
+        }))
+        expect(left, 'the refused conversion leaves the quote and its schedule untouched').toEqual({ quotes: 1, orders: 0, recurrences: 1 })
+
+        const converted = await apiRequest(request, 'POST', '/api/sales/quotes/convert', { token, data: { quoteId: plainQuoteId } })
+        const convertedBody = await readJson(converted)
+        expect(converted.status(), `a ${status} quote without a schedule still converts: ${JSON.stringify(convertedBody).slice(0, 200)}`).toBeLessThan(300)
+        orderIds.push(convertedBody.orderId as string)
+        quoteIds.pop()
+      } finally {
+        for (const orderId of orderIds) await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+        for (const quoteId of quoteIds) await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+      }
+    })
+  }
 
   test('never repeats a schedule version across order delete, undo and redo', async ({ request }) => {
     skipIfUndoTestsDisabled()

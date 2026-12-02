@@ -7,7 +7,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
@@ -25,6 +25,7 @@ import {
   normalizeChangeField,
   type ChangedFieldsTableProps,
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
+import { formatRecurrenceConflictValue } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import {
   clearRecordLockFormState,
   getLockedOperationRetry,
@@ -644,6 +645,7 @@ export default function RecordLockingWidget({
       validationUnavailableTranslators.delete(registration)
     }
   }, [t])
+  const locale = useLocale()
   const searchParams = useSearchParams()
   const resourceKind = React.useMemo(() => resolveResourceKind(context), [context])
   const resourceId = React.useMemo(() => resolveResourceId(context, data), [context, data])
@@ -1435,14 +1437,25 @@ export default function RecordLockingWidget({
 
   const noneLabel = t('audit_logs.common.none')
   const conflictChangeRows = React.useMemo<ChangedFieldsTableProps['changeRows']>(
-    () => (state?.conflict?.changes ?? []).map((change) => ({
-      field: change.field,
-      label: humanizeField(normalizeChangeField(change.field).replaceAll('.', ' / ')),
-      base: change.displayValue,
-      from: change.incomingValue,
-      to: change.mineValue,
-    })),
-    [state?.conflict?.changes],
+    () => (state?.conflict?.changes ?? []).map((change) => {
+      if (change.field === 'recurrence' && (resourceKind === 'sales.order' || resourceKind === 'sales.quote')) {
+        return {
+          field: change.field,
+          label: t('sales.recurring.section.dialogTitle', 'Recurring schedule'),
+          base: formatRecurrenceConflictValue(change.displayValue, t, locale),
+          from: formatRecurrenceConflictValue(change.incomingValue, t, locale),
+          to: formatRecurrenceConflictValue(change.mineValue, t, locale),
+        }
+      }
+      return {
+        field: change.field,
+        label: humanizeField(normalizeChangeField(change.field).replaceAll('.', ' / ')),
+        base: change.displayValue,
+        from: change.incomingValue,
+        to: change.mineValue,
+      }
+    }),
+    [locale, resourceKind, state?.conflict?.changes, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride

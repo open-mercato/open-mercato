@@ -31,7 +31,7 @@ jest.mock('next/navigation', () => ({ useSearchParams: () => null }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/context')>('@open-mercato/shared/lib/i18n/context')
   const fallbackTranslate = (key: string, fallback?: string) => key === 'audit_logs.actions.details.before' ? 'Before' : fallback ?? key
-  return { ...actual, useT: () => actual.useOptionalT() ?? fallbackTranslate }
+  return { ...actual, useT: () => actual.useOptionalT() ?? fallbackTranslate, useLocale: () => 'en' }
 })
 
 const mockedApiCall = apiCall as jest.MockedFunction<typeof apiCall>
