@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ClipboardList, PackagePlus } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -102,6 +102,7 @@ export default function WmsAsnsListPage() {
 
   const asnsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({
@@ -347,7 +348,7 @@ export default function WmsAsnsListPage() {
               title={title}
               columns={columns}
               data={asnsQuery.data.items}
-              isLoading={asnsQuery.isLoading}
+              isLoading={asnsQuery.isLoading || asnsQuery.isPlaceholderData}
               entityId={E.wms.asn}
               searchValue={search}
               onSearchChange={(value) => {
