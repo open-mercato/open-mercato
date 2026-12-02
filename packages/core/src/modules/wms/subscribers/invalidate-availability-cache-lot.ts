@@ -1,8 +1,3 @@
-// Invalidates the wms availability read-through cache when an inventory lot
-// changes; `isLotEligible` (held/quarantined/expired lots) feeds the cached
-// sellable quantity. Same ephemeral contract as `invalidate-availability-cache.ts`;
-// the 60s TTL is the backstop.
-
 import invalidateAvailabilityCache from './invalidate-availability-cache'
 
 export const metadata = {
