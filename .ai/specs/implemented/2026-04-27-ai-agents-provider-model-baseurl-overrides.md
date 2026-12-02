@@ -695,7 +695,19 @@ keeps its name and input shape.
 - **Pre-implementation analysis recommended**: yes — run the `om-pre-implement-spec` skill against this file before kicking off Phase 0 to confirm the resolution-chain table matches the contributor's mental model and to surface any missed call sites that grep didn't catch.
 - **Integration coverage**: Phase 0 + Phase 1 add unit tests in `model-factory.test.ts` and `agent-runtime.test.ts`. Phase 2 adds adapter tests. Phase 4 adds a settings-route response test. No new HTTP routes, so no new Playwright integration tests are required; the existing AI Assistant suite covers the playground UI.
 
+## Migration & Backward Compatibility
+
+`AI_RUNTIME_BASEURL_ALLOWLIST` accepts `provider-id=scheme://host[:port]` entries as of #7617. Scoped entries match the effective provider and the URL origin. Valid legacy host and origin entries remain grants for every provider. Operators can require provider binding by replacing unscoped entries, including overlapping wildcard patterns, with scoped entries.
+
+The write and request boundaries use the existing provider-selection rules to validate scoped entries. The model factory checks request and stored base URLs again against the final adapter after provider/model fallback. A denied request retains the `400 baseurl_not_allowlisted` response. A denied stored URL is ignored and the existing lower-priority URL sources apply. Trusted programmatic and deployment defaults retain their precedence. The settings API continues to report both the saved override and the resolved URL.
+
+Runtime settings PUT/DELETE honor the existing optional optimistic-version header inside the scoped row-lock transaction. Requests without the header retain their existing behavior. A stale save or clear receives the standard structured 409, and a deleted version cannot be silently recreated by a stale writer. Chat conversation ownership is validated before dispatch; user-message persistence waits until final runtime model/base-URL validation succeeds, so a settings change between the preliminary and final checks cannot persist a rejected turn. Provider-resolution precedence and public response shapes stay unchanged.
+
+Regression coverage includes the real dispatcher/runtime/factory chain with synthetic adapters (matching origin and a forced interleaved provider switch), settings-route conflict transport, and an explicit disposable-PostgreSQL two-contender repository test with deterministic stale retries.
+
 ## Changelog
+
+- **2026-11-29** — PR #11022 inherited review/QA repair: delay chat user-message persistence until runtime validation; lock and version-check settings saves/clears; cover synthetic adapter dispatch and real PostgreSQL stale contention.
 
 - **2026-04-27** — Initial draft. Authored after a survey that found three independent gaps in the new typed-agent framework (no per-agent provider, no `.env`-driven default for the new framework, no consistent baseURL story). Phasing chosen so Phase 0 ships value in <30 lines and the riskier call-site unification is deferred to Phase 3 with mitigations.
 - **2026-04-27** — Phase 4 expanded into 4a (backend persistence + dispatcher API) and 4b (chat picker + editable settings + playground panel + docs) after feedback that runtime override surfaces (chat-UI picker, editable settings UI, API query params) were missing. Added `ai_agent_runtime_overrides` table, `allowRuntimeModelOverride` flag, `AI_RUNTIME_BASEURL_ALLOWLIST` env, and risks R6 (credential exfiltration via `baseUrl`) and R7 (cost burn via flagship model override). Resolution chain extended from 5 to 7 steps.
