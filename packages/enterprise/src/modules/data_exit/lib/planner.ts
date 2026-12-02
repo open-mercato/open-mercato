@@ -73,7 +73,7 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
   const omittedColumns: Record<string, string[]> = {}
 
   const includeModule = (moduleId: string) =>
-    !SELF_EXCLUDED_MODULES.has(moduleId) && (moduleFilter === null || moduleFilter.has(moduleId) || moduleId === UNMAPPED_MODULE_ID)
+    !SELF_EXCLUDED_MODULES.has(moduleId) && (moduleFilter === null || moduleFilter.has(moduleId))
 
   for (const declaration of declarations) {
     if (!includeModule(declaration.moduleId)) continue

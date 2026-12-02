@@ -71,6 +71,18 @@ describe('buildDataExitPlan', () => {
     expect(filtered.items).toHaveLength(2)
   })
 
+  it('keeps unmapped tables out of a module selection unless _unmapped is picked', () => {
+    const unmapped = { ...tables[0], entityId: null, moduleId: '_unmapped', tableName: 'legacy_rows' }
+    const withUnmapped = [...tables, unmapped]
+    const scope = { tenantId: TENANT, organizationId: null }
+    const picked = buildDataExitPlan({ tables: withUnmapped, declarations: [], scope, moduleIds: ['customers'] })
+    expect(picked.items.some((item) => item.moduleId === '_unmapped')).toBe(false)
+    const explicit = buildDataExitPlan({ tables: withUnmapped, declarations: [], scope, moduleIds: ['_unmapped'] })
+    expect(explicit.items.map((item) => item.moduleId)).toEqual(['_unmapped'])
+    const all = buildDataExitPlan({ tables: withUnmapped, declarations: [], scope })
+    expect(all.items.some((item) => item.moduleId === '_unmapped')).toBe(true)
+  })
+
   it('derives file names from entity ids', () => {
     expect(tableFileName(tables[0])).toBe('customer_person.jsonl')
     expect(tableFileName({ ...tables[0], entityId: null })).toBe('customer_persons.jsonl')
