@@ -203,6 +203,7 @@
   "auth.acl.features.data_sync.configure": "Configure sync mappings and schedules",
   "auth.acl.features.data_sync.run": "Run sync operations",
   "auth.acl.features.data_sync.view": "View sync runs",
+  "auth.acl.features.database_usage.automation": "API 키와 MCP 도구로 전체 설치 데이터베이스 사용량에 접근",
   "auth.acl.features.database_usage.refresh": "전체 설치 데이터베이스 사용량 스냅샷 새로고침",
   "auth.acl.features.database_usage.view": "전체 설치 데이터베이스 사용량 보기",
   "auth.acl.features.design_system.view": "View the design system gallery",

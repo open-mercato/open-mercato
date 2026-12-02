@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { defineAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-tool-definition'
-import type { AiToolDefinition, McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
+import type { AiToolDefinition, McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {

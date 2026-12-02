@@ -1,4 +1,4 @@
-import type { McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import type { McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { authorizeDatabaseUsagePrincipal } from '../authorization'

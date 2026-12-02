@@ -5,7 +5,7 @@ import aiTools, {
 } from '../ai-tools'
 import { authorizeDatabaseUsageToolContext } from '../lib/toolAuthorization'
 import { DatabaseUsageUnavailableError } from '../lib/snapshotService'
-import type { McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import type { McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
 
 jest.mock('../lib/toolAuthorization', () => ({
   authorizeDatabaseUsageToolContext: jest.fn(),
