@@ -538,7 +538,7 @@ Approved for implementation once Q1–Q6 are answered.
 ### 2026-12-02
 - Row 34 of the #9648 coverage matrix ("'Not applicable' and 'needs review' routed to a reviewer") is now read literally, extending the 2026-12-01 reading:
   - `notApplicable.route: 'review'` (opt-in, only value) emits `run.review_requested` with the additive `kind: 'not_applicable'`; the check stays `pass` / `not_applicable`. Default unchanged: quiet.
-  - Traces `not-applicable` facet (`runFilterFacet` adds `not-applicable`; `findNotApplicableRunIds` matches `abstain_or_review` checks with `evidence->>'outcome' = 'not_applicable'`, same scoping and 500-id cap as `needs-review`).
+  - Traces `not-applicable` facet (`runFilterFacet` adds `not-applicable`; `findNotApplicableRunIds` matches `abstain_or_review` checks with result `pass` and `evidence->>'outcome' = 'not_applicable'`, so blocks and shadow would-blocks are excluded, same scoping and 500-id cap as `needs-review`).
   - Failures are not abstentions: `tool_failed` / `retrieval_failed` failure codes; a `notApplicable` fired on a failure is escalated to `needs_review`. **Behaviour change** for existing rules whose `notApplicable` lists `tool_returned_empty` or `retrieval_empty`: a failed run now records `warn` and holds auto-approval instead of passing (`UPGRADE_NOTES.md`). Chosen over an opt-in flag so failures never read as "nothing found".
   - New event `agent_orchestrator.run.failure_detected` and subscriber `run-failure-detected-notification`, sent whatever the route.
   - Notification types `agent_orchestrator.run.not_applicable` and `agent_orchestrator.run.failure_detected` next to `run.review_requested`, all on by default, each mutable per user. No migration; per-agent muting is a possible follow-up.

@@ -243,6 +243,7 @@ describe('findReviewRequestedRunIds', () => {
 
 describe('runs route needs-review facet', () => {
   const findReviewRequestedRunIdsMock = jest.fn(async () => ['run-target'])
+  const findNotApplicableRunIdsMock = jest.fn(async (): Promise<string[]> => ['run-na'])
   let capturedBuildFilters:
     | ((query: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>)
     | null = null
@@ -257,6 +258,7 @@ describe('runs route needs-review facet', () => {
     }))
     jest.doMock('../lib/guardrails/integrity/reviewRequestedRuns', () => ({
       findReviewRequestedRunIds: (...args: unknown[]) => findReviewRequestedRunIdsMock(...(args as [])),
+      findNotApplicableRunIds: (...args: unknown[]) => findNotApplicableRunIdsMock(...(args as [])),
     }))
     await import('../api/runs/route')
   })
@@ -293,13 +295,47 @@ describe('runs route needs-review facet', () => {
     expect(filters.agent_id).toEqual({ $eq: 'agent.x' })
     expect(filters.$or).toEqual(expect.arrayContaining([{ id: { $in: ['run-target'] } }]))
   })
+
+  it('narrows the not-applicable facet to the matching run ids, keeping the caller scope', async () => {
+    const fork = jest.fn(() => ({ forked: true }))
+    const ctx = { container: { resolve: jest.fn(() => ({ fork })) }, auth: { tenantId: TENANT }, organizationIds: null }
+
+    const filters = await capturedBuildFilters!({ filter: 'not-applicable', agentId: 'agent.x', idPrefix: 'abcdef12' }, ctx)
+
+    expect(findNotApplicableRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: null, agentId: 'agent.x' }),
+    )
+    expect(filters.$and).toEqual([{ id: { $in: ['run-na'] } }])
+    expect(filters.id).toBeDefined()
+    expect(filters.$or).toBeUndefined()
+  })
+
+  it('matches no run when nothing was not applicable', async () => {
+    findNotApplicableRunIdsMock.mockResolvedValueOnce([])
+    const ctx = { container: { resolve: jest.fn(() => ({ fork: () => ({}) })) }, auth: { tenantId: TENANT }, organizationIds: [ORG] }
+
+    const filters = await capturedBuildFilters!({ filter: 'not-applicable' }, ctx)
+
+    expect(filters.$and).toEqual([{ id: { $eq: '00000000-0000-0000-0000-000000000000' } }])
+  })
 })
 
 describe('findNotApplicableRunIds', () => {
   it('lists runs whose abstain_or_review check recorded not_applicable, not warn or other outcomes', async () => {
-    const runs = [run('na'), run('review'), run('none'), run('other-kind'), run('other-tenant', { tenant_id: 'tenant-2' })]
+    const runs = [
+      run('na'),
+      run('review'),
+      run('none'),
+      run('other-kind'),
+      run('other-tenant', { tenant_id: 'tenant-2' }),
+      run('blocked'),
+      run('would-block'),
+    ]
     const checks: CheckRow[] = [
       warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('blocked', { result: 'block', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('would-block', { result: 'warn', evidence: { outcome: 'not_applicable', shadow: true, wouldBlock: true } }),
       warnCheck('review', { evidence: { outcome: 'needs_review' } }),
       warnCheck('none', { result: 'pass', evidence: { outcome: 'none' } }),
       warnCheck('other-kind', { kind: 'evidence_quote', result: 'pass', evidence: { outcome: 'not_applicable' } }),
@@ -309,7 +345,7 @@ describe('findNotApplicableRunIds', () => {
     const ids = await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [ORG] })
     expect(ids).toEqual(['na'])
     expect(conditions.some((condition) => typeof condition.column !== 'string' && condition.value === 'not_applicable')).toBe(true)
-    expect(conditions.some((condition) => condition.column === 'agent_guardrail_checks.result')).toBe(false)
+    expect(conditions).toEqual(expect.arrayContaining([{ column: 'agent_guardrail_checks.result', op: '=', value: 'pass' }]))
   })
 
   it('yields nothing without a tenant or with an empty organization scope', async () => {

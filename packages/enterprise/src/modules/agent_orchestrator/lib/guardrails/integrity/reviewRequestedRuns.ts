@@ -68,7 +68,9 @@ async function findAbstainFacetRunIds(
   query =
     match === 'review_requested'
       ? query.where('agent_guardrail_checks.result', '=', 'warn')
-      : query.where(sql<string>`agent_guardrail_checks.evidence->>'outcome'`, '=', 'not_applicable')
+      : query
+          .where('agent_guardrail_checks.result', '=', 'pass')
+          .where(sql<string>`agent_guardrail_checks.evidence->>'outcome'`, '=', 'not_applicable')
   query = query.where('agent_runs.tenant_id', '=', tenantId).where('agent_runs.deleted_at', 'is', null)
 
   if (Array.isArray(organizationIds)) {
@@ -108,8 +110,9 @@ export async function findReviewRequestedRunIds(
 }
 
 /**
- * Ids of runs whose `abstain_or_review` integrity rule recorded a not-applicable
- * outcome (the Traces "not-applicable" facet, for sampling abstentions without
+ * Ids of runs whose `abstain_or_review` integrity rule passed with a not-applicable
+ * outcome, so a block or a shadow would-block is never sampled as an abstention
+ * (the Traces "not-applicable" facet, for sampling abstentions without
  * notifications). Same run filters and caller scoping as
  * {@link findReviewRequestedRunIds}.
  */
