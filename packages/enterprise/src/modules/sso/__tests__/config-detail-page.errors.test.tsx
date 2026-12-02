@@ -181,4 +181,69 @@ describe('SSO config detail page error surfacing', () => {
 
     await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Failed to save SSO configuration', 'error'))
   })
+
+  it('disables header activation while in-flight and clears stale activationError on refresh', async () => {
+    let resolveFirst!: (value: unknown) => void
+    apiCallOrThrowMock.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+    renderPage()
+
+    const activateBtn = await screen.findByRole('button', { name: 'Activate' }) as HTMLButtonElement
+    fireEvent.click(activateBtn)
+    expect(activateBtn.disabled).toBe(true)
+    fireEvent.click(activateBtn)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: CONFIG.updatedAt }, expect.any(Function),
+    )
+
+    resolveFirst(respond({ ...CONFIG, isActive: true, updatedAt: '2026-11-01T00:00:00.002Z' }))
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('SSO configuration activated', 'success'))
+  })
+
+  it('sends the version header and surfaces 409 conflicts for Role Mappings and Domains', async () => {
+    const conflictErr = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-11-01T00:00:00.005Z',
+        expectedUpdatedAt: CONFIG.updatedAt,
+      },
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(conflictErr).mockRejectedValueOnce(conflictErr)
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Role Mappings' }))
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('admin'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-11-01T00:00:00.005Z'))
+    expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: CONFIG.updatedAt }, expect.any(Function),
+    )
+
+    dismissRecordConflict()
+    fireEvent.click(screen.getByRole('button', { name: 'Domains' }))
+    fireEvent.change(screen.getByPlaceholderText('example.com'), { target: { value: 'other.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-11-01T00:00:00.005Z'))
+    expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: CONFIG.updatedAt }, expect.any(Function),
+    )
+  })
+
+  it('prevents duplicate domain mutations while in-flight and dismisses stale conflict on success', async () => {
+    let resolveAdd!: (value: unknown) => void
+    apiCallOrThrowMock.mockImplementationOnce(() => new Promise((resolve) => { resolveAdd = resolve }))
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Domains' }))
+    fireEvent.change(screen.getByPlaceholderText('example.com'), { target: { value: 'other.example.com' } })
+    const addBtn = screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement
+    fireEvent.click(addBtn)
+    expect(addBtn.disabled).toBe(true)
+    fireEvent.click(addBtn)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+
+    resolveAdd(respond({ domains: ['example.com', 'other.example.com'] }))
+    await waitFor(() => expect(getRecordConflictForTest()).toBeNull())
+  })
 })

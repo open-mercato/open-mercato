@@ -13,7 +13,7 @@ import { isBrandedSsoHttpError, type SsoErrorTranslation, type SsoErrorTranslati
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 
@@ -26,14 +26,12 @@ type SsoConfigWriteContext = {
 
 async function enforceConfigVersion(config: SsoConfig, context?: SsoConfigWriteContext): Promise<void> {
   if (!context) return
-  const expected = readOptimisticLockExpected(context.request)
-  if (!expected) return
 
   await enforceCommandOptimisticLockWithGuards(context.container, {
     resourceKind: 'sso.sso_config',
     resourceId: config.id,
     current: config.updatedAt,
-    expected,
+    request: context.request,
   })
 }
 

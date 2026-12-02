@@ -55,7 +55,11 @@ export class SsoConfig {
     name: 'updated_at',
     type: Date,
     onCreate: () => new Date(),
-    onUpdate: (config: SsoConfig) => new Date(Math.max(Date.now(), config.updatedAt.getTime() + 1)),
+    onUpdate: (config: SsoConfig) => {
+      const currentTime = config?.updatedAt instanceof Date ? config.updatedAt.getTime() : Number.NaN
+      const nextTime = Number.isFinite(currentTime) ? Math.max(Date.now(), currentTime + 1) : Date.now()
+      return new Date(nextTime)
+    },
   })
   updatedAt: Date = new Date()
 

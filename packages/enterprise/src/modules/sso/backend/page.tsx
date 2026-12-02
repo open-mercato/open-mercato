@@ -9,6 +9,7 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -48,6 +49,7 @@ export default function SsoConfigListPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = React.useState('')
+  const [mutatingRowId, setMutatingRowId] = React.useState<string | null>(null)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: 'sso-config-list',
@@ -80,8 +82,10 @@ export default function SsoConfigListPage() {
   }, [page, search])
 
   React.useEffect(() => { fetchData() }, [fetchData])
+  React.useEffect(() => () => { dismissRecordConflict() }, [])
 
   const handleDelete = async (row: SsoConfigRow) => {
+    if (mutatingRowId === row.id) return
     if (row.isActive) {
       flash(t('sso.admin.error.deleteActive', 'Cannot delete an active SSO configuration — deactivate it first'), 'error')
       return
@@ -96,6 +100,7 @@ export default function SsoConfigListPage() {
 
     if (!confirmed) return
 
+    setMutatingRowId(row.id)
     try {
       await runMutationWithContext(
         () => withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
@@ -105,15 +110,19 @@ export default function SsoConfigListPage() {
         ),
         { id: row.id },
       )
+      dismissRecordConflict()
+      flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
+      await fetchData()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'), { onRefresh: fetchData })
-      return
+    } finally {
+      setMutatingRowId(null)
     }
-    flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
-    fetchData()
   }
 
   const handleToggleActivation = async (row: SsoConfigRow) => {
+    if (mutatingRowId === row.id) return
+    setMutatingRowId(row.id)
     try {
       await runMutationWithContext(
         () => withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
@@ -129,15 +138,18 @@ export default function SsoConfigListPage() {
         ),
         { id: row.id, active: !row.isActive },
       )
+      dismissRecordConflict()
       flash(
         row.isActive
           ? t('sso.admin.deactivated', 'SSO configuration deactivated')
           : t('sso.admin.activated', 'SSO configuration activated'),
         'success',
       )
-      fetchData()
+      await fetchData()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.activationFailed', 'Failed to update activation status'), { onRefresh: fetchData })
+    } finally {
+      setMutatingRowId(null)
     }
   }
 
