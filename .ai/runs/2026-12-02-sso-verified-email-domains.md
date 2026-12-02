@@ -44,9 +44,9 @@ Require DNS TXT domain ownership verification before an email domain can route s
 
 ### Phase 2: Enforce and migrate
 
-- [ ] 2.1 Characterize existing anonymous HRD, IdP initiation, and callback behavior
-- [ ] 2.2 Add verified eligibility, scoped HRD, bound initiation, default-off legacy bridge, callback recheck, and separate login UI action
-- [ ] 2.3 Replace configured-domain exclusivity at cutover in add/activate paths with verified ownership and retention semantics
+- [x] 2.1 Characterize existing anonymous HRD, IdP initiation, and callback behavior — 3446fcd39f
+- [x] 2.2 Add verified eligibility, scoped HRD, bound initiation, default-off legacy bridge, callback recheck, and separate login UI action — e4c8913706
+- [x] 2.3 Replace configured-domain exclusivity at cutover in add/activate paths with verified ownership and retention semantics — 61f36c7715
 - [ ] 2.4 Add compatibility entries in UPGRADE_NOTES.md and BACKWARD_COMPATIBILITY.md
 - [ ] 2.5 Implement and test OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION, env examples, official docs, and docs build
 
