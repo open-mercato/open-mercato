@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise SSO settings mockup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4f4;color:#171717;font:16px/1.5 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:2rem 1rem}header,nav{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+header{justify-content:space-between}section{margin-top:1rem;padding:clamp(1rem,4vw,2rem);background:#fff;border:1px solid #ccc;border-radius:.75rem}
+h1{line-height:1.15;margin:.3rem 0 1rem}small,dt{color:#444}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:1rem}dd{margin:0;overflow-wrap:anywhere}
+button{padding:.5rem .85rem;border:1px solid #666;border-radius:.35rem;background:#fff;color:inherit;font:inherit;cursor:pointer}button[aria-pressed=true]{background:#222;color:#fff}:focus-visible{outline:3px solid #555;outline-offset:3px}
+</style>
+<main>
+<header><strong>Enterprise SSO settings</strong><small>Backend settings wireframe · Fictional data</small></header>
+<nav aria-label="Example configuration">
+<button type="button" aria-pressed="true" data-example="cloudflare">Cloudflare OIDC</button>
+<button type="button" aria-pressed="false" data-example="auth0">Auth0 OIDC</button>
+</nav>
+<section>
+<small>Settings / SSO / General</small>
+<h1 id="configuration" tabindex="-1">Cloudflare staff SSO</h1>
+<dl>
+<div><dt>Protocol</dt><dd>OIDC</dd></div>
+<div><dt>Issuer URL</dt><dd id="issuer">https://example.cloudflareaccess.com</dd></div>
+<div><dt>Client ID</dt><dd id="client">example-cloudflare-client</dd></div>
+<div><dt>Client secret</dt><dd>Configured · hidden</dd></div>
+<div><dt>Just-in-time provisioning</dt><dd>Off in this example</dd></div>
+<div><dt>Role mappings</dt><dd>None configured</dd></div>
+</dl>
+<p id="binding">The deployment profile binds this SSO configuration to its protected staff host. The profile also controls whether automatic sign-in starts.</p>
+</section>
+</main>
+<script>
+const examples = {
+  cloudflare: ['Cloudflare staff SSO','https://example.cloudflareaccess.com','example-cloudflare-client','The deployment profile binds this SSO configuration to its protected staff host. The profile also controls whether automatic sign-in starts.'],
+  auth0: ['Auth0 staff SSO','https://example.us.auth0.com/','example-auth0-client','Staff can use this SSO configuration after Vercel admits them to the project. Vercel project protection is configured separately.']
+}
+const buttons = [...document.querySelectorAll('[data-example]')]
+const fields = ['configuration','issuer','client','binding'].map(id => document.getElementById(id))
+for (const button of buttons) button.addEventListener('click', () => {
+  const values = examples[button.dataset.example]
+  fields.forEach((field, index) => { field.textContent = values[index] })
+  for (const option of buttons) option.setAttribute('aria-pressed', String(option === button))
+  fields[0].focus()
+})
+</script>
+</html>
