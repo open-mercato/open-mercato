@@ -1,5 +1,6 @@
 import {
   REVIEW_REQUESTED_RUN_ID_LIMIT,
+  findNotApplicableRunIds,
   findReviewRequestedRunIds,
 } from '../lib/guardrails/integrity/reviewRequestedRuns'
 
@@ -9,6 +10,7 @@ type CheckRow = {
   organization_id: string
   kind: string
   result: string
+  evidence?: Record<string, unknown> | null
 }
 
 type RunRow = {
@@ -25,10 +27,16 @@ type RunRow = {
 }
 
 type JoinedRow = Record<string, unknown>
-type Condition = { column: string; op: string; value: unknown }
+type Condition = { column: unknown; op: string; value: unknown }
+
+function columnValue(row: JoinedRow, column: unknown): unknown {
+  if (typeof column === 'string') return row[column]
+  const evidence = row['agent_guardrail_checks.evidence'] as Record<string, unknown> | null | undefined
+  return evidence?.outcome ?? null
+}
 
 function matches(row: JoinedRow, condition: Condition): boolean {
-  const actual = row[condition.column]
+  const actual = columnValue(row, condition.column)
   const toComparable = (value: unknown) => (value instanceof Date ? value.getTime() : value)
   switch (condition.op) {
     case '=':
@@ -66,7 +74,7 @@ function createFakeEm(checks: CheckRow[], runs: RunRow[]) {
     selectFrom: jest.fn(() => builder),
     innerJoin: jest.fn(() => builder),
     select: jest.fn(() => builder),
-    where: jest.fn((column: string, op: string, value: unknown) => {
+    where: jest.fn((column: unknown, op: string, value: unknown) => {
       conditions.push({ column, op, value })
       return builder
     }),
@@ -284,5 +292,29 @@ describe('runs route needs-review facet', () => {
     )
     expect(filters.agent_id).toEqual({ $eq: 'agent.x' })
     expect(filters.$or).toEqual(expect.arrayContaining([{ id: { $in: ['run-target'] } }]))
+  })
+})
+
+describe('findNotApplicableRunIds', () => {
+  it('lists runs whose abstain_or_review check recorded not_applicable, not warn or other outcomes', async () => {
+    const runs = [run('na'), run('review'), run('none'), run('other-kind'), run('other-tenant', { tenant_id: 'tenant-2' })]
+    const checks: CheckRow[] = [
+      warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('review', { evidence: { outcome: 'needs_review' } }),
+      warnCheck('none', { result: 'pass', evidence: { outcome: 'none' } }),
+      warnCheck('other-kind', { kind: 'evidence_quote', result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('other-tenant', { tenant_id: 'tenant-2', result: 'pass', evidence: { outcome: 'not_applicable' } }),
+    ]
+    const { em, conditions } = createFakeEm(checks, runs)
+    const ids = await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [ORG] })
+    expect(ids).toEqual(['na'])
+    expect(conditions.some((condition) => typeof condition.column !== 'string' && condition.value === 'not_applicable')).toBe(true)
+    expect(conditions.some((condition) => condition.column === 'agent_guardrail_checks.result')).toBe(false)
+  })
+
+  it('yields nothing without a tenant or with an empty organization scope', async () => {
+    const { em } = createFakeEm([warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } })], [run('na')])
+    expect(await findNotApplicableRunIds(em, { tenantId: null, organizationIds: null })).toEqual([])
+    expect(await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
   })
 })

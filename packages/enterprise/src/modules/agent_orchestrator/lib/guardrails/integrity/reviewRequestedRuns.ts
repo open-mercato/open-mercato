@@ -1,7 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { sql } from 'kysely'
 
 /**
- * Upper bound on the run ids folded into the Traces "needs-review" facet. The
+ * Upper bound on the run ids folded into the Traces "needs-review" and
+ * "not-applicable" facets. The
  * newest matching runs win; the facet is a triage view, not an export. The cap
  * applies AFTER the run-side filters, so other agents' checks never crowd out
  * the runs the caller is actually listing.
@@ -27,6 +29,7 @@ type ReviewRequestedRunsDb = {
     organization_id: string
     kind: string
     result: string
+    evidence: unknown
   }
   agent_runs: {
     id: string
@@ -42,17 +45,13 @@ type ReviewRequestedRunsDb = {
   }
 }
 
-/**
- * Ids of runs whose `abstain_or_review` integrity rule asked for a human
- * (`warn`), restricted to runs matching the list's own run filters (agent,
- * status, created window, ...). Both tables are scoped by the CALLER's tenant
- * and organizations, never by request input: no tenant, or an empty
- * organization scope, yields nothing.
- */
-export async function findReviewRequestedRunIds(
+type AbstainFacetMatch = 'review_requested' | 'not_applicable'
+
+async function findAbstainFacetRunIds(
   em: EntityManager,
   scope: ReviewRequestedRunScope,
-  limit: number = REVIEW_REQUESTED_RUN_ID_LIMIT,
+  match: AbstainFacetMatch,
+  limit: number,
 ): Promise<string[]> {
   const tenantId = scope.tenantId
   if (!tenantId) return []
@@ -66,9 +65,11 @@ export async function findReviewRequestedRunIds(
     .select(['agent_runs.id as runId'])
     .where('agent_guardrail_checks.tenant_id', '=', tenantId)
     .where('agent_guardrail_checks.kind', '=', 'abstain_or_review')
-    .where('agent_guardrail_checks.result', '=', 'warn')
-    .where('agent_runs.tenant_id', '=', tenantId)
-    .where('agent_runs.deleted_at', 'is', null)
+  query =
+    match === 'review_requested'
+      ? query.where('agent_guardrail_checks.result', '=', 'warn')
+      : query.where(sql<string>`agent_guardrail_checks.evidence->>'outcome'`, '=', 'not_applicable')
+  query = query.where('agent_runs.tenant_id', '=', tenantId).where('agent_runs.deleted_at', 'is', null)
 
   if (Array.isArray(organizationIds)) {
     query = query
@@ -89,4 +90,33 @@ export async function findReviewRequestedRunIds(
     .limit(limit)
     .execute()
   return rows.map((row) => row.runId)
+}
+
+/**
+ * Ids of runs whose `abstain_or_review` integrity rule asked for a human
+ * (`warn`), restricted to runs matching the list's own run filters (agent,
+ * status, created window, ...). Both tables are scoped by the CALLER's tenant
+ * and organizations, never by request input: no tenant, or an empty
+ * organization scope, yields nothing.
+ */
+export async function findReviewRequestedRunIds(
+  em: EntityManager,
+  scope: ReviewRequestedRunScope,
+  limit: number = REVIEW_REQUESTED_RUN_ID_LIMIT,
+): Promise<string[]> {
+  return findAbstainFacetRunIds(em, scope, 'review_requested', limit)
+}
+
+/**
+ * Ids of runs whose `abstain_or_review` integrity rule recorded a not-applicable
+ * outcome (the Traces "not-applicable" facet, for sampling abstentions without
+ * notifications). Same run filters and caller scoping as
+ * {@link findReviewRequestedRunIds}.
+ */
+export async function findNotApplicableRunIds(
+  em: EntityManager,
+  scope: ReviewRequestedRunScope,
+  limit: number = REVIEW_REQUESTED_RUN_ID_LIMIT,
+): Promise<string[]> {
+  return findAbstainFacetRunIds(em, scope, 'not_applicable', limit)
 }
