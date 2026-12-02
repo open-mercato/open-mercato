@@ -1242,6 +1242,7 @@ function resolveAgentModel(
     providerOverride,
     baseUrlOverride,
     allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
+    rejectDisallowedSavedBaseURL: true,
     tenantOverride: tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
@@ -1623,8 +1624,8 @@ async function resolveMutationPolicyOverride(
  * Mirrors the fail-open contract of {@link resolveMutationPolicyOverride}: any
  * error — missing container, missing `em`, repository throw, missing migration
  * — is logged at `warn` level and returns null so the model factory falls
- * through to lower-priority sources. A chat turn MUST never fail on override
- * lookup.
+ * through to lower-priority sources. Allowlist validation happens during
+ * model resolution, where higher-priority endpoint overrides are known.
  */
 async function resolveRuntimeModelOverride(
   agentId: string,
