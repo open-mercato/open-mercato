@@ -1,7 +1,35 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
+
+async function expectSortAnnouncements(page: Page, firstColumn: string, secondColumn: string) {
+  const table = page.getByRole('table');
+  const headers = table.getByRole('columnheader');
+  const announcedHeaders = table.locator('thead th[aria-sort]');
+  const firstSortButton = page.getByRole('button', { name: firstColumn, exact: true });
+  const secondSortButton = page.getByRole('button', { name: secondColumn, exact: true });
+  const firstHeader = headers.filter({ has: firstSortButton });
+  const secondHeader = headers.filter({ has: secondSortButton });
+
+  await expect(firstHeader).toBeVisible();
+  await expect(secondHeader).toBeVisible();
+  const nextDirection = (await firstHeader.getAttribute('aria-sort')) === 'ascending' ? 'descending' : 'ascending';
+  await firstHeader.getByRole('button', { name: firstColumn, exact: true }).click();
+  await expect(firstHeader).toHaveAttribute('aria-sort', nextDirection);
+  await expect(announcedHeaders).toHaveCount(1);
+  await expect(secondHeader).not.toHaveAttribute('aria-sort');
+
+  await firstHeader.getByRole('button', { name: firstColumn, exact: true }).click();
+  await expect(firstHeader).toHaveAttribute('aria-sort', nextDirection === 'ascending' ? 'descending' : 'ascending');
+  await expect(announcedHeaders).toHaveCount(1);
+
+  await secondHeader.getByRole('button', { name: secondColumn, exact: true }).click();
+  await expect(secondHeader).toHaveAttribute('aria-sort', 'ascending');
+  await expect(firstHeader).not.toHaveAttribute('aria-sort');
+  await expect(announcedHeaders).toHaveCount(1);
+  await expect(table.locator('thead th[role="button"]')).toHaveCount(0);
+}
 
 test('TC-UI-003: DataTable sortable headers announce their sort state through aria-sort', async ({ page, request }) => {
   const token = await getAuthToken(request, 'admin');
@@ -15,30 +43,10 @@ test('TC-UI-003: DataTable sortable headers announce their sort state through ar
     await page.goto(`/backend/customers/companies?search=${encodeURIComponent(prefix)}`);
     await expect(page.getByText(`${prefix} Alpha`)).toBeVisible();
 
-    const sortableHeaders = page.locator('thead th[aria-sort]');
-    await expect.poll(() => sortableHeaders.count()).toBeGreaterThan(1);
+    await expectSortAnnouncements(page, 'Name', 'Email');
 
-    const unsortedHeader = page.locator('thead th[aria-sort="none"]').first();
-    await expect(unsortedHeader).toBeVisible();
-    const headerLabel = ((await unsortedHeader.textContent()) ?? '').trim();
-    expect(headerLabel.length).toBeGreaterThan(0);
-    const header = page.locator('thead th[aria-sort]').filter({ hasText: headerLabel }).first();
-
-    await header.getByRole('button').click();
-    await expect(header).toHaveAttribute('aria-sort', /^(ascending|descending)$/);
-    const firstDirection = await header.getAttribute('aria-sort');
-    await expect(page.locator('thead th[aria-sort="ascending"], thead th[aria-sort="descending"]')).toHaveCount(1);
-
-    await header.getByRole('button').click();
-    await expect(header).not.toHaveAttribute('aria-sort', firstDirection ?? '');
-    await expect(page.locator('thead th[aria-sort="ascending"], thead th[aria-sort="descending"]')).toHaveCount(1);
-
-    const nonSortableHeaders = page.locator('thead th:not([aria-sort])');
-    const nonSortableCount = await nonSortableHeaders.count();
-    for (let index = 0; index < nonSortableCount; index += 1) {
-      await expect(nonSortableHeaders.nth(index)).not.toHaveAttribute('role', 'button');
-    }
-    await expect(page.locator('thead th[role="button"]')).toHaveCount(0);
+    await page.goto('/backend/roles');
+    await expectSortAnnouncements(page, 'Role', 'Users');
   } finally {
     for (const id of companyIds) {
       await deleteEntityIfExists(request, token, '/api/customers/companies', id);
