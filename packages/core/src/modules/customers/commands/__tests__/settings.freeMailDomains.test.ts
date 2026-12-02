@@ -211,7 +211,7 @@ describe('customers.settings.save_free_mail_domains', () => {
     }))
   })
 
-  it('undo to a null snapshot stores empty lists with a fresh version', async () => {
+  it('undo to a null snapshot writes empty lists unconditionally', async () => {
     storeState.overrides = { additional: ['example-mail.test'], excluded: [], updatedAt: STORED_VERSION }
     const before: FreeMailDomainsSnapshot = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, overrides: null }
 
@@ -227,11 +227,9 @@ describe('customers.settings.save_free_mail_domains', () => {
       overrides: { additional: [], excluded: [] },
       expectedUpdatedAt: null,
     })
-    expect(storeState.overrides).toEqual(expect.objectContaining({ additional: [], excluded: [] }))
-    expect(storeState.overrides?.updatedAt).not.toBe(STORED_VERSION)
   })
 
-  it('undo to a previous override restores its lists with a fresh version', async () => {
+  it('undo to a previous override writes its lists unconditionally', async () => {
     storeState.overrides = { additional: ['new-mail.test'], excluded: [], updatedAt: STORED_VERSION }
     const before: FreeMailDomainsSnapshot = {
       tenantId: TENANT_ID,
@@ -249,8 +247,5 @@ describe('customers.settings.save_free_mail_domains', () => {
       overrides: { additional: ['old-mail.test'], excluded: ['wp.pl'] },
       expectedUpdatedAt: null,
     }))
-    expect(storeState.overrides?.additional).toEqual(['old-mail.test'])
-    expect(storeState.overrides?.updatedAt).not.toBe(STALE_VERSION)
-    expect(storeState.overrides?.updatedAt).not.toBe(STORED_VERSION)
   })
 })

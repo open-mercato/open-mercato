@@ -710,7 +710,7 @@ export const customerDictionarySortModesUpsertSchema = scopedSchema.extend({
   dictionarySortModes: customerDictionarySortModesSchema,
 })
 
-const freeMailDomainListSchema = z.array(z.string()).max(500)
+const freeMailDomainListSchema = z.array(z.string().max(253)).max(500)
 
 export const customerFreeMailDomainsRequestSchema = z.object({
   additional: freeMailDomainListSchema,

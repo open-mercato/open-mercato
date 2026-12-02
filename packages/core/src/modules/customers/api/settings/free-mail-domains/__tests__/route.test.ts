@@ -152,7 +152,35 @@ describe('customers free-mail domains settings route', () => {
     )
 
     expect(response.status).toBe(400)
+    expect((await response.json()).fieldErrors).toEqual({ body: 'Validation failed' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a missing list as a generic validation error, not a domain error', async () => {
+    const response = await PUT(putRequest({ additional: [] }), { auth })
+
+    expect(response.status).toBe(400)
+    expect((await response.json()).fieldErrors).toEqual({ excluded: 'Validation failed' })
+  })
+
+  it('rejects a domain longer than 253 characters as an invalid domain', async () => {
+    const response = await PUT(putRequest({ additional: [`${'a'.repeat(250)}.test`], excluded: [] }), { auth })
+
+    expect(response.status).toBe(400)
+    expect((await response.json()).fieldErrors).toEqual({ 'additional.0': 'Enter a valid domain name, for example example.com' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 500 with the settings-specific message on unexpected failures', async () => {
+    readFreeMailDomainOverridesMock.mockRejectedValueOnce(new Error('db down'))
+    const getResponse = await GET(new Request(url), { auth })
+    expect(getResponse.status).toBe(500)
+    expect((await getResponse.json()).error).toBe('Failed to load free-mail domain settings')
+
+    commandBusExecuteMock.mockRejectedValueOnce(new Error('db down'))
+    const putResponse = await PUT(putRequest({ additional: [], excluded: [] }), { auth })
+    expect(putResponse.status).toBe(500)
+    expect((await putResponse.json()).error).toBe('Failed to save free-mail domain settings')
   })
 
   it('translates an oversized list into a field error', async () => {

@@ -96,11 +96,9 @@ export function normalizeStoredCompanyDomain(value: string): string | null {
   let host = value.trim().toLowerCase()
   if (!host) return null
   if (URL_SCHEME_PATTERN.test(host) || host.startsWith('//')) {
-    try {
-      host = new URL(host.startsWith('//') ? `https:${host}` : host).hostname
-    } catch {
-      return null
-    }
+    const candidate = host.startsWith('//') ? `https:${host}` : host
+    if (!URL.canParse(candidate)) return null
+    host = new URL(candidate).hostname
   } else {
     host = host.split(/[/?#]/, 1)[0] ?? ''
     host = host.replace(/:\d+$/, '')

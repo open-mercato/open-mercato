@@ -130,7 +130,7 @@ export async function GET(req: Request, context?: HandlerContext) {
     logger.error('customers.settings.free-mail-domains.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.free_mail_domains_get_failed' })
     return NextResponse.json(
-      { error: translate('customers.errors.lookup_failed', 'Failed to load settings') },
+      { error: translate('customers.settings.freeMailDomains.loadFailed', 'Failed to load free-mail domain settings') },
       { status: 500 },
     )
   }
@@ -151,9 +151,11 @@ export async function PUT(req: Request, context?: HandlerContext) {
           fieldErrors: Object.fromEntries(
             parsedBody.error.issues.map((issue) => [
               issue.path.map(String).join('.') || 'body',
-              issue.code === 'too_big'
-                ? translate('customers.settings.freeMailDomains.tooMany', 'Up to 500 domains are allowed')
-                : translate('customers.settings.freeMailDomains.invalidDomain', 'Enter a valid domain name, for example example.com'),
+              issue.path.length > 1
+                ? translate('customers.settings.freeMailDomains.invalidDomain', 'Enter a valid domain name, for example example.com')
+                : issue.code === 'too_big'
+                  ? translate('customers.settings.freeMailDomains.tooMany', 'Up to 500 domains are allowed')
+                  : translate('customers.errors.validationFailed', 'Validation failed'),
             ]),
           ),
         },
@@ -210,7 +212,7 @@ export async function PUT(req: Request, context?: HandlerContext) {
     logger.error('customers.settings.free-mail-domains.put failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.free_mail_domains_save_failed' })
     return NextResponse.json(
-      { error: translate('customers.errors.save_failed', 'Failed to save settings') },
+      { error: translate('customers.settings.freeMailDomains.saveFailed', 'Failed to save free-mail domain settings') },
       { status: 500 },
     )
   }

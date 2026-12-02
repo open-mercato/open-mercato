@@ -119,6 +119,31 @@ describe('freeMailDomainSettingsStore', () => {
     expect(stored.additional).toEqual(["evil'); drop table x; --.test"])
   })
 
+  it('stamps every write with the current time as a fresh version', async () => {
+    const { em } = createFakeEm(() => [{ id: 'settings-1' }])
+    jest.useFakeTimers()
+    try {
+      jest.setSystemTime(new Date('2026-12-03T08:00:00.000Z'))
+      const first = await writeFreeMailDomainOverrides(em, {
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        overrides: { additional: [], excluded: [] },
+        expectedUpdatedAt: null,
+      })
+      jest.setSystemTime(new Date('2026-12-03T08:00:01.000Z'))
+      const second = await writeFreeMailDomainOverrides(em, {
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        overrides: { additional: [], excluded: [] },
+        expectedUpdatedAt: first.updatedAt,
+      })
+      expect(first.updatedAt).toBe('2026-12-03T08:00:00.000Z')
+      expect(second.updatedAt).toBe('2026-12-03T08:00:01.000Z')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('adds a compare-and-set predicate on the normalized expected token', async () => {
     const { em, queries } = createFakeEm(() => [{ id: 'settings-1' }])
 
