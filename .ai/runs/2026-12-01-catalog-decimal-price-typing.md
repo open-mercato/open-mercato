@@ -58,6 +58,8 @@ Stop the product-create variant price inputs from losing characters while typing
 
 - A later hosted run passed decimal commas and exposed a related save race. The browser displayed both whole-number edits, but one was missing at save. The create page now accumulates edits by variant and price kind, projects them into the form, and applies them before existing submission validation. A page-level test reproduces the stale form snapshot and verifies both API writes, including zero. [Whole-number failure](https://github.com/open-mercato/open-mercato/actions/runs/46925789414/job/143623577561)
 
+- At final source head `572f2eb089`, package build and typecheck passed. All six unchanged catalog browser cases passed twice, once through the standard ephemeral runner and once with a focused Playwright config without retries. The local full test gate passed before the final single-module follow-up, and all 33 focused tests passed after it.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
@@ -73,4 +75,4 @@ Stop the product-create variant price inputs from losing characters while typing
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate
+- [x] 2.1 Run TC-CAT-PRICES-002 against an ephemeral environment and the validation gate — 572f2eb089
