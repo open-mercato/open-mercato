@@ -253,6 +253,35 @@ describe('customers.companies.update — parent company', () => {
     expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
   })
 
+  it('refuses to undo a reparent once another writer moved the company again', async () => {
+    const THIRD_PARENT_ID = '66666666-6666-4666-8666-666666666666'
+    const company = makeCompany()
+    const profile = makeProfile(THIRD_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: OTHER_PARENT_ID }, tagIds: [], custom: {} }
+    await expect(handler('customers.companies.update').undo!({
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)).rejects.toMatchObject({ status: 409, body: { code: 'company_hierarchy_conflict' } })
+    expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
+  })
+
+  it('undoes an unrelated edit without touching a parent that changed since', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(OTHER_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'New', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').undo!({
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
+    expect((profile as unknown as { legalName?: string }).legalName).toBe('Old')
+  })
+
   it('leaves the parent alone when an older undo payload predates the hierarchy', async () => {
     const company = makeCompany()
     const profile = makeProfile(PARENT_ID)

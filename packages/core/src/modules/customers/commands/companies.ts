@@ -1118,10 +1118,16 @@ const updateCompanyCommand = {
     const baseEm = (ctx.container.resolve('em') as EntityManager).fork()
     await redactRestoredNextInteractionName(baseEm, before.entity)
     const scope: CompanyHierarchyScope = { tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }
-    const restoresParent = snapshotCarriesParent(before.profile)
     const restoredParentId = before.profile.parentCompanyId ?? null
+    const loggedAfter = payload?.after ?? null
+    const expectedParentId = loggedAfter && snapshotCarriesParent(loggedAfter.profile)
+      ? loggedAfter.profile.parentCompanyId ?? null
+      : undefined
+    const carriesParent = snapshotCarriesParent(before.profile)
+    const restoresParent = carriesParent && expectedParentId !== restoredParentId
+    const needsHierarchyLock = restoresParent || (carriesParent && restoredParentId !== null)
     const restoreCompany = async (em: EntityManager) => {
-      if (restoresParent && restoredParentId) {
+      if (needsHierarchyLock) {
         const current = await findOneWithDecryption(
           em,
           CustomerCompanyProfile,
@@ -1129,7 +1135,18 @@ const updateCompanyCommand = {
           undefined,
           scope,
         )
-        if ((current?.parentCompanyId ?? null) !== restoredParentId) {
+        const currentParentId = current?.parentCompanyId ?? null
+        if (
+          restoresParent &&
+          current &&
+          expectedParentId !== undefined &&
+          currentParentId !== expectedParentId &&
+          currentParentId !== restoredParentId
+        ) {
+          throw await buildCompanyHierarchyConflictError('replay')
+        }
+        const writesParent = restoresParent || !current
+        if (writesParent && restoredParentId && currentParentId !== restoredParentId) {
           await assertReplayParentAssignable(em, scope, before.entity.id, restoredParentId)
         }
       }
@@ -1274,7 +1291,7 @@ const updateCompanyCommand = {
       }
       return { entity, profile }
     }
-    const { entity, profile } = restoresParent
+    const { entity, profile } = needsHierarchyLock
       ? await withCompanyHierarchyLock(baseEm, scope, restoreCompany)
       : await restoreCompany(baseEm)
 
