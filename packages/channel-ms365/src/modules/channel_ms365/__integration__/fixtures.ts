@@ -29,7 +29,7 @@ const PASSWORD = 'Tc-Ms365-Fixture-1!'
 export interface Ms365Sandbox {
   token: string
   organizationId: string
-  saveClientCredentials: (credentials: Record<string, string>) => Promise<void>
+  saveClientCredentials: (credentials: Record<string, string | boolean>) => Promise<void>
   dispose: () => Promise<void>
 }
 
@@ -71,7 +71,7 @@ export async function createMs365Sandbox(request: APIRequestContext, label: stri
     const token = await getAuthToken(request, email, PASSWORD)
     expect(getTokenContext(token).organizationId, 'sandbox user is scoped to the sandbox organization').toBe(organizationId)
 
-    const saveClientCredentials = async (credentials: Record<string, string>) => {
+    const saveClientCredentials = async (credentials: Record<string, string | boolean>) => {
       const response = await apiRequest(request, 'PUT', `/api/integrations/${MS365_INTEGRATION_ID}/credentials`, {
         token,
         data: { credentials },
@@ -86,7 +86,7 @@ export async function createMs365Sandbox(request: APIRequestContext, label: stri
       dispose: async () => {
         // Clear the sandbox row before removing the organization so no
         // credential material outlives the fixture.
-        await saveClientCredentials({ clientId: '', clientSecret: '', tenantId: '', scopes: '' }).catch(() => undefined)
+        await saveClientCredentials({ clientId: '', clientSecret: '', tenantId: '', scopes: '', contactsImportEnabled: false }).catch(() => undefined)
         await dispose()
       },
     }

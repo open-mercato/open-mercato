@@ -1,0 +1,216 @@
+import { expect, test, type Page } from '@playwright/test'
+import {
+  CONTACTS_IMPORT_PAGE_PATH,
+  IMPORTER_FEATURES,
+  MANAGER_FEATURES,
+  TEST_SEAM_DISABLED_REASON,
+  connectContactsChannel,
+  createContactsImportSandbox,
+  createSandboxOrganization,
+  createSandboxUser,
+  disposeContactsImportSandbox,
+  drainContactsImportQueue,
+  integrationWorkersAreManaged,
+  isContactsTestSeamAvailable,
+  listImportIdsForUser,
+  loginAsSandboxUser,
+  namedContact,
+  readImport,
+  setContactsImportEnabled,
+  waitForImportStatus,
+  waitForImportTerminal,
+  type ContactsImportSandbox,
+  type ImportRecord,
+  type SandboxUser,
+} from './helpers/contactsImportFixtures'
+
+const CONTACT_IDS = ['ui12-1', 'ui12-2', 'ui12-3']
+const HIDDEN_PAGE_MS = 31_000
+const QUEUED_REASON =
+  'workers are auto-spawned (AUTO_SPAWN_WORKERS is not false), so the import leaves `queued` before the page can be asserted; run with AUTO_SPAWN_WORKERS=false'
+
+type Prepared = { importer: SandboxUser; names: string[] }
+
+async function prepare(sandbox: ContactsImportSandbox): Promise<Prepared> {
+  const organizationId = await createSandboxOrganization(sandbox, 'A')
+  const manager = await createSandboxUser(sandbox, { label: 'manager', organizationId, features: MANAGER_FEATURES })
+  const importer = await createSandboxUser(sandbox, { label: 'importer', organizationId, features: IMPORTER_FEATURES })
+  test.skip(!(await isContactsTestSeamAvailable(sandbox, importer)), TEST_SEAM_DISABLED_REASON)
+  const names = CONTACT_IDS.map((_contactId, index) => `Imp${index + 1}${sandbox.stamp.replace(/[^a-z0-9]/g, '')}`)
+  await setContactsImportEnabled(sandbox, manager, true)
+  await connectContactsChannel(sandbox, importer, {
+    contacts: CONTACT_IDS.map((contactId, index) =>
+      namedContact(contactId, names[index], 'Uitwelve', `${contactId}.${sandbox.stamp}@gmail.com`)),
+  })
+  return { importer, names }
+}
+
+async function selectAllContacts(page: Page): Promise<void> {
+  await page.goto(CONTACTS_IMPORT_PAGE_PATH, { waitUntil: 'domcontentloaded' })
+  for (const contactId of CONTACT_IDS) {
+    const checkbox = page.getByTestId(`contacts-import-select-${contactId}`)
+    await expect(checkbox).toBeEnabled({ timeout: 30_000 })
+    await checkbox.click()
+  }
+  await expect(page.getByTestId('contacts-import-selected-count')).toHaveText(`${CONTACT_IDS.length} selected`)
+}
+
+async function openConfirmDialog(page: Page) {
+  await page.getByRole('button', { name: `Import ${CONTACT_IDS.length} contacts` }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function waitForStartedImport(importer: SandboxUser): Promise<string> {
+  let importId: string | undefined
+  await expect
+    .poll(async () => {
+      importId = (await listImportIdsForUser(importer.id))[0]
+      return Boolean(importId)
+    }, { timeout: 30_000 })
+    .toBe(true)
+  return importId as string
+}
+
+function setPageVisibility(page: Page, state: 'hidden' | 'visible'): Promise<void> {
+  return page.evaluate((visibility) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility === 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+}
+
+function createdPersonIds(record: ImportRecord): string[] {
+  return record.results
+    .filter((entry) => entry.outcome === 'created' && typeof entry.personEntityId === 'string')
+    .map((entry) => entry.personEntityId as string)
+}
+
+/**
+ * TC-CHANNEL-MS365-012 — import from the review page and follow its progress.
+ *
+ * The review page starts an import, follows it through the progress job, and
+ * shows the result panel; its "Open imported people" link opens the People list
+ * filtered by `ids`, which renders an "Imported people (N)" chip and keeps the
+ * other URL parameters while the user searches and sorts. Also covers the
+ * "Import queued" Alert with cancel, and a completion that happens while the
+ * page is hidden. Fixtures live in a sandbox organization removed in `finally`.
+ */
+test.describe('TC-CHANNEL-MS365-012: contacts import progress and result', () => {
+  test('completes an import, lists outcomes, marks rows imported and opens the filtered People list', async ({ page, request }) => {
+    test.setTimeout(240_000)
+    let sandbox: ContactsImportSandbox | null = null
+    try {
+      sandbox = await createContactsImportSandbox(request, 'tc-ms365-012-result')
+      const { importer, names } = await prepare(sandbox)
+      await loginAsSandboxUser(page, importer)
+      await selectAllContacts(page)
+      const dialog = await openConfirmDialog(page)
+      await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+      await expect(page.getByText(`Import started for ${CONTACT_IDS.length} contacts.`)).toBeVisible({ timeout: 20_000 })
+
+      const importId = await waitForStartedImport(importer)
+      const record = await waitForImportTerminal(sandbox, importer, importId)
+      expect(record).toMatchObject({ status: 'completed', createdCount: CONTACT_IDS.length })
+      const personIds = createdPersonIds(record)
+      expect(personIds).toHaveLength(CONTACT_IDS.length)
+
+      const resultPanel = page.getByTestId('contacts-import-result')
+      await expect(resultPanel).toBeVisible({ timeout: 60_000 })
+      await expect(resultPanel).toContainText('Import result')
+      await expect(resultPanel).toContainText(`${CONTACT_IDS.length} imported, 0 skipped, 0 failed`)
+      for (const contactId of CONTACT_IDS) {
+        const row = page.getByRole('row').filter({ has: page.getByTestId(`contacts-import-select-${contactId}`) })
+        await expect(row.getByText('Imported', { exact: true })).toBeVisible({ timeout: 30_000 })
+      }
+
+      await resultPanel.getByRole('link', { name: 'Open imported people' }).click()
+      await expect(page).toHaveURL(/\/backend\/customers\/people\?/)
+      const landedIds = (new URL(page.url()).searchParams.get('ids') ?? '').split(',').filter(Boolean).sort()
+      expect(landedIds).toEqual([...personIds].sort())
+
+      const chip = page.getByTestId('customers-people-ids-filter-chip')
+      await expect(chip).toBeVisible({ timeout: 30_000 })
+      await expect(chip).toContainText(`Imported people (${CONTACT_IDS.length})`)
+      for (const name of names) {
+        await expect(page.getByText(`${name} Uitwelve`).first()).toBeVisible({ timeout: 30_000 })
+      }
+      await expect(page.locator('table tbody tr')).toHaveCount(CONTACT_IDS.length)
+
+      const searchInput = page.getByPlaceholder(/Search by name/i)
+      await searchInput.fill(names[0])
+      await expect.poll(() => new URL(page.url()).searchParams.get('search'), { timeout: 15_000 }).toBe(names[0])
+      expect(new URL(page.url()).searchParams.get('ids')?.split(',').sort()).toEqual([...personIds].sort())
+      await expect(page.locator('table tbody tr')).toHaveCount(1, { timeout: 15_000 })
+
+      await page.locator('table').getByRole('button', { name: 'Name', exact: true }).click()
+      await expect.poll(() => new URL(page.url()).searchParams.get('sortField'), { timeout: 15_000 }).toBe('name')
+      const sortedUrl = new URL(page.url())
+      expect(sortedUrl.searchParams.get('search')).toBe(names[0])
+      expect(sortedUrl.searchParams.get('ids')?.split(',').sort()).toEqual([...personIds].sort())
+
+      await chip.getByRole('button', { name: 'Show all people' }).click()
+      await expect(chip).toBeHidden()
+      await expect.poll(() => new URL(page.url()).searchParams.get('ids'), { timeout: 15_000 }).toBeNull()
+      expect(new URL(page.url()).searchParams.get('search')).toBe(names[0])
+    } finally {
+      await disposeContactsImportSandbox(sandbox)
+    }
+  })
+
+  test('shows the result panel when an import finished while the page was hidden for more than 30 seconds', async ({ page, request }) => {
+    test.setTimeout(240_000)
+    let sandbox: ContactsImportSandbox | null = null
+    try {
+      sandbox = await createContactsImportSandbox(request, 'tc-ms365-012-hidden')
+      const { importer } = await prepare(sandbox)
+      await loginAsSandboxUser(page, importer)
+      await selectAllContacts(page)
+      const dialog = await openConfirmDialog(page)
+      await setPageVisibility(page, 'hidden')
+      await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+
+      const importId = await waitForStartedImport(importer)
+      const record = await waitForImportTerminal(sandbox, importer, importId)
+      expect(record.status).toBe('completed')
+      await page.waitForTimeout(HIDDEN_PAGE_MS)
+      await setPageVisibility(page, 'visible')
+
+      const resultPanel = page.getByTestId('contacts-import-result')
+      await expect(resultPanel).toBeVisible({ timeout: 30_000 })
+      await expect(resultPanel).toContainText(`${CONTACT_IDS.length} imported, 0 skipped, 0 failed`)
+    } finally {
+      await disposeContactsImportSandbox(sandbox)
+    }
+  })
+
+  test('a queued import shows the Import queued Alert and can be cancelled from the page', async ({ page, request }) => {
+    test.setTimeout(180_000)
+    test.fixme(integrationWorkersAreManaged(), QUEUED_REASON)
+    let sandbox: ContactsImportSandbox | null = null
+    try {
+      sandbox = await createContactsImportSandbox(request, 'tc-ms365-012-queued')
+      const { importer } = await prepare(sandbox)
+      await loginAsSandboxUser(page, importer)
+      await selectAllContacts(page)
+      const dialog = await openConfirmDialog(page)
+      await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+
+      const importId = await waitForStartedImport(importer)
+      expect((await readImport(sandbox, importer, importId)).status).toBe('queued')
+      const active = page.getByTestId('contacts-import-active')
+      await expect(active).toBeVisible({ timeout: 30_000 })
+      await expect(active).toContainText('Import queued')
+      await active.getByRole('button', { name: 'Cancel import' }).click()
+
+      const cancelled = await waitForImportStatus(sandbox, importer, importId, ['cancelled'], { drain: false })
+      expect(cancelled.status).toBe('cancelled')
+      await expect(active).toBeHidden({ timeout: 30_000 })
+      await drainContactsImportQueue()
+      expect((await readImport(sandbox, importer, importId)).createdCount).toBe(0)
+    } finally {
+      await disposeContactsImportSandbox(sandbox)
+    }
+  })
+})

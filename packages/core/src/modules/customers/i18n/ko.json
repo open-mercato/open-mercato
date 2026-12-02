@@ -3155,7 +3155,7 @@
   "customers.search.link.openTodo": "할 일 열기",
   "customers.search.link.viewCustomer": "고객 보기",
   "customers.settings.freeMailDomains.additional": "추가 무료 메일 도메인",
-  "customers.settings.freeMailDomains.additionalHelp": "한 줄에 도메인 하나씩 입력하세요. 예: poczta.fm",
+  "customers.settings.freeMailDomains.additionalHelp": "한 줄에 도메인 하나씩 입력하세요. 예: posteo.de",
   "customers.settings.freeMailDomains.defaults": "기본 무료 메일 도메인",
   "customers.settings.freeMailDomains.description": "이 도메인의 이메일 주소는 회사를 제안하지 않습니다. 연락처 가져오기 기능은 이 목록을 사용해 연락처에 제안할 회사를 결정합니다.",
   "customers.settings.freeMailDomains.effective": "적용 중인 무료 메일 도메인: {count}",

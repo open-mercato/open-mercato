@@ -3155,7 +3155,7 @@
   "customers.search.link.openTodo": "Open todo",
   "customers.search.link.viewCustomer": "View customer",
   "customers.settings.freeMailDomains.additional": "Additional free-mail domains",
-  "customers.settings.freeMailDomains.additionalHelp": "One domain per line, for example poczta.fm.",
+  "customers.settings.freeMailDomains.additionalHelp": "One domain per line, for example posteo.de.",
   "customers.settings.freeMailDomains.defaults": "Default free-mail domains",
   "customers.settings.freeMailDomains.description": "Email addresses at these domains never suggest a company. Contact importers use this list to decide which company to suggest for a contact.",
   "customers.settings.freeMailDomains.effective": "Effective free-mail domains: {count}",

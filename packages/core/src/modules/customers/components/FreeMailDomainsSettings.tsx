@@ -238,7 +238,7 @@ export function FreeMailDomainsSettings() {
               </div>
               <FormField
                 label={t('customers.settings.freeMailDomains.additional', 'Additional free-mail domains')}
-                description={t('customers.settings.freeMailDomains.additionalHelp', 'One domain per line, for example poczta.fm.')}
+                description={t('customers.settings.freeMailDomains.additionalHelp', 'One domain per line, for example posteo.de.')}
                 error={fieldErrors.length ? fieldErrors.join(' ') : undefined}
               >
                 <Textarea

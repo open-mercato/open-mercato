@@ -3155,7 +3155,7 @@
   "customers.search.link.openTodo": "Otwórz zadanie",
   "customers.search.link.viewCustomer": "Zobacz klienta",
   "customers.settings.freeMailDomains.additional": "Dodatkowe domeny darmowej poczty",
-  "customers.settings.freeMailDomains.additionalHelp": "Jedna domena w wierszu, na przykład poczta.fm.",
+  "customers.settings.freeMailDomains.additionalHelp": "Jedna domena w wierszu, na przykład posteo.de.",
   "customers.settings.freeMailDomains.defaults": "Domyślne domeny darmowej poczty",
   "customers.settings.freeMailDomains.description": "Adresy e-mail w tych domenach nigdy nie sugerują firmy. Importery kontaktów używają tej listy, aby zdecydować, jaką firmę zasugerować dla kontaktu.",
   "customers.settings.freeMailDomains.effective": "Obowiązujące domeny darmowej poczty: {count}",

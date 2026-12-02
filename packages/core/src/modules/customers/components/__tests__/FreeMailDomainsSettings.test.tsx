@@ -40,9 +40,9 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
 
 const loaded = {
   defaults: ['gmail.com', 'wp.pl'],
-  additional: ['poczta.fm'],
+  additional: ['posteo.de'],
   excluded: [],
-  effective: ['gmail.com', 'wp.pl', 'poczta.fm'],
+  effective: ['gmail.com', 'wp.pl', 'posteo.de'],
   updatedAt: '2026-12-01T10:00:00.000Z',
 }
 
@@ -60,9 +60,9 @@ describe('FreeMailDomainsSettings', () => {
         status: 200,
         result: {
           defaults: loaded.defaults,
-          additional: ['poczta.fm', 'o2.pl'],
+          additional: ['posteo.de', 'o2.pl'],
           excluded: ['wp.pl'],
-          effective: ['gmail.com', 'poczta.fm', 'o2.pl'],
+          effective: ['gmail.com', 'posteo.de', 'o2.pl'],
           updatedAt: '2026-12-02T10:00:00.000Z',
         },
       }
@@ -72,21 +72,21 @@ describe('FreeMailDomainsSettings', () => {
 
     expect(await screen.findByText('Effective free-mail domains: 3')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Exclude wp.pl' }))
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'poczta.fm\no2.pl' } })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'posteo.de\no2.pl' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
 
     await waitFor(() => expect(flash).toHaveBeenCalledWith('Free-mail domains saved.', 'success'))
     expect(runMutationMock).toHaveBeenCalledWith(
       expect.objectContaining({
         context: expect.objectContaining({ resourceKind: 'customers.settings', retryLastMutation: expect.any(Function) }),
-        mutationPayload: { additional: ['poczta.fm', 'o2.pl'], excluded: ['wp.pl'] },
+        mutationPayload: { additional: ['posteo.de', 'o2.pl'], excluded: ['wp.pl'] },
       }),
     )
     expect(apiCallMock).toHaveBeenCalledWith(
       SETTINGS_PATH,
       expect.objectContaining({
         method: 'PUT',
-        body: JSON.stringify({ additional: ['poczta.fm', 'o2.pl'], excluded: ['wp.pl'] }),
+        body: JSON.stringify({ additional: ['posteo.de', 'o2.pl'], excluded: ['wp.pl'] }),
       }),
     )
     expect(Object.values(scopedHeaders[0])).toContain('2026-12-01T10:00:00.000Z')
@@ -130,7 +130,7 @@ describe('FreeMailDomainsSettings', () => {
 
     renderWithProviders(<FreeMailDomainsSettings />)
 
-    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'poczta.fm\nbad_domain!' } })
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'posteo.de\nbad_domain!' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
 
     expect(await screen.findByText('bad_domain!: Enter a valid domain name')).toBeTruthy()

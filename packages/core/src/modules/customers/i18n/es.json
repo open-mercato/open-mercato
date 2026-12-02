@@ -3155,7 +3155,7 @@
   "customers.search.link.openTodo": "Abrir tarea",
   "customers.search.link.viewCustomer": "Ver cliente",
   "customers.settings.freeMailDomains.additional": "Dominios de correo gratuito adicionales",
-  "customers.settings.freeMailDomains.additionalHelp": "Un dominio por línea, por ejemplo poczta.fm.",
+  "customers.settings.freeMailDomains.additionalHelp": "Un dominio por línea, por ejemplo posteo.de.",
   "customers.settings.freeMailDomains.defaults": "Dominios de correo gratuito predeterminados",
   "customers.settings.freeMailDomains.description": "Las direcciones de correo de estos dominios nunca sugieren una empresa. Los importadores de contactos usan esta lista para decidir qué empresa sugerir para un contacto.",
   "customers.settings.freeMailDomains.effective": "Dominios de correo gratuito vigentes: {count}",
