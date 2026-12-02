@@ -1,6 +1,6 @@
 # CRM company hierarchy
 
-**Date:** 2026-10-22 · **Status:** Draft · **Issue:** [#7700](https://github.com/open-mercato/open-mercato/issues/7700)
+**Date:** 2026-10-22 · **Status:** Implemented (pending upstream review) · **Issues:** [#8389](https://github.com/open-mercato/open-mercato/issues/8389) (feature request), [#7700](https://github.com/open-mercato/open-mercato/issues/7700) (CRM field model, closed)
 
 ## 📝 TLDR
 
@@ -14,6 +14,26 @@ Add an optional parent company to the existing customers company aggregate, with
 | H2 | Does parentage imply permissions or shared ownership? | No. Read and mutation access remain scoped to the current organization and tenant; no inheritance. |
 | H3 | What happens when a parent with stored child references is deleted? | Extend existing company-dependency rejection for every persisted child profile, including inactive/soft-deleted rows. Require explicit reparent/unlink or the existing child-delete operation first; never silently detach children. |
 | H4 | How large can a hierarchy become? | At most 32 ancestors, direct children paginated at 100. A simple tree/list is enough; no graph library or whole-tree download. |
+| H5 | Which writes take the topology lock? | Only writes that can change topology: create with a non-null parent, update whose payload carries a `parentCompanyId` that differs from the stored parent (an unlocked pre-read; the comparison is repeated under the lock), every company delete, create-undo (it deletes), and create-redo / delete-undo / update-undo whose snapshot restores a parent. Updates without the key, or re-sending the current parent (the edit form always sends it), keep their existing transaction, so unrelated edits and imports are never serialized. A concurrent reparent between the pre-read and the write bumps `updatedAt`, so the stale edit still hits the optimistic lock. |
+| H6 | How are children ordered? | `created_at ASC, id ASC`. `customer_entities.display_name` is encrypted at rest, so a name order would need every child decrypted per page. Creation order is stable, SQL-pageable and index-backed. |
+| H7 | What does "at most 32 ancestors" mean for a moved subtree? | No company may have more than 32 ancestors. Attaching company C under P requires `ancestors(P) + 1 + height(subtree of C) ≤ 32`, where height counts levels below C. |
+| H8 | Roll-up views (deals/contacts of all descendants, requested in #8389)? | Out of scope. Parentage stays descriptive; roll-ups are a follow-up that can build on the bounded descendant query. |
+
+## Pre-implementation audit — 2026-12-02
+
+Audited against `upstream/main` `8f477e3f83`; no open PR implemented the hierarchy (#8007 was a closed spec PR; #8389 is the open feature request). Findings and resolutions:
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | Detail → `PUT` round-trips send `profile: {...}`; `normalizeCompanyProfilePayload` rejects unknown profile keys, so `profile.parentCompanyId` would turn every round-trip into a 400. | Accept `parentCompanyId` in the profile allow-list (top-level value wins, as for other keys). |
+| 2 | An FK written only in migration SQL is not in ORM metadata, so the next `yarn db:generate` would try to drop it. | Declare it as `@ManyToOne(() => CustomerEntity, { mapToPk: true, fieldName: 'parent_company_id', nullable: true, deleteRule: 'restrict' })` (same pattern as ledger lines): the property stays a plain UUID string and the FK lives in metadata and snapshot. |
+| 3 | Lock-held "immutable snapshots" had no carrier: `prepare`/`captureAfter` run outside the command transaction, and the result object is the only thing `buildLog` sees. | Topology writes load full before/after snapshots with the lock's `txEm` and pass them to `captureAfter`/`buildLog` through a module-private `WeakMap` keyed by the result object, so they are never serialized into HTTP responses. Non-topology writes keep the existing unlocked snapshots. |
+| 4 | Error contract for lock failures was prose only. | Lock `deadline` / `transient_db` → `409 { code: 'company_hierarchy_conflict' }` (retryable); `commit_unknown` → `503 { code: 'company_hierarchy_commit_unknown' }` (re-read before retry). |
+| 5 | Person target / soft-deleted target status was unspecified. | Missing, soft-deleted, non-company and out-of-scope parents are the same `404` with a `parentCompanyId` field error. |
+| 6 | Undo payloads written before this feature have no `parentCompanyId`. | A missing key means "leave the parent unchanged"; only an explicit value (including `null`) is restored. |
+| 7 | "Inactive parent is labeled inactive" needs the flag on the wire. | `CompanyRef` gains `isActive: boolean` (additive). |
+| 8 | The detail page that owns the form is `companies-v2/[id]` (the list links there); the classic page is legacy. | Picker on the create form and the v2 detail form (new `hierarchy` group, existing group IDs unchanged); the Hierarchy section is a new `hierarchy` tab on the v2 page. |
+| 9 | Relationships spec (#9503) consumes `GET /companies/{id}/hierarchy` read-only. | Shape kept exactly (`parent`, `ancestors`, `children`, `page`, `pageSize`, `total`); no write path besides the company form; no second parent column. |
 
 ## 📝 Overview and Problem Statement
 
@@ -62,9 +82,9 @@ After commit, existing company CRUD/query-index events and cache invalidation re
 |---|---|
 | `POST /api/customers/companies` | Optional `parentCompanyId: UUID|null`, same manage guard and create response. |
 | `PUT /api/customers/companies` | Optional `parentCompanyId: UUID|null`, company `updatedAt` lock token, same update response plus existing fresh token. |
-| `GET /api/customers/companies` | Add nullable `parent_company_id`; optional `parentCompanyId` UUID query filters direct children before pagination, count, and export. |
+| `GET /api/customers/companies` | Add nullable `parent_company_id` and `is_active` (the picker labels inactive companies); optional `parentCompanyId` UUID query filters direct children before pagination, count, and export. |
 | `GET /api/customers/companies/[id]` | Add `profile.parentCompanyId`; no replacement of existing `company`, `profile`, people or deals fields. |
-| `GET /api/customers/companies/[id]/hierarchy` | New read-only route: `{ parent: CompanyRef|null, ancestors: CompanyRef[], children: CompanyRef[], page, pageSize, total }`, with `CompanyRef={id,displayName,updatedAt}`. Ancestors root-first, maximum 32; direct children default 20/max 100, stable name/ID order. |
+| `GET /api/customers/companies/[id]/hierarchy` | New read-only route: `{ parent: CompanyRef|null, ancestors: CompanyRef[], children: CompanyRef[], page, pageSize, total }`, with `CompanyRef={id,displayName,isActive,updatedAt}`. Ancestors root-first, maximum 32; direct children default 20/max 100, ordered `created_at ASC, id ASC` (see H6). |
 
 The hierarchy route requires `customers.companies.view`; writes reuse `customers.companies.manage`. Scope derives from auth/selected organization and is applied to every recursive query and relation lookup. Missing/inaccessible target IDs are indistinguishable 404s. Invalid UUID/self-link/depth errors are translated field errors (400); cycles and competing topology changes produce 409 with stable `company_hierarchy_conflict` code; ordinary stale update remains the platform optimistic-lock 409. Parent deletion retains its established 422 response shape/code. All routes export `metadata`/`openApi`; existing CRUD routes keep `makeCrudRoute` and indexing.
 
@@ -72,7 +92,7 @@ The picker uses the companies list search and excludes the current ID; exclusion
 
 ## 📝 UI/UX and Frontend Architecture Contract
 
-Add Parent company to existing company create/detail forms, with a searchable `LookupSelect` and explicit clear action. The detail page has a Hierarchy section showing breadcrumb-like ancestors, current company, and a paginated `DataTable` of direct children. On narrow screens the same navigation becomes a vertical list; no horizontal canvas. Keep existing company form group IDs and injection spots.
+Add Parent company to existing company create/detail forms, with a searchable `LookupSelect` and explicit clear action. Inactive companies are labeled in the result list (`rightLabel`) and in the selected value. The detail page has a Hierarchy section showing breadcrumb-like ancestors, current company, and a paginated `DataTable` of direct children. On narrow screens the same navigation becomes a vertical list; no horizontal canvas. Keep existing company form group IDs and injection spots.
 
 Use `CrudForm`, `apiCall` helpers, `LoadingMessage`, `ErrorMessage`, `EmptyState`, semantic tokens, i18n in all five locales, and labeled icons. Existing versions travel through form updates/deletes; non-form mutation actions use guarded mutation/scoped optimistic headers and conflict surfaces. Escape cancels and Cmd/Ctrl+Enter submits dialogs.
 
@@ -105,13 +125,40 @@ An archived but live parent stays selectable and is labeled inactive. A child be
 
 Self-contained fixtures cover company create/update/list/detail and the new hierarchy GET, permissions, tenant/org isolation, nullable/omitted/same-value parent inputs, invalid person target, inactive parent and deleted target. Race tests run reciprocal moves and attach/delete concurrently and assert exactly one valid result. Test subtree depth, self/cycles, preexisting corruption, 409 recovery, undo/redo after reparent/delete, dependency 422, and cache refresh for old/new parents. Browser tests cover company create and detail picker, empty state, 100+ children pagination, narrow viewport, keyboard submit/cancel, hydration and stale-save conflict. Every fixture is cleaned up in finally/teardown in reverse dependency order.
 
+## Final Compliance Report — 2026-12-02 (implementation)
+
+Implementation matches the contract above with the recorded deltas (H5 same-parent short-circuit, H6 creation ordering, `isActive` on `CompanyRef`, `is_active` on the list). Additive only: one nullable column, one FK, one index, one new GET route, optional request/response fields, a new form group and tab; no existing group, tab, spot, event or route was renamed or removed. No cross-module ORM relation, new DI key, ACL feature, package or dependency. Labels are decrypted with `findWithDecryption`; every query carries tenant and organization predicates.
+
 ## Final Compliance Report — 2026-10-22
 
 Reviewed root, core/customers, shared, UI/backend, cache/events, QA/specs rules and backward-compatibility contract. Fresh-context review passed cohesion and identified unlocked audit snapshots plus an undefined deleted-record recovery. Both are resolved with lock-held immutable snapshots and the explicit parent-first undo sequence matching current physical deletion. One capability, no cross-module relation, aggregate versioning, scoped recursive reads, encrypted labels, standard UI and full tests are specified. Data/API/UI and replay use the same graph invariant. Runtime validation remains implementation work. Verdict: ready for design review.
 
+## Implementation Status — 2026-12-02
+
+| Phase | Status | Where |
+|---|---|---|
+| 1. Schema and read seam | Done | `data/entities.ts` (`parentCompanyId`, `@ManyToOne(..., { mapToPk: true, deleteRule: 'restrict' })`), `migrations/Migration20261202152555_customers.ts` + snapshot, `lib/companyHierarchy.ts`, `api/companies/[id]/hierarchy/route.ts` |
+| 2. Protect writes and replay | Done | `commands/companies.ts` (topology lock, validation, lock-held snapshots via `WeakMap`, undo/redo, delete blocker `childCompanies`) |
+| 3. Existing API flows | Done | `api/companies/route.ts` (`parentCompanyId` filter, `parent_company_id`, `is_active`), `api/companies/payload.ts`, `api/companies/[id]/route.ts`, `data/validators.ts` |
+| 4. Navigation UI | Done | `components/CompanyParentField.tsx`, `components/detail/CompanyHierarchySection.tsx`, `components/formConfig.tsx` (new `hierarchy` group), create page, v2 detail page (`hierarchy` tab), i18n in en/pl/de/es/ko |
+| 5. Verify release | Partial | See below |
+
+Test coverage shipped:
+
+- Unit: `lib/__tests__/companyHierarchy.test.ts`, `commands/__tests__/companyHierarchy.commands.test.ts`, `api/companies/[id]/hierarchy/__tests__/route.test.ts`, `components/__tests__/{companyHierarchyForm,CompanyParentField}.test.ts(x)`, `components/detail/__tests__/{CompanyHierarchySection,CompanyDetailTabs}.test.tsx`.
+- Postgres (opt-in, `OM_CUSTOMERS_HIERARCHY_PG_URL`): `lib/__tests__/companyHierarchy.pg.test.ts` runs the real migration and recursive CTEs in a temporary schema (ancestors, subtree height, cycle detection, FK restrict).
+- Integration: `TC-CRM-8389-company-hierarchy-api.spec.ts` (create/list filter/detail/hierarchy paging, omitted/same/null parent, self-link 400, cycle 409, person and missing target 404, delete 422 until the child is gone, undo of a reparent, 404/400 on the hierarchy GET) and `TC-CRM-8389-company-hierarchy-ui.spec.ts` (picker on the v2 detail form, breadcrumb navigation, children list).
+
+Deferred, with reason:
+
+- No multi-connection race test (reciprocal moves, attach/delete). Serialization relies on the shared `withAdvisoryXactLock` helper; command tests assert every topology path goes through `withCompanyHierarchyLock`, and the cycle/depth checks run against real Postgres in the opt-in test.
+- Tenant/organization isolation is covered by scoped queries and route unit tests; no cross-tenant integration fixture (the harness has no second-tenant helper).
+- Browser coverage of 100+ children pagination, narrow viewport, bundle-size comparison and the client-boundary check were not run.
+
 ## Changelog
 
 - 2026-10-22 — Initial autonomous specification; split hierarchy, fixed concurrent cycle/delete behavior, and addressed independent review of audit snapshot races and actual physical-delete recovery.
+- 2026-12-02 — Pre-implementation audit (findings 1–9, H5–H8) and implementation of all five phases: nullable `parent_company_id` with FK/index, topology lock and validation in company commands, hierarchy GET, list filter, parent picker and Hierarchy tab, i18n in five locales, unit/Postgres/integration tests. `CompanyRef` gained `isActive`; children are ordered by creation; the companies list exposes `is_active`.
 
 ## 📋 Phasing and Implementation Plan
 
