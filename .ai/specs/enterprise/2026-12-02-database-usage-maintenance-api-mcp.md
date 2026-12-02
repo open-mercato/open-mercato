@@ -162,4 +162,4 @@ None. The settings page is unchanged. API-key creation uses the existing Setting
 ## Changelog
 
 - 2026-12-02 — Initial spec (autonomous).
-- 2026-12-02 — User decision recorded (Q8): HTTP routes stay strict; organization-carrying keys, including chat session keys with a selected organization, get 403. Other defaults (Q1–Q7) confirmed as implemented.
+- 2026-12-02 — User decision recorded (Q8): HTTP routes stay strict; organization-carrying keys, including chat session keys with a selected organization, get 403. Other defaults (Q1–Q7) remain the posted defaults; the user has not overridden them.
