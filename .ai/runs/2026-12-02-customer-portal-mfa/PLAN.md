@@ -45,7 +45,8 @@
 | 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | done | pending |
 | 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | done | pending |
 | 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | done | pending |
-| 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | pending |
+| 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | e8312d0217 |
+| 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | pending |
 
 ## Goal
 

@@ -100,6 +100,7 @@ test.describe('TC-SEC-PORTAL-015: admin portal MFA reset and portal policy form'
       expect(statusAfterReset.status).toBe(200)
       expect(statusAfterReset.body.enrolled).toBe(false)
 
+      await setAuthCookie(page, organization.superadminToken)
       await page.goto('/backend/security/enforcement/create')
       const audienceSelect = page.getByTestId('enforcement-audience-select')
       await expect(audienceSelect).toBeVisible({ timeout: 20_000 })

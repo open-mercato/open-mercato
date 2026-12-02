@@ -184,7 +184,7 @@ test.describe('TC-SEC-PORTAL-012: portal passkey enrolment and sign-in', () => {
       }
 
       await signInThroughPortalUi(page, baseUrl, orgSlug, fixture)
-      await page.getByRole('button', { name: 'Use passkey', exact: true }).click()
+      await page.getByRole('button', { name: 'Verify with passkey', exact: true }).click()
       await page.waitForURL(new RegExp(`/${orgSlug}/portal/dashboard`), { timeout: 15_000 })
       await expect(page.getByTestId('portal-nav-ready')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 })
       await expect(page.getByRole('link', { name: 'Log In' })).toHaveCount(0)
