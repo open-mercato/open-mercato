@@ -283,10 +283,10 @@ test('run verifies human-triage-accepted provenance on ready_for_review and fail
     assert.equal(decision.kind, 'reject-accepted')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment', 'addLabels'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'addLabels', 'createComment'],
     )
     assert.equal(calls[2].params.name, HUMAN_TRIAGE_ACCEPTED_LABEL)
-    assert.deepEqual(calls[4].params.labels, [NEEDS_TRIAGE_LABEL])
+    assert.deepEqual(calls[3].params.labels, [NEEDS_TRIAGE_LABEL])
   }
 
   // 2. Label present with no timeline event -> fail closed: removed, commented, and needs-triage added
@@ -301,9 +301,9 @@ test('run verifies human-triage-accepted provenance on ready_for_review and fail
     assert.equal(decision.kind, 'reject-accepted')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment', 'addLabels'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'addLabels', 'createComment'],
     )
-    assert.equal(calls[3].params.body, formatUnauthorizedAcceptanceComment('unknown'))
+    assert.equal(calls[4].params.body, formatUnauthorizedAcceptanceComment('unknown'))
   }
 
   // 3. Label verified as applied by a non-bot core-team human -> noop
@@ -373,7 +373,7 @@ test('run verifies human-triage-accepted provenance on ready_for_review and fail
     assert.equal(decision.kind, 'reject-accepted')
     assert.deepEqual(
       calls.map((c) => c.method),
-      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'createComment', 'addLabels'],
+      ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'addLabels', 'createComment'],
     )
   }
 })
@@ -625,6 +625,30 @@ test('delayed labeled events use the actor who applied the current acceptance', 
   }
 })
 
+test('restores needs-triage when external acceptance is removed or rejected', async () => {
+  for (const [action, labels, expectedCalls] of [
+    ['unlabeled', [], ['listLabelsOnIssue', 'addLabels']],
+    ['unlabeled', [HUMAN_TRIAGE_ACCEPTED_LABEL], ['listLabelsOnIssue']],
+    ['labeled', [HUMAN_TRIAGE_ACCEPTED_LABEL], ['listLabelsOnIssue', 'listEvents', 'removeLabel', 'addLabels', 'createComment']],
+  ] as const) {
+    const { github, calls } = fakeGithub([...labels], {
+      events: [acceptanceEvent({ login: 'some-bot[bot]', type: 'Bot' })],
+    })
+    await run({
+      github,
+      core: fakeCore().core,
+      coreTeam: CORE_TEAM,
+      context: {
+        repo: REPO,
+        payload: { action, label: { name: HUMAN_TRIAGE_ACCEPTED_LABEL }, pull_request: makePr() },
+      },
+    })
+    assert.deepEqual(calls.map((call) => call.method), expectedCalls)
+    const addCall = calls.find((call) => call.method === 'addLabels')
+    if (addCall) assert.deepEqual(addCall.params.labels, [NEEDS_TRIAGE_LABEL])
+  }
+})
+
 test('labeled human-triage-accepted by a core-team human removes needs-triage only if human-triage-accepted is still present', () => {
   const decision = decide({
     action: 'labeled',
@@ -725,7 +749,7 @@ test('run executes addLabels, unauthorized-acceptance rejection, and valid accep
 
   // 3. Unauthorized human-triage-accepted already removed concurrently (404) -> skips comment
   {
-    const { github, calls } = fakeGithub([HUMAN_TRIAGE_ACCEPTED_LABEL], { removeStatus: 404, events: [acceptanceEvent({ login: 'some-bot[bot]', type: 'Bot' })] })
+    const { github, calls } = fakeGithub([NEEDS_TRIAGE_LABEL, HUMAN_TRIAGE_ACCEPTED_LABEL], { removeStatus: 404, events: [acceptanceEvent({ login: 'some-bot[bot]', type: 'Bot' })] })
     const { core } = fakeCore()
     const context: TriageContext = {
       repo: REPO,
@@ -951,7 +975,7 @@ test('workflow security properties: pull_request_target, exact permissions allow
   const types = (typesLine.match(/\[([^\]]+)\]/)?.[1] ?? '')
     .split(',')
     .map((s) => s.trim())
-  assert.deepEqual(types, ['opened', 'reopened', 'ready_for_review', 'synchronize', 'labeled'])
+  assert.deepEqual(types, ['opened', 'reopened', 'ready_for_review', 'synchronize', 'labeled', 'unlabeled'])
 
   // 2. No concurrency block
   assert.equal(lines.some((line) => /^\s*concurrency:/.test(line)), false)

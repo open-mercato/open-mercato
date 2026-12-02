@@ -230,7 +230,7 @@ export function decide({
     return { kind: 'skip', reason: 'not a pull request event' }
   }
 
-  if (action === 'opened' || action === 'reopened' || action === 'ready_for_review') {
+  if (action === 'opened' || action === 'reopened' || action === 'ready_for_review' || action === 'unlabeled') {
     if (isSameRepoStabilizeBranch(pullRequest, repo)) {
       return { kind: 'skip', reason: 'same-repository stabilize/ branch' }
     }
@@ -245,6 +245,9 @@ export function decide({
       return { kind: 'noop', reason: `author @${author} is in prTriage.trustedBots` }
     }
     if (labels.includes(HUMAN_TRIAGE_ACCEPTED_LABEL)) {
+      if (action === 'unlabeled') {
+        return { kind: 'noop', reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} is present after the removal event` }
+      }
       if (acceptanceVerification?.verified) {
         return {
           kind: 'noop',
@@ -309,6 +312,12 @@ export function decide({
       kind: 'reject-accepted',
       label: HUMAN_TRIAGE_ACCEPTED_LABEL,
       actor: acceptanceVerification?.actor ?? 'unknown',
+      addNeedsTriage:
+        !labels.includes(NEEDS_TRIAGE_LABEL) &&
+        !pullRequest.draft &&
+        !isSameRepoStabilizeBranch(pullRequest, repo) &&
+        !isCoreTeamLogin(pullRequest.user?.login, coreTeam) &&
+        !isTrustedBotLogin(pullRequest.user?.login, trustedBots),
       reason: `${HUMAN_TRIAGE_ACCEPTED_LABEL} lacks verified human acceptance provenance`,
     }
   }
@@ -398,7 +407,7 @@ export async function run({
     core.info(`Skipping: ${decision.reason}`)
     return decision
   }
-  if (action === 'labeled' && label?.name !== HUMAN_TRIAGE_ACCEPTED_LABEL) {
+  if ((action === 'labeled' || action === 'unlabeled') && label?.name !== HUMAN_TRIAGE_ACCEPTED_LABEL) {
     const decision: TriageDecision = {
       kind: 'noop',
       reason: `label ${label?.name ?? '(unknown)'} is not ${HUMAN_TRIAGE_ACCEPTED_LABEL}`,
@@ -406,7 +415,7 @@ export async function run({
     core.info(`#${pullRequest.number}: noop (${decision.reason})`)
     return decision
   }
-  if (action === 'opened' || action === 'reopened' || action === 'ready_for_review') {
+  if (action === 'opened' || action === 'reopened' || action === 'ready_for_review' || action === 'unlabeled') {
     if (isSameRepoStabilizeBranch(pullRequest, repo)) {
       const decision: TriageDecision = { kind: 'skip', reason: 'same-repository stabilize/ branch' }
       core.info(`#${pullRequest.number}: skipping (${decision.reason})`)
@@ -505,16 +514,16 @@ export async function run({
       removed = false
       core.info(`#${pullRequest.number}: ${decision.label} was already gone; skipping comment`)
     }
+    if (decision.addNeedsTriage) {
+      await github.rest.issues.addLabels({ ...issue, labels: [NEEDS_TRIAGE_LABEL] })
+      core.info(`#${pullRequest.number}: added ${NEEDS_TRIAGE_LABEL} (${decision.reason})`)
+    }
     if (removed) {
       await github.rest.issues.createComment({
         ...issue,
         body: formatUnauthorizedAcceptanceComment(decision.actor),
       })
       core.info(`#${pullRequest.number}: removed ${decision.label} and commented (${decision.reason})`)
-    }
-    if (decision.addNeedsTriage) {
-      await github.rest.issues.addLabels({ ...issue, labels: [NEEDS_TRIAGE_LABEL] })
-      core.info(`#${pullRequest.number}: added ${NEEDS_TRIAGE_LABEL} (${decision.reason})`)
     }
     if (!removed && !decision.addNeedsTriage) {
       return { kind: 'noop', reason: `${decision.label} was already gone` }

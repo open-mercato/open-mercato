@@ -47,7 +47,8 @@ the PR: (1) current-head triage is done, and (2) for an external PR, a human has
    reason. `human-triage-accepted` replaces the old `accepted` label. Labels or approvals from bots
    or automation accounts — including `prTriage.trustedBots` — never count as that decision: when a
    non-core account or any bot applies `human-triage-accepted`, the workflow removes it again and
-   comments why. An external PR also still needs a human approval to merge. Core-team PRs are
+   comments why. Removing or rejecting acceptance restores `needs-triage` for ready external PRs.
+   An external PR also still needs a human approval to merge. Core-team PRs are
    accepted by default and skip the acceptance step.
 
 ## Label groups
