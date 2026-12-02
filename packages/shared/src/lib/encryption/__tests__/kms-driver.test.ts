@@ -287,6 +287,44 @@ describe('prepareKmsDriver', () => {
     await expectCode(prepareKmsDriver({ startupTimeoutMs: 20 }), 'unavailable')
   })
 
+  it('times out a hanging driver package load', async () => {
+    const registration = defineKmsDriverRegistration({
+      packageMetadata: packageMetadata('example/a'),
+      load: () => new Promise<KmsDriverDefinition>(() => undefined),
+      settings: () => ({ namespace: 'test' }),
+    })
+    setKmsDriverRegistrations([registration])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await expectCode(prepareKmsDriver({ startupTimeoutMs: 20 }), 'load_failed')
+  })
+
+  it('closes an instance whose startup finishes after the driver was closed', async () => {
+    const close = jest.fn()
+    let releaseProbe: () => void = () => undefined
+    const probe = () => new Promise<void>((resolve) => { releaseProbe = resolve })
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { close, probe }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    const starting = prepareKmsDriver()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await closeKmsDriver()
+    releaseProbe()
+    await expectCode(starting, 'closed')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(describeKmsDriverSelection()).toEqual({ kind: 'driver', id: 'example/a', initialized: false })
+  })
+
+  it('refuses a different selection while another driver is still starting', async () => {
+    let releaseProbe: () => void = () => undefined
+    const probe = () => new Promise<void>((resolve) => { releaseProbe = resolve })
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { probe })), register('example/b', fakeDriver('example/b'))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    const starting = prepareKmsDriver()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await expectCode(prepareKmsDriver({ env: { ...process.env, OM_KMS_DRIVER: 'example/b' } }), 'invalid_selection')
+    releaseProbe()
+    await expect(starting).resolves.toMatchObject({ kind: 'driver', id: 'example/a' })
+  })
+
   it('loads registrations through the manifest loader only when a driver is selected', async () => {
     const loader = jest.fn(async () => ({ kmsDrivers: [register('example/a', fakeDriver('example/a'))] }))
     setKmsDriverManifestLoader(loader)

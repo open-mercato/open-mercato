@@ -92,6 +92,7 @@ COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
+COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -226,6 +227,7 @@ COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
+COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -339,6 +341,7 @@ COPY --from=dev-build /app/packages/cache-provider-kit/dist /opt/prebuilt/dist/c
 COPY --from=dev-build /app/packages/cache-provider-memory/dist /opt/prebuilt/dist/cache-provider-memory
 COPY --from=dev-build /app/packages/cache-provider-redis-legacy/dist /opt/prebuilt/dist/cache-provider-redis-legacy
 COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dist/cache-provider-sqlite
+COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms-driver-vault
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
@@ -406,6 +409,7 @@ COPY --from=builder /app/packages/cache-provider-kit/package.json ./packages/cac
 COPY --from=builder /app/packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY --from=builder /app/packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
 COPY --from=builder /app/packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
+COPY --from=builder /app/packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
 COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/

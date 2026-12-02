@@ -388,6 +388,7 @@ type KmsDriverState = {
   pending: { id: string; promise: Promise<PreparedKmsDriver> } | null
   active: ActiveKmsDriver | null
   probe: ProbeState
+  epoch: number
 }
 
 const STATE_KEY = Symbol.for('@open-mercato/shared/kms-driver')
@@ -395,7 +396,7 @@ const STATE_KEY = Symbol.for('@open-mercato/shared/kms-driver')
 type GlobalWithKmsDriverState = typeof globalThis & { [STATE_KEY]?: KmsDriverState }
 
 function createState(): KmsDriverState {
-  return { registrations: [], manifest: null, pending: null, active: null, probe: { pending: null, checkedAt: 0, failure: null } }
+  return { registrations: [], manifest: null, pending: null, active: null, probe: { pending: null, checkedAt: 0, failure: null }, epoch: 0 }
 }
 
 function state(): KmsDriverState {
@@ -504,6 +505,7 @@ function sanitizeIssues(issues: ReadonlyArray<SettingsParseIssue>): KmsDriverSet
 
 async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDriverEnv): Promise<PreparedKmsDriver> {
   const current = state()
+  const epoch = current.epoch
   await loadManifestIfNeeded(current)
   const registrations = validateKmsDriverRegistrations(current.registrations)
   const registration = registrations.find((entry) => entry.id === id)
@@ -522,9 +524,10 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     )
   }
 
+  const deadlineMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
   let definition: KmsDriverDefinition
   try {
-    definition = await registration.load()
+    definition = await withDeadline(deadlineMs, () => Promise.resolve().then(() => registration.load()))
   } catch (error) {
     throw new KmsDriverError('load_failed', `[internal] The ${id} KMS driver package could not be loaded.`, { cause: error })
   }
@@ -558,7 +561,6 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     )
   }
 
-  const deadlineMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
   const driverLogger = logger.child({ driver: id })
   let instance: KmsDriverInstance
   try {
@@ -586,6 +588,10 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     throw new KmsDriverError('unavailable', `[internal] The ${id} KMS driver failed its startup readiness check.`, { cause: error })
   }
 
+  if (state() !== current || current.epoch !== epoch) {
+    await closeQuietly(id, instance)
+    throw new KmsDriverError('closed', `[internal] The ${id} KMS driver was closed while it was starting.`)
+  }
   const active: ActiveKmsDriver = {
     id,
     edition: registration.edition,
@@ -629,7 +635,13 @@ export function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): Promise
       `[internal] ${KMS_DRIVER_ENV} changed after the KMS driver started. Restart the process to switch drivers.`,
     ))
   }
-  if (current.pending && current.pending.id === id) return current.pending.promise
+  if (current.pending) {
+    if (current.pending.id === id) return current.pending.promise
+    return Promise.reject(new KmsDriverError(
+      'invalid_selection',
+      `[internal] ${KMS_DRIVER_ENV} changed while the KMS driver was starting. Restart the process to switch drivers.`,
+    ))
+  }
   const pending = { id, promise: activate(id, options, env) }
   current.pending = pending
   pending.promise.then(
@@ -704,6 +716,8 @@ export async function probeKmsDriverReadiness(options: { env?: KmsDriverEnv; tim
 /** Idempotently close the selected driver (process shutdown, failed bootstrap). */
 export async function closeKmsDriver(): Promise<void> {
   const current = state()
+  current.epoch += 1
+  current.pending = null
   const active = current.active
   if (!active) return
   current.active = null

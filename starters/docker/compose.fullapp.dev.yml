@@ -110,6 +110,7 @@ services:
       - pkg_cache_provider_memory_dist:/app/packages/cache-provider-memory/dist
       - pkg_cache_provider_redis_legacy_dist:/app/packages/cache-provider-redis-legacy/dist
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
+      - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_events_dist:/app/packages/events/dist
@@ -256,6 +257,7 @@ services:
       - pkg_cache_provider_memory_dist:/app/packages/cache-provider-memory/dist
       - pkg_cache_provider_redis_legacy_dist:/app/packages/cache-provider-redis-legacy/dist
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
+      - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_events_dist:/app/packages/events/dist
@@ -581,6 +583,8 @@ volumes:
     name: mercato-pkg-cache-provider-redis-legacy-dist-${DEPLOY_ENV:-local}
   pkg_cache_provider_sqlite_dist:
     name: mercato-pkg-cache-provider-sqlite-dist-${DEPLOY_ENV:-local}
+  pkg_kms_driver_vault_dist:
+    name: mercato-pkg-kms-driver-vault-dist-${DEPLOY_ENV:-local}
   pkg_content_dist:
     name: mercato-pkg-content-dist-${DEPLOY_ENV:-local}
   pkg_checkout_dist:
