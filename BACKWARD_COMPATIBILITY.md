@@ -807,3 +807,9 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## 2026-11-05 — #8760
+
+STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
+[Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
+Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
