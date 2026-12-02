@@ -61,6 +61,7 @@ export function CompanyHierarchySection({ companyId, companyName, refreshKey }: 
 
   React.useEffect(() => {
     setPage(1)
+    setData(null)
   }, [companyId])
 
   React.useEffect(() => {

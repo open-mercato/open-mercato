@@ -5,6 +5,11 @@ const mockIsOrganizationReadAccessAllowed = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockLoadCompanyHierarchyView = jest.fn()
 const mockEm = {}
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: (token: string) => (token === 'em' ? mockEm : null) })),
@@ -109,5 +114,9 @@ describe('GET /api/customers/companies/[id]/hierarchy', () => {
     const result = await call()
     expect(result.status).toBe(500)
     expect(result.body).toEqual({ error: 'Failed to load the company hierarchy.' })
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'customers',
+      code: 'customers.company_hierarchy_load_failed',
+    })
   })
 })

@@ -34,6 +34,7 @@ Audited against `upstream/main` `8f477e3f83`; no open PR implemented the hierarc
 | 7 | "Inactive parent is labeled inactive" needs the flag on the wire. | `CompanyRef` gains `isActive: boolean` (additive). |
 | 8 | The detail page that owns the form is `companies-v2/[id]` (the list links there); the classic page is legacy. | Picker on the create form and the v2 detail form (new `hierarchy` group, existing group IDs unchanged); the Hierarchy section is a new `hierarchy` tab on the v2 page. |
 | 9 | Relationships spec (#9503) consumes `GET /companies/{id}/hierarchy` read-only. | Shape kept exactly (`parent`, `ancestors`, `children`, `page`, `pageSize`, `total`); no write path besides the company form; no second parent column. |
+| 10 | Undo of a reparent only re-validated the restored parent, so it could silently overwrite a newer reparent by another user. | Update-undo compares the current parent (read under the lock) with the parent its log recorded as the result; if a different writer moved the company since, the undo fails with `409 company_hierarchy_conflict` (replay) and the company is unchanged. Undo of an edit that did not change the parent never touches the parent. |
 
 ## 📝 Overview and Problem Statement
 
@@ -146,12 +147,12 @@ Reviewed root, core/customers, shared, UI/backend, cache/events, QA/specs rules 
 Test coverage shipped:
 
 - Unit: `lib/__tests__/companyHierarchy.test.ts`, `commands/__tests__/companyHierarchy.commands.test.ts`, `api/companies/[id]/hierarchy/__tests__/route.test.ts`, `components/__tests__/{companyHierarchyForm,CompanyParentField}.test.ts(x)`, `components/detail/__tests__/{CompanyHierarchySection,CompanyDetailTabs}.test.tsx`.
-- Postgres (opt-in, `OM_CUSTOMERS_HIERARCHY_PG_URL`): `lib/__tests__/companyHierarchy.pg.test.ts` runs the real migration and recursive CTEs in a temporary schema (ancestors, subtree height, cycle detection, FK restrict).
+- Postgres (opt-in, `OM_CUSTOMERS_HIERARCHY_PG_URL`): `lib/__tests__/companyHierarchy.pg.test.ts` runs the real migration and recursive CTEs in a temporary schema (ancestors, subtree height, cycle detection, FK restrict); `lib/__tests__/companyHierarchy.race.pg.test.ts` runs the real `withCompanyHierarchyLock` and validation on two connections: reciprocal moves commit exactly one (an unlocked control shows the same pair forming a cycle), and an attach racing a parent delete never strands the child.
 - Integration: `TC-CRM-8389-company-hierarchy-api.spec.ts` (create/list filter/detail/hierarchy paging, omitted/same/null parent, self-link 400, cycle 409, person and missing target 404, delete 422 until the child is gone, undo of a reparent, 404/400 on the hierarchy GET) and `TC-CRM-8389-company-hierarchy-ui.spec.ts` (picker on the v2 detail form, breadcrumb navigation, children list).
 
 Deferred, with reason:
 
-- No multi-connection race test (reciprocal moves, attach/delete). Serialization relies on the shared `withAdvisoryXactLock` helper; command tests assert every topology path goes through `withCompanyHierarchyLock`, and the cycle/depth checks run against real Postgres in the opt-in test.
+- The race tests drive the lock and validation helpers directly (with the Postgres adapter), not the full command bus; command tests assert each topology path goes through `withCompanyHierarchyLock`.
 - Tenant/organization isolation is covered by scoped queries and route unit tests; no cross-tenant integration fixture (the harness has no second-tenant helper).
 - Browser coverage of 100+ children pagination, narrow viewport, bundle-size comparison and the client-boundary check were not run.
 

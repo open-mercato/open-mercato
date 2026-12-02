@@ -571,6 +571,22 @@ const companyListItemSchema = z.object({
   is_active: z.boolean().nullable().optional(),
 })
 
+const companyHierarchyLockErrors = [
+  {
+    status: 409,
+    description: 'Another company hierarchy change is in progress; retry the request.',
+    schema: z.object({ error: z.string(), code: z.literal('company_hierarchy_conflict') }),
+  },
+  {
+    status: 503,
+    description: 'The change could not be confirmed as committed; reload the company before retrying.',
+    schema: z.object({ error: z.string(), code: z.literal('company_hierarchy_commit_unknown') }),
+  },
+]
+
+const companyHierarchyWriteErrorsSummary =
+  'A parentCompanyId that is the company itself or exceeds the depth limit returns 400; a missing, non-company or out-of-scope parent returns 404; a cycle, a hierarchy needing repair or a busy hierarchy returns 409 with code company_hierarchy_conflict; an unconfirmed commit returns 503 with code company_hierarchy_commit_unknown.'
+
 const companyCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
   companyId: z.string().uuid().nullable(),
@@ -584,12 +600,12 @@ export const openApi = createCustomersCrudOpenApi({
   create: {
     schema: companyCreateSchema,
     responseSchema: companyCreateResponseSchema,
-    description: 'Creates a company record and associated profile data.',
+    description: `Creates a company record and associated profile data. ${companyHierarchyWriteErrorsSummary}`,
   },
   update: {
     schema: companyUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: 'Updates company profile fields, tags, or custom attributes.',
+    description: `Updates company profile fields, tags, or custom attributes. ${companyHierarchyWriteErrorsSummary}`,
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
@@ -598,12 +614,13 @@ export const openApi = createCustomersCrudOpenApi({
     errors: [
       {
         status: 422,
-        description: 'Company has dependent records (people, deals, or direct staff); unlink or reassign before delete.',
+        description: 'Company has dependent records (people, deals, direct staff, or child companies); unlink or reassign before delete.',
         schema: z.object({
           error: z.string(),
           code: z.literal('COMPANY_HAS_DEPENDENTS'),
         }),
       },
+      ...companyHierarchyLockErrors,
     ],
   },
 })

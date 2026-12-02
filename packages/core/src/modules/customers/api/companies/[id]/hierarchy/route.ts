@@ -11,6 +11,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerEntity } from '../../../../data/entities'
 import {
   COMPANY_HIERARCHY_CHILDREN_DEFAULT_PAGE_SIZE,
@@ -87,6 +88,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string }; auth?: 
       )
     }
     logger.error('customers.companies.hierarchy.GET', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.company_hierarchy_load_failed' })
     return NextResponse.json(
       { error: translate('customers.companies.hierarchy.errors.loadFailed', 'Failed to load the company hierarchy.') },
       { status: 500 },
