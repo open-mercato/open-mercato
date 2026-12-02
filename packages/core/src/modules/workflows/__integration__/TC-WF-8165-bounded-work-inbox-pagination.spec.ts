@@ -136,14 +136,16 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       })
       instanceIds.push(hiddenInstanceId)
 
-      // Poll until total reflects the 6th candidate (5 visible + 1 hidden).
-      const hiddenPage = await pollWorkInbox(
+      // Poll until total reflects the 6th candidate (5 visible + 1 hidden), then issue a
+      // steady-state read so `collectScopedTaskEntityTypes` observes the committed task.
+      await pollWorkInbox(
         request,
         adminToken,
         `?${filter}&limit=2&offset=0`,
         (body) => body.pagination?.total === 6,
         { timeoutMs: 15_000 },
       )
+      const hiddenPage = await listWorkInbox(request, adminToken, `?${filter}&limit=2&offset=0`)
       expect(hiddenPage?.pagination).toMatchObject({ total: 6, limit: 2, offset: 0, hasMore: true })
       expect(hiddenPage?.diagnostics?.scope).toBe('page')
       expect(hiddenPage?.diagnostics?.candidateCount).toBe(2)
@@ -242,12 +244,11 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       const entityTypeInput = page.getByPlaceholder(/sales:order|entity type/i).first()
       await expect(entityTypeInput).toBeVisible({ timeout: 10_000 })
       await entityTypeInput.fill(entityType)
-      await entityTypeInput.press('Enter')
 
-      const applyButton = page.getByRole('button', { name: /^apply$/i })
-      if (await applyButton.isVisible().catch(() => false)) {
-        await applyButton.click()
-      }
+      const applyButton = page.getByRole('button', { name: /^apply$/i }).first()
+      await expect(applyButton).toBeVisible({ timeout: 5_000 })
+      await applyButton.click()
+      await expect(page.getByRole('heading', { name: /^filter$/i })).toBeHidden({ timeout: 5_000 })
 
       await expect(page.getByText(extremeTitle)).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText(lowTitle)).toBeVisible({ timeout: 15_000 })
@@ -260,14 +261,14 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       // Verify the Claim next affordance is rendered and row claim action works.
       await expect(page.getByRole('button', { name: /claim next/i })).toBeVisible()
       const extremeRow = page.locator('tbody tr', { hasText: extremeTitle })
-      const actionsTrigger = extremeRow.getByRole('button').last()
+      const actionsTrigger = extremeRow.getByRole('button', { name: /open actions/i })
       await actionsTrigger.click()
-      const claimMenuItem = page.getByRole('menuitem', { name: /^claim$/i })
+      const claimMenuItem = page.getByRole('menuitem', { name: /^claim(\s+task)?$/i })
       await expect(claimMenuItem).toBeVisible({ timeout: 5_000 })
       await claimMenuItem.click()
-      const confirmButton = page.getByRole('button', { name: /confirm|claim/i }).last()
-      await expect(confirmButton).toBeVisible({ timeout: 5_000 })
-      await confirmButton.click()
+      const confirmDialog = page.getByRole('alertdialog')
+      await expect(confirmDialog).toBeVisible({ timeout: 5_000 })
+      await confirmDialog.getByRole('button', { name: /^confirm$/i }).click()
       await expect(extremeRow).toContainText(/in progress/i, { timeout: 10_000 })
     } finally {
       for (const instanceId of instanceIds) {
