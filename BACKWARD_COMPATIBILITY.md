@@ -805,3 +805,7 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## 2026-11-27 — Dynamic promotion code pool limit (#10699)
+
+STABLE promotions API caps pools at 100,000. A bridge retains resource exhaustion. Split new pools. Lower and resume old pools. Named waiver pending. [Migration][up].

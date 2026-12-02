@@ -7606,3 +7606,18 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## Dynamic promotion code pools are limited to 100,000 codes (#10699)
+
+Create and update requests for dynamic code pools now reject amounts above 100,000.
+Generation runs in committed batches of at most 500 codes. Existing generated codes
+remain valid, but an existing pool above the new limit is not topped up; an already
+queued generation job for it will be skipped. To recover, lower the pool's target
+amount to 100,000 or less through the promotion-code editor/API, then trigger
+generation again with `POST /api/promotions/codes/{id}/generate`. The worker recounts
+existing generated codes and resumes without duplicating them. If the campaign needs
+more than 100,000 codes, divide the inventory among multiple pools, each within the
+limit. Committed batches update the generated count and invalidate the code cache even
+if a later batch fails; retry generation to continue. No database migration is needed.
+The related security exception requires named human maintainer acknowledgement before
+merge; it is pending. See the [generation spec](.ai/specs/2026-11-27-promotion-code-pool-generation-limit.md).
