@@ -225,6 +225,11 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
 
+- **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
+  the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
+  loading ONLY those ids. Never add a prefix fallback to `list`: list-only sources are reported
+  `bounded-pagination-unsupported` and skipped. SQL lives behind `workInboxReadSession`.
+
 ## Task Completion Guards (issue #7178)
 
 - **`lib/task-completion-guards.ts` is the ONE veto seam for finishing a task.** Host modules call
@@ -370,6 +375,9 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   `FORM_VALIDATION_FAILED` + `invalidFields`, any `formData` key the task's `formSchema` does not
   declare and every reserved name (`isReservedTaskFieldName`); no schema ⇒ only `{}`. This covers
   `formKey` renderers too. Reserved-name fields raise the `taskFieldReservedName` warning.
+- **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
+  which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
+  waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
 
 ## Task Entity Registration (app-owned bindings)
 

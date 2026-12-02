@@ -7686,6 +7686,22 @@ Integrations that call these endpoints must send only fields declared in the tas
 
 **Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
 
+## Signal payloads (#10609)
+
+The HTTP signal routes (`POST /api/workflows/instances/:id/signal`, `POST /api/workflows/signals`) now refuse, with HTTP 400 and a `code`, a signal that could rewrite engine-owned run state: a payload carrying an engine-reserved key (`__`-prefixed keys such as `__agentOutcome`, `__guardrailBlock`, `__result`, `__park`, `__error`, plus `_pendingAsyncActivities` — `RESERVED_SIGNAL_PAYLOAD_KEY`, with the refused keys in `reservedKeys`); an engine-internal signal name (`agent_orchestrator.proposal.ready`, `workflows.sub_workflow.completed` — `RESERVED_SIGNAL_NAME`); and a signal to a run parked on an INVOKE_AGENT or SUB_WORKFLOW step, whatever signal name the step declares (`RESERVED_SIGNAL_TARGET`; the correlation fan-out reports it per instance in `failures`). Previously a caller holding only signal rights could fake an agent disposition or resume a parent before its child finished. The context PATCH and advance routes now also refuse `__agentOutcome` and `__guardrailBlock` as reserved context keys.
+
+Integrations must send ordinary business keys only. Agent dispositions go through the agent_orchestrator proposal dispose API, and sub-workflow parents resume when the child completes. In-process callers of `sendSignal` are unaffected; the new optional `origin: 'external'` option opts a caller into these checks. No database migration, environment variable or configuration change is required.
+
+**Compatibility:** this narrows STABLE API behaviour and invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-12-02-issue-10609-signal-reserved-keys.md).
+
+## Bounded Work Inbox pagination (#8165)
+
+`GET /api/workflows/work-inbox` (and claim-next) now select one globally ordered page of candidate keys inside PostgreSQL and load only that page, so a deep `offset` no longer materializes every skipped row from every source. Order is priority (extreme, high, medium/unset, low), then due date ascending with undated last, then creation ascending, then id, module and kind in byte order — previously undated ties could fall back to registry order. `pagination.total` stays the exact candidate count; `hasMore` now counts the candidates a page consumed (entity-hidden ones included). The response adds optional `meta.sourceIssues` (`{ moduleId, kind, code }`, codes `bounded-pagination-unsupported` / `source-failed`) and `diagnostics.scope: 'page'` plus `diagnostics.candidateCount`: entity-hidden diagnostics now cover the returned page only.
+
+Third-party Work Inbox sources should implement the new optional `bounded` capability on `WorkInboxSourceProvider` (`prepare(query, context)` returning a key relation — entity, scoped `where`, and the `id`/`priority`/`dueAt`/`createdAt` properties — plus `hydrate(ids, context)` loading only those ids). A source that still only implements `list` is no longer queried by the inbox; it is reported in `meta.degradedKinds` and `meta.sourceIssues` as `bounded-pagination-unsupported`. `list` remains part of the type and is `@deprecated`. No database migration, environment variable or configuration change is required.
+
+**Compatibility:** response changes are additive; excluding list-only providers and page-scoped diagnostics are behaviour changes recorded in [the spec](.ai/specs/2026-11-22-bounded-work-inbox-pagination.md) and pending maintainer confirmation.
+
 ## Vector-index entity authorization (#10693)
 
 `GET /api/search/index` requires the view features declared by each returned entity in addition to `search.view`. A request for an unreadable entity returns an empty page. Clients can continue using the existing response shape and paging parameters. Select an authorized organization when entity features are scoped to an organization.

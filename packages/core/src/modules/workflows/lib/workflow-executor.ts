@@ -40,6 +40,7 @@ import {
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
   readAgentOutcomeMarker,
   resolveAgentOutcomeHandling,
   type OutcomeRoutingDefinitionLike,
@@ -2329,7 +2330,8 @@ export async function updateWorkflowContext(
 /**
  * Context keys the engine owns. A caller-supplied patch may never write them:
  * `__result` carries the terminal workflow result, `_pendingAsyncActivities`
- * tracks in-flight async activity jobs, and `__park` marks a parked agent step.
+ * tracks in-flight async activity jobs, `__park` marks a parked agent step, and
+ * `__agentOutcome` / `__guardrailBlock` drive agent outcome routing (#10609).
  * Overwriting any of them would corrupt a running instance, so they are
  * rejected rather than silently dropped.
  */
@@ -2338,6 +2340,8 @@ export const RESERVED_WORKFLOW_CONTEXT_KEYS: readonly string[] = [
   '_pendingAsyncActivities',
   '__park',
   WORKFLOW_ERROR_CONTEXT_KEY,
+  WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
 ]
 
 export function findReservedContextKeys(updates: Record<string, unknown>): string[] {
