@@ -1411,7 +1411,7 @@
   "agent_orchestrator.settings.autoApproval.gatesHint": "La confianza es evidencia, no autorización. Una propuesta se aprueba sin supervisión solo cuando se cumple todo esto.",
   "agent_orchestrator.settings.autoApproval.loadError": "No se pudo cargar la política de aprobación automática.",
   "agent_orchestrator.settings.autoApproval.maxRisk": "Riesgo máximo que puede ejecutarse sin supervisión",
-  "agent_orchestrator.settings.autoApproval.maxRiskHint": "Una acción sin riesgo declarado cuenta como medio. Todo lo que supere esto pasa a una persona.",
+  "agent_orchestrator.settings.autoApproval.maxRiskHint": "El riesgo de una acción lo declara el módulo que la gestiona, nunca el agente; una acción sin riesgo declarado cuenta como alto. Todo lo que supere esto pasa a una persona.",
   "agent_orchestrator.settings.autoApproval.policy": "Política",
   "agent_orchestrator.settings.autoApproval.policyHint": "Se aplica a cada paso del flujo que invoca a un agente. Un paso puede ser más estricto y pedir siempre una persona.",
   "agent_orchestrator.settings.autoApproval.readOnly": "Puedes ver esta política pero no cambiarla.",

@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Agent auto-approval reads action risk from the server, not the agent (#10605)
+
+The agent auto-approval risk ceiling no longer trusts the `risk` an agent writes into its own proposal. Each action now counts at the higher of the agent's value and a server-side tier, read from the new optional `risk` field (`'low' | 'medium' | 'high'`) on `WorkflowSafeCommandDefinition` (`@open-mercato/shared/modules/workflows/safe-commands`) for the command the action type names. An action type no module declares counts as `high`. `AutoApprovalInput` gains an optional `trustedActionRisk` resolver; omitted, every action is server-undeclared. An explicit `actionRisk` now only raises the tier.
+
+Proposals whose actions have no server-side tier stop auto-approving under the default ceiling (`medium`) and go to a person. To keep unattended approval, declare `risk` on the workflow-safe commands your module registers, or raise the tenant ceiling to `high` at **Settings → Auto-approval** if that is an informed decision. No database migration is required.
+
 ## Reference resolvers receive the run principal (#11420)
 
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.

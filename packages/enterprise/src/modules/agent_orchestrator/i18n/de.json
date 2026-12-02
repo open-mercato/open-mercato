@@ -1411,7 +1411,7 @@
   "agent_orchestrator.settings.autoApproval.gatesHint": "Konfidenz ist ein Beleg, keine Befugnis. Ein Vorschlag wird nur unbeaufsichtigt freigegeben, wenn all dies gilt.",
   "agent_orchestrator.settings.autoApproval.loadError": "Die Richtlinie zur automatischen Freigabe konnte nicht geladen werden.",
   "agent_orchestrator.settings.autoApproval.maxRisk": "Höchstes Risiko, das unbeaufsichtigt laufen darf",
-  "agent_orchestrator.settings.autoApproval.maxRiskHint": "Eine Aktion ohne deklariertes Risiko zählt als mittel. Alles darüber geht an eine Person.",
+  "agent_orchestrator.settings.autoApproval.maxRiskHint": "Das Risiko einer Aktion deklariert das Modul, dem sie gehört, nie der Agent; eine Aktion ohne deklariertes Risiko zählt als hoch. Alles darüber geht an eine Person.",
   "agent_orchestrator.settings.autoApproval.policy": "Richtlinie",
   "agent_orchestrator.settings.autoApproval.policyHint": "Gilt für jeden Workflow-Schritt, der einen Agenten aufruft. Ein Schritt kann strenger sein und immer eine Person fragen.",
   "agent_orchestrator.settings.autoApproval.readOnly": "Sie können diese Richtlinie sehen, aber nicht ändern.",

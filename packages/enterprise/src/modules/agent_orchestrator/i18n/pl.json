@@ -1411,7 +1411,7 @@
   "agent_orchestrator.settings.autoApproval.gatesHint": "Pewność to dowód, nie upoważnienie. Propozycja zatwierdza się bez nadzoru tylko wtedy, gdy spełnione jest wszystko poniżej.",
   "agent_orchestrator.settings.autoApproval.loadError": "Nie udało się wczytać polityki automatycznego zatwierdzania.",
   "agent_orchestrator.settings.autoApproval.maxRisk": "Najwyższe ryzyko dopuszczone bez nadzoru",
-  "agent_orchestrator.settings.autoApproval.maxRiskHint": "Akcja bez zadeklarowanego ryzyka liczy się jako średnie. Wszystko powyżej tego progu trafia do człowieka.",
+  "agent_orchestrator.settings.autoApproval.maxRiskHint": "Ryzyko akcji deklaruje moduł, do którego należy, nigdy agent; akcja bez zadeklarowanego ryzyka liczy się jako wysokie. Wszystko powyżej tego progu trafia do człowieka.",
   "agent_orchestrator.settings.autoApproval.policy": "Polityka",
   "agent_orchestrator.settings.autoApproval.policyHint": "Obowiązuje w każdym kroku przepływu, który wywołuje agenta. Pojedynczy krok może być surowszy i zawsze pytać człowieka.",
   "agent_orchestrator.settings.autoApproval.readOnly": "Możesz zobaczyć tę politykę, ale nie możesz jej zmienić.",

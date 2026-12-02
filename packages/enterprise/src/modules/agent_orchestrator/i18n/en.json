@@ -1411,7 +1411,7 @@
   "agent_orchestrator.settings.autoApproval.gatesHint": "Confidence is evidence, not authorization. A proposal is approved unattended only when all of this holds.",
   "agent_orchestrator.settings.autoApproval.loadError": "Could not load the auto-approval policy.",
   "agent_orchestrator.settings.autoApproval.maxRisk": "Highest risk that may run unattended",
-  "agent_orchestrator.settings.autoApproval.maxRiskHint": "An action whose risk is not declared counts as medium. Anything above this goes to a person.",
+  "agent_orchestrator.settings.autoApproval.maxRiskHint": "An action's risk is declared by the module that owns it, never by the agent; an action it does not declare counts as high. Anything above this goes to a person.",
   "agent_orchestrator.settings.autoApproval.policy": "Policy",
   "agent_orchestrator.settings.autoApproval.policyHint": "Applies to every workflow step that invokes an agent. A step can still be stricter by asking for a human every time.",
   "agent_orchestrator.settings.autoApproval.readOnly": "You can see this policy but not change it.",
