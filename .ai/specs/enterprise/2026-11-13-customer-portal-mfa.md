@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Status | Draft (design-only) |
+| Status | Implemented — Release 1 (Phases 0–5, #11510); Phase 6 (email OTP) pending |
 | Scope | Enterprise (`packages/enterprise/src/modules/security`) + minimal additive OSS seams in `packages/core/src/modules/customer_accounts` and `packages/core/src/modules/portal` |
 | Tracking issue | #7345 |
 | Related | [SPEC-ENT-001](implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md) (backoffice MFA), [SPEC-ENT-007](implemented/SPEC-ENT-007-2026-03-06-auth-login-interceptors-extension.md) (login interceptor gate), [SPEC-ENT-008](implemented/SPEC-ENT-008-2026-03-08-mfa-challenge-ui-component-registry.md) (challenge UI registry), [SPEC-ENT-009](implemented/SPEC-ENT-009-2026-03-08-mfa-enrollment-redirect-popup.md) (enrolment notice), [Passkey assertion](2026-08-14-passkey-mfa-require-webauthn-assertion.md), [Passkey attestation](2026-10-01-passkey-enrollment-require-webauthn-attestation.md), [Emergency bypass](2026-10-18-mfa-emergency-bypass-notification.md), #7344 (password strength parity) |
@@ -281,7 +281,7 @@ Proposal prototype (low-fi, clickable, commentable, illustrative — **not** an 
 1. **Login → challenge** (`/{orgSlug}/portal/mfa/challenge`, `page.meta.ts`: `requireCustomerAuth: false`). Reuses `MfaChallengePanel` inside `MfaApiBaseProvider base="/api/security/portal/mfa"`. Default method = last used; method switcher; "Use a recovery code instead" link; attempts remaining shown after a failure; expired/exhausted challenge → `ErrorMessage` with "Back to sign in". Passkey button triggers `navigator.credentials.get` immediately on click. `Cmd/Ctrl+Enter` submits, `Escape` returns to login.
 2. **Forced enrolment** (`/{orgSlug}/portal/mfa/setup`, public meta, pending `step=enroll`): stepper *Choose method → Scan QR / register passkey → Confirm code → Save recovery codes → Continue*. Recovery codes step requires an "I have saved these codes" checkbox before Continue (which lands on the dashboard with a fresh session).
 3. **Security page** (`/{orgSlug}/portal/security`, `requireCustomerAuth: true`, `requireCustomerFeatures: ['portal.security.mfa.manage']`, `nav: { group: 'account', order: 20, labelKey: 'security.portal.nav.security' }`): method list (`MfaMethodCard`), "Add authenticator app", "Add passkey", recovery codes remaining + "Regenerate" (re-auth dialog), remove method (re-auth dialog; disabled with tooltip when it is the last method under enforcement).
-4. **Grace notice:** `Alert` (status `warning` token) injected at `portal:dashboard:sections` (and rendered inline at the top of the Security page) when `status.enforced && !status.enrolled && deadline > now`: "Your organization requires two-step verification from {date}. Set it up now." → Security page.
+4. **Grace notice:** `Alert` (status `warning` token) injected at `portal:dashboard:before` (and rendered inline at the top of the Security page) when `status.enforced && !status.enrolled && deadline > now`: "Your organization requires two-step verification from {date}. Set it up now." → Security page.
 
 ### Backoffice (admin)
 
@@ -382,7 +382,7 @@ Each step leaves the app working and names its verification.
 ### Phase 3 — Portal challenge + UI; gate switched on
 19. Challenge routes `api/portal/mfa/{challenge,prepare,verify,recovery}` and pending-token support (`step=enroll`) on the enrolment routes.
 20. `MfaApiBaseProvider`; refactor `MfaChallengePanel`, `GenericProviderSetup`, `*ProviderDetails`, `useMfaStatus` to read it (default unchanged; backoffice tests green).
-21. Pages `frontend/[orgSlug]/portal/mfa/challenge`, `.../mfa/setup`, `.../security` (+ `page.meta.ts` each), grace-notice widget on `portal:dashboard:sections`; i18n keys; `yarn generate`.
+21. Pages `frontend/[orgSlug]/portal/mfa/challenge`, `.../mfa/setup`, `.../security` (+ `page.meta.ts` each), grace-notice widget on `portal:dashboard:before`; i18n keys; `yarn generate`.
 22. Register `customerAuthSecondFactorGate` in `security/di.ts`.
 23. Integration tests TC-SEC-PORTAL-002…007, 013, 014, 016.
 
@@ -452,3 +452,4 @@ Unit tests (Jest, offline): gate decision table (emergency bypass first); per-pr
 
 - **2026-11-13** — Initial draft from #7345 (`om-auto-write-spec`, autonomous defaults Q1–Q9).
 - **2026-11-13** — Fresh-context review applied: gate registration moved to Phase 3 with the pages; portal audience rejected until Phase 4; enrolment requires the feature + re-auth and revokes other sessions on the first method; per-principal MFA failure limiter; repo-wide `createSession` guard; emergency bypass evaluated first; portal rpId resolution; `purpose` renamed to `step`.
+- **2026-12-02** — Release 1 (Phases 0–5) implemented in #11510. Grace notice injected at `portal:dashboard:before` (the spot the portal dashboard exposes); portal passkeys enrolled on a mapped domain carry the host in their label.
