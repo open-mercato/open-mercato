@@ -1,16 +1,16 @@
 # Handoff — 2026-12-02-customer-portal-mfa
 
-**Last updated:** 2026-12-02T16:45:32Z
+**Last updated:** 2026-12-02T18:22:03Z
 **Branch:** feat/customer-portal-mfa
 **PR:** https://github.com/open-mercato/open-mercato/pull/11510 (draft, claimed: run 7d68b56a-79f9-43d4-83c7-a05d4d7acd48, lock refs/om-locks/pr-11510 @7361bf5e9e, claim comment 7342006178)
-**Current phase/step:** Step final
-**Last commit:** 9eafbe98f4
+**Current phase/step:** complete
+**Last commit:** 558f940cbc
 
 ## What just happened
-- Checkpoint 6: Steps 4.4..6.1 verified (62db9776f8..9eafbe98f4).
+- Run complete: every Step done, final gate green, review approved after autofix, UI QA PASS with screenshots on PR #11510.
 
 ## Next concrete action
-- Step final: Final gate, review, QA evidence, ready.
+- Human: maintainer approval and manual QA (`needs-qa`). Release 2 (Phase 6, email OTP) is a separate run.
 
 ## Blockers / open questions
 - none

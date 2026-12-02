@@ -47,11 +47,11 @@
 | 6 | 6.1 | Enterprise README, roadmap, docs and spec status update | inline | done | 24e95b11dd |
 | 6 | 6.1-gate-fix | Rename local `Notice` type flagged by the deprecated-Notice guard | inline | done | e8312d0217 |
 | 6 | 6.1-gate-fix-2 | Final-gate integration fixes: TC-SEC-PORTAL-012 passkey button label, TC-SEC-PORTAL-015 policy form as superadmin | inline | done | 9eafbe98f4 |
-| 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | pending |
-| 6 | 6.1-review-fix-2 | Harden portal recovery, enrolment confirm and reset scoping | inline | done | pending |
-| 6 | 6.1-review-fix-3 | Re-review follow-ups (passwordless first factor, recovery codes on partial confirm, gate DI, customer-mode policy) | inline | done | pending |
-| 6 | 6.1-review-fix-4 | Portal specs: next-window TOTP after enrolment (replay protection from #9642), sudo-first reset assertion | inline | done | pending |
-| 6 | 6.1-ci-fix | Declare `security` requires `customer_accounts` and `portal` (CI module-coupling baseline) | inline | done | pending |
+| 6 | 6.1-review-fix-1 | Enforce portal MFA policy methods and keep existing factors required | inline | done | 583cdfa827 |
+| 6 | 6.1-review-fix-2 | Harden portal recovery, enrolment confirm and reset scoping | inline | done | 274f3325e9 |
+| 6 | 6.1-review-fix-3 | Re-review follow-ups (passwordless first factor, recovery codes on partial confirm, gate DI, customer-mode policy) | inline | done | 9816d360be |
+| 6 | 6.1-review-fix-4 | Portal specs: next-window TOTP after enrolment (replay protection from #9642), sudo-first reset assertion | inline | done | 83fa017bf3 |
+| 6 | 6.1-ci-fix | Declare `security` requires `customer_accounts` and `portal` (CI module-coupling baseline) | inline | done | 558f940cbc |
 
 ## Goal
 

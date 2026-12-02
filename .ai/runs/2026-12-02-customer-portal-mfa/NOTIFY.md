@@ -44,3 +44,6 @@
 
 ## 2026-12-02T16:45:32Z — checkpoint 6 (Steps 4.4..6.1)
 Checkpoint 6 green; Phases 4-6 closed.
+
+## 2026-12-02T18:22:03Z — run complete
+- Final gate green. Merged origin/main (7534cd24dd). om-auto-review-pr found 2 majors and 6 minors; all fixed (583cdfa827, 274f3325e9, 9816d360be) and re-review approved. Portal specs adapted to TOTP replay protection (83fa017bf3). CI module-coupling fixed (558f940cbc). om-auto-qa-pr PASS 10/10 with screenshots on the PR. PR #11510 ready for human review + QA: https://github.com/open-mercato/open-mercato/pull/11510
