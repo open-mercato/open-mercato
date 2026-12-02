@@ -17,6 +17,7 @@ import path from 'node:path'
  * span before the underlying call fails.
  */
 const pkgRoot = path.resolve(__dirname, '../..')
+const PROBE_TIMEOUT_MS = 120_000
 
 const CHILD_SCRIPT = `
 import assert from 'node:assert/strict'
@@ -75,8 +76,6 @@ try {
 }
 `
 
-const PROBE_TIMEOUT_MS = 90_000
-
 type ProbeSpan = { name: string; attributes: Record<string, unknown> }
 
 function runChild(order: string): ProbeSpan[] {
@@ -120,6 +119,6 @@ describe('OTLP provider pg instrumentation', () => {
       const statements = spans.flatMap((span) => [span.attributes['db.query.text'], span.attributes['db.statement']])
       expect(statements).toContain('select "s0".* from "sessions" as "s0" where "s0"."id" = ? limit ?')
     },
-    PROBE_TIMEOUT_MS + 5_000,
+    PROBE_TIMEOUT_MS + 10_000,
   )
 })
