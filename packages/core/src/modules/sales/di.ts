@@ -129,13 +129,7 @@ const readShipmentParentOrderUpdatedAt: OptimisticLockCurrentReader = async (
 // `OM_OPTIMISTIC_LOCK=off`.
 registerOptimisticLockReaders({
   [RESOURCE_KIND_ORDER]: readSalesOrderUpdatedAt,
-  [RESOURCE_KIND_QUOTE]: createGenericOptimisticLockReader({
-    entity: SalesQuote,
-    idField: 'id',
-    orgField: 'organizationId',
-    tenantField: 'tenantId',
-    softDeleteField: 'deletedAt',
-  }),
+  [RESOURCE_KIND_QUOTE]: createGenericOptimisticLockReader({ entity: SalesQuote }),
   [RESOURCE_KIND_PAYMENT]: readPaymentParentOrderUpdatedAt,
   [RESOURCE_KIND_SHIPMENT]: readShipmentParentOrderUpdatedAt,
 })

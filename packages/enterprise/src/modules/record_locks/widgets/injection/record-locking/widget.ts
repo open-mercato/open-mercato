@@ -8,6 +8,7 @@ import RecordLockingWidget, {
 } from './widget.client'
 import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 function isUuid(value: string | null | undefined): value is string {
   if (typeof value !== 'string') return false
@@ -168,6 +169,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         ? (state.pendingConflictId ?? state.conflict?.id ?? undefined)
         : undefined
       const conflictIdHeader = isUuid(rawConflictId) ? rawConflictId : undefined
+      const reviewedUpdatedAt = shouldSendResolution
+        && state.pendingResolution === 'accept_mine'
+        && state.conflict
+        && state.conflict.id === conflictIdHeader
+        && state.conflict.resourceKind === state.resourceKind
+        && state.conflict.resourceId === state.resourceId
+        ? state.conflict.reviewedUpdatedAt
+        : undefined
       if (shouldSendResolution) {
         setRecordLockFormState(context.formId, {
           pendingResolution: 'normal',
@@ -182,13 +191,9 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           ...(state.lock?.token ? { 'x-om-record-lock-token': state.lock.token } : {}),
           ...(state.latestActionLogId ? { 'x-om-record-lock-base-log-id': state.latestActionLogId } : {}),
           ...(shouldSendResolution
-            ? {
-              'x-om-record-lock-resolution': state.pendingResolution,
-              ...(validation.reviewedUpdatedAt
-                ? { 'x-om-record-lock-reviewed-updated-at': validation.reviewedUpdatedAt }
-                : {}),
-            }
+            ? { 'x-om-record-lock-resolution': state.pendingResolution }
             : {}),
+          ...(reviewedUpdatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedUpdatedAt } : {}),
           ...(conflictIdHeader ? { 'x-om-record-lock-conflict-id': conflictIdHeader } : {}),
         },
       }

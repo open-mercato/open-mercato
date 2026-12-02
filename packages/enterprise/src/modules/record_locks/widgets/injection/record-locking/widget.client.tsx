@@ -1,9 +1,9 @@
 "use client"
 
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -114,7 +114,6 @@ export function resolveValidationUnavailableMessage(): string {
 
 type ValidateResponse = {
   ok: boolean
-  reviewedUpdatedAt?: string | null
   status?: number
   code?: string
   latestActionLogId?: string | null
@@ -1731,17 +1730,20 @@ export async function validateBeforeSave(
       pendingResolution: nextResolution,
       pendingResolutionArmed: nextResolution === 'normal' ? false : Boolean(state?.pendingResolutionArmed),
     })
-    const reviewedUpdatedAt = call.response?.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)
-    return reviewedUpdatedAt ? { ...payload, reviewedUpdatedAt } : payload
+    return payload
   }
+  const reviewedUpdatedAt = call.response?.headers?.get(OPTIMISTIC_LOCK_HEADER_NAME)
+  const conflict = payload.conflict && reviewedUpdatedAt
+    ? { ...payload.conflict, reviewedUpdatedAt }
+    : payload.conflict
   setRecordLockFormState(formId, {
     resourceKind,
     resourceId,
     lock: resolveLockAfterValidate(state?.lock, payload.lock),
-    conflict: payload.conflict ?? state?.conflict ?? null,
-    pendingConflictId: payload.conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
+    conflict: conflict ?? state?.conflict ?? null,
+    pendingConflictId: conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
     pendingResolution: resolution === 'normal' ? 'normal' : resolution,
     pendingResolutionArmed: resolution === 'normal' ? false : Boolean(state?.pendingResolutionArmed),
   })
-  return payload
+  return { ...payload, ...(conflict ? { conflict } : {}) }
 }

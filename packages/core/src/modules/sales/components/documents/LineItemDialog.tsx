@@ -14,7 +14,6 @@ import {
 import { collectCustomFieldValues } from "@open-mercato/ui/backend/utils/customFieldValues";
 import {
   apiCall,
-  readScopedApiRequestHeaders,
   withScopedApiRequestHeaders,
 } from "@open-mercato/ui/backend/utils/apiCall";
 import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
@@ -23,8 +22,7 @@ import {
   createCrudFormError,
   normalizeCrudServerError,
 } from "@open-mercato/ui/backend/utils/serverErrors";
-import { handleSectionMutationError } from "./optimisticLock";
-import { readReviewedDocumentVersion } from "./reviewedDocumentVersion";
+import { handleSectionMutationError, salesDocumentMutationVersion } from "./optimisticLock";
 import {
   Dialog,
   DialogContent,
@@ -1608,11 +1606,6 @@ export function LineItemDialog({
         typeof documentId === "string" && documentId.trim().length
           ? documentId
           : null;
-      const resolutionHeaders = readScopedApiRequestHeaders();
-      const reviewedVersion = readReviewedDocumentVersion(resolutionHeaders, `sales.${kind}`, resolvedDocumentId);
-      if (reviewedVersion === null) {
-        throw createCrudFormError(t("record_locks.conflict.refresh_required", "Could not confirm conflict details. Save again to refresh conflict data."));
-      }
       const resolvedOrg = resolvedOrganizationId;
       const resolvedTenant = resolvedTenantId;
 
@@ -1969,11 +1962,12 @@ export function LineItemDialog({
         const action = editingId ? updateCrud : createCrud;
         const requestBody = editingId ? { id: editingId, ...submittedPayload } : submittedPayload;
         const errorMessage = t("sales.documents.items.errorSave", "Failed to save line.");
+        const expectedUpdatedAt = salesDocumentMutationVersion(
+          { kind, id: resolvedDocumentId, updatedAt: documentUpdatedAt },
+          t,
+        );
         const result = await withScopedApiRequestHeaders(
-          {
-            ...(reviewedVersion ? resolutionHeaders : {}),
-            ...buildOptimisticLockHeader(reviewedVersion ?? documentUpdatedAt),
-          },
+          buildOptimisticLockHeader(expectedUpdatedAt),
           () => action(resourcePath, requestBody, { errorMessage }),
         );
         if (result.ok) {

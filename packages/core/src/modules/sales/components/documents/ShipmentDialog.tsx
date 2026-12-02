@@ -10,17 +10,17 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { CrudForm, type CrudCustomFieldRenderProps, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
-import { apiCall, readScopedApiRequestHeaders, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { salesDocumentMutationVersion } from './optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { E } from '#generated/entities.ids.generated'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatMoney, roundAutoFilledAmount, toExactAmount, type CurrencyPrecision } from './lineItemUtils'
-import { readReviewedDocumentVersion } from './reviewedDocumentVersion'
 import { loadCurrencyDecimalPlaces } from './currencyDecimalPlaces'
 import {
   compareDecimals,
@@ -1137,12 +1137,8 @@ export function ShipmentDialog({
       }
 
       const action = shipment?.id ? updateCrud : createCrud
-      const reviewedVersion = readReviewedDocumentVersion(readScopedApiRequestHeaders(), 'sales.order', orderId)
-      if (reviewedVersion === null) {
-        throw createCrudFormError(t('record_locks.conflict.refresh_required', 'Could not confirm conflict details. Save again to refresh conflict data.'))
-      }
       const result = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(reviewedVersion ?? documentUpdatedAt),
+        buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
         () => action(
           'sales/shipments',
           shipment?.id ? { id: shipment.id, ...payload } : payload,
