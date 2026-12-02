@@ -43,10 +43,10 @@ Resolve all open QA findings (`#11464` / `BUG-10156-4`, `#11465` / `BUG-10156-5`
 
 ### Phase 2: Sync main and fix all QA & CI issues
 
-- [ ] 2.1 Merge latest origin/main cleanly to pick up #11508 (sales undo test fix) and #8961 (3-state DataTable sort cycle)
-- [ ] 2.2 Fix #11464 and TC-UI-003 3-state aria-sort cycle assertions on plain and DnD tables plus unit coverage
-- [ ] 2.3 Fix #11465 on WMS list pages with placeholderData: keepPreviousData plus unit and Playwright regression tests
-- [ ] 2.4 Audit TC-UI-002 and PR diff for residual flakes or review issues and apply targeted fixes
+- [x] 2.1 Merge latest origin/main cleanly to pick up #11508 (sales undo test fix) and #8961 (3-state DataTable sort cycle) — a2d3b4068e
+- [x] 2.2 Fix #11464 and TC-UI-003 3-state aria-sort cycle assertions on plain and DnD tables plus unit coverage — 5a271deb9e
+- [x] 2.3 Fix #11465 on WMS list pages with placeholderData: keepPreviousData plus unit and Playwright regression tests — df14d40938
+- [x] 2.4 Audit TC-UI-002 and PR diff for residual flakes or review issues and apply targeted fixes — e9b5c9c344
 
 ### Phase 3: Validation gate and looped review + QA verification (up to 6 rounds)
 
