@@ -14,6 +14,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
+import { normalizeAssuranceValues } from '../lib/mfa-assurance'
 
 const logger = createLogger('sso').child({ component: 'config' })
 
@@ -48,6 +49,8 @@ export interface SsoConfigPublic {
   isActive: boolean
   ssoRequired: boolean
   appRoleMappings: Record<string, string>
+  mfaAssuranceAcrValues: string[]
+  mfaAssuranceAmrValues: string[]
   createdAt: Date
   updatedAt: Date
 }
@@ -161,6 +164,8 @@ export class SsoConfigService {
         isActive: false,
         ssoRequired: false,
         appRoleMappings: input.appRoleMappings ?? {},
+        mfaAssuranceAcrValues: normalizeAssuranceValues(input.mfaAssuranceAcrValues),
+        mfaAssuranceAmrValues: normalizeAssuranceValues(input.mfaAssuranceAmrValues),
         authorizationUserId: scope.actorUserId,
       } as RequiredEntityData<SsoConfig>)
 
@@ -198,6 +203,8 @@ export class SsoConfigService {
       if (input.jitEnabled !== undefined) config.jitEnabled = input.jitEnabled
       if (input.autoLinkByEmail !== undefined) config.autoLinkByEmail = input.autoLinkByEmail
       if (input.appRoleMappings !== undefined) config.appRoleMappings = input.appRoleMappings
+      if (input.mfaAssuranceAcrValues !== undefined) config.mfaAssuranceAcrValues = normalizeAssuranceValues(input.mfaAssuranceAcrValues)
+      if (input.mfaAssuranceAmrValues !== undefined) config.mfaAssuranceAmrValues = normalizeAssuranceValues(input.mfaAssuranceAmrValues)
 
       if (input.clientSecret !== undefined) {
         const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
@@ -374,6 +381,8 @@ export class SsoConfigService {
       isActive: config.isActive,
       ssoRequired: config.ssoRequired,
       appRoleMappings: config.appRoleMappings ?? {},
+      mfaAssuranceAcrValues: normalizeAssuranceValues(config.mfaAssuranceAcrValues),
+      mfaAssuranceAmrValues: normalizeAssuranceValues(config.mfaAssuranceAmrValues),
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
     }

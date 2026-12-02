@@ -435,6 +435,26 @@
           "default": "'{}'",
           "mappedType": "json"
         },
+        "mfa_assurance_acr_values": {
+          "name": "mfa_assurance_acr_values",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "default": "'[]'",
+          "mappedType": "json"
+        },
+        "mfa_assurance_amr_values": {
+          "name": "mfa_assurance_amr_values",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "default": "'[]'",
+          "mappedType": "json"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamptz",

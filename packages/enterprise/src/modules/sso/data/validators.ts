@@ -9,6 +9,8 @@ const domainString = () =>
     { message: 'Invalid domain format — only valid DNS hostnames with at least one dot are accepted' },
   )
 
+const assuranceValues = () => z.array(z.string().trim().min(1).max(255)).max(20)
+
 // --- SSO Config schema (for internal use / seeding) ---
 
 export const ssoConfigCreateSchema = z.object({
@@ -65,6 +67,8 @@ export const ssoConfigAdminCreateSchema = z.object({
   jitEnabled: z.boolean().default(true),
   autoLinkByEmail: z.boolean().default(true),
   appRoleMappings: z.record(z.string().min(1).max(255), z.string().min(1).max(255)).default({}),
+  mfaAssuranceAcrValues: assuranceValues().default([]),
+  mfaAssuranceAmrValues: assuranceValues().default([]),
 })
 
 export const ssoConfigAdminUpdateSchema = z.object({
@@ -76,6 +80,8 @@ export const ssoConfigAdminUpdateSchema = z.object({
   jitEnabled: z.boolean().optional(),
   autoLinkByEmail: z.boolean().optional(),
   appRoleMappings: z.record(z.string().min(1).max(255), z.string().min(1).max(255)).optional(),
+  mfaAssuranceAcrValues: assuranceValues().optional(),
+  mfaAssuranceAmrValues: assuranceValues().optional(),
 })
 
 export const ssoConfigListQuerySchema = z.object({

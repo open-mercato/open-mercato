@@ -32,6 +32,8 @@ interface SsoConfigDetail {
   isActive: boolean
   ssoRequired: boolean
   appRoleMappings: Record<string, string>
+  mfaAssuranceAcrValues?: string[]
+  mfaAssuranceAmrValues?: string[]
   hasActiveScimTokens: boolean
   createdAt: string
   updatedAt: string
@@ -45,6 +47,14 @@ interface SsoIdentityRow {
   provisioningMethod: string
   lastLoginAt: string | null
   createdAt: string
+}
+
+function splitAssuranceValues(input: string): string[] {
+  return Array.from(new Set(input.split(',').map((value) => value.trim()).filter((value) => value.length > 0)))
+}
+
+function joinAssuranceValues(values: string[] | undefined): string {
+  return (values ?? []).join(', ')
 }
 
 export default function SsoConfigDetailPage({ params }: { params?: { id?: string } }) {
@@ -85,6 +95,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [showSecretField, setShowSecretField] = React.useState(false)
   const [jitEnabled, setJitEnabled] = React.useState(true)
   const [autoLinkByEmail, setAutoLinkByEmail] = React.useState(true)
+  const [mfaAcrInput, setMfaAcrInput] = React.useState('')
+  const [mfaAmrInput, setMfaAmrInput] = React.useState('')
   const [isSaving, setIsSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<string | null>(null)
 
@@ -104,6 +116,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setClientId(c.clientId ?? '')
       setJitEnabled(c.jitEnabled)
       setAutoLinkByEmail(c.autoLinkByEmail)
+      setMfaAcrInput(joinAssuranceValues(c.mfaAssuranceAcrValues))
+      setMfaAmrInput(joinAssuranceValues(c.mfaAssuranceAmrValues))
       setSaveError(null)
       setError(null)
     } else if (call.status === 404) {
@@ -120,7 +134,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     setIsSaving(true)
     setSaveError(null)
     try {
-      const payload: Record<string, unknown> = { name, issuer, clientId, jitEnabled, autoLinkByEmail }
+      const payload: Record<string, unknown> = {
+        name,
+        issuer,
+        clientId,
+        jitEnabled,
+        autoLinkByEmail,
+        mfaAssuranceAcrValues: splitAssuranceValues(mfaAcrInput),
+        mfaAssuranceAmrValues: splitAssuranceValues(mfaAmrInput),
+      }
       if (newClientSecret) payload.clientSecret = newClientSecret
 
       await runMutationWithContext(
@@ -311,6 +333,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     || clientId !== (config.clientId ?? '')
     || jitEnabled !== config.jitEnabled
     || autoLinkByEmail !== config.autoLinkByEmail
+    || joinAssuranceValues(splitAssuranceValues(mfaAcrInput)) !== joinAssuranceValues(config.mfaAssuranceAcrValues)
+    || joinAssuranceValues(splitAssuranceValues(mfaAmrInput)) !== joinAssuranceValues(config.mfaAssuranceAmrValues)
     || newClientSecret.length > 0
 
   const statusBadge = (
@@ -495,6 +519,36 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                       </span>
                     </div>
                   </label>
+                </div>
+                <div className="space-y-3 pt-2" data-testid="sso-mfa-assurance">
+                  <div>
+                    <h3 className="text-sm font-medium">{t('sso.admin.field.mfaAssurance', 'Accepted IdP MFA assurance')}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t('sso.admin.field.mfaAssuranceDesc', 'Users enrolled in local MFA complete the local challenge after SSO unless the identity provider proves MFA with the values below. Leave both empty to always require the local challenge.')}
+                    </p>
+                  </div>
+                  <div>
+                    <label htmlFor="sso-mfa-acr" className="block text-sm font-medium mb-1">{t('sso.admin.field.mfaAssuranceAcr', 'Accepted ACR values')}</label>
+                    <input
+                      id="sso-mfa-acr"
+                      type="text"
+                      className="w-full rounded-md border px-3 py-2 text-sm"
+                      value={mfaAcrInput}
+                      onChange={(e) => setMfaAcrInput(e.target.value)}
+                      placeholder={t('sso.admin.field.mfaAssuranceAcrPlaceholder', 'e.g. urn:example:mfa (comma separated)')}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="sso-mfa-amr" className="block text-sm font-medium mb-1">{t('sso.admin.field.mfaAssuranceAmr', 'Required AMR values')}</label>
+                    <input
+                      id="sso-mfa-amr"
+                      type="text"
+                      className="w-full rounded-md border px-3 py-2 text-sm"
+                      value={mfaAmrInput}
+                      onChange={(e) => setMfaAmrInput(e.target.value)}
+                      placeholder={t('sso.admin.field.mfaAssuranceAmrPlaceholder', 'e.g. mfa (comma separated, all must be present)')}
+                    />
+                  </div>
                 </div>
                 {saveError && (
                   <p role="alert" data-testid="sso-general-save-error" className="text-sm text-destructive">{saveError}</p>

@@ -48,6 +48,12 @@ export class SsoConfig {
   @Property({ name: 'app_role_mappings', type: 'jsonb', default: '{}' })
   appRoleMappings: Record<string, string> = {}
 
+  @Property({ name: 'mfa_assurance_acr_values', type: 'jsonb', default: '[]' })
+  mfaAssuranceAcrValues: string[] = []
+
+  @Property({ name: 'mfa_assurance_amr_values', type: 'jsonb', default: '[]' })
+  mfaAssuranceAmrValues: string[] = []
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 

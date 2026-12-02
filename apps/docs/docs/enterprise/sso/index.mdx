@@ -106,6 +106,22 @@ provider, an operator must explicitly list every trusted private endpoint origin
 ports). Discovered JWKS, token, and user-info origins are validated independently; allowing the
 issuer origin does not implicitly allow a different private origin.
 
+### MFA on SSO login
+
+When the Enterprise `security` module is enabled, an SSO login goes through the same local MFA
+admission as a password login. If the account has an enrolled local factor (TOTP, passkey, email
+OTP), the OIDC callback issues only a 10-minute MFA-pending token, clears any `session_token`
+refresh cookie, and redirects to `/login?mfa=sso&challengeId=…`, where the standard challenge
+panel is shown. The full staff session is finalized by `POST /api/security/mfa/verify` (or the
+recovery-code route). A failure to evaluate MFA revokes the provisional session and fails the login.
+
+An SSO configuration can instead accept MFA proven by the identity provider. In the **General**
+tab, list the accepted **ACR values** and/or the required **AMR values** (for example `mfa` for
+Microsoft Entra ID). The local challenge is skipped only when the verified ID token's `acr`
+equals one of the accepted values and its `amr` contains every required value. With both lists
+empty (the default) the local challenge always applies. The same fields are available on the
+config API as `mfaAssuranceAcrValues` and `mfaAssuranceAmrValues`.
+
 ### SCIM Security Controls
 
 | Control | Implementation |

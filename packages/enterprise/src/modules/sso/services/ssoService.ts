@@ -13,10 +13,29 @@ import { emitSsoEvent } from '../events'
 import { isSsoRolesRevokedError } from '../lib/errors'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { issueStaffSessionToken } from '../../../lib/staffSessionToken'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { issueStaffSessionToken, type StaffSessionIdentity } from '../../../lib/staffSessionToken'
+import { isIdpMfaAssuranceSatisfied } from '../lib/mfa-assurance'
 
 const logger = createLogger('sso').child({ component: 'service' })
 const millisecondsPerDay = 24 * 60 * 60 * 1000
+
+export type SsoLoginMfaAdmission =
+  | { status: 'not_required' }
+  | { status: 'bypassed' }
+  | { status: 'challenge'; challengeId: string; pendingToken: string }
+
+export type SsoLoginMfaAdmissionPort = {
+  admit: (identity: StaffSessionIdentity, options?: { source?: string }) => Promise<SsoLoginMfaAdmission>
+}
+
+export type SsoCallbackOptions = {
+  mfaAdmission?: SsoLoginMfaAdmissionPort | null
+}
+
+export type SsoCallbackMfaChallenge = {
+  challengeId: string
+}
 
 export class SsoService {
   constructor(
@@ -85,6 +104,7 @@ export class SsoService {
     callbackParams: Record<string, string>,
     stateCookie: string,
     redirectUri: string,
+    options: SsoCallbackOptions = {},
   ): Promise<{
     token: string
     sessionToken: string
@@ -92,6 +112,7 @@ export class SsoService {
     redirectUrl: string
     tenantId: string | null
     organizationId: string
+    mfaChallenge?: SsoCallbackMfaChallenge
   }> {
     const flowState = decryptStateCookie(stateCookie)
     if (!flowState) throw new Error('[internal] Invalid or expired SSO state')
@@ -134,8 +155,21 @@ export class SsoService {
       throw err
     }
 
-    const { token, sessionToken, sessionExpiresAt, tenantId } =
+    const { token, sessionToken, sessionExpiresAt, tenantId, identity } =
       await this.issueLinkedAccountSession(user, config, configUpdatedAt)
+
+    const mfaChallenge = await this.admitLocalMfa(config, idpPayload, identity, options.mfaAdmission ?? null)
+    if (mfaChallenge) {
+      return {
+        token: mfaChallenge.pendingToken,
+        sessionToken: '',
+        sessionExpiresAt,
+        redirectUrl: flowState.returnUrl || '/backend',
+        tenantId,
+        organizationId: config.organizationId,
+        mfaChallenge: { challengeId: mfaChallenge.challengeId },
+      }
+    }
 
     void emitSsoEvent('sso.login.completed', {
       id: String(user.id),
@@ -169,15 +203,48 @@ export class SsoService {
       ssoConfigId: config.id,
       configUpdatedAt,
     })
-    const token = issueStaffSessionToken({
+    const identity: StaffSessionIdentity = {
       subject,
       sessionId: String(session.id),
       tenantId: tenantId || null,
       organizationId: account.organizationId ? String(account.organizationId) : null,
       email: account.email,
       roles,
-    })
-    return { token, sessionToken, sessionExpiresAt, tenantId }
+    }
+    const token = issueStaffSessionToken(identity)
+    return { token, sessionToken, sessionExpiresAt, tenantId, identity }
+  }
+
+  private async admitLocalMfa(
+    config: SsoConfig,
+    idpPayload: { acr?: string; amr?: string[] },
+    identity: StaffSessionIdentity,
+    mfaAdmission: SsoLoginMfaAdmissionPort | null,
+  ): Promise<{ challengeId: string; pendingToken: string } | null> {
+    if (!mfaAdmission) return null
+    if (isIdpMfaAssuranceSatisfied(config, idpPayload)) {
+      logger.info('SSO login accepted IdP MFA assurance', { ssoConfigId: config.id, userId: identity.subject })
+      return null
+    }
+    let admission: SsoLoginMfaAdmission
+    try {
+      admission = await mfaAdmission.admit(identity, { source: 'sso/callback' })
+    } catch (error) {
+      await this.revokeProvisionalSession(identity.sessionId ?? null)
+      throw error
+    }
+    if (admission.status !== 'challenge') return null
+    return { challengeId: admission.challengeId, pendingToken: admission.pendingToken }
+  }
+
+  private async revokeProvisionalSession(sessionId: string | null): Promise<void> {
+    if (!sessionId) return
+    try {
+      await this.authService.deleteSessionById(sessionId)
+    } catch (error) {
+      logger.error('Failed to revoke provisional SSO session after MFA admission failure', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'sso', code: 'sso.mfa_admission_revoke_failed' })
+    }
   }
 
   private async decryptClientSecret(config: SsoConfig): Promise<string | undefined> {
