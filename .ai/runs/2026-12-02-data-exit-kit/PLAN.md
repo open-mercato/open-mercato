@@ -31,8 +31,8 @@
 | 4 | 4.2 | Part download route with audit log | inline | done | bbf2e22562 |
 | 4 | 4.3 | Runs list page | inline | done | 5c16f8551b |
 | 4 | 4.4 | New data exit page with dry run | inline | done | 4cbfd67941 |
-| 4 | 4.5 | Run detail page | inline | done | pending |
-| 4 | 4.6 | Playwright integration tests TC-DATAEXIT-001..005 | inline | todo | — |
+| 4 | 4.5 | Run detail page | inline | done | 8afb4f3e28 |
+| 4 | 4.6 | Playwright integration tests TC-DATAEXIT-001..005 | inline | done | pending |
 | 5 | 5.1 | Module declarations for entities, sales, attachments, audit_logs, query_index | inline | todo | — |
 | 5 | 5.2 | Docs page for the Data Exit Kit | inline | todo | — |
 | 5 | 5.3 | Archive Delta into capability spec data-exit-run | inline | todo | — |
