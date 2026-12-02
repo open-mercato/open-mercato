@@ -121,6 +121,15 @@ describe('startSeam', () => {
     expect(second.clientId).toBe(first.clientId)
     expect(seamRegistry().get(scope.organizationId)).toBe(fakes)
   })
+
+  it('saves the running fakes\' Client ID and Secret again after a Disconnect removed them', async () => {
+    const first = await startSeam(context())
+    const savedSecret = (credentials as Record<string, unknown>).clientSecret
+    credentials = { clientId: '', clientSecret: '' }
+    const second = await startSeam(context())
+    expect(second.clientId).toBe(first.clientId)
+    expect(credentials).toMatchObject({ clientId: first.clientId, clientSecret: savedSecret })
+  })
 })
 
 describe('resetSeam', () => {

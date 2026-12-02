@@ -11,7 +11,7 @@ import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/d
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationOAuthGrantService } from '@open-mercato/core/modules/integrations/lib/oauth/grant-service'
 import { startFakeAuthorizationServer } from '@open-mercato/core/modules/integrations/lib/oauth/testing/fakeAuthorizationServer'
-import { XERO_INTEGRATION_ID, XERO_SCOPES, XERO_SUPPORTED_ENTITY_TYPES } from '../constants'
+import { XERO_COMPANY_MAPPING_TYPE, XERO_INTEGRATION_ID, XERO_SCOPES, XERO_SUPPORTED_ENTITY_TYPES } from '../constants'
 import { createXeroDescriptor } from '../descriptor'
 import { hasXeroSyncHistory } from '../organisation'
 import { buildXeroGrantOwner, type XeroScope } from '../owner'
@@ -151,7 +151,13 @@ async function startSeamNow(
   if (running) {
     running.authorizationServer.reset()
     running.xeroApi.reset()
-    return { started: true, clientId: running.authorizationServer.clientId, authorizationEndpoint: running.authorizationServer.authorizationEndpoint }
+    const { clientId, clientSecret, authorizationEndpoint } = running.authorizationServer
+    if ((await readClientId(container, scope)) !== clientId) {
+      const { credentials } = services(container)
+      const current = (await credentials.getRaw(XERO_INTEGRATION_ID, scope)) ?? {}
+      await credentials.save(XERO_INTEGRATION_ID, { ...current, clientId, clientSecret }, scope)
+    }
+    return { started: true, clientId, authorizationEndpoint }
   }
   if (!(await belongsToSeam(container, scope)) && (await holdsXeroState(container, scope))) {
     throw new SeamConflictError('real_xero_state')
@@ -183,7 +189,7 @@ export async function seedSeam(
   fakes.xeroApi.seed({ organisations: input.organisations, contacts: input.contacts })
   const mappingService = context.container.resolve<ExternalIdMappingService>('externalIdMappingService')
   for (const mapping of input.mappings ?? []) {
-    await mappingService.storeExternalIdMapping(XERO_INTEGRATION_ID, 'customers.company', mapping.localId, mapping.externalId, context.scope)
+    await mappingService.storeExternalIdMapping(XERO_INTEGRATION_ID, XERO_COMPANY_MAPPING_TYPE, mapping.localId, mapping.externalId, context.scope)
   }
   return { seeded: true, mappings: input.mappings?.length ?? 0 }
 }

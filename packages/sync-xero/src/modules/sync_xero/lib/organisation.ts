@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { SyncCursor } from '@open-mercato/core/modules/data_sync/data/entities'
 import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/data/entities'
-import type { OAuthGrantOwner, OAuthProviderDescriptor } from '@open-mercato/core/modules/integrations/lib/oauth/descriptor'
+import { OAuthGrantError, type OAuthGrantOwner, type OAuthProviderDescriptor } from '@open-mercato/core/modules/integrations/lib/oauth/descriptor'
 import type { IntegrationOAuthGrantService, OAuthConnectResult } from '@open-mercato/core/modules/integrations/lib/oauth/grant-service'
 import type { RouteMutationGuardPassed, RouteMutationGuardResult } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -92,9 +92,12 @@ export type AutoSelectOrganisationInput = {
   reportFailure: (error: unknown) => void
 }
 
-export type AutoSelectOrganisationOutcome = 'connected' | 'account_pending'
+export type AutoSelectOrganisationOutcome = 'connected' | 'account_pending' | 'connect_interrupted'
 
-/** Never throws: any failure leaves the grant's External Account pending for the Xero tab. */
+/**
+ * Never throws: any failure leaves the grant's External Account pending for the Xero tab, except a
+ * grant a Disconnect ended after it was stored, which is `connect_interrupted` and no error.
+ */
 export async function autoSelectOrganisation(input: AutoSelectOrganisationInput): Promise<AutoSelectOrganisationOutcome> {
   try {
     const { organisations } = await listConsentOrganisations(input.client)
@@ -124,6 +127,7 @@ export async function autoSelectOrganisation(input: AutoSelectOrganisationInput)
     }
     return 'connected'
   } catch (error) {
+    if (error instanceof OAuthGrantError && error.code === 'not_connected') return 'connect_interrupted'
     input.reportFailure(error)
     return 'account_pending'
   }

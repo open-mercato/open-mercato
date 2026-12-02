@@ -143,6 +143,7 @@ const commandBus = {
     }
     if (id === 'customers.companies.delete') {
       if (refuseDelete) throw new CrudHttpError(422, { error: 'Company has dependents', code: 'COMPANY_HAS_DEPENDENTS' })
+      if (!companies.has(String(input.id))) throw new CrudHttpError(404, { error: 'Not found' })
       companies.delete(String(input.id))
       return { result: { entityId: input.id } as TResult, logEntry: null }
     }
@@ -564,6 +565,19 @@ describe('createXeroContactWriter', () => {
     expect(commands.map((command) => command.id)).toEqual(['customers.companies.create', 'customers.companies.delete', 'customers.companies.update'])
     expect(commands[1].input).toEqual({ id: 'e-2' })
     expect(companies.has('e-2')).toBe(false)
+    expect(item).toMatchObject({ action: 'update', data: { localId: 'e-winner' } })
+  })
+
+  it('treats the Company it created as already removed when a user deleted it before the lost claim\'s cleanup', async () => {
+    storeCompany({ entityId: 'e-winner', displayName: 'Acme Ltd' })
+    mockClaim.mockImplementationOnce(async (input: { candidateEntityId: string }) => {
+      companies.delete(input.candidateEntityId)
+      return { outcome: 'lost', winnerEntityId: 'e-winner', winnerDeleted: false }
+    })
+
+    const [item] = await writePage(createWriter(), [record('c1')])
+
+    expect(commands.map((command) => command.id)).toEqual(['customers.companies.create', 'customers.companies.delete', 'customers.companies.update'])
     expect(item).toMatchObject({ action: 'update', data: { localId: 'e-winner' } })
   })
 

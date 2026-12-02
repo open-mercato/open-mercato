@@ -62,7 +62,9 @@ export async function listXeroSchedules(
  * or a disabled one — is never changed. The check and the creation run under one advisory lock per
  * OM organization (a mutex only: the schedule service writes through its own connections), so the
  * callback, the Organisation save and the restore cannot both create a schedule for the same type;
- * a lock that cannot be taken reports every type it did not reach as failed. A blocked or failed
+ * a lock that cannot be taken reports every type it did not reach as failed. The key is read again
+ * right before the save, after the guard ran, so a schedule an admin saved meanwhile through the
+ * platform's route is not overwritten by the default. A blocked or failed
  * creation is logged as `xero.schedule_create_failed` and returned, never thrown, so it never
  * undoes the Organisation save that called it.
  */
@@ -126,6 +128,7 @@ export async function ensureDefaultSchedules(input: {
               await reportFailure(entityType, null)
               continue
             }
+            if (await scheduleService.getByKey(XERO_INTEGRATION_ID, entityType, 'import', scope)) continue
             await scheduleService.saveSchedule(guarded, scope, container)
             await guard.runAfterSuccess()
           } catch (error) {

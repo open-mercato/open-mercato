@@ -522,7 +522,7 @@ describe('GET /api/sync_xero/oauth/callback', () => {
 
   it('stores no grant when the Xero connection lock is unavailable', async () => {
     const started = await startConnect()
-    memoryAdvisoryLock.failNext('deadline')
+    memoryAdvisoryLock.failNext('deadline', `sync_xero_connection:${TENANT_ID}:${ORG_ID}`)
     expect(resultOf(await finishConnect(started))).toBe('connect_persist_failed')
     expect(grants.calls.some((call) => call.method === 'completeConnect')).toBe(false)
   })
@@ -607,6 +607,15 @@ describe('GET /api/sync_xero/oauth/callback — automatic Organisation selection
     expect(resultOf(await finishConnect(await startConnect()))).toBe('account_pending')
     expect(xeroApi.requests.length - before).toBe(1)
   })
+
+  it.each(['getAccessToken', 'updateProviderData'] as const)(
+    'answers connect_interrupted when a Disconnect ends the stored grant before the automatic selection (%s)',
+    async (method) => {
+      const started = await startConnect()
+      grants.failNext(method, 'not_connected')
+      expect(resultOf(await finishConnect(started))).toBe('connect_interrupted')
+    },
+  )
 
   it('leaves the Account pending when a guard blocks the selection', async () => {
     registerGuard(async (input) =>

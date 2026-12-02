@@ -335,6 +335,7 @@ export function createXeroContactWriter(deps: XeroContactWriterDeps): XeroContac
     try {
       await execute('customers.companies.delete', { id: entityId })
     } catch (error) {
+      if (isMissingRow(error)) return
       if (!isCrudHttpError(error) || error.status !== 422) throw error
       await log('warn', 'xero.company_claim_cleanup_refused', { sourceIdentifier: externalId, entityIds: [entityId] })
     }

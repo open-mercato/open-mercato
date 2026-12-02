@@ -65,6 +65,26 @@ describe('ensureDefaultSchedules', () => {
     expect(memoryAdvisoryLock.keys).toEqual(Array(3).fill(`sync_xero_default_schedules:${scope.tenantId}:${scope.organizationId}`))
   })
 
+  it('keeps a schedule an admin saved while the create guard ran', async () => {
+    const validate = jest.fn(async () => {
+      await schedules.saveSchedule({
+        integrationId: 'sync_xero',
+        entityType: 'xero.contacts',
+        direction: 'import',
+        scheduleType: 'cron',
+        scheduleValue: '0 3 * * *',
+        timezone: 'Europe/Warsaw',
+        fullSync: false,
+        isEnabled: true,
+      }, scope)
+      return { ok: true }
+    })
+    registerMutationGuards([{ moduleId: 'test', guards: [{ id: 'test.admin-saves', targetEntity: 'data_sync.schedule', operations: ['create'], validate }] }])
+    const result = await ensureDefaultSchedules({ container: container(), scope, guard: { req, userId: 'user-1' } })
+    expect(schedules.saves).toBe(1)
+    expect(result.schedules).toEqual([{ entityType: 'xero.contacts', exists: true, isEnabled: true, fullSync: false, scheduleValue: '0 3 * * *' }])
+  })
+
   it('reports every type as xero.schedule_create_failed when the lock cannot be taken', async () => {
     memoryAdvisoryLock.failNext('deadline')
     const result = await ensureDefaultSchedules({ container: container(), scope, guard: { req, userId: 'user-1' } })

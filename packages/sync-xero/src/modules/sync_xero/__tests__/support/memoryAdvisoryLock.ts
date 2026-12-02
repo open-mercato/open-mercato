@@ -10,11 +10,16 @@ export function createMemoryAdvisoryLock() {
   const tails = new Map<string, Promise<void>>()
   const held = new Set<string>()
   const keys: string[] = []
-  const failures: AdvisoryLockUnavailableReason[] = []
+  const failures: Array<{ reason: AdvisoryLockUnavailableReason; key: string | null }> = []
+
+  function takeFailure(key: string): AdvisoryLockUnavailableReason | undefined {
+    const index = failures.findIndex((failure) => failure.key === null || failure.key === key)
+    return index === -1 ? undefined : failures.splice(index, 1)[0].reason
+  }
 
   async function run(em: unknown, key: string, work: LockWork): Promise<unknown> {
     keys.push(key)
-    const failure = failures.shift()
+    const failure = takeFailure(key)
     if (failure === 'deadline' || failure === 'transient_db') throw new AdvisoryLockUnavailableError(failure, key)
     const previous = tails.get(key) ?? Promise.resolve()
     let release: () => void = () => undefined
@@ -38,8 +43,9 @@ export function createMemoryAdvisoryLock() {
     run,
     keys,
     isHeld: (key: string) => held.has(key),
-    failNext: (reason: AdvisoryLockUnavailableReason) => {
-      failures.push(reason)
+    /** Fails the next lock call, or the next one for `key` when given. */
+    failNext: (reason: AdvisoryLockUnavailableReason, key: string | null = null) => {
+      failures.push({ reason, key })
     },
     reset: () => {
       tails.clear()
