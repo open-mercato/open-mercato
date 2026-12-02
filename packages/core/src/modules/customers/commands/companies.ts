@@ -726,7 +726,9 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const snapshot = (readLockedCompanySnapshots(result)?.after ?? snapshots.after) as CompanySnapshot | undefined
+    const lockedAfter = readLockedCompanySnapshots(result)?.after
+    const unlockedAfter = snapshots.after as CompanySnapshot | undefined
+    const snapshot = lockedAfter ?? (unlockedAfter ? withoutParent(unlockedAfter) : undefined)
     return {
       actionLabel: translate('customers.audit.companies.create', 'Create company'),
       resourceKind: 'customers.company',

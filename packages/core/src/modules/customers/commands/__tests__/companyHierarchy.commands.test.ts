@@ -152,6 +152,18 @@ describe('customers.companies.create — parent company', () => {
     expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
   })
 
+  it('keeps a parent set by someone else out of the log of a parentless create', async () => {
+    const company = makeCompany()
+    const after = { entity: { ...company }, profile: { id: 'profile-1', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const log = await handler('customers.companies.create').buildLog!({
+      input: { displayName: 'Standalone Co' },
+      result: { entityId: COMPANY_ID, companyId: 'profile-1' },
+      snapshots: { after },
+      ctx: makeCtx(makeEm(company, makeProfile(PARENT_ID))),
+    } as never) as { payload: { undo: { after: { profile: Record<string, unknown> } } } }
+    expect(log.payload.undo.after.profile).not.toHaveProperty('parentCompanyId')
+  })
+
   it('writes nothing when the parent is rejected', async () => {
     mockAssertCompanyParentAssignable.mockRejectedValue(new CrudHttpError(404, { error: 'Parent company not found.' }))
     const em = makeEm(null, null)
