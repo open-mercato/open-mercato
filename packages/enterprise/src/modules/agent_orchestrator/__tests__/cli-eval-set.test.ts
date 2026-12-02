@@ -404,6 +404,15 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(mockCommandExecute).not.toHaveBeenCalled()
     })
 
+    it('prints the conflicting cases and exits nonzero', async () => {
+      const valid = writeFile('regression.json', JSON.stringify(sampleFile()))
+      mockCommandExecute.mockRejectedValueOnce(new CrudHttpError(409, {
+        code: 'eval_set_cases_conflict', caseKeys: ['case-a', 'case-b'],
+      }))
+      expect(await run('eval-set', ['import', valid, ...scopeArgs])).toBe(2)
+      expect(errors.join('\n')).toContain('Cases changed since export: case-a, case-b.')
+    })
+
     it('exits 2 with the issues of a 422 from the command and 1 on an unexpected failure', async () => {
       const valid = writeFile('regression.json', JSON.stringify(sampleFile()))
       mockCommandExecute.mockRejectedValueOnce(

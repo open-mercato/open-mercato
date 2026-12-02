@@ -1089,9 +1089,9 @@ async function runEvalSetExport(rest: string[]): Promise<void> {
   try {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
-    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot)
+    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot, { includeCaseVersions: true })
     await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
-    exported = evalSetFileForExport(pinned.manifest)
+    exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
     version = pinned.version
   } catch (error) {
     if (error instanceof EvalSetUnresolvedError) {
@@ -1256,6 +1256,12 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
     )
     result = executed.result
   } catch (error) {
+    if (isCrudHttpError(error) && error.body?.code === 'eval_set_cases_conflict') {
+      const keys = Array.isArray(error.body.caseKeys) ? error.body.caseKeys.join(', ') : ''
+      console.error(`Eval cases changed since export: ${keys}. Export a fresh copy and reconcile the edits before importing.`)
+      process.exitCode = 2
+      return
+    }
     if (isCrudHttpError(error) && error.status === 422) {
       console.error(`Invalid eval set file ${read.resolvedPath}:`)
       for (const line of importIssueLines(error.body)) console.error(line)

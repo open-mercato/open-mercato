@@ -87,7 +87,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const snapshot = version.data === EVAL_SET_EXPORT_CURRENT ? EVAL_SET_SNAPSHOT_LATEST : version.data
   let pinned: Awaited<ReturnType<typeof resolveSnapshotPin>>
   try {
-    pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot)
+    pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot, { includeCaseVersions: true })
   } catch (err) {
     if (err instanceof EvalSetUnresolvedError) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (err instanceof EvalSetTooLargeError) {
@@ -97,7 +97,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
 
   await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
-  const exported = evalSetFileForExport(pinned.manifest)
+  const exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
   if (!exported.ok) {
     return NextResponse.json(
       {
