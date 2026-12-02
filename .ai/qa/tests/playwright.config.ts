@@ -1,6 +1,12 @@
 import { defineConfig } from '@playwright/test';
 import path from 'node:path';
-import { discoverIntegrationSpecFiles } from '../../../packages/cli/src/lib/testing/integration-discovery';
+import {
+  discoverIntegrationSpecFiles,
+  filterIntegrationSpecsForModules,
+  filterIntegrationSpecsForPaths,
+  parseIntegrationModuleList,
+  parseIntegrationSpecList,
+} from '../../../packages/cli/src/lib/testing/integration-discovery';
 
 const captureScreenshots = process.env.PW_CAPTURE_SCREENSHOTS === '1';
 const isGitHubActions = process.env.GITHUB_ACTIONS === 'true';
@@ -36,26 +42,18 @@ const STATIC_TEST_IGNORES = [
 const disabledLegacyIntegrationRoot = path.join(projectRoot, '.ai', 'qa', 'tests', '__legacy_disabled__');
 const discoveredSpecs = discoverIntegrationSpecFiles(projectRoot, disabledLegacyIntegrationRoot);
 
-// Affected-only: when OM_INTEGRATION_MODULES is set, restrict to those modules.
+// Affected-only: when OM_INTEGRATION_SPECS is set, restrict to those exact spec paths.
+// Otherwise, when OM_INTEGRATION_MODULES is set, restrict to those modules.
 // A spec is included if its moduleName is in the set, or any of its requiredModules is.
-// Specs with moduleName === null are always included.
-const affectedModules = process.env.OM_INTEGRATION_MODULES
-    ? new Set(
-          process.env.OM_INTEGRATION_MODULES.split(',')
-              .map((m) => m.trim().toLowerCase())
-              .filter(Boolean),
-      )
-    : null;
-
-const filteredSpecs =
-    affectedModules && affectedModules.size > 0
-        ? discoveredSpecs.filter((spec) => {
-              if (spec.moduleName === null) return true;
-              if (affectedModules.has(spec.moduleName.toLowerCase())) return true;
-              if (spec.requiredModules.some((m) => affectedModules.has(m.toLowerCase()))) return true;
-              return false;
-          })
-        : discoveredSpecs;
+// Specs with moduleName === null are always included. scripts/ci/plan-integration-shards.mts
+// sizes the CI shard matrix with the same filter.
+const requestedSpecs = parseIntegrationSpecList(process.env.OM_INTEGRATION_SPECS);
+const filteredSpecs = requestedSpecs.size > 0
+  ? filterIntegrationSpecsForPaths(discoveredSpecs, requestedSpecs)
+  : filterIntegrationSpecsForModules(
+      discoveredSpecs,
+      parseIntegrationModuleList(process.env.OM_INTEGRATION_MODULES),
+    );
 
 const filteredSpecPaths = filteredSpecs.map((entry) => entry.path);
 

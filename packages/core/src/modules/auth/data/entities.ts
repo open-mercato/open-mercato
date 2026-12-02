@@ -221,6 +221,8 @@ export class UserRole {
   deletedAt?: Date | null
 }
 
+export type SessionSsoProvenance = { configId: string; configUpdatedAt: number }
+
 @Entity({ tableName: 'sessions' })
 export class Session {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -237,6 +239,9 @@ export class Session {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'sso_provenance', type: 'json', nullable: true })
+  ssoProvenance?: SessionSsoProvenance | null
 
   @Property({ name: 'last_used_at', type: Date, nullable: true })
   lastUsedAt?: Date
@@ -352,6 +357,19 @@ export class UserAcl {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'app_initializations' })
+@Unique({ name: 'app_initializations_name_unique', properties: ['name'] })
+export class AppInitialization {
+  @PrimaryKey({ type: 'uuid' })
+  id!: string
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
 }
 
 @Entity({ tableName: 'user_consents' })

@@ -1,3 +1,5 @@
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { resolveScheduleDatabaseContext } from '../lib/databaseContext.js'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createQueue } from '@open-mercato/queue'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
@@ -19,6 +21,7 @@ import {
   sanitizeSchedulerTargetPayload,
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
+import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
 import { syncScheduleNextRunAt, type ScheduleTimingSnapshot } from '../lib/nextRunSync.js'
 
 const logger = createLogger('scheduler').child({ component: 'worker' })
@@ -156,6 +159,10 @@ async function executeSchedule(
     throw new Error('Schedule organization ID mismatch - potential security issue')
   }
 
+  if (isDatabaseRuntimeEnabled() && schedule.scopeType === 'system') {
+    await resolveScheduleDatabaseContext(schedule)
+  }
+
   // Check if schedule is still enabled
   if (!schedule.isEnabled) {
     logger.debug('Schedule is disabled', { scheduleId })
@@ -177,6 +184,17 @@ async function executeSchedule(
     scheduleType: schedule.scheduleType,
     scheduleValue: schedule.scheduleValue,
     timezone: schedule.timezone,
+  }
+
+  if (isScheduleSourceModuleDisabled(schedule)) {
+    logger.info('Schedule skipped: source module is not enabled', { scheduleId, sourceModule: schedule.sourceModule })
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: describeDisabledSourceModule(schedule),
+    })
+    return
   }
 
   // Emit started event
