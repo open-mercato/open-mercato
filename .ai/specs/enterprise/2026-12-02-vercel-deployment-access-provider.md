@@ -43,6 +43,10 @@ No database changes. Deployment settings bind the expected project and environme
 
 ![Open Mercato staff sign-in wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/staff-login.png)
 
+[Enterprise SSO settings mockup](../../prototypes/discovery/deployment-access-settings/revision-001/index.html) shows the existing settings used by this flow.
+
+![Staff OIDC settings wireframe](../../prototypes/discovery/deployment-access-settings/revision-001/evidence/auth0-settings.png)
+
 ## Risks and impact
 
 | Risk | Severity | Mitigation and residual impact |

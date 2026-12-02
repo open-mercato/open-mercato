@@ -1,0 +1,30 @@
+{
+  "format": "discovery-prototype-v1",
+  "skill": "om-mockup-prototype",
+  "slug": "deployment-access-settings",
+  "revision": 1,
+  "revisionPath": ".ai/prototypes/discovery/deployment-access-settings/revision-001",
+  "previousRevision": null,
+  "brief": ".ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md",
+  "flow": "Review staff OIDC configuration",
+  "panelReport": null,
+  "verification": "passed",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "4f526cdb30e933c1b59afc019e71a825c0d1317448b2b2d3d181201b9fb390d1"
+    },
+    {
+      "path": "evidence/auth0-settings.png",
+      "sha256": "14bce539846464236480252ce6cbc913b70100f1025d333b5a1bb3b14df18ce5"
+    },
+    {
+      "path": "evidence/cloudflare-settings.png",
+      "sha256": "ff75e723dd2f9ab1146ecf7d9799c249ec77ce4fde9a0ba9c350ae25250ee436"
+    },
+    {
+      "path": "index.html",
+      "sha256": "93ab1eb701257c88163bffcccf1eec577f71c1fd14342cf4ed7343e96f39ce34"
+    }
+  ]
+}

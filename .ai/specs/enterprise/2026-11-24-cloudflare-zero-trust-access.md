@@ -151,6 +151,10 @@ The Cloudflare-hosted challenge precedes the existing Open Mercato page or login
 
 ![Open Mercato MFA wireframe](../../prototypes/discovery/deployment-access/revision-001/evidence/mfa.png)
 
+[Enterprise SSO settings mockup](../../prototypes/discovery/deployment-access-settings/revision-001/index.html) shows the existing settings used by this flow.
+
+![Staff OIDC settings wireframe](../../prototypes/discovery/deployment-access-settings/revision-001/evidence/cloudflare-settings.png)
+
 ## 📝 Edge Cases & Failure Scenarios
 
 - A disabled Enterprise profile or an installation with no profile uses the existing deployment and app authentication. A missing issuer/audience, invalid route coverage, or ambiguous host in an enabled profile blocks activation. An upgrade with a new unclassified route blocks the affected rollout until its surface is declared.
