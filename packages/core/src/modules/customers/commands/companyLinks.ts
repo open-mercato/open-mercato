@@ -138,7 +138,7 @@ async function lockLinkRow(
     em,
     CustomerCompanyLink,
     { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     scope,
   )
 }
@@ -209,9 +209,10 @@ async function lockCurrentLink(
   ctx: CommandRuntimeContext,
   target: CustomerCompanyLink,
 ): Promise<CustomerCompanyLink> {
+  const expectedTypeId = target.linkTypeId
   const current = await lockLinkRow(em, target, target.id)
   if (!current || current.deletedAt) throw await companyLinkError('company_link_not_found')
-  if (current.linkTypeId !== target.linkTypeId) throw await companyLinkError('company_link_replay_conflict')
+  if (current.linkTypeId !== expectedTypeId) throw await companyLinkError('company_link_replay_conflict')
   await enforceCommandOptimisticLockWithGuards(ctx.container, {
     resourceKind: COMPANY_LINK_RESOURCE_KIND,
     resourceId: current.id,
@@ -495,7 +496,7 @@ const deleteCompanyLinkCommand: CommandHandler<CompanyLinkDeleteInput, CompanyLi
     await runLinkWrite(em, 'customers.company_links.delete.undo', async () => {
       const types = await lockCompanyLinkTypes(em, scope, [before.linkTypeId])
       const row = await lockLinkRow(em, scope, before.id)
-      if (!row) throw await companyLinkError('company_link_company_not_found')
+      if (!row) throw await companyLinkError('company_link_not_found')
       if (!row.deletedAt) return
       await assertUnchangedSince(row, payload?.after)
       const type = await requireActiveType(types, before.linkTypeId)

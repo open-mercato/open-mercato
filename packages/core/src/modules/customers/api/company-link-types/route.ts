@@ -25,7 +25,7 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(100),
-    search: z.string().optional(),
+    search: z.string().max(200).optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
@@ -94,7 +94,7 @@ const crud = makeCrudRoute({
       if (!items.length || !tenantId) return
       const ids = items.map((item) => item.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
       const em = ctx.container.resolve('em') as EntityManager
-      const counts = await countActiveLinksByType(em, tenantId, ids)
+      const counts = await countActiveLinksByType(em, tenantId, ctx.organizationIds ?? null, ids)
       for (const item of items) {
         item.usageCount = typeof item.id === 'string' ? counts.get(item.id.toLowerCase()) ?? 0 : 0
       }

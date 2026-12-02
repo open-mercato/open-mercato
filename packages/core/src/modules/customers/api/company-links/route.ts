@@ -67,14 +67,17 @@ function toListItem(item: Record<string, unknown>) {
 async function resolveCompanyLinkIds(
   em: EntityManager,
   tenantId: string,
+  organizationIds: string[] | null,
   companyId: string,
 ): Promise<string[]> {
+  if (organizationIds !== null && !organizationIds.length) return []
   const normalizedId = companyId.toLowerCase()
   const rows = await findWithDecryption(
     em,
     CustomerCompanyLink,
     {
       tenantId,
+      ...(organizationIds !== null ? { organizationId: { $in: organizationIds } } : {}),
       deletedAt: null,
       $or: [{ sourceCompanyEntityId: normalizedId }, { targetCompanyEntityId: normalizedId }],
     },
@@ -120,7 +123,7 @@ const crud = makeCrudRoute({
           applyEntityIdRestriction(filters, [])
         } else {
           const em = ctx.container.resolve('em') as EntityManager
-          applyEntityIdRestriction(filters, await resolveCompanyLinkIds(em, tenantId, query.companyId))
+          applyEntityIdRestriction(filters, await resolveCompanyLinkIds(em, tenantId, ctx.organizationIds ?? null, query.companyId))
         }
       }
       return filters

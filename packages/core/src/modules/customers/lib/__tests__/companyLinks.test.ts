@@ -319,16 +319,32 @@ describe('wouldCreateCompanyLinkCycle', () => {
 describe('countActiveLinksByType', () => {
   it('returns an empty map without querying when no ids are given', async () => {
     const { em, execute } = makeInvariantEm()
-    await expect(countActiveLinksByType(em, 'tenant-1', [])).resolves.toEqual(new Map())
+    await expect(countActiveLinksByType(em, 'tenant-1', null, [])).resolves.toEqual(new Map())
     expect(execute).not.toHaveBeenCalled()
   })
 
   it('groups counts by lowercased type id', async () => {
     const execute = jest.fn(async () => [{ link_type_id: 'TYPE-A', count: '4' }])
     const em = { execute } as unknown as EntityManager
-    const counts = await countActiveLinksByType(em, 'tenant-1', ['TYPE-A', 'type-a', 'type-b'])
+    const counts = await countActiveLinksByType(em, 'tenant-1', null, ['TYPE-A', 'type-a', 'type-b'])
     expect(counts).toEqual(new Map([['type-a', 4]]))
     expect((execute.mock.calls[0] as unknown[])[1]).toEqual(['tenant-1', 'type-a', 'type-b'])
+  })
+
+  it('restricts the count to the caller organizations', async () => {
+    const execute = jest.fn(async () => [])
+    const em = { execute } as unknown as EntityManager
+    await countActiveLinksByType(em, 'tenant-1', ['org-1', 'org-2'], ['type-a'])
+    const [sql, params] = execute.mock.calls[0] as unknown as [string, unknown[]]
+    expect(sql).toContain('organization_id in (?, ?)')
+    expect(params).toEqual(['tenant-1', 'type-a', 'org-1', 'org-2'])
+  })
+
+  it('returns no counts for a caller without visible organizations', async () => {
+    const execute = jest.fn(async () => [])
+    const em = { execute } as unknown as EntityManager
+    await expect(countActiveLinksByType(em, 'tenant-1', [], ['type-a'])).resolves.toEqual(new Map())
+    expect(execute).not.toHaveBeenCalled()
   })
 })
 

@@ -241,7 +241,7 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
       await insertLink({ typeId, dependencyType: 'equal', sourceId: first, targetId: second })
       await insertLink({ typeId, dependencyType: 'equal', sourceId: first, targetId: third })
       await insertLink({ typeId, dependencyType: 'equal', sourceId: second, targetId: third, deleted: true })
-      const counts = await countActiveLinksByType(em, tenantId, [typeId.toUpperCase(), unusedTypeId])
+      const counts = await countActiveLinksByType(em, tenantId, null, [typeId.toUpperCase(), unusedTypeId])
       expect(counts.get(typeId)).toBe(2)
       expect(counts.has(unusedTypeId)).toBe(false)
     })

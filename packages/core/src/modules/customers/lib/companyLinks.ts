@@ -310,17 +310,19 @@ export async function deleteRemovedCompanyLinks(
 export async function countActiveLinksByType(
   em: EntityManager,
   tenantId: string,
+  organizationIds: string[] | null,
   typeIds: string[],
 ): Promise<Map<string, number>> {
   const ids = uniqueSorted(typeIds)
   const counts = new Map<string, number>()
-  if (!ids.length) return counts
+  if (!ids.length || (organizationIds !== null && !organizationIds.length)) return counts
   const placeholders = ids.map(() => '?').join(', ')
+  const orgFilter = organizationIds === null ? '' : ` and organization_id in (${organizationIds.map(() => '?').join(', ')})`
   const rows = await em.execute<Array<{ link_type_id: string; count: number | string }>>(
     `select link_type_id, count(*) as count from customer_company_links
-     where tenant_id = ? and deleted_at is null and link_type_id in (${placeholders})
+     where tenant_id = ? and deleted_at is null and link_type_id in (${placeholders})${orgFilter}
      group by link_type_id`,
-    [tenantId, ...ids],
+    [tenantId, ...ids, ...(organizationIds ?? [])],
   )
   for (const row of rows) counts.set(String(row.link_type_id).toLowerCase(), Number(row.count))
   return counts
