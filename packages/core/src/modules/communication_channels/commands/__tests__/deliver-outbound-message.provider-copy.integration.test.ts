@@ -12,7 +12,7 @@ import processInboundReactionCommand from '../process-inbound-reaction'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
 
-const mockLockedRead: { afterLockedRead: ((entity: unknown) => Promise<void>) | null } = { afterLockedRead: null }
+const mockFindOneHook: { afterRead: ((entity: unknown) => Promise<void>) | null } = { afterRead: null }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(
@@ -22,7 +22,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(
     async (em: EntityManager, entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
       const row = await em.findOne(entity as never, where as never, options as never)
-      if (options && 'lockMode' in options && mockLockedRead.afterLockedRead) await mockLockedRead.afterLockedRead(entity)
+      if (mockFindOneHook.afterRead) await mockFindOneHook.afterRead(entity)
       return row
     },
   ),
@@ -95,11 +95,11 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
   })
 
   afterEach(() => {
-    mockLockedRead.afterLockedRead = null
+    mockFindOneHook.afterRead = null
     jest.mocked(emitCommunicationChannelsEvent).mockClear()
   })
 
-  // Holds each recovery after its locked read of the stored copy until both
+  // Holds each recovery after its read of the stored copy until both
   // recoveries arrive or the wait times out. Without the row locks both reach it
   // and continue together on the same unclaimed state; with them the second one
   // is still blocked in PostgreSQL, so the first one times out and commits alone.
@@ -109,7 +109,7 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
     const allArrived = new Promise<void>((resolve) => {
       releaseAll = resolve
     })
-    mockLockedRead.afterLockedRead = async (readEntity) => {
+    mockFindOneHook.afterRead = async (readEntity) => {
       if (readEntity !== entity) return
       arrived += 1
       if (arrived >= 2) releaseAll()

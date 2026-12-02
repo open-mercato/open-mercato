@@ -692,14 +692,19 @@ function reportStoredCopyMiss(reason: string, attributes: Record<string, string>
   }
 }
 
-type StoredCopyOutcome = { outcome: 'recorded'; externalRowId: string } | { outcome: 'already_delivered' }
+type StoredCopyOutcome =
+  | { outcome: 'recorded'; externalRowId: string }
+  | { outcome: 'already_delivered' }
+  | { outcome: 'not_attributed' }
+  | { outcome: 'write_failed'; transient: boolean }
 
 /**
  * After an accepted send whose success flush hit a unique violation, look for the
  * `ExternalMessage` row the provider's own copy of this message already occupies
  * under `(channelId, externalMessageId)` and record the delivery against it, in a
  * transaction on a fresh fork (the failed flush poisoned the caller's unit of work).
- * Returns `null` when the violation cannot be attributed to this message.
+ * Returns `not_attributed` when the violation cannot be attributed to this message,
+ * and `write_failed` with the recovery's own transience when the recovery fails.
  *
  * The stored row and the link are locked before they are read, so overlapping
  * recoveries of the same provider copy run one after another: a later one sees the
@@ -714,15 +719,16 @@ async function recordDeliveryOnStoredProviderCopy(
   em: EntityManager,
   { link, channel, scope, receipt, convertedMetadata }: AcceptedDeliveryContext,
   persistErr: unknown,
-): Promise<StoredCopyOutcome | null> {
+): Promise<StoredCopyOutcome> {
   const attributes = { messageId: receipt.messageId, channelId: channel.id, channelLinkId: link.id }
+  const notAttributed = { outcome: 'not_attributed' } as const
   if (!receipt.externalMessageId.trim()) {
     reportStoredCopyMiss('empty_provider_message_id', attributes, persistErr)
-    return null
+    return notAttributed
   }
   const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const
   try {
-    return await em.fork().transactional(async (tx) => {
+    const outcome = await em.fork().transactional(async (tx): Promise<StoredCopyOutcome> => {
       // No organizationId filter: the unique key is per channel, and a tenant-wide
       // channel may store the provider copy with a different organization than the send.
       const storedCopy = await findOneWithDecryption(
@@ -734,7 +740,7 @@ async function recordDeliveryOnStoredProviderCopy(
       )
       if (!storedCopy) {
         reportStoredCopyMiss('no_stored_copy', attributes, persistErr)
-        return null
+        return notAttributed
       }
       const lockedLink = await findOneWithDecryption(
         tx,
@@ -752,9 +758,9 @@ async function recordDeliveryOnStoredProviderCopy(
       )
       if (!lockedLink || !freshChannel) {
         reportStoredCopyMiss('delivery_rows_missing', attributes, persistErr)
-        return null
+        return notAttributed
       }
-      if (DELIVERED_LINK_STATUSES.includes(lockedLink.deliveryStatus)) return { outcome: 'already_delivered' } as const
+      if (DELIVERED_LINK_STATUSES.includes(lockedLink.deliveryStatus)) return { outcome: 'already_delivered' }
       if (lockedLink.externalMessageId !== storedCopy.id) {
         const otherDelivery =
           storedCopy.direction === 'inbound'
@@ -773,20 +779,23 @@ async function recordDeliveryOnStoredProviderCopy(
             : null
         if (storedCopy.direction !== 'inbound' || otherDelivery) {
           reportStoredCopyMiss('stored_row_of_other_message', attributes, persistErr)
-          return null
+          return notAttributed
         }
       }
       applyAcceptedDelivery(lockedLink, freshChannel, receipt, storedCopy.id, convertedMetadata)
       await tx.flush()
+      return { outcome: 'recorded', externalRowId: storedCopy.id }
+    })
+    if (outcome.outcome === 'recorded') {
       moduleLogger.info('provider copy of an outbound message was stored before its delivery, recorded the delivery on it', {
         ...attributes,
-        externalMessageRowId: storedCopy.id,
+        externalMessageRowId: outcome.externalRowId,
       })
-      return { outcome: 'recorded', externalRowId: storedCopy.id } as const
-    })
+    }
+    return outcome
   } catch (recoveryErr) {
     reportStoredCopyMiss('stored_copy_write_failed', attributes, recoveryErr)
-    return null
+    return { outcome: 'write_failed', transient: classifyOutboundError(recoveryErr).transient }
   }
 }
 
@@ -823,13 +832,13 @@ async function persistAcceptedDelivery(
     // provider's own copy of this message was stored first (an adapter whose
     // inbound feed returns the messages it sent, ingested before this flush).
     // Record the delivery against that stored row; retrying the insert cannot succeed.
-    const storedCopy = isUniqueViolation(error)
+    const storedCopy: StoredCopyOutcome = isUniqueViolation(error)
       ? await recordDeliveryOnStoredProviderCopy(em, context, error)
-      : null
-    if (storedCopy?.outcome === 'already_delivered') {
+      : { outcome: 'not_attributed' }
+    if (storedCopy.outcome === 'already_delivered') {
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
     }
-    if (!storedCopy) {
+    if (storedCopy.outcome !== 'recorded') {
       const { providerConversationId: conversationIdSchema, messageIdHeader: messageIdHeaderSchema } =
         acceptedOutboundDeliverySchema.shape
       const validated = acceptedOutboundDeliverySchema.safeParse({
@@ -839,7 +848,7 @@ async function persistAcceptedDelivery(
       })
       throw new AcceptedOutboundPersistenceError(
         validated.success ? validated.data : undefined,
-        classifyOutboundError(error).transient,
+        storedCopy.outcome === 'write_failed' ? storedCopy.transient : classifyOutboundError(error).transient,
       )
     }
     deliveredExternalRowId = storedCopy.externalRowId

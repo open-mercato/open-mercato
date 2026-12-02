@@ -630,7 +630,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expectReported(violation, 'stored_row_of_other_message')
     })
 
-    it('reports a failure of the recovery itself and keeps failing', async () => {
+    it.each([
+      { label: 'a deadlock', recoveryErr: Object.assign(new Error('deadlock detected'), { code: '40P01' }), transient: true },
+      { label: 'a permanent error', recoveryErr: new Error('value too long for type character varying(255)'), transient: false },
+    ])('reports a recovery that fails with $label and keeps its transience for the retry', async ({ recoveryErr, transient }) => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
@@ -640,16 +643,16 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
         .mockResolvedValueOnce(null as never)
       const violation = uniqueViolation()
-      const recoveryErr = new Error('connection reset')
       em.flush = jest.fn().mockRejectedValueOnce(violation).mockRejectedValueOnce(recoveryErr)
 
-      await expectPersistenceError(runDelivery(ctx), false)
+      await expectPersistenceError(runDelivery(ctx), transient)
 
       expect(reportError).toHaveBeenCalledWith(recoveryErr, {
         module: 'communication_channels',
         code: 'communication_channels.outbound_success_persist_conflict',
         attributes: { reason: 'stored_copy_write_failed', messageId: 'msg-1', channelId: 'ch-1', channelLinkId: 'link-1' },
       })
+      expect(mockEmit).not.toHaveBeenCalledWith('communication_channels.message.sent', expect.anything(), expect.anything())
     })
 
     it('refuses an outbound row that belongs to another message', async () => {
