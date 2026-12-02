@@ -40,6 +40,9 @@ function createFakeEntityManager() {
     find: jest.fn(async (entity: unknown, where: Record<string, unknown>) =>
       rows.filter((item) => item.entity === entity && matches(item.row, where)).map((item) => item.row),
     ),
+    count: jest.fn(async (entity: unknown, where: Record<string, unknown>) =>
+      rows.filter((item) => item.entity === entity && matches(item.row, where)).length,
+    ),
     create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
       counter += 1
       const row: Row = { ...data, id: `created-${counter}` }

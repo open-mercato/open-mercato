@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string, params?: Record<string, unknown>) => {
@@ -40,6 +44,7 @@ import {
   CustomerPersonCompanyRole,
   CustomerDealCompanyLink,
   CustomerPersonProfile,
+  CustomerCompanyLink,
 } from '../../data/entities'
 
 const ORG_ID = 'org-co-1'
@@ -87,6 +92,7 @@ type Counts = {
   dealLinks?: number
   directPeople?: number
   softDeletedPersonLinks?: number
+  relationships?: number
 }
 
 function isSoftDeletedLinkFilter(where: unknown): boolean {
@@ -115,6 +121,7 @@ function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog
       if (ctor === CustomerPersonCompanyLink) return counts.personLinks ?? 0
       if (ctor === CustomerDealCompanyLink) return counts.dealLinks ?? 0
       if (ctor === CustomerPersonProfile) return counts.directPeople ?? 0
+      if (ctor === CustomerCompanyLink) return counts.relationships ?? 0
       return 0
     }),
     nativeDelete: jest.fn(async (ctor: any, where: any) => {
@@ -140,6 +147,9 @@ function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog
       }
       return result
     }),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
     create: jest.fn((_ctor: any, data: any) => ({ id: 'new-id', ...data })),
     persist: jest.fn(),
     getReference: jest.fn((_ctor: any, id: string) => ({ id })),
@@ -162,6 +172,7 @@ function makeCtx(em: any): CommandRuntimeContext {
       resolve: (token: string): any => {
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine
+        if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }
         throw new Error(`Unexpected DI token: ${token}`)
       },
     } as any,
@@ -326,6 +337,60 @@ describe('customers.companies.delete — dependent guard', () => {
     expect(body.error).toContain('1')
     expect(body.error).toContain('2')
     expect(body.error).toContain('3')
+  })
+})
+
+describe('customers.companies.delete — company relationships', () => {
+  afterEach(() => jest.clearAllMocks())
+
+  it('blocks the delete with a "company relationships" blocker while active relationships exist', async () => {
+    const entity = makeCompanyEntity()
+    const em = makeEm(entity, { relationships: 3 })
+    const handler = commandRegistry.get('customers.companies.delete') as CommandHandler
+
+    await expect(handler.execute({ body: { id: COMPANY_ID } }, makeCtx(em))).rejects.toMatchObject({
+      status: 422,
+      body: { code: 'COMPANY_HAS_DEPENDENTS', error: expect.stringContaining('company relationships (3)') },
+    })
+    expect(em.count).toHaveBeenCalledWith(CustomerCompanyLink, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      deletedAt: null,
+      $or: [{ sourceCompanyEntityId: COMPANY_ID }, { targetCompanyEntityId: COMPANY_ID }],
+    })
+    expect(em.nativeDelete).not.toHaveBeenCalledWith(CustomerCompanyLink, expect.anything())
+    expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('hard-deletes only soft-deleted relationship rows so the company foreign keys let it go', async () => {
+    const entity = makeCompanyEntity()
+    const em = makeEm(entity)
+    const handler = commandRegistry.get('customers.companies.delete') as CommandHandler
+
+    await handler.execute({ body: { id: COMPANY_ID } }, makeCtx(em))
+
+    expect(em.nativeDelete).toHaveBeenCalledWith(CustomerCompanyLink, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      deletedAt: { $ne: null },
+      $or: [{ sourceCompanyEntityId: COMPANY_ID }, { targetCompanyEntityId: COMPANY_ID }],
+    })
+    expect(em.remove).toHaveBeenCalledWith(entity)
+  })
+
+  it('refuses to undo a company create while the company has active relationships', async () => {
+    const entity = makeCompanyEntity()
+    const em = makeEm(entity, { relationships: 1 })
+    const handler = commandRegistry.get('customers.companies.create') as CommandHandler
+
+    await expect(handler.undo!({
+      logEntry: { resourceId: COMPANY_ID, commandPayload: { undo: { after: { entity: { id: COMPANY_ID }, profile: { id: 'profile-1' } } } } },
+      ctx: makeCtx(em),
+    } as never)).rejects.toMatchObject({
+      status: 422,
+      body: { code: 'COMPANY_HAS_DEPENDENTS', error: expect.stringContaining('company relationships (1)') },
+    })
+    expect(em.remove).not.toHaveBeenCalled()
   })
 })
 
