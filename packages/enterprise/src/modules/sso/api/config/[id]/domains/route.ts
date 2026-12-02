@@ -45,7 +45,8 @@ export async function POST(req: Request, ctx: RouteContext) {
   try {
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
-    const rateLimitError = await checkSsoDomainRateLimit(req, scope, id, 'mutate')
+    const container = await createRequestContainer()
+    const rateLimitError = await checkSsoDomainRateLimit(container, req, scope, id, 'mutate')
     if (rateLimitError) return rateLimitError
 
     const body = await req.json()
@@ -54,7 +55,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.addDomain(scope, id, parsed.data.domain)
     const proofService = container.resolve<SsoDomainProofService>('ssoDomainProofService')
@@ -72,7 +72,8 @@ export async function DELETE(req: Request, ctx: RouteContext) {
   try {
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
-    const rateLimitError = await checkSsoDomainRateLimit(req, scope, id, 'mutate')
+    const container = await createRequestContainer()
+    const rateLimitError = await checkSsoDomainRateLimit(container, req, scope, id, 'mutate')
     if (rateLimitError) return rateLimitError
 
     const url = new URL(req.url)
@@ -81,7 +82,6 @@ export async function DELETE(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.domainParamRequired', 'Missing domain query parameter', 400)
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.removeDomain(scope, id, domain, {
       expectedUpdatedAt: readOptimisticLockExpected(req),

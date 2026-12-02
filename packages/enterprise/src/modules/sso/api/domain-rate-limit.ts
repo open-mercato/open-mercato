@@ -1,4 +1,3 @@
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readEndpointRateLimitConfig, readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkRateLimit,
@@ -11,29 +10,32 @@ import type { SsoAdminScope } from '../services/ssoConfigService'
 
 export type SsoDomainMutationAction = 'mutate' | 'challenge' | 'verify' | 'release'
 
-async function resolveRateLimiter(): Promise<RateLimiterService | null> {
+export interface RateLimitContainer {
+  resolve: <T = unknown>(name: string) => T
+  hasRegistration?: (name: string) => boolean
+}
+
+function resolveRateLimiter(container: RateLimitContainer): RateLimiterService | null {
   try {
-    const container = await createRequestContainer()
-    if (typeof (container as { hasRegistration?: (name: string) => boolean }).hasRegistration === 'function') {
-      if (!(container as { hasRegistration: (name: string) => boolean }).hasRegistration('rateLimiterService')) {
-        return null
-      }
+    if (typeof container.hasRegistration === 'function' && !container.hasRegistration('rateLimiterService')) {
+      return null
     }
     const resolved = container.resolve<RateLimiterService>('rateLimiterService')
-    return resolved && typeof resolved.check === 'function' ? resolved : null
+    return resolved && typeof resolved.consume === 'function' ? resolved : null
   } catch {
     return null
   }
 }
 
 export async function checkSsoDomainRateLimit(
+  container: RateLimitContainer,
   req: Request,
   scope: SsoAdminScope,
   configId: string,
   action: SsoDomainMutationAction,
 ): Promise<Response | null> {
   if (!readRateLimitConfig().enabled) return null
-  const limiter = await resolveRateLimiter()
+  const limiter = resolveRateLimiter(container)
   if (!limiter) return null
 
   const actorConfig = readEndpointRateLimitConfig(

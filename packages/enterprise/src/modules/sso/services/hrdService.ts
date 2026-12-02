@@ -7,6 +7,30 @@ import { normalizeDomain } from '../lib/domains'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+interface SsoConfigTableRow {
+  id: string
+  organization_id: string
+  tenant_id: string | null
+  allowed_domains: unknown
+  is_active: boolean
+  deleted_at: Date | null
+}
+
+interface SsoDomainProofTableRow {
+  id: string
+  sso_config_id: string
+  tenant_id: string
+  organization_id: string
+  normalized_domain: string
+  verified_at: Date | null
+  released_at: Date | null
+}
+
+interface HrdDatabase {
+  sso_configs: SsoConfigTableRow
+  sso_domain_proofs: SsoDomainProofTableRow
+}
+
 export interface HrdLookupOptions {
   tenantId?: string | null
   disableOwnershipVerification?: boolean
@@ -35,24 +59,24 @@ export class HrdService {
 
     const compatibilityMode =
       options.disableOwnershipVerification ?? isDomainOwnershipVerificationDisabled()
-    const db = (this.em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+    const db = (this.em as unknown as { getKysely: () => Kysely<HrdDatabase> }).getKysely()
 
     if (compatibilityMode) {
       let query = db
-        .selectFrom('sso_configs' as any)
+        .selectFrom('sso_configs')
         .selectAll()
         .where(sql<boolean>`allowed_domains @> ${JSON.stringify([domain])}::jsonb`)
-        .where('is_active' as any, '=', true)
-        .where('deleted_at' as any, 'is', null as any)
+        .where('is_active', '=', true)
+        .where('deleted_at', 'is', null)
 
       if (tenantId) {
-        query = query.where('tenant_id' as any, '=', tenantId)
+        query = query.where('tenant_id', '=', tenantId)
       }
 
       const rows = await query.limit(2).execute()
       if (rows.length !== 1) return null
 
-      const config = this.em.map(SsoConfig, rows[0] as Record<string, unknown>)
+      const config = this.em.map(SsoConfig, rows[0] as unknown as Record<string, unknown>)
       if (config.tenantId && !(await this.checkTenantActive(config.tenantId))) {
         return null
       }
@@ -60,27 +84,27 @@ export class HrdService {
     }
 
     let query = db
-      .selectFrom('sso_configs as sc' as any)
-      .innerJoin('sso_domain_proofs as sdp' as any, 'sdp.sso_config_id' as any, 'sc.id' as any)
-      .selectAll('sc' as any)
-      .select('sdp.tenant_id as proof_tenant_id' as any)
-      .where('sc.is_active' as any, '=', true)
-      .where('sc.deleted_at' as any, 'is', null as any)
+      .selectFrom('sso_configs as sc')
+      .innerJoin('sso_domain_proofs as sdp', 'sdp.sso_config_id', 'sc.id')
+      .selectAll('sc')
+      .select('sdp.tenant_id as proof_tenant_id')
+      .where('sc.is_active', '=', true)
+      .where('sc.deleted_at', 'is', null)
       .where(sql<boolean>`sc.allowed_domains @> ${JSON.stringify([domain])}::jsonb`)
-      .where('sdp.normalized_domain' as any, '=', domain)
-      .where('sdp.verified_at' as any, 'is not', null as any)
-      .where('sdp.released_at' as any, 'is', null as any)
+      .where('sdp.normalized_domain', '=', domain)
+      .where('sdp.verified_at', 'is not', null)
+      .where('sdp.released_at', 'is', null)
       .where(sql<boolean>`sdp.organization_id = sc.organization_id`)
       .where(sql<boolean>`(sc.tenant_id is null or sdp.tenant_id = sc.tenant_id)`)
 
     if (tenantId) {
-      query = query.where('sdp.tenant_id' as any, '=', tenantId)
+      query = query.where('sdp.tenant_id', '=', tenantId)
     }
 
     const rows = await query.limit(2).execute()
     if (rows.length !== 1) return null
 
-    const row = rows[0] as Record<string, unknown>
+    const row = rows[0] as unknown as Record<string, unknown>
     const resolvedTenantId =
       (typeof row.tenant_id === 'string' && row.tenant_id) ||
       (typeof row.proof_tenant_id === 'string' && row.proof_tenant_id) ||

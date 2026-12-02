@@ -18,7 +18,8 @@ export async function POST(req: Request, ctx: RouteContext) {
   try {
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
-    const rateLimitError = await checkSsoDomainRateLimit(req, scope, id, 'release')
+    const container = await createRequestContainer()
+    const rateLimitError = await checkSsoDomainRateLimit(container, req, scope, id, 'release')
     if (rateLimitError) return rateLimitError
 
     const body = await req.json()
@@ -27,7 +28,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
-    const container = await createRequestContainer()
     const proofService = container.resolve<SsoDomainProofService>('ssoDomainProofService')
     const result = await proofService.releaseClaimBySuperAdmin(
       scope,
