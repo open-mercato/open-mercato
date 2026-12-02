@@ -11,6 +11,7 @@ import ingestInboundMessageCommand from '../ingest-inbound-message'
 import processInboundReactionCommand from '../process-inbound-reaction'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
+import { resolveOutboundReplyExternalId } from '../../lib/outbound-reply-ref'
 
 const mockFindOneHook: { afterRead: ((entity: unknown) => Promise<void>) | null } = { afterRead: null }
 
@@ -184,38 +185,67 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
     })
     await em.flush()
     const scope = { tenantId, organizationId }
-    const retryPersistence = ({ message, link }: (typeof deliveries)[number]) => {
-      const root = rootEm()
-      return deliverOutboundMessageCommand.execute(
-        {
-          messageId: message.id,
-          scope,
-          acceptedDelivery: {
-            messageId: message.id,
-            channelLinkId: link.id,
-            channelId: channel.id,
-            status: 'sent',
-            externalMessageId: PROVIDER_MESSAGE_ID,
-            messageIdHeader: PROVIDER_MESSAGE_ID,
-            providerTimestamp: new Date().toISOString(),
-          },
-        } as never,
-        {
-          auth: null,
-          systemActor: true,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: [organizationId],
-          container: {
-            resolve: (name: string) => {
-              if (name === 'em') return root
-              throw new Error(`[internal] unexpected resolve ${name}`)
-            },
-          },
-        } as never,
-      )
-    }
+    const retryPersistence = ({ message, link }: (typeof deliveries)[number]) =>
+      retryAcceptedDelivery({ scope, channelId: channel.id, messageId: message.id, channelLinkId: link.id })
     return { channel, storedCopy, deliveries, retryPersistence, tenantId }
+  }
+
+  function retryAcceptedDelivery({
+    scope,
+    channelId,
+    messageId,
+    channelLinkId,
+  }: {
+    scope: { tenantId: string; organizationId: string | null }
+    channelId: string
+    messageId: string
+    channelLinkId: string
+  }) {
+    const root = rootEm()
+    return deliverOutboundMessageCommand.execute(
+      {
+        messageId,
+        scope,
+        acceptedDelivery: {
+          messageId,
+          channelLinkId,
+          channelId,
+          status: 'sent',
+          externalMessageId: PROVIDER_MESSAGE_ID,
+          messageIdHeader: PROVIDER_MESSAGE_ID,
+          providerTimestamp: new Date().toISOString(),
+        },
+      } as never,
+      {
+        auth: null,
+        systemActor: true,
+        organizationScope: null,
+        selectedOrganizationId: scope.organizationId,
+        organizationIds: scope.organizationId ? [scope.organizationId] : null,
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return root
+            throw new Error(`[internal] unexpected resolve ${name}`)
+          },
+        },
+      } as never,
+    )
+  }
+
+  function emOnlyCtx(organizationId: string | null) {
+    const root = rootEm()
+    return {
+      auth: null,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationId ? [organizationId] : null,
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return root
+          throw new Error(`[internal] unexpected resolve ${name}`)
+        },
+      },
+    }
   }
 
   function sentEvents() {
@@ -257,6 +287,166 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
       tenantId,
     })
     expect(claims).toHaveLength(1)
+  }, 60_000)
+
+  it('keeps another organization on a tenant-wide channel away from the delivery recorded on its provider copy', async () => {
+    // The recovery looks the stored copy up without an organization filter. The
+    // shipped ingest paths stamp the channel's own organization, so a copy under
+    // another organization of the tenant is seeded directly: a guard that nothing
+    // the other organization owns changes or reaches the sent message.
+    const em = rootEm()
+    const tenantId = randomUUID()
+    const otherOrganizationId = randomUUID()
+    const channel = em.create(CommunicationChannel, {
+      providerKey: 'echo_chat',
+      channelType: 'chat',
+      displayName: 'Shared chat',
+      userId: null,
+      isActive: true,
+      tenantId,
+      organizationId: null,
+    } as never)
+    await em.flush()
+    const conversation = em.create(ExternalConversation, {
+      channelId: channel.id,
+      externalConversationId: 'room-1',
+      tenantId,
+      organizationId: null,
+    } as never)
+    await em.flush()
+    const threadId = randomUUID()
+    em.create(ChannelThreadMapping, {
+      externalConversationId: conversation.id,
+      messageThreadId: threadId,
+      channelId: channel.id,
+      providerKey: 'echo_chat',
+      externalThreadRef: 'room-1',
+      tenantId,
+      organizationId: null,
+    } as never)
+    const linkFields = {
+      externalConversationId: conversation.id,
+      providerKey: 'echo_chat',
+      channelType: 'chat',
+      tenantId,
+    }
+    const createMessage = (organizationId: string | null, messageThreadId: string, body: string) =>
+      em.create(Message, {
+        id: randomUUID(),
+        senderUserId: randomUUID(),
+        subject: 'Status',
+        body,
+        threadId: messageThreadId,
+        sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+        sourceEntityId: conversation.id,
+        tenantId,
+        organizationId,
+      } as never)
+    const sent = createMessage(null, threadId, 'Deploy is done')
+    const sentLink = em.create(MessageChannelLink, {
+      ...linkFields,
+      messageId: sent.id,
+      direction: 'outbound',
+      deliveryStatus: 'pending',
+      organizationId: null,
+    } as never)
+    const otherOrgCopy = em.create(ExternalMessage, {
+      id: randomUUID(),
+      channelId: channel.id,
+      conversationId: conversation.id,
+      externalMessageId: PROVIDER_MESSAGE_ID,
+      direction: 'inbound',
+      senderIdentifier: 'bot',
+      providerTimestamp: new Date(),
+      tenantId,
+      organizationId: otherOrganizationId,
+    } as never)
+    const otherOrgThreadId = randomUUID()
+    const otherOrgReceived = createMessage(otherOrganizationId, otherOrgThreadId, 'Deploy is done')
+    const otherOrgInboundLink = em.create(MessageChannelLink, {
+      ...linkFields,
+      messageId: otherOrgReceived.id,
+      externalMessageId: otherOrgCopy.id,
+      direction: 'inbound',
+      deliveryStatus: 'received',
+      organizationId: otherOrganizationId,
+    } as never)
+    const otherOrgPending = createMessage(otherOrganizationId, otherOrgThreadId, 'Still deploying')
+    const otherOrgPendingLink = em.create(MessageChannelLink, {
+      ...linkFields,
+      messageId: otherOrgPending.id,
+      direction: 'outbound',
+      deliveryStatus: 'pending',
+      organizationId: otherOrganizationId,
+    } as never)
+    await em.flush()
+
+    const result = await retryAcceptedDelivery({
+      scope: { tenantId, organizationId: null },
+      channelId: channel.id,
+      messageId: sent.id,
+      channelLinkId: sentLink.id,
+    })
+
+    expect(result).toMatchObject({ status: 'delivered', messageId: sent.id, externalMessageId: otherOrgCopy.id })
+    expect(sentEvents()).toHaveLength(1)
+    const check = rootEm()
+    const storedSentLink = await check.findOneOrFail(MessageChannelLink, { id: sentLink.id })
+    expect(storedSentLink).toMatchObject({ deliveryStatus: 'sent', externalMessageId: otherOrgCopy.id, organizationId: null })
+    const storedInboundLink = await check.findOneOrFail(MessageChannelLink, { id: otherOrgInboundLink.id })
+    expect(storedInboundLink).toMatchObject({
+      messageId: otherOrgReceived.id,
+      direction: 'inbound',
+      deliveryStatus: 'received',
+      externalMessageId: otherOrgCopy.id,
+      organizationId: otherOrganizationId,
+    })
+    const storedPendingLink = await check.findOneOrFail(MessageChannelLink, { id: otherOrgPendingLink.id })
+    expect(storedPendingLink.deliveryStatus).toBe('pending')
+    expect(storedPendingLink.externalMessageId ?? null).toBeNull()
+    const storedCopy = await check.findOneOrFail(ExternalMessage, { id: otherOrgCopy.id })
+    expect(storedCopy).toMatchObject({ direction: 'inbound', organizationId: otherOrganizationId })
+    expect(await check.count(ExternalMessage, { channelId: channel.id })).toBe(1)
+
+    const otherOrgReaction = await processInboundReactionCommand.execute(
+      {
+        channelId: channel.id,
+        providerKey: 'echo_chat',
+        channelType: 'chat',
+        scope: { tenantId, organizationId: otherOrganizationId },
+        event: { externalMessageId: PROVIDER_MESSAGE_ID, emoji: '👍', userIdentifier: 'U-1', action: 'added' },
+      } as never,
+      emOnlyCtx(otherOrganizationId) as never,
+    )
+    expect(otherOrgReaction).toMatchObject({ status: 'added', messageId: otherOrgReceived.id })
+
+    const replyRef = (parentMessageId: string, organizationId: string | null) =>
+      resolveOutboundReplyExternalId(rootEm(), {
+        parentMessageId,
+        externalConversationId: conversation.id,
+        capabilities: { threading: true },
+        scope: { tenantId, organizationId },
+      })
+    expect(await replyRef(otherOrgReceived.id, otherOrganizationId)).toBe(PROVIDER_MESSAGE_ID)
+    expect(await replyRef(sent.id, null)).toBeNull()
+    expect(await replyRef(sent.id, otherOrganizationId)).toBeNull()
+  }, 60_000)
+
+  it('does not record a delivery on a provider copy that another tenant stored under the same channel key', async () => {
+    const { storedCopy, deliveries, retryPersistence } = await seedStoredProviderCopy(1)
+    const foreignTenantId = randomUUID()
+    await rootEm().nativeUpdate(ExternalMessage, { id: storedCopy.id }, { tenantId: foreignTenantId })
+
+    await expect(retryPersistence(deliveries[0])).rejects.toBeInstanceOf(AcceptedOutboundPersistenceError)
+
+    expect(sentEvents()).toHaveLength(0)
+    const check = rootEm()
+    const link = await check.findOneOrFail(MessageChannelLink, { id: deliveries[0].link.id })
+    expect(link.deliveryStatus).toBe('pending')
+    expect(link.externalMessageId ?? null).toBeNull()
+    const foreignCopy = await check.findOneOrFail(ExternalMessage, { id: storedCopy.id })
+    expect(foreignCopy).toMatchObject({ tenantId: foreignTenantId, direction: 'inbound' })
+    expect(await check.count(MessageChannelLink, { externalMessageId: storedCopy.id })).toBe(0)
   }, 60_000)
 
   it('records the delivery on the stored provider copy, never sends twice, and routes reactions to the sent message', async () => {

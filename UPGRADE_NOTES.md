@@ -32,10 +32,11 @@ id as `externalMessageId`.
   delivery's `message.sent`. Filter your adapter's own messages out of its inbound feed, as the
   Discord adapter does.
 - **Reactions:** two links can now share one `ExternalMessage` row. An inbound reaction to it
-  goes to the outbound (sent) message when both sit in the same organization. On a tenant-wide
-  channel whose copy was stored under another organization, reactions resolve to the copy, and
-  hub replies to the sent message go out unthreaded. The same happens to replies when the copy
-  was ingested into a different conversation. A later `ingest_inbound` duplicate of the copy
+  goes to the outbound (sent) message when both sit in the same organization; reactions and
+  reply threading never cross organizations, so a copy stored under another organization (which
+  the shipped ingest paths do not produce) keeps reactions on that organization's own message,
+  and hub replies to the sent message go out unthreaded. The same happens to replies when the
+  copy was ingested into a different conversation. A later `ingest_inbound` duplicate of the copy
   reports the inbound link (`messageId`, `channelLinkId`), matching `existingDirection`.
 - **Still failing as before:** any other error on the success write. A unique violation the
   delivery cannot attribute to this message is also reported to telemetry as
@@ -43,8 +44,9 @@ id as `externalMessageId`.
   `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing` or
   `stored_row_of_other_message`, and then follows the #8589 receipt path. When recording the
   delivery on the stored row fails, that error is reported with `reason`
-  `stored_copy_write_failed`, and the receipt is retried if the error is transient. The stored row and the link are locked while the delivery is recorded, so when an
-  overlapping delivery of the same message already marked the link delivered, the late worker
+  `stored_copy_write_failed`, and the receipt is retried if the error is transient. The stored
+  row and the link are locked while the delivery is recorded, so when an overlapping delivery
+  of the same message already marked the link delivered, the late worker
   returns `already_delivered` and emits nothing. A provider copy that another outbound delivery
   already claimed is refused as `stored_row_of_other_message`.
 

@@ -729,8 +729,8 @@ async function recordDeliveryOnStoredProviderCopy(
   const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const
   try {
     const outcome = await em.fork().transactional(async (tx): Promise<StoredCopyOutcome> => {
-      // No organizationId filter: the unique key is per channel, and a tenant-wide
-      // channel may store the provider copy with a different organization than the send.
+      // No organizationId filter: the unique key is per channel, so this finds
+      // whichever row the violated index holds, whatever organization it carries.
       const storedCopy = await findOneWithDecryption(
         tx,
         ExternalMessage,
