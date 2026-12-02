@@ -20,9 +20,11 @@ Changing the comparison too broadly could accept an undo after a later edit. Kee
 
 ## Progress
 
+PR: #11540
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Repair and verify
 
-- [ ] 1.1 Reproduce and correct the false conflict
+- [x] 1.1 Reproduce and correct the false conflict — 3791f097e5
 - [ ] 1.2 Validate Sales undo and publish the follow-up
