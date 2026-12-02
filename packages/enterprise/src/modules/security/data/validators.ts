@@ -34,6 +34,35 @@ export const removeMfaMethodSchema = z.object({
 
 export const regenerateRecoveryCodesSchema = z.object({})
 
+export const PORTAL_MFA_REAUTH_METHOD_TYPES = ['totp'] as const
+
+export const portalMfaReauthSchema = z.union([
+  z.object({ currentPassword: z.string().min(1).max(1024) }),
+  z.object({
+    methodType: z.enum(PORTAL_MFA_REAUTH_METHOD_TYPES),
+    payload: z.record(z.string(), z.unknown()),
+  }),
+])
+
+export const portalMfaSetupRequestSchema = z.object({
+  reauth: portalMfaReauthSchema.optional(),
+}).passthrough()
+
+export const portalMfaConfirmRequestSchema = z.object({
+  setupId: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const portalMfaRemoveMethodRequestSchema = z.object({
+  reauth: portalMfaReauthSchema,
+})
+
+export const portalMfaRegenerateRecoveryCodesRequestSchema = z.object({
+  reauth: portalMfaReauthSchema.optional(),
+})
+
+export type PortalMfaReauthInput = z.infer<typeof portalMfaReauthSchema>
+
 export const PORTAL_ENFORCEMENT_AUDIENCE_UNSUPPORTED_MESSAGE = 'Portal enforcement policies are not supported yet'
 
 export const enforcementAudienceSchema = z

@@ -84,6 +84,11 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Passkey registration did not return credential data', { key: 'security.api.errors.passkeyRegistrationCredentialMissing', fallback: 'Passkey registration did not return credential data.' }],
   ['Invalid passkey setup challenge', { key: 'security.api.errors.invalidPasskeySetupChallenge', fallback: 'Invalid passkey setup challenge.' }],
   ['Passkey credential is not configured', { key: 'security.api.errors.passkeyCredentialNotConfigured', fallback: 'The passkey credential is not configured.' }],
+  ['Portal MFA is not available.', { key: 'security.api.errors.portalMfaUnavailable', fallback: 'Portal MFA is not available.' }],
+  ['Re-authentication is required.', { key: 'security.api.errors.reauthRequired', fallback: 'Re-authentication is required.' }],
+  ['Re-authentication failed.', { key: 'security.api.errors.reauthFailed', fallback: 'Re-authentication failed.' }],
+  ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
+  ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
 ])
 
 const patternMessageMap: Array<{

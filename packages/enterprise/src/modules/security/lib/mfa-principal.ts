@@ -56,3 +56,14 @@ export function targetsPortalPrincipal(payload: PrincipalEventPayload | null | u
   if (!payload) return false
   return payload.principalType === PrincipalType.CUSTOMER_USER || payload.audience === EnforcementAudience.PORTAL
 }
+
+export type MfaCommandAuthLike = {
+  sub?: string | null
+  principalType?: unknown
+} | null | undefined
+
+export function principalFromCommandAuth(auth: MfaCommandAuthLike): MfaPrincipal | null {
+  if (!auth?.sub) return null
+  const type = auth.principalType === PrincipalType.CUSTOMER_USER ? PrincipalType.CUSTOMER_USER : PrincipalType.USER
+  return { type, id: auth.sub }
+}

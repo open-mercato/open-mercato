@@ -1,0 +1,232 @@
+import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  getCustomerAuthFromRequest,
+  readCookieFromHeader,
+  type CustomerAuthContext,
+} from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CUSTOMER_SESSION_COOKIE_NAME } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import { EnforcementAudience, MfaChallengeStep, PrincipalType } from '../../../data/constants'
+import type { UserMfaMethod } from '../../../data/entities'
+import type { PortalMfaReauthInput } from '../../../data/validators'
+import type { MfaPrincipal } from '../../../lib/mfa-principal'
+import {
+  createPortalMfaFailureLimiter,
+  type PortalMfaFailureLimiter,
+} from '../../../lib/portal-mfa-failure-limiter'
+import {
+  portalMfaEnrollmentIpRateLimitConfig,
+  portalMfaEnrollmentPrincipalRateLimitConfig,
+  portalMfaRateLimitIdentifier,
+} from '../../../lib/portal-mfa-rate-limits'
+import type { CustomerMfaPrincipalResolver } from '../../../services/CustomerMfaPrincipalResolver'
+import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
+import type { MfaService } from '../../../services/MfaService'
+import type { MfaVerificationService } from '../../../services/MfaVerificationService'
+import { securityApiError } from '../../i18n'
+
+export const PORTAL_MFA_MANAGE_FEATURE = 'portal.security.mfa.manage'
+
+export const PORTAL_MFA_UNAVAILABLE_MESSAGE = 'Portal MFA is not available.'
+export const PORTAL_MFA_REAUTH_REQUIRED_MESSAGE = 'Re-authentication is required.'
+export const PORTAL_MFA_REAUTH_FAILED_MESSAGE = 'Re-authentication failed.'
+export const PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE = 'Too many failed attempts. Try again later.'
+export const PORTAL_MFA_LAST_METHOD_ENFORCED_MESSAGE = 'Cannot remove the last MFA method while MFA is enforced.'
+
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+
+export type PortalMfaCustomerContext = {
+  auth: CustomerAuthContext
+  container: RequestContainer
+  principal: MfaPrincipal
+  tenantId: string
+  organizationId: string
+  resolver: CustomerMfaPrincipalResolver
+  mfaService: MfaService
+  mfaVerificationService: MfaVerificationService
+  mfaEnforcementService: MfaEnforcementService
+  failureLimiter: PortalMfaFailureLimiter
+}
+
+export type PortalMfaCustomerContextOptions = {
+  mutation: boolean
+  requireManageFeature: boolean
+}
+
+function resolveOptional<T>(container: RequestContainer, key: string): T | null {
+  try {
+    return container.resolve<T>(key) ?? null
+  } catch {
+    return null
+  }
+}
+
+export async function resolvePortalMfaCustomerContext(
+  req: Request,
+  options: PortalMfaCustomerContextOptions,
+): Promise<PortalMfaCustomerContext | NextResponse> {
+  if (options.mutation && isCrossSiteBrowserRequest(req)) {
+    return securityApiError(403, 'Forbidden')
+  }
+
+  const container = await createRequestContainer()
+  const resolver = resolveOptional<CustomerMfaPrincipalResolver>(container, 'customerMfaPrincipalResolver')
+  const rbacService = resolver?.getRbacService() ?? null
+  if (!resolver || !resolver.isAvailable() || !rbacService) {
+    return securityApiError(404, PORTAL_MFA_UNAVAILABLE_MESSAGE)
+  }
+
+  const auth = await getCustomerAuthFromRequest(req)
+  if (!auth?.sub || !auth.tenantId || !auth.orgId) {
+    return securityApiError(401, 'Unauthorized')
+  }
+
+  const principalUser = await resolver.resolve(auth.sub, { tenantId: auth.tenantId })
+  if (!principalUser || principalUser.tenantId !== auth.tenantId) {
+    return securityApiError(401, 'Unauthorized')
+  }
+
+  if (options.mutation) {
+    const { error } = await checkAuthRateLimit({
+      req,
+      ipConfig: portalMfaEnrollmentIpRateLimitConfig,
+      compoundConfig: portalMfaEnrollmentPrincipalRateLimitConfig,
+      compoundIdentifier: portalMfaRateLimitIdentifier(auth.tenantId, auth.sub),
+    })
+    if (error) return error
+  }
+
+  if (options.requireManageFeature) {
+    const allowed = await rbacService.userHasAllFeatures(
+      auth.sub,
+      [PORTAL_MFA_MANAGE_FEATURE],
+      { tenantId: auth.tenantId, organizationId: auth.orgId },
+    )
+    if (!allowed) return securityApiError(403, 'Forbidden')
+  }
+
+  return {
+    auth,
+    container,
+    principal: { type: PrincipalType.CUSTOMER_USER, id: auth.sub },
+    tenantId: auth.tenantId,
+    organizationId: auth.orgId,
+    resolver,
+    mfaService: container.resolve<MfaService>('mfaService'),
+    mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
+    mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
+    failureLimiter: createPortalMfaFailureLimiter(),
+  }
+}
+
+export async function listPortalActiveMethods(context: PortalMfaCustomerContext): Promise<UserMfaMethod[]> {
+  const methods = await context.mfaService.getUserMethods(context.principal)
+  return methods.filter((method) => method.tenantId === context.tenantId)
+}
+
+export function buildPortalCommandContext(context: PortalMfaCustomerContext, req: Request): CommandRuntimeContext {
+  return {
+    container: context.container,
+    auth: {
+      sub: context.auth.sub,
+      tenantId: context.tenantId,
+      orgId: context.organizationId,
+      principalType: PrincipalType.CUSTOMER_USER,
+    },
+    organizationScope: null,
+    selectedOrganizationId: context.organizationId,
+    organizationIds: [context.organizationId],
+    request: req,
+  }
+}
+
+function failurePrincipal(context: PortalMfaCustomerContext) {
+  return { tenantId: context.tenantId, customerUserId: context.auth.sub }
+}
+
+async function verifyReauthFactor(
+  context: PortalMfaCustomerContext,
+  reauth: Extract<PortalMfaReauthInput, { methodType: string }>,
+  req: Request,
+): Promise<boolean> {
+  try {
+    const challenge = await context.mfaVerificationService.createChallenge(context.principal, {
+      step: MfaChallengeStep.CHALLENGE,
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      audience: EnforcementAudience.PORTAL,
+    })
+    return await context.mfaVerificationService.verifyChallenge(
+      challenge.challengeId,
+      reauth.methodType,
+      reauth.payload,
+      { request: req },
+      { userId: context.auth.sub, principalType: PrincipalType.CUSTOMER_USER },
+    )
+  } catch (error) {
+    if (error instanceof Error && error.name === 'MfaVerificationServiceError') return false
+    throw error
+  }
+}
+
+async function verifyReauthPassword(context: PortalMfaCustomerContext, currentPassword: string): Promise<boolean> {
+  const userService = context.resolver.getUserService()
+  if (!userService) return false
+  const user = await context.resolver.loadActiveUser(context.auth.sub, context.tenantId)
+  if (!user) return false
+  return userService.verifyPassword(user, currentPassword)
+}
+
+export async function enforcePortalReauth(
+  context: PortalMfaCustomerContext,
+  reauth: PortalMfaReauthInput | undefined,
+  req: Request,
+): Promise<NextResponse | null> {
+  const methods = await listPortalActiveMethods(context)
+  if (methods.length === 0) return null
+  if (!reauth) return securityApiError(403, PORTAL_MFA_REAUTH_REQUIRED_MESSAGE)
+
+  if (await context.failureLimiter.isExhausted(failurePrincipal(context))) {
+    return securityApiError(429, PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE)
+  }
+
+  const verified = 'currentPassword' in reauth
+    ? await verifyReauthPassword(context, reauth.currentPassword)
+    : await verifyReauthFactor(context, reauth, req)
+  if (verified) return null
+
+  await context.failureLimiter.recordFailure(failurePrincipal(context))
+  return securityApiError(403, PORTAL_MFA_REAUTH_FAILED_MESSAGE)
+}
+
+async function resolveCurrentSessionId(context: PortalMfaCustomerContext, req: Request): Promise<string | null> {
+  if (typeof context.auth.sid === 'string' && context.auth.sid.length > 0) return context.auth.sid
+  const rawToken = readCookieFromHeader(req.headers.get('cookie'), CUSTOMER_SESSION_COOKIE_NAME)
+  const sessionService = context.resolver.getSessionService()
+  if (!rawToken || !sessionService) return null
+  try {
+    const session = await sessionService.findByToken(decodeURIComponent(rawToken), context.tenantId)
+    return session?.id ?? null
+  } catch {
+    return null
+  }
+}
+
+export async function revokeOtherPortalSessions(context: PortalMfaCustomerContext, req: Request): Promise<void> {
+  const currentSessionId = await resolveCurrentSessionId(context, req)
+  const em = context.container.resolve<EntityManager>('em')
+  await em.nativeUpdate(
+    CustomerUserSession,
+    {
+      user: context.auth.sub,
+      deletedAt: null,
+      ...(currentSessionId ? { id: { $ne: currentSessionId } } : {}),
+    },
+    { deletedAt: new Date() },
+  )
+}

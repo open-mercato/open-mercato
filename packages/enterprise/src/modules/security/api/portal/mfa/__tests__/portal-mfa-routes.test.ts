@@ -1,0 +1,677 @@
+import { NextResponse } from 'next/server'
+import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { GET as getProviders, metadata as providersMetadata } from '../providers/route'
+import { GET as getMethods } from '../methods/route'
+import { GET as getStatus } from '../status/route'
+import { POST as setupProvider, PUT as confirmProvider, metadata as providerMetadata } from '../provider/[providername]/route'
+import { DELETE as removeMethod } from '../methods/[id]/route'
+import { POST as regenerateRecoveryCodes } from '../recovery-codes/regenerate/route'
+
+const mockFailureLimiter = {
+  recordFailure: jest.fn(async () => undefined),
+  isExhausted: jest.fn(async () => false),
+  reset: jest.fn(async () => undefined),
+}
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
+  getCustomerAuthFromRequest: jest.fn(),
+  readCookieFromHeader: (header: string | null | undefined, name: string) => {
+    if (!header) return undefined
+    const match = header.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))
+    return match ? match.slice(name.length + 1) : undefined
+  },
+}))
+
+jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
+  checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback: string) => fallback,
+  }),
+}))
+
+jest.mock('../../../../lib/portal-mfa-failure-limiter', () => ({
+  createPortalMfaFailureLimiter: () => mockFailureLimiter,
+}))
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
+const ORG_ID = '33333333-3333-4333-8333-333333333333'
+const CUSTOMER_ID = '44444444-4444-4444-8444-444444444444'
+const SESSION_ID = '55555555-5555-4555-8555-555555555555'
+const METHOD_ID = '66666666-6666-4666-8666-666666666666'
+const SECOND_METHOD_ID = '77777777-7777-4777-8777-777777777777'
+const FOREIGN_METHOD_ID = '88888888-8888-4888-8888-888888888888'
+
+type MethodRecord = {
+  id: string
+  type: string
+  label: string | null
+  tenantId: string
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+type PolicyRecord = {
+  isEnforced: boolean
+  allowedMethods: string[] | null
+  enforcementDeadline: Date | null
+}
+
+type HarnessOptions = {
+  customerAccountsAvailable?: boolean
+  hasManageFeature?: boolean
+  methods?: MethodRecord[]
+  policy?: PolicyRecord | null
+  authenticated?: boolean
+}
+
+function buildMethod(id: string, overrides: Partial<MethodRecord> = {}): MethodRecord {
+  return {
+    id,
+    type: 'totp',
+    label: 'Phone',
+    tenantId: TENANT_ID,
+    createdAt: new Date('2026-11-01T10:00:00.000Z'),
+    lastUsedAt: null,
+    ...overrides,
+  }
+}
+
+function createHarness(options: HarnessOptions = {}) {
+  const methods = options.methods ?? []
+  const policy = options.policy ?? null
+  const customerUser = { id: CUSTOMER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true }
+
+  const rbacService = { userHasAllFeatures: jest.fn(async () => options.hasManageFeature ?? true) }
+  const userService = { verifyPassword: jest.fn(async (_user: unknown, password: string) => password === 'correct-password') }
+  const sessionService = { findByToken: jest.fn(async () => null) }
+  const available = options.customerAccountsAvailable ?? true
+  const resolver = {
+    isAvailable: jest.fn(() => available),
+    getRbacService: jest.fn(() => (available ? rbacService : null)),
+    getUserService: jest.fn(() => userService),
+    getSessionService: jest.fn(() => sessionService),
+    resolve: jest.fn(async (id: string, scope?: { tenantId?: string }) => (
+      id === CUSTOMER_ID && scope?.tenantId === TENANT_ID
+        ? { id, email: 'customer@example.test', tenantId: TENANT_ID, organizationId: ORG_ID }
+        : null
+    )),
+    loadActiveUser: jest.fn(async (id: string, tenantId: string) => (
+      id === CUSTOMER_ID && tenantId === TENANT_ID ? customerUser : null
+    )),
+  }
+  const mfaService = {
+    getUserMethods: jest.fn(async () => methods),
+    getAvailableProviders: jest.fn(async () => [{ type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false }]),
+    countRemainingRecoveryCodes: jest.fn(async () => 8),
+    setupMethod: jest.fn(async () => ({ setupId: 'setup-1', clientData: { secret: 'synthetic' } })),
+    confirmMethod: jest.fn(async () => ({})),
+    generateRecoveryCodes: jest.fn(async () => ['AAAAA11111', 'BBBBB22222']),
+  }
+  const mfaVerificationService = {
+    createChallenge: jest.fn(async () => ({ challengeId: 'challenge-1', availableMethods: [] })),
+    verifyChallenge: jest.fn(async (_id: string, _type: string, payload: Record<string, unknown>) => payload.code === '123456'),
+  }
+  const mfaEnforcementService = {
+    resolveEffectivePolicy: jest.fn(async () => policy),
+    checkPrincipalCompliance: jest.fn(async () => (
+      policy?.isEnforced
+        ? { enforced: true, compliant: methods.length > 0, ...(policy.enforcementDeadline ? { deadline: policy.enforcementDeadline } : {}) }
+        : { enforced: false, compliant: true }
+    )),
+  }
+  const commandBus = {
+    execute: jest.fn(async (commandId: string) => ({
+      result: commandId === 'security.mfa.recovery_codes.regenerate'
+        ? { ok: true, recoveryCodes: ['CCCCC33333'] }
+        : { ok: true },
+    })),
+  }
+  const em = { nativeUpdate: jest.fn(async () => 1) }
+
+  const services: Record<string, unknown> = {
+    customerMfaPrincipalResolver: resolver,
+    mfaService,
+    mfaVerificationService,
+    mfaEnforcementService,
+    commandBus,
+    em,
+  }
+  const container = {
+    resolve: jest.fn((key: string) => {
+      if (key in services) return services[key]
+      throw new Error(`Unexpected dependency: ${key}`)
+    }),
+  }
+  jest.mocked(createRequestContainer).mockResolvedValue(container as never)
+  jest.mocked(getCustomerAuthFromRequest).mockResolvedValue(
+    options.authenticated === false
+      ? null
+      : {
+        sub: CUSTOMER_ID,
+        sid: SESSION_ID,
+        type: 'customer',
+        tenantId: TENANT_ID,
+        orgId: ORG_ID,
+        email: 'customer@example.test',
+        displayName: 'Customer',
+        resolvedFeatures: [],
+      },
+  )
+
+  return { resolver, rbacService, userService, mfaService, mfaVerificationService, mfaEnforcementService, commandBus, em, container }
+}
+
+function buildRequest(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Request {
+  return new Request(`https://portal.example.test/api/security/portal/mfa${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...headers },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
+}
+
+function providerParams(providername = 'totp') {
+  return { params: Promise.resolve({ providername }) }
+}
+
+function methodParams(id: string) {
+  return { params: Promise.resolve({ id }) }
+}
+
+async function readBody(response: Response): Promise<Record<string, unknown>> {
+  return await response.json() as Record<string, unknown>
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockFailureLimiter.isExhausted.mockResolvedValue(false)
+  jest.mocked(checkAuthRateLimit).mockResolvedValue({ error: null, compoundKey: null })
+})
+
+describe('portal MFA route metadata', () => {
+  test('skips staff auth because customer auth is enforced by the handlers', () => {
+    expect(providersMetadata.GET).toEqual({ requireAuth: false })
+    expect(providerMetadata.POST).toEqual({ requireAuth: false })
+    expect(providerMetadata.PUT).toEqual({ requireAuth: false })
+  })
+})
+
+describe('GET /portal/mfa/providers', () => {
+  test('returns portal-audience providers and the effective portal policy', async () => {
+    const deadline = new Date('2026-12-31T00:00:00.000Z')
+    const harness = createHarness({ policy: { isEnforced: true, allowedMethods: ['totp'], enforcementDeadline: deadline } })
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.getAvailableProviders).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(await readBody(response)).toEqual({
+      providers: [{ type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false }],
+      policy: { enforced: true, allowedMethods: ['totp'], deadline: deadline.toISOString() },
+    })
+  })
+
+  test('returns 403 when the customer user lacks portal.security.mfa.manage', async () => {
+    const harness = createHarness({ hasManageFeature: false })
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(403)
+    expect(harness.rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      CUSTOMER_ID,
+      ['portal.security.mfa.manage'],
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+  })
+
+  test('returns 404 when customer_accounts services are not resolvable', async () => {
+    const harness = createHarness({ customerAccountsAvailable: false })
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(404)
+    expect(getCustomerAuthFromRequest).not.toHaveBeenCalled()
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+  })
+
+  test('returns 404 when the principal resolver itself is not registered', async () => {
+    createHarness()
+    jest.mocked(createRequestContainer).mockResolvedValue({
+      resolve: () => { throw new Error('not registered') },
+    } as never)
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(404)
+  })
+
+  test('returns 401 without a customer session', async () => {
+    createHarness({ authenticated: false })
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(401)
+  })
+})
+
+describe('GET /portal/mfa/methods', () => {
+  test('lists only methods of the JWT tenant and the remaining recovery codes', async () => {
+    const lastUsedAt = new Date('2026-11-20T10:00:00.000Z')
+    const harness = createHarness({
+      methods: [
+        buildMethod(METHOD_ID, { lastUsedAt }),
+        buildMethod(FOREIGN_METHOD_ID, { tenantId: OTHER_TENANT_ID }),
+      ],
+    })
+
+    const response = await getMethods(buildRequest('/methods', 'GET'))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.getUserMethods).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
+    expect(harness.mfaService.countRemainingRecoveryCodes).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      TENANT_ID,
+    )
+    expect(await readBody(response)).toEqual({
+      methods: [{
+        id: METHOD_ID,
+        type: 'totp',
+        label: 'Phone',
+        createdAt: '2026-11-01T10:00:00.000Z',
+        lastUsedAt: lastUsedAt.toISOString(),
+      }],
+      recoveryCodesRemaining: 8,
+    })
+  })
+
+  test('resolves the principal inside the JWT tenant only', async () => {
+    const harness = createHarness()
+    jest.mocked(getCustomerAuthFromRequest).mockResolvedValue({
+      sub: CUSTOMER_ID,
+      sid: SESSION_ID,
+      type: 'customer',
+      tenantId: OTHER_TENANT_ID,
+      orgId: ORG_ID,
+      email: 'customer@example.test',
+      displayName: 'Customer',
+      resolvedFeatures: [],
+    })
+
+    const response = await getMethods(buildRequest('/methods', 'GET'))
+
+    expect(response.status).toBe(401)
+    expect(harness.resolver.resolve).toHaveBeenCalledWith(CUSTOMER_ID, { tenantId: OTHER_TENANT_ID })
+    expect(harness.mfaService.getUserMethods).not.toHaveBeenCalled()
+  })
+
+  test('returns 403 without the manage feature', async () => {
+    createHarness({ hasManageFeature: false })
+
+    const response = await getMethods(buildRequest('/methods', 'GET'))
+
+    expect(response.status).toBe(403)
+  })
+})
+
+describe('GET /portal/mfa/status', () => {
+  test('requires only customer auth and reports enforcement with the deadline', async () => {
+    const deadline = new Date('2026-12-31T00:00:00.000Z')
+    const harness = createHarness({
+      hasManageFeature: false,
+      policy: { isEnforced: true, allowedMethods: null, enforcementDeadline: deadline },
+    })
+
+    const response = await getStatus(buildRequest('/status', 'GET'))
+
+    expect(response.status).toBe(200)
+    expect(harness.rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(harness.mfaEnforcementService.checkPrincipalCompliance).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(await readBody(response)).toEqual({
+      enrolled: false,
+      enforced: true,
+      deadline: deadline.toISOString(),
+      compliant: false,
+    })
+  })
+})
+
+describe('POST /portal/mfa/provider/[providername]', () => {
+  test('rejects cross-site browser requests before touching services', async () => {
+    createHarness()
+
+    const response = await setupProvider(
+      buildRequest('/provider/totp', 'POST', {}, { 'sec-fetch-site': 'cross-site' }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(403)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+
+  test('returns 403 without the manage feature', async () => {
+    const harness = createHarness({ hasManageFeature: false })
+
+    const response = await setupProvider(buildRequest('/provider/totp', 'POST', {}), providerParams())
+
+    expect(response.status).toBe(403)
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('returns the rate-limit response when the limiter trips', async () => {
+    const harness = createHarness()
+    jest.mocked(checkAuthRateLimit).mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+
+    const response = await setupProvider(buildRequest('/provider/totp', 'POST', {}), providerParams())
+
+    expect(response.status).toBe(429)
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: `${TENANT_ID}:${CUSTOMER_ID}`,
+    }))
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('allows the first enrolment without re-authentication', async () => {
+    const harness = createHarness()
+
+    const response = await setupProvider(buildRequest('/provider/totp', 'POST', { label: 'Phone' }), providerParams())
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'totp',
+      { label: 'Phone' },
+      expect.objectContaining({ request: expect.any(Request) }),
+    )
+    expect(await readBody(response)).toEqual({
+      providerType: 'totp',
+      setupId: 'setup-1',
+      clientData: { secret: 'synthetic' },
+    })
+  })
+
+  test('requires re-authentication for a second method', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await setupProvider(buildRequest('/provider/passkey', 'POST', {}), providerParams('passkey'))
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'Re-authentication is required.' })
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('accepts a valid password re-authentication and strips it from the provider payload', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { label: 'Laptop', reauth: { currentPassword: 'correct-password' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.resolver.loadActiveUser).toHaveBeenCalledWith(CUSTOMER_ID, TENANT_ID)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'passkey',
+      { label: 'Laptop' },
+      expect.anything(),
+    )
+    expect(mockFailureLimiter.recordFailure).not.toHaveBeenCalled()
+  })
+
+  test('rejects a wrong password and records a principal failure', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'wrong-password' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await readBody(response)).toEqual({ error: 'Re-authentication failed.' })
+    expect(mockFailureLimiter.recordFailure).toHaveBeenCalledWith({ tenantId: TENANT_ID, customerUserId: CUSTOMER_ID })
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('accepts a fresh TOTP code verified through a portal challenge', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { methodType: 'totp', payload: { code: '123456' } } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaVerificationService.createChallenge).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      expect.objectContaining({ step: 'challenge', tenantId: TENANT_ID, organizationId: ORG_ID, audience: 'portal' }),
+    )
+    expect(harness.mfaVerificationService.verifyChallenge).toHaveBeenCalledWith(
+      'challenge-1',
+      'totp',
+      { code: '123456' },
+      expect.anything(),
+      { userId: CUSTOMER_ID, principalType: 'customer_user' },
+    )
+  })
+
+  test('treats a factor verification error as a failed re-authentication', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+    harness.mfaVerificationService.createChallenge.mockRejectedValue(
+      Object.assign(new Error('No MFA methods configured'), { name: 'MfaVerificationServiceError', statusCode: 400 }),
+    )
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { methodType: 'totp', payload: { code: '123456' } } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(403)
+    expect(mockFailureLimiter.recordFailure).toHaveBeenCalled()
+  })
+
+  test('returns 429 when the per-principal failure budget is exhausted', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+    mockFailureLimiter.isExhausted.mockResolvedValue(true)
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(429)
+    expect(harness.userService.verifyPassword).not.toHaveBeenCalled()
+  })
+
+  test('returns 404 when customer_accounts is unavailable', async () => {
+    createHarness({ customerAccountsAvailable: false })
+
+    const response = await setupProvider(buildRequest('/provider/totp', 'POST', {}), providerParams())
+
+    expect(response.status).toBe(404)
+  })
+})
+
+describe('PUT /portal/mfa/provider/[providername]', () => {
+  test('first method returns recovery codes and revokes every other portal session', async () => {
+    const harness = createHarness()
+
+    const response = await confirmProvider(
+      buildRequest('/provider/totp', 'PUT', { setupId: 'setup-1', payload: { code: '123456' } }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.confirmMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'setup-1',
+      { code: '123456' },
+      'totp',
+      expect.anything(),
+    )
+    expect(harness.mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
+    expect(harness.em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      { user: CUSTOMER_ID, deletedAt: null, id: { $ne: SESSION_ID } },
+      { deletedAt: expect.any(Date) },
+    )
+    expect(await readBody(response)).toEqual({ ok: true, recoveryCodes: ['AAAAA11111', 'BBBBB22222'] })
+  })
+
+  test('additional methods neither return recovery codes nor revoke sessions', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { setupId: 'setup-2', payload: { credential: {} } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(await readBody(response)).toEqual({ ok: true })
+    expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
+    expect(harness.em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  test('rejects cross-site confirmation', async () => {
+    const harness = createHarness()
+
+    const response = await confirmProvider(
+      buildRequest('/provider/totp', 'PUT', { setupId: 'setup-1' }, { 'sec-fetch-site': 'cross-site' }),
+      providerParams(),
+    )
+
+    expect(response.status).toBe(403)
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+  })
+
+  test('requires a setup id', async () => {
+    createHarness()
+
+    const response = await confirmProvider(buildRequest('/provider/totp', 'PUT', {}), providerParams())
+
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('DELETE /portal/mfa/methods/[id]', () => {
+  test('requires re-authentication in the body', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID), buildMethod(SECOND_METHOD_ID)] })
+
+    const response = await removeMethod(buildRequest(`/methods/${METHOD_ID}`, 'DELETE', {}), methodParams(METHOD_ID))
+
+    expect(response.status).toBe(403)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('returns 409 when removing the last method while the portal policy is enforced', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID)],
+      policy: { isEnforced: true, allowedMethods: null, enforcementDeadline: null },
+    })
+
+    const response = await removeMethod(
+      buildRequest(`/methods/${METHOD_ID}`, 'DELETE', { reauth: { currentPassword: 'correct-password' } }),
+      methodParams(METHOD_ID),
+    )
+
+    expect(response.status).toBe(409)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('removes a method through the command with the customer principal', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID), buildMethod(SECOND_METHOD_ID, { type: 'passkey' })] })
+
+    const response = await removeMethod(
+      buildRequest(`/methods/${METHOD_ID}`, 'DELETE', { reauth: { currentPassword: 'correct-password' } }),
+      methodParams(METHOD_ID),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.commandBus.execute).toHaveBeenCalledWith('security.mfa.method.remove', {
+      input: { id: METHOD_ID },
+      ctx: expect.objectContaining({
+        auth: { sub: CUSTOMER_ID, tenantId: TENANT_ID, orgId: ORG_ID, principalType: 'customer_user' },
+        selectedOrganizationId: ORG_ID,
+      }),
+    })
+  })
+
+  test('returns 404 for a method outside the JWT tenant', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID), buildMethod(FOREIGN_METHOD_ID, { tenantId: OTHER_TENANT_ID })],
+    })
+
+    const response = await removeMethod(
+      buildRequest(`/methods/${FOREIGN_METHOD_ID}`, 'DELETE', { reauth: { currentPassword: 'correct-password' } }),
+      methodParams(FOREIGN_METHOD_ID),
+    )
+
+    expect(response.status).toBe(404)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('rejects cross-site removal', async () => {
+    createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await removeMethod(
+      buildRequest(`/methods/${METHOD_ID}`, 'DELETE', {}, { 'sec-fetch-site': 'cross-site' }),
+      methodParams(METHOD_ID),
+    )
+
+    expect(response.status).toBe(403)
+  })
+})
+
+describe('POST /portal/mfa/recovery-codes/regenerate', () => {
+  test('requires re-authentication when a method is active', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await regenerateRecoveryCodes(buildRequest('/recovery-codes/regenerate', 'POST', {}))
+
+    expect(response.status).toBe(403)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('regenerates codes for the customer principal after password re-authentication', async () => {
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+
+    const response = await regenerateRecoveryCodes(
+      buildRequest('/recovery-codes/regenerate', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+    )
+
+    expect(response.status).toBe(200)
+    expect(await readBody(response)).toEqual({ ok: true, recoveryCodes: ['CCCCC33333'] })
+    expect(harness.commandBus.execute).toHaveBeenCalledWith('security.mfa.recovery_codes.regenerate', {
+      input: {},
+      ctx: expect.objectContaining({
+        auth: expect.objectContaining({ sub: CUSTOMER_ID, principalType: 'customer_user' }),
+      }),
+    })
+  })
+
+  test('returns 403 without the manage feature', async () => {
+    createHarness({ hasManageFeature: false, methods: [buildMethod(METHOD_ID)] })
+
+    const response = await regenerateRecoveryCodes(
+      buildRequest('/recovery-codes/regenerate', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+    )
+
+    expect(response.status).toBe(403)
+  })
+})

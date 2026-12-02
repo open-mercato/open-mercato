@@ -5,11 +5,13 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PrincipalType, UserMfaMethod } from '../data/entities'
 import { removeMfaMethodSchema } from '../data/validators'
 import type { MfaService } from '../services/MfaService'
+import { isCustomerPrincipal, normalizePrincipalType, principalFilter, principalFromCommandAuth } from '../lib/mfa-principal'
 
 export const commandId = 'security.mfa.method.remove'
 
 type MfaMethodSnapshot = {
   id: string
+  principalType?: PrincipalType
   userId: string
   tenantId: string
   organizationId: string | null
@@ -44,6 +46,7 @@ function toOptionalIso(value: Date | null | undefined): string | null {
 function captureMethodSnapshot(method: UserMfaMethod): MfaMethodSnapshot {
   return {
     id: method.id,
+    principalType: normalizePrincipalType(method.principalType),
     userId: method.userId,
     tenantId: method.tenantId,
     organizationId: method.organizationId ?? null,
@@ -74,21 +77,22 @@ registerCommand({
     if (!parsed.success) {
       throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
     }
-    if (!ctx.auth?.sub) {
+    const principal = principalFromCommandAuth(ctx.auth)
+    if (!principal) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
 
     const em = ctx.container.resolve<EntityManager>('em')
     const method = await em.findOne(UserMfaMethod, {
       id: parsed.data.id,
-      userId: ctx.auth.sub,
-      principalType: PrincipalType.USER,
+      ...principalFilter(principal),
       deletedAt: null,
     })
     return { before: method ? captureMethodSnapshot(method) : null }
   },
   async execute(rawInput, ctx) {
-    if (!ctx.auth?.sub) {
+    const principal = principalFromCommandAuth(ctx.auth)
+    if (!principal) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
 
@@ -99,7 +103,7 @@ registerCommand({
 
     const mfaService = ctx.container.resolve<MfaService>('mfaService')
     try {
-      await mfaService.removeMethod(ctx.auth.sub, parsed.data.id)
+      await mfaService.removeMethod(principal, parsed.data.id)
       return { ok: true as const }
     } catch (error) {
       if (isMfaServiceError(error)) {
@@ -112,18 +116,21 @@ registerCommand({
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const payload = removeMfaMethodSchema.parse(input)
-    const method = await em.findOne(UserMfaMethod, { id: payload.id, principalType: PrincipalType.USER })
+    const principal = principalFromCommandAuth(ctx.auth) ?? { type: PrincipalType.USER, id: ctx.auth?.sub ?? '' }
+    const method = await em.findOne(UserMfaMethod, { id: payload.id, principalType: principalFilter(principal).principalType })
     const before = (snapshots.before as RemoveMfaMethodUndoPayload['before']) ?? null
     const after = method ? captureMethodSnapshot(method) : null
     return {
       actionLabel: translate('security.audit.mfa.method.remove', 'Remove MFA method'),
       resourceKind: 'security.mfa_method',
       resourceId: payload.id,
-      actorUserId: ctx.auth?.sub ?? null,
+      actorUserId: isCustomerPrincipal(principal) ? null : ctx.auth?.sub ?? null,
       tenantId: before?.tenantId ?? null,
       organizationId: before?.organizationId ?? null,
       payload: {
         methodType: before?.type ?? after?.type ?? null,
+        principalType: principalFilter(principal).principalType,
+        ...(isCustomerPrincipal(principal) ? { customerUserId: principal.id } : {}),
         undo: {
           before,
           after,
@@ -139,11 +146,12 @@ registerCommand({
     if (!before) return
 
     const em = ctx.container.resolve<EntityManager>('em')
-    const method = await em.findOne(UserMfaMethod, { id: before.id, principalType: PrincipalType.USER })
+    const principalType = normalizePrincipalType(before.principalType)
+    const method = await em.findOne(UserMfaMethod, { id: before.id, principalType })
     if (!method) {
       const restored = em.create(UserMfaMethod, {
         id: before.id,
-        principalType: PrincipalType.USER,
+        principalType,
         userId: before.userId,
         tenantId: before.tenantId,
         organizationId: before.organizationId,

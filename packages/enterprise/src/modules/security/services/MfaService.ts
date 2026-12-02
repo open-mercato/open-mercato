@@ -325,6 +325,14 @@ export class MfaService {
     return plaintextCodes
   }
 
+  async countRemainingRecoveryCodes(principal: MfaPrincipal, tenantId: string): Promise<number> {
+    return this.em.count(MfaRecoveryCode, {
+      ...principalFilter(toMfaPrincipal(principal)),
+      tenantId,
+      isUsed: false,
+    })
+  }
+
   async verifyRecoveryCode(userId: string, code: string): Promise<boolean>
   async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
   async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
