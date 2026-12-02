@@ -19,6 +19,7 @@ Dependency: builds on PR #11260 (module `database_usage`, merged to `main` on 20
 | Q5. New API parameters (sort/order, compact view)? | None. `metric` already defines ranking order; MCP tools compact responses in-process. | Least new public surface; the overview contract stays as shipped. | Reversible |
 | Q6. Dedicated rate limiter for machine callers? | None in this spec. Reads are served from the snapshot cache; refresh is cooldown-limited per installation; MCP calls already pass the ai_assistant agent-tool rate limit. | Avoids new env knobs; revisit with real traffic. | Reversible |
 | Q7. Split API-key access and MCP tools into two specs? | One spec, two phases. Phase 1 (API-key authorization) ships alone; Phase 2 (MCP) depends on Phase 1's helper. | MCP tools cannot be authorized without the Phase 1 principal rules; separate specs would duplicate the security design. | Reversible |
+| Q8. Should HTTP routes accept an organization-carrying key (incl. a chat session key whose session has a selected organization)? | **No — strict.** Any API key with an organization is denied 403 on `/api/database_usage/*`, so Code Mode `execute` and direct HTTP calls from a chat session with a selected organization are refused. The MCP read tools still ignore the session's selected organization. | Machine access to cross-tenant installation metrics must not be granted through an organization-scoped credential. | **Confirmed by the user (2026-12-02): keep strict.** |
 
 ## 📝 Problem Statement
 
@@ -50,7 +51,7 @@ Tenant admins, portal users, impersonated sessions and **unbound or organization
 - WHEN an API key created by a live installation superadmin, holding `database_usage.view` + `database_usage.automation`, calls `GET /api/database_usage/overview` THEN the response is 200 with `Cache-Control: private, no-store`.
 - WHEN the same key lacks `database_usage.automation` THEN the response is 403.
 - WHEN the key's bound user is a tenant admin (not an installation superadmin) THEN the response is 403 regardless of key features.
-- WHEN the key is organization-restricted or has no bound user THEN the response is 403.
+- WHEN the key is organization-restricted or has no bound user THEN the response is 403. This includes a chat session key whose session has a selected organization (user decision Q8: strict).
 - WHEN the bound user is suspended, deleted or demoted after key creation THEN the next call is 403.
 
 Frozen by: `packages/enterprise/src/modules/database_usage/lib/__tests__/authorization.test.ts` (existing API-key-denied cases become the "without automation" cases), `__integration__/TC-DBUSAGE-001.spec.ts`.
@@ -161,3 +162,4 @@ None. The settings page is unchanged. API-key creation uses the existing Setting
 ## Changelog
 
 - 2026-12-02 — Initial spec (autonomous).
+- 2026-12-02 — User decision recorded (Q8): HTTP routes stay strict; organization-carrying keys, including chat session keys with a selected organization, get 403. Other defaults (Q1–Q7) confirmed as implemented.
