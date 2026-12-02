@@ -228,6 +228,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add new DI registrations freely
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
+- `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
 
 ### 10. ACL Feature IDs (FROZEN)
 
