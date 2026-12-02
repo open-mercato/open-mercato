@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { createPersonFixture, deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoOk, undoByToken, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
  * TC-CRM-8389: company hierarchy (parent company) through the public API.
@@ -34,6 +34,11 @@ async function createCompany(
   const response = await apiRequest(request, 'POST', COMPANIES_PATH, { token, data: { displayName, ...extra } })
   expect(response.status(), `create ${displayName}`).toBe(201)
   return expectId((await readJsonSafe<{ id?: string }>(response))?.id, `${displayName} id`)
+}
+
+async function companyExists(request: APIRequestContext, token: string, id: string): Promise<boolean> {
+  const response = await apiRequest(request, 'GET', `${COMPANIES_PATH}/${id}`, { token })
+  return response.status() === 200
 }
 
 async function readParent(request: APIRequestContext, token: string, id: string): Promise<string | null> {
@@ -242,6 +247,129 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
       expect(await readParent(request, token, childId)).toBe(firstParentId)
     } finally {
       await cleanup(request, token, [childId, secondParentId, firstParentId])
+    }
+  })
+
+  test('undoing a parent and child delete restores the child under its parent, parent first', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let parentId: string | null = null
+    let childId: string | null = null
+    try {
+      parentId = await createCompany(request, token, `QA Hier DelUndo Parent ${stamp}`)
+      childId = await createCompany(request, token, `QA Hier DelUndo Child ${stamp}`, { parentCompanyId: parentId })
+      const childDelete = await apiRequest(request, 'DELETE', COMPANIES_PATH, { token, data: { id: childId } })
+      expect(childDelete.status()).toBe(200)
+      const parentDelete = await apiRequest(request, 'DELETE', COMPANIES_PATH, { token, data: { id: parentId } })
+      expect(parentDelete.status()).toBe(200)
+
+      await undoOk(request, token, expectOperation(parentDelete, 'parent delete').undoToken, 'parent delete')
+      await undoOk(request, token, expectOperation(childDelete, 'child delete').undoToken, 'child delete')
+      expect(await readParent(request, token, childId)).toBe(parentId)
+    } finally {
+      await cleanup(request, token, [childId, parentId])
+    }
+  })
+
+  test('refuses to restore a deleted child while its parent is still deleted', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let parentId: string | null = null
+    let childId: string | null = null
+    try {
+      parentId = await createCompany(request, token, `QA Hier Orphan Parent ${stamp}`)
+      childId = await createCompany(request, token, `QA Hier Orphan Child ${stamp}`, { parentCompanyId: parentId })
+      const childDelete = await apiRequest(request, 'DELETE', COMPANIES_PATH, { token, data: { id: childId } })
+      expect(childDelete.status()).toBe(200)
+      const parentDelete = await apiRequest(request, 'DELETE', COMPANIES_PATH, { token, data: { id: parentId } })
+      expect(parentDelete.status()).toBe(200)
+      parentId = null
+
+      const refused = await undoByToken(request, token, expectOperation(childDelete, 'child delete').undoToken)
+      expect(refused.status()).toBe(409)
+      expect((await readJsonSafe<{ code?: string }>(refused))?.code).toBe('company_hierarchy_conflict')
+      expect(await companyExists(request, token, childId)).toBe(false)
+      childId = null
+    } finally {
+      await cleanup(request, token, [childId, parentId])
+    }
+  })
+
+  test('keeps the parent across repeated undo and redo of a create', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let parentId: string | null = null
+    let childId: string | null = null
+    try {
+      parentId = await createCompany(request, token, `QA Hier Redo Parent ${stamp}`)
+      const created = await apiRequest(request, 'POST', COMPANIES_PATH, {
+        token,
+        data: { displayName: `QA Hier Redo Child ${stamp}`, parentCompanyId: parentId },
+      })
+      expect(created.status()).toBe(201)
+      const createOperation = expectOperation(created, 'child create')
+      childId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'child id')
+
+      await undoOk(request, token, createOperation.undoToken, 'child create')
+      expect(await companyExists(request, token, childId)).toBe(false)
+      const firstRedo = await redoOk(request, token, createOperation.logId, 'child create')
+      expect(await readParent(request, token, childId)).toBe(parentId)
+
+      await undoOk(request, token, firstRedo.undoToken as string, 'child create redo')
+      expect(await companyExists(request, token, childId)).toBe(false)
+      await redoOk(request, token, firstRedo.logId, 'child create redo')
+      expect(await readParent(request, token, childId)).toBe(parentId)
+    } finally {
+      await cleanup(request, token, [childId, parentId])
+    }
+  })
+
+  test('refuses to undo the create of a company that has gained child companies', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let parentId: string | null = null
+    let childId: string | null = null
+    try {
+      const created = await apiRequest(request, 'POST', COMPANIES_PATH, { token, data: { displayName: `QA Hier UndoCreate ${stamp}` } })
+      expect(created.status()).toBe(201)
+      parentId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'parent id')
+      childId = await createCompany(request, token, `QA Hier UndoCreate Child ${stamp}`, { parentCompanyId: parentId })
+
+      const refused = await undoByToken(request, token, expectOperation(created, 'parent create').undoToken)
+      expect(refused.status()).toBe(422)
+      expect((await readJsonSafe<{ code?: string }>(refused))?.code).toBe('COMPANY_HAS_DEPENDENTS')
+      expect(await companyExists(request, token, parentId)).toBe(true)
+    } finally {
+      await cleanup(request, token, [childId, parentId])
+    }
+  })
+
+  test('rejects a parent that would put a company more than 32 levels deep', async ({ request }) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    const chain: string[] = []
+    try {
+      for (let level = 0; level <= 32; level += 1) {
+        chain.push(await createCompany(request, token, `QA Hier Depth ${level} ${stamp}`, level ? { parentCompanyId: chain[level - 1] } : {}))
+      }
+      const deepest = await readHierarchy(request, token, chain[32])
+      expect(deepest.ancestors).toHaveLength(32)
+
+      const tooDeep = await apiRequest(request, 'POST', COMPANIES_PATH, {
+        token,
+        data: { displayName: `QA Hier Depth 33 ${stamp}`, parentCompanyId: chain[32] },
+      })
+      expect(tooDeep.status()).toBe(400)
+      expect(await readJsonSafe<{ fieldErrors?: Record<string, string> }>(tooDeep)).toMatchObject({
+        fieldErrors: { parentCompanyId: expect.any(String) },
+      })
+    } finally {
+      await cleanup(request, token, [...chain].reverse())
     }
   })
 

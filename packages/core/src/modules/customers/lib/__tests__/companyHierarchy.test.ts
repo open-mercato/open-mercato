@@ -125,7 +125,7 @@ describe('withCompanyHierarchyLock', () => {
     const outcomes: TransactionOutcome[] = []
     mockWithAdvisoryXactLock.mockImplementation(async (_em, _key, fn) => {
       const value = await fn(txEm)
-      if (failAfterCallback) throw new AdvisoryLockUnavailableError('commit_unknown', 'key')
+      if (failAfterCallback) throw new AdvisoryLockUnavailableError('commit_unknown', companyHierarchyLockKey(SCOPE))
       return value
     })
     const { em } = makeEm()
@@ -140,7 +140,7 @@ describe('withCompanyHierarchyLock', () => {
 
   it('maps lock contention to a 409 busy conflict without reporting it', async () => {
     mockReportError.mockClear()
-    mockWithAdvisoryXactLock.mockRejectedValue(new AdvisoryLockUnavailableError('deadline', 'key'))
+    mockWithAdvisoryXactLock.mockRejectedValue(new AdvisoryLockUnavailableError('deadline', companyHierarchyLockKey(SCOPE)))
     const { em } = makeEm()
     const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
     expect(error.status).toBe(409)
@@ -150,7 +150,7 @@ describe('withCompanyHierarchyLock', () => {
 
   it('reports a transient database failure and maps it to a retryable 409', async () => {
     mockReportError.mockClear()
-    const failure = new AdvisoryLockUnavailableError('transient_db', 'key')
+    const failure = new AdvisoryLockUnavailableError('transient_db', companyHierarchyLockKey(SCOPE))
     mockWithAdvisoryXactLock.mockRejectedValue(failure)
     const { em } = makeEm()
     const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
@@ -161,13 +161,20 @@ describe('withCompanyHierarchyLock', () => {
 
   it('reports an unknown commit outcome and maps it to 503', async () => {
     mockReportError.mockClear()
-    const failure = new AdvisoryLockUnavailableError('commit_unknown', 'key')
+    const failure = new AdvisoryLockUnavailableError('commit_unknown', companyHierarchyLockKey(SCOPE))
     mockWithAdvisoryXactLock.mockRejectedValue(failure)
     const { em } = makeEm()
     const error = await captureError(withCompanyHierarchyLock(em, SCOPE, async () => null))
     expect(error.status).toBe(503)
     expect(error.body.code).toBe(COMPANY_HIERARCHY_COMMIT_UNKNOWN_CODE)
     expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.company_hierarchy_lock_commit_unknown' })
+  })
+
+  it('leaves an unavailable lock with another key to the caller', async () => {
+    const foreign = new AdvisoryLockUnavailableError('deadline', 'other_lock:1')
+    mockWithAdvisoryXactLock.mockRejectedValue(foreign)
+    const { em } = makeEm()
+    await expect(withCompanyHierarchyLock(em, SCOPE, async () => null)).rejects.toBe(foreign)
   })
 
   it('rethrows errors raised by the callback unchanged', async () => {

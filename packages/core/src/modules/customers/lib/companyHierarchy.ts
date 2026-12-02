@@ -167,17 +167,17 @@ export async function withCompanyHierarchyLock<T>(
   scope: CompanyHierarchyScope,
   fn: (txEm: EntityManager) => Promise<T>,
 ): Promise<T> {
+  const lockKey = companyHierarchyLockKey(scope)
   const lifetime: { settle: LifetimeSettler | null } = { settle: null }
+  let value: T
   try {
-    const value = await withAdvisoryXactLock(em, companyHierarchyLockKey(scope), async (txEm) => {
+    value = await withAdvisoryXactLock(em, lockKey, async (txEm) => {
       lifetime.settle = trackLockTransactionLifetime(txEm)
       return fn(txEm)
     })
-    await lifetime.settle?.('committed')
-    return value
   } catch (error) {
     await lifetime.settle?.('rolled_back')
-    if (!(error instanceof AdvisoryLockUnavailableError)) throw error
+    if (!(error instanceof AdvisoryLockUnavailableError) || error.key !== lockKey) throw error
     if (error.reason !== 'deadline') {
       getTelemetryRuntime()?.reportError(error, {
         module: 'customers',
@@ -196,6 +196,8 @@ export async function withCompanyHierarchyLock<T>(
     }
     throw await buildCompanyHierarchyConflictError(error.reason === 'transient_db' ? 'unavailable' : 'busy')
   }
+  await lifetime.settle?.('committed')
+  return value
 }
 
 function toNumber(value: number | string | null | undefined): number {
