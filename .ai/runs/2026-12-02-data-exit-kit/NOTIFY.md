@@ -27,3 +27,7 @@
 - Steps 4.1..5.3 verified (typecheck, data_exit jest, core declaration tests, Playwright 002/004/005, HTTP verification of 001/003 flows, UI screenshots).
 - Decision: API URLs follow the module-id prefix (`/api/data_exit/*`), not the spec's `/api/data-exit`.
 - Decision: entities, sales and audit_logs keep the default table strategy; only derived/operational tables are excluded (query_index, attachments quota reservations).
+
+## 2026-12-02T17:00:31Z — final gate
+- Full validation.commands passed after fixing five repo-wide guard tests the new module tripped; TC-DATAEXIT-001..005 pass.
+- Note: an external process keeps intent-to-add staging the untracked spec file; one commit (df415ae239) picked it up and the next removed it.

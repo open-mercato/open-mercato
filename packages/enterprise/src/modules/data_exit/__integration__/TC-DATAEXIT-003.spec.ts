@@ -31,7 +31,11 @@ test.describe('TC-DATAEXIT-003: dry run estimate', () => {
     await login(page, 'superadmin')
     await page.goto('/backend/config/data-exit/new', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'New data exit' })).toBeVisible()
-    await page.getByLabel('Organization').selectOption(organizationId)
+    const optionsResponse = await apiRequest(request, 'GET', '/api/data_exit/options', { token })
+    const options = (await optionsResponse.json()) as { organizations: Array<{ id: string; name: string | null }> }
+    const organizationName = options.organizations.find((organization) => organization.id === organizationId)?.name ?? organizationId
+    await page.getByLabel('Organization').click()
+    await page.getByRole('option', { name: organizationName, exact: true }).click()
     await page.getByRole('button', { name: 'Run dry run' }).click()
     const dryRun = page.getByTestId('data-exit-dry-run')
     await expect(dryRun.getByRole('table')).toBeVisible({ timeout: 60_000 })
