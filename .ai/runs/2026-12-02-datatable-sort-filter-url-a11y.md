@@ -50,5 +50,5 @@ Resolve all open QA findings (`#11464` / `BUG-10156-4`, `#11465` / `BUG-10156-5`
 
 ### Phase 3: Validation gate and looped review + QA verification (up to 6 rounds)
 
-- [ ] 3.1 Run full validation.commands gate and targeted Playwright integration suite locally
-- [ ] 3.2 Run looped om-auto-review-pr --autofix and om-auto-qa-pr rounds (up to 6) until both pass cleanly with evidence
+- [x] 3.1 Run full validation.commands gate and targeted Playwright integration suite locally — 0c4114913c
+- [x] 3.2 Run looped om-auto-review-pr --autofix and om-auto-qa-pr rounds (up to 6) until both pass cleanly with evidence — 0c4114913c
