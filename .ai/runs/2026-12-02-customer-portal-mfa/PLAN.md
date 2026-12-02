@@ -40,7 +40,7 @@
 | 3 | 3.3-review-fix | Record the optimistic-lock decision for the portal MFA security page and client | inline | done | pending |
 | 4 | 4.1 | Accept the portal audience in enforcement API, form, list and compliance | dispatch:capable | done | pending |
 | 4 | 4.2 | Portal MFA reset command, status/reset routes and sudo target | dispatch | done | pending |
-| 4 | 4.3 | Admin portal-user MFA section widget | dispatch | todo | — |
+| 4 | 4.3 | Admin portal-user MFA section widget | dispatch | done | pending |
 | 4 | 4.4 | Admin enforcement and reset integration tests (TC-SEC-PORTAL-008..011, 015, 017) | dispatch:capable | todo | — |
 | 5 | 5.1 | Passkey provider portal audience and portal rpId resolution | dispatch | todo | — |
 | 5 | 5.2 | Integration test TC-SEC-PORTAL-012 (portal passkey) | dispatch | todo | — |

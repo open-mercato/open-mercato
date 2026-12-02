@@ -7,6 +7,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 100,
     },
   ],
+  'customer_accounts.portal-user.detail:sections': [
+    {
+      widgetId: 'security.injection.portal-user-mfa-section',
+      priority: 100,
+    },
+  ],
 }
 
 export default injectionTable
