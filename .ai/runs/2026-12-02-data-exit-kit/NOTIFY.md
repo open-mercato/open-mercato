@@ -17,3 +17,8 @@
 - Steps 2.6..2.8 verified (enterprise typecheck, data_exit jest, ZIP validated with zipfile/unzip, CLI estimate + plain export smoke on a real initialized database).
 - Decision: reconcile ORM inventory with information_schema so pre-existing schema drift cannot fail an export (missing tables/columns hold no data).
 - Decision: CLI ships as `mercato data_exit` because the CLI resolves modules by id.
+
+## 2026-12-02T11:53:50Z — checkpoint 3
+- Steps 3.1..3.4 verified (typecheck enterprise/core/storage-s3, targeted jest, generate, build, real kill -9 / resume on the throwaway database).
+- Decision: an abandoned run (status running, heartbeat older than 60 s) is resumable and is re-queued by the dispatch sweep; after the max attempts it fails with worker_lost.
+- Decision: the dispatch sweep also re-queues runs left queued for more than 10 minutes (lost queue jobs).
