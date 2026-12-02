@@ -8,7 +8,7 @@ Database usage is an Enterprise module, `database_usage`. It turns on with `OM_E
 ## Overview
 
 - **Where:** **Settings → System → Database Usage** (`/backend/config/database-usage`).
-- **Who:** installation superadmins only. The user must be an active human user of an active tenant whose superadmin grant is not restricted to specific organizations. API keys, customer-portal principals, impersonated sessions and organization-scoped admins are denied before any catalog query runs. The page also requires the `database_usage.view` feature; refreshing requires `database_usage.refresh`.
+- **Who:** installation superadmins only. The user must be an active human user of an active tenant whose superadmin grant is not restricted to specific organizations. Customer-portal principals, impersonated sessions and organization-scoped admins are denied before any catalog query runs. The page also requires the `database_usage.view` feature; refreshing requires `database_usage.refresh`. API keys are denied unless they meet the [maintenance automation](#maintenance-api-and-automation) rules.
 - **What:** a treemap and a ranking table of enabled modules and their entities, sorted by allocated bytes (table + indexes + TOAST) or by estimated live records. Selecting an entity opens a detail drawer with its tables, indexes, partitions and the owning module's retention policy.
 - **Read-only:** the dashboard never deletes, rotates, vacuums or otherwise modifies data. It only reads PostgreSQL catalog statistics and displays policy descriptors that owning modules publish.
 
@@ -29,6 +29,65 @@ Snapshots are cached installation-wide (fresh for 5 minutes, served as stale for
 | `POST /api/database_usage/refresh` | Forces a new snapshot (subject to the cooldown). |
 
 All responses carry `Cache-Control: private, no-store`.
+
+## Maintenance API and automation
+
+Scripts, CI health checks and AI clients can read the same snapshot with an API key. Machine access is off by default and is granted per key.
+
+### ACL features
+
+| Feature | Grants | Default grant |
+|---|---|---|
+| `database_usage.view` | Read the overview and entity details. | None |
+| `database_usage.refresh` | Force a new snapshot (depends on `view`). | None |
+| `database_usage.automation` | Allow API keys and MCP tools to use `view`/`refresh` (depends on `view`). Interactive browser sessions do not need it. | None |
+
+The module ships no `setup.ts` and grants nothing to any role, including tenant `admin`. A role with the `*` or `database_usage.*` wildcard does satisfy these features, so give the maintenance key a dedicated role with explicit grants.
+
+### Which API keys are accepted
+
+Every call is re-checked against live data. A key is accepted only when **all** of the following hold:
+
+1. The key is bound to a user: a regular key's creator, or the user a session key represents. Keys without a bound user are denied.
+2. That user passes the same live installation-superadmin check as the browser page: active, confirmed, human, in an active tenant, with an unrestricted superadmin grant.
+3. The key belongs to that user's tenant and is **not** restricted to an organization (`organizationId: null`).
+4. Both the key's roles **and** the bound user hold the route feature plus `database_usage.automation`: `view` for `GET` routes, `refresh` for `POST /refresh`.
+
+Demoting, suspending or deleting the user, or removing the grant from the key's role, takes effect on the next call. Keys created by tenant admins, customer-portal principals and impersonated sessions always receive `403` and no data.
+
+| Caller | `GET` routes | `POST /refresh` |
+|---|---|---|
+| Installation superadmin session with `view` / `refresh` | 200 | 200 or 429 |
+| Bound superadmin key with `view` + `automation` | 200 | 403 |
+| Bound superadmin key with `view` + `refresh` + `automation` | 200 | 200 or 429 |
+| Bound superadmin key without `automation` | 403 | 403 |
+| Key created by a tenant admin, unbound key, organization-restricted key | 403 | 403 |
+
+`POST /refresh` keeps the 60-second installation-wide cooldown and returns `429` with `Retry-After` while it is active. Every accepted machine call is logged with the key id (never the secret).
+
+### Set up a maintenance key
+
+1. As an installation superadmin, create a role (for example `database-maintenance`) in your tenant under **Settings → Auth → Roles** and grant it `database_usage.view`, `database_usage.automation` and, if the job refreshes, `database_usage.refresh`. Leave its organization scope unrestricted.
+2. Still signed in as that superadmin, create an API key under **Settings → Auth → API Keys** with that role and no organization. The superadmin becomes the key's bound user.
+3. Store the `omk_…` secret in your automation's secret store.
+
+### Example requests
+
+```bash
+# Largest entities by allocated size
+curl -s -H "x-api-key: $OM_DB_USAGE_KEY" \
+  "https://mercato.example.com/api/database_usage/overview?metric=size&pageSize=20"
+
+# Entity detail with the owning module's retention policy
+curl -s -H "x-api-key: $OM_DB_USAGE_KEY" \
+  "https://mercato.example.com/api/database_usage/entities/ent_0123456789abcdef01234567"
+
+# Refresh, then read (requires database_usage.refresh)
+curl -s -X POST -H "x-api-key: $OM_DB_USAGE_KEY" -H "Content-Type: application/json" -d '{}' \
+  "https://mercato.example.com/api/database_usage/refresh"
+```
+
+`GET /api/database_usage/overview` accepts `metric` (`size` or `records`), `q` (up to 120 characters), `module` (a module id), `page` and `pageSize` (1–100, default 50). Entity ids are opaque `ent_<24 hex>` values taken from the overview. Byte counts and row estimates are decimal strings so large values survive JSON parsing.
 
 ## Retention policy states
 
