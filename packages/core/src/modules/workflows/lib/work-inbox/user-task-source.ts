@@ -13,6 +13,8 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
 import { UserTask } from '../../data/entities'
 import { serializeUserTask, USER_TASK_INBOX_KIND } from '../../api/tasks/serialize'
+import { resolveTaskCompletionHref } from '../task-completion'
+import { resolveEntityRecordHref } from './entity-links'
 import {
   WORK_INBOX_TERMINAL_STATUSES,
   deriveWorkInboxOverdue,
@@ -82,7 +84,7 @@ function asBindings(value: unknown): WorkInboxEntityBinding[] {
     const entityId = record.entityId
     if (typeof entityType !== 'string' || typeof entityId !== 'string') continue
     const label = typeof record.label === 'string' ? record.label : null
-    bindings.push({ entityType, entityId, label })
+    bindings.push({ entityType, entityId, label, href: resolveEntityRecordHref(entityType, entityId) })
   }
   return bindings
 }
@@ -188,7 +190,8 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
     claimedBy: details.claimedBy ?? null,
     entityTypes: [...new Set(bindings.map((binding) => binding.entityType))],
     entityBindings: bindings,
-    detailHref: `/backend/tasks/${details.id}`,
+    // A host-owned task (issue #7179) deep-links to where the work happens.
+    detailHref: resolveTaskCompletionHref(details.completion) ?? `/backend/tasks/${details.id}`,
     actions: USER_TASK_WORK_INBOX_ACTIONS,
     details,
   }
@@ -196,7 +199,8 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
 
 /**
  * SQL orders by due date (Postgres puts NULLs last on ASC, which is what the
- * inbox wants) and then by recency; the canonical priority → due → created
+ * inbox wants), then by recency, then by `id` so the window is a total order
+ * and tied rows cannot shift between requests; the canonical priority → due → created
  * ordering is applied by the merge service over the returned window, because
  * `priority` is an authored label with no ordinal column to sort on. Phase 1 is
  * a projection — a persisted sort key belongs with the `Task` entity, which
@@ -213,7 +217,7 @@ async function listUserTaskWorkItems(
   const where = buildUserTaskWorkInboxWhere(query, context.scope, options)
 
   const [tasks, total] = await em.findAndCount(UserTask, where, {
-    orderBy: [{ dueDate: 'ASC' }, { createdAt: 'DESC' }],
+    orderBy: [{ dueDate: 'ASC' }, { createdAt: 'DESC' }, { id: 'ASC' }],
     limit: query.offset + query.limit,
     offset: 0,
   })

@@ -13,7 +13,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition, WorkflowInstance } from '../../../../data/entities'
 import { serializeCodeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionResetResponseSchema, workflowErrorSchema } from '../../../openapi'
@@ -114,18 +114,23 @@ export async function POST(
       )
     }
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: tenantId ?? '',
-      organizationId: organizationId ?? null,
-      userId: auth.sub ?? '',
-      resourceKind: 'workflows.definition',
-      resourceId: String(definition.id),
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: request.headers,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: tenantId ?? '',
+        organizationId: organizationId ?? null,
+        userId: auth.sub ?? '',
+      },
+      input: {
+        resourceKind: 'workflows.definition',
+        resourceId: String(definition.id),
+        operation: 'custom',
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     // Look up the original code definition before deleting
@@ -150,19 +155,7 @@ export async function POST(
       invalidateTriggerCache(removedSnapshot.tenantId, removedSnapshot.organizationId ?? undefined)
     }
 
-    if (guardResult?.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: removedSnapshot.id,
-        operation: 'custom',
-        requestMethod: 'POST',
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata,
-      })
-    }
+    await guardResult.runAfterSuccess(removedSnapshot.id)
 
     try {
       const eventBus = container.resolve('eventBus') as
