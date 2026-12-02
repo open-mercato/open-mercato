@@ -48,6 +48,15 @@ it('does not replay an unmarked 429 from a business handler', async () => {
   expect(mockDelay).not.toHaveBeenCalled()
 })
 
+it('does not replay a request with a non-string body', async () => {
+  const response = limited()
+  mockFetch.mockResolvedValue(response)
+  await expect(fetchWithApiKeyVerificationRetry(url, { method: 'POST', body: new ReadableStream() }))
+    .resolves.toBe(response)
+  expect(mockFetch).toHaveBeenCalledTimes(1)
+  expect(mockDelay).not.toHaveBeenCalled()
+})
+
 it.each([400, 401, 403, 503])('does not replay status %s even with the reserved marker', async (status) => {
   const response = new Response(null, { status, headers: { [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1', 'retry-after': '1' } })
   mockFetch.mockResolvedValue(response)

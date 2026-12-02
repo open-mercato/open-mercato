@@ -34,6 +34,8 @@ Data models, secret format, prefix uniqueness, database schema, entity scoping, 
 
 ## Internal API callers
 
+The bundled MCP HTTP client uses the bounded pre-dispatch retry for its SDK fetches. Handshake messages can reuse the same transport credential inside its cooldown. Only marked verification rejections with replayable requests are retried, and the SDK retains its same-origin redirect handling.
+
 Business-rule `CALL_OPEN_MERCATO` and workflow `CALL_API` use a temporary key for inner HTTP calls. They keep the same key alive while retrying only a marked authentication-capacity rejection. The reserved `x-om-api-key-verification-throttled: 1` response header is emitted by the API authentication dispatcher, native MCP authentication, the read-only settings key probe and OAuth verification before token issuance. These paths have not performed the requested state-changing operation; an arbitrary business-handler 429 is unmarked.
 
 The shared server HTTP helper allows at most three retries with positive integer Retry-After, starts retries within a ten-second monotonic window, cancels rejected response bodies and honors the caller's AbortSignal during both fetch and backoff. A scheduling stall beyond that window stops before another request with a typed capacity error. Existing in-flight request timeout behavior remains with the caller. Unmarked 429, 400/401/403, other failures and ambiguous network errors receive no new transport retries. The surrounding action/workflow is not replayed by this helper.

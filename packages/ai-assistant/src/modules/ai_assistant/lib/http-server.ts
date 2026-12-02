@@ -789,8 +789,7 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
     }
 
     // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
-    const em = container.resolve<EntityManager>('em')
-    const apiKeyRecord = await authenticateHttpApiKey(em, providedApiKey, res)
+    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res)
     if (!apiKeyRecord) return
 
     try {

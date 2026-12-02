@@ -28,7 +28,7 @@ import { issueAgentToken, type IssueAgentTokenResult } from '../../../lib/identi
  * caller gets both a credential-guessing oracle and a CPU-amplification lever.
  */
 export const metadata = {
-  POST: { requireAuth: false },
+  POST: { requireAuth: false, skipPlatformAuth: true },
 }
 
 const oauthErrorSchema = z.object({ error: z.string() })

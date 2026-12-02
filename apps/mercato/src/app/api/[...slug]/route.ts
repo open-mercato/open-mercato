@@ -50,6 +50,7 @@ function warnDeprecatedRequireRoles(pathname: string, method: HttpMethod): void 
 
 type MethodMetadata = {
   requireAuth?: boolean
+  skipPlatformAuth?: boolean
   /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
   requireRoles?: string[]
   requireFeatures?: string[]
@@ -143,6 +144,7 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
     : metadata as Record<string, unknown>
   const normalized: MethodMetadata = {}
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
+  if (source.skipPlatformAuth === true) normalized.skipPlatformAuth = true
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   }
@@ -583,7 +585,12 @@ async function routeAdmittedRequest(
     }
   }
   const methodMetadata = extractMethodMetadata(routeMetadata, method)
-  const authResolution = await resolveAuthFromRequestDetailed(req)
+  const skipPlatformAuth = methodMetadata?.requireAuth === false
+    && methodMetadata.skipPlatformAuth === true
+    && !methodMetadata.requireFeatures?.length
+  const authResolution = skipPlatformAuth
+    ? { auth: null, status: 'missing' as const }
+    : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {

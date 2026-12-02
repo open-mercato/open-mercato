@@ -11,8 +11,8 @@ const RETRY_WINDOW_MS = 10_000
  * Redirects remain manual so credentials cannot escape the caller's URL policy.
  */
 export async function fetchWithApiKeyVerificationRetry(
-  url: string,
-  init: RequestInit & { body?: string },
+  url: string | URL,
+  init: RequestInit = {},
 ): Promise<Response> {
   const startedAt = performance.now()
   for (let attempt = 0; ; attempt++) {
@@ -21,6 +21,7 @@ export async function fetchWithApiKeyVerificationRetry(
     if (
       response.status !== 429
       || response.headers.get(API_KEY_VERIFICATION_THROTTLE_HEADER) !== '1'
+      || (init.body != null && typeof init.body !== 'string')
       || attempt >= MAX_RETRIES
     ) return response
 

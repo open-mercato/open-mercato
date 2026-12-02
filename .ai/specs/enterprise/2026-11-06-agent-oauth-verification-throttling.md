@@ -6,6 +6,8 @@ Companion to `../2026-11-06-api-key-bcrypt12-rate-limiting.md`. Agent client-sec
 
 ## Behavior
 
+The public token route opts out of generic platform authentication so its IP quota runs before any credential verification. The dispatcher honors the opt-out only on explicitly public methods without feature guards.
+
 The identity token endpoint retains its fail-closed client-IP quota before credential work. It additionally returns 429 with Retry-After when its verification admission budget is exhausted, rather than invalid_client. Actual credential failures remain 401.
 
 All OAuth verifications (both real candidate comparisons and dummy timing-equalizer comparisons) execute in the dedicated `oauth` verification lane partitioned by normalized `client_id` (with non-UUID inputs collapsed to a single bucket). Because known and unknown UUIDs share the exact same `oauth` lane and `client_id` bucket derivation, admission introduces no client-id enumeration oracle, while isolating public OAuth dummy traffic from the `api_key` lane used by unrelated application API-key and MCP authentications.

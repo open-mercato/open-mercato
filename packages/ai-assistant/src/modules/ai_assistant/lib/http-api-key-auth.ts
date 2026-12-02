@@ -8,8 +8,9 @@ import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant').child({ component: 'http-api-key-auth' })
 
-export async function authenticateHttpApiKey(em: EntityManager, secret: string, response: ServerResponse) {
+export async function authenticateHttpApiKey(resolveEntityManager: () => EntityManager, secret: string, response: ServerResponse) {
   try {
+    const em = resolveEntityManager()
     let record = await findApiKeyBySecret(em, secret)
     if (record && !await isStaffTenantActive(em, record.tenantId)) record = null
     if (record) return record
