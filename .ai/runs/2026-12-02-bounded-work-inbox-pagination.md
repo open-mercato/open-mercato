@@ -65,11 +65,13 @@ Implement bounded, globally ordered PostgreSQL key-projection pagination for the
 
 ## Progress
 
+PR: #11550
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Characterize current behavior (Delta freeze)
 
-- [ ] 1.1 Add passing characterization tests freezing current Work Inbox prefix loading, comparator NaN tie behavior, diagnostic prefix scope, and claim-next ordering
+- [x] 1.1 Add passing characterization tests freezing current Work Inbox prefix loading, comparator NaN tie behavior, diagnostic prefix scope, and claim-next ordering — 8faf1bceb0
 
 ### Phase 2: Optional bounded contract, SQL read session & adapters
 
