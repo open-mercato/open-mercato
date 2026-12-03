@@ -400,6 +400,49 @@ describe('catalog.product-unit-conversions', () => {
       expect(em.flush).not.toHaveBeenCalled()
     })
 
+    it('accepts re-sending the unchanged unit code of an inactive default sales unit conversion', async () => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+
+      const existingRecord = {
+        id: CONVERSION_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        product: {
+          id: PRODUCT_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          defaultSalesUnit: 'kg',
+        },
+        unitCode: 'kg',
+        toBaseFactor: '1',
+        sortOrder: 0,
+        isActive: false,
+        metadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      }
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const ctx = createMockCtx(em)
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      const result = await execute(
+        {
+          id: CONVERSION_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          unitCode: 'kg',
+          sortOrder: 3,
+        },
+        ctx,
+      )
+
+      expect(result).toEqual({ conversionId: CONVERSION_ID })
+      expect(existingRecord.sortOrder).toBe(3)
+    })
+
     it('does not apply the default sales unit guard to a conversion moved off that unit', async () => {
       const { updateCmd } = loadCommands()
       const em = createMockEm()

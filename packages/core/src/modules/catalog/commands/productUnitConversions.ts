@@ -427,7 +427,10 @@ const updateProductUnitConversionCommand: CommandHandler<
             unitCode: parsed.unitCode,
           })
         : undefined;
-    if (parsed.isActive !== undefined || resolvedUnitCode !== undefined) {
+    if (
+      parsed.isActive !== undefined ||
+      (resolvedUnitCode !== undefined && resolvedUnitCode !== record.unitCode)
+    ) {
       await ensureDefaultSalesUnitIsNotRemoved(
         em,
         record,
