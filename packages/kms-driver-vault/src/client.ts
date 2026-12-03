@@ -59,6 +59,25 @@ export class VaultKmsError extends Error {
   }
 }
 
+/** Which `preflight()` step failed: reachability, seal state, token, or the tenant-key capabilities. */
+export type VaultPreflightCheck = 'health' | 'sealed' | 'token' | 'capabilities'
+
+export type VaultPreflightResult =
+  | { ok: true }
+  | { ok: false; code: VaultKmsErrorCode; check: VaultPreflightCheck; status?: number; missingCapabilities?: string[] }
+
+const PREFLIGHT_PROBE_TENANT_ID = '00000000-0000-0000-0000-000000000000'
+const PREFLIGHT_REQUIRED_CAPABILITIES = ['read', 'create'] as const
+
+type VaultHealthBody = { initialized?: boolean; sealed?: boolean }
+
+type VaultCapabilitiesBody = { capabilities?: unknown; data?: Record<string, unknown> } & Record<string, unknown>
+
+function readCapabilityList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  return value.filter((entry): entry is string => typeof entry === 'string')
+}
+
 type VaultReadResponse = {
   data?: { data?: { key?: string; version?: number }; metadata?: Record<string, unknown> }
 }
@@ -389,6 +408,76 @@ export class VaultKmsClient {
       res.status === 401 || res.status === 403 ? 'denied' : 'unavailable',
       `Vault rejected the readiness check (HTTP ${res.status}).`,
     )
+  }
+
+  /** True when both the Vault address and token are set and the client is not closed. */
+  isConfigured(): boolean {
+    return !this.closed && Boolean(this.vaultAddr) && Boolean(this.vaultToken)
+  }
+
+  /**
+   * Setup-time check for `mercato init`: Vault is reachable, initialised and unsealed
+   * (`sys/health`, standby nodes count as up), the token is accepted (`auth/token/lookup-self`),
+   * and the token may `read` and `create` the concrete tenant-key path
+   * (`sys/capabilities-self`). Never reads or writes a key and leaves the circuit breaker as is.
+   * Unlike {@link probe}, which is the driver's readiness check, this reports which check failed.
+   */
+  async preflight(signal?: AbortSignal): Promise<VaultPreflightResult> {
+    const unusable = this.ensureUsable()
+    if (unusable) return { ok: false, code: unusable.code, check: 'health' }
+    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, signal)
+    if (!health.response) return { ok: false, code: 'unavailable', check: 'health' }
+    const healthBody = await health.response.json().catch(() => null) as VaultHealthBody | null
+    if (health.response.status === 503 || healthBody?.sealed === true) {
+      return { ok: false, code: 'unavailable', check: 'sealed', status: health.response.status }
+    }
+    if (!health.response.ok) return { ok: false, code: 'unavailable', check: 'health', status: health.response.status }
+    const token = await this.preflightRequest('auth/token/lookup-self', { method: 'GET' }, signal)
+    if (!token.response) return { ok: false, code: 'unavailable', check: 'token' }
+    if (!token.response.ok) return this.preflightFailure('token', token.response.status)
+    const path = this.buildKeyPath(PREFLIGHT_PROBE_TENANT_ID)
+    const capabilities = await this.preflightRequest('sys/capabilities-self', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: [path] }),
+    }, signal)
+    if (!capabilities.response) return { ok: false, code: 'unavailable', check: 'capabilities' }
+    if (!capabilities.response.ok) return this.preflightFailure('capabilities', capabilities.response.status)
+    const body = await capabilities.response.json().catch(() => null) as VaultCapabilitiesBody | null
+    const granted = readCapabilityList(body?.[path])
+      ?? readCapabilityList(body?.data?.[path])
+      ?? readCapabilityList(body?.capabilities)
+      ?? []
+    if (granted.includes('root')) return { ok: true }
+    const missing = PREFLIGHT_REQUIRED_CAPABILITIES.filter((capability) => !granted.includes(capability))
+    if (missing.length > 0) {
+      return { ok: false, code: 'denied', check: 'capabilities', status: capabilities.response.status, missingCapabilities: [...missing] }
+    }
+    return { ok: true }
+  }
+
+  private preflightFailure(check: VaultPreflightCheck, status: number): VaultPreflightResult {
+    const code: VaultKmsErrorCode = status === 401 || status === 403 ? 'denied' : 'unavailable'
+    return { ok: false, code, check, status }
+  }
+
+  private async preflightRequest(
+    path: string,
+    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
+    signal?: AbortSignal,
+  ): Promise<{ response: Response | null }> {
+    try {
+      const response = await withRequestDeadline(this.requestTimeoutMs, (requestSignal) => fetch(`${this.vaultAddr}/v1/${path}`, {
+        method: init.method,
+        headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
+        body: init.body,
+        signal: requestSignal,
+      }), signal)
+      return { response }
+    } catch (err) {
+      this.logger.warn('Vault preflight request error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
+      return { response: null }
+    }
   }
 
   close(): void {

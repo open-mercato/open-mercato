@@ -13,7 +13,7 @@ import {
   readSelectedCacheProviderId,
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
-import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -239,6 +239,7 @@ export async function bootstrap(container: AwilixContainer) {
   // KMS + tenant encryption
   await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
+  writeKmsBootBanner(kmsService)
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
   if (isTenantDataEncryptionEnabled()) {
@@ -273,12 +274,6 @@ export async function bootstrap(container: AwilixContainer) {
         registerTenantEncryptionSubscriber(em, tenantEncryptionService)
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
-      }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy - tenant data encryption is paused until it recovers; the subscriber is registered and resumes automatically',
-          { component: 'encryption' },
-        )
       }
     }
   } catch (err) {
@@ -381,6 +376,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
   const kmsService = getProcessKmsService()
+  writeKmsBootBanner(kmsService)
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
   const modules = getModules()

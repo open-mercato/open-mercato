@@ -9,7 +9,16 @@ import {
   type VaultTenantDek,
 } from './client'
 
-export { VaultKmsClient, VaultKmsError, type VaultKmsClientOptions, type VaultKmsErrorCode, type VaultKmsLogger, type VaultTenantDek } from './client'
+export {
+  VaultKmsClient,
+  VaultKmsError,
+  type VaultKmsClientOptions,
+  type VaultKmsErrorCode,
+  type VaultKmsLogger,
+  type VaultPreflightCheck,
+  type VaultPreflightResult,
+  type VaultTenantDek,
+} from './client'
 
 export const VAULT_KMS_DRIVER_ID = 'open-mercato/vault'
 

@@ -29,13 +29,19 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']
+
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
   for (const file of [...envFiles, path.join(projectDir, '.env')]) {
     try { Object.assign(settings, parseEnv(fs.readFileSync(file, 'utf8'))) }
     catch (error) { if (error.code !== 'ENOENT') throw new Error(FAILURE) }
   }
-  return { ...settings, ...env }
+  const merged = { ...settings, ...env }
+  for (const key of FILE_KEY_NAMES) {
+    if (!(env[key] ?? '').trim() && (settings[key] ?? '').trim()) merged[key] = settings[key]
+  }
+  return merged
 }
 
 class EncryptionCompatibilityError extends Error {

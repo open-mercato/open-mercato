@@ -22,6 +22,7 @@ function testContext(source, overrides = {}) {
     process: { cwd: () => '/workspace', env: { DATABASE_URL: 'postgres://from-shell/db', KEEP: 'value' } },
     args: [],
     assertEncryptionCompatible: async ({ env }) => ({ status: 'verified', settings: env }),
+    fillFreshInstallEncryptionKey: async () => ({ status: 'skipped', reason: 'key-configured' }),
     isMonorepo: false,
     startupAborted: false,
     verbose: true,
@@ -98,6 +99,28 @@ for (const file of devFiles) {
     assert.equal(request.env.DATABASE_URL, 'postgres://db.example/client_db')
     assert.equal(request.env.KEEP, 'value')
     assert.equal(context.args[0], '--allow-remote-database=db.example:5432/client_db')
+  })
+
+  test(`${file}: a fresh-install key fill after the preflight reaches process.env and the child env`, async () => {
+    const order = []
+    let fillRequest
+    const childEnv = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+    const context = testContext(source, {
+      isMonorepo: true,
+      async assertDatabaseWriteAllowed() { order.push('write-guard'); return { remote: false } },
+      async assertEncryptionCompatible({ env }) { order.push('encryption'); return { status: 'empty', settings: { ...env } } },
+      async fillFreshInstallEncryptionKey(options) {
+        order.push('fill')
+        fillRequest = options
+        options.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'generated-key'
+        return { status: 'filled', key: 'generated-key' }
+      },
+    })
+    await context.guardDatabaseMutation(['initialize', '--skip-if-initialized'], childEnv)
+    assert.deepEqual(order, ['write-guard', 'encryption', 'fill'])
+    assert.equal(fillRequest.envPath, path.join('/workspace', 'apps', 'mercato', '.env'))
+    assert.equal(context.process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
+    assert.equal(childEnv.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
   })
 
   test(`${file}: ordinary builds and disabled automatic migrations need no write acknowledgment`, async () => {

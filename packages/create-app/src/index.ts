@@ -700,6 +700,7 @@ function printTemplateNextSteps(
   console.log('')
   console.log('Using your own PostgreSQL, Redis and Meilisearch instead of Docker:')
   console.log(pc.cyan('  cp .env.example .env'))
+  console.log(pc.dim('  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).'))
   console.log(pc.dim('  # Point DATABASE_URL (and Redis/Meilisearch settings) at your services, then:'))
   console.log(pc.cyan('  yarn setup --no-infra'))
   console.log(pc.dim('  # Makes no Docker calls and keeps your URLs'))

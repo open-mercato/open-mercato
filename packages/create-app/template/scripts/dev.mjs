@@ -83,6 +83,7 @@ import {
 import { resolveDatabaseNameOverride } from './dev-database-url.mjs'
 import { assertDatabaseWriteAllowed } from './dev-database-write-guard.mjs'
 import { assertEncryptionCompatible } from './dev-encryption-preflight.mjs'
+import { fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { describeWatchMode, parseWatchScopeArgs, resolveWatchScope } from './watch-scope.mjs'
 import {
@@ -1006,11 +1007,17 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
   })
   if (result?.connectionEnv) { Object.assign(process.env, result.connectionEnv); Object.assign(env, result.connectionEnv) }
   if (result?.argument && !args.includes(result.argument)) args.push(result.argument)
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
   const compatibility = await assertEncryptionCompatible({
-    projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
+    projectDir,
     env: { ...process.env, ...env },
   })
   console.log(`🔒 encryption preflight: ${compatibility.status}`)
+  await fillFreshInstallEncryptionKey({
+    envPath: path.join(projectDir, '.env'),
+    env: compatibility.settings,
+    projectDir,
+  })
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
 }

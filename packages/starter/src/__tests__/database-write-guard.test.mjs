@@ -110,3 +110,35 @@ test('the starter passes the authorized immutable connection snapshot to migrati
     assert.equal(context.remoteDatabaseArgument, '--allow-remote-database=staging.example:6543/app')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('the starter fills a fresh-install key after its preflight and hands it to migration and initialization', async () => {
+  const { databaseStep } = await import('../steps.mjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-starter-key-fill-'))
+  try {
+    const app = path.join(dir, 'apps', 'mercato'); fs.mkdirSync(app, { recursive: true })
+    fs.writeFileSync(path.join(app, '.env'), 'DATABASE_URL=postgres://u:p@127.0.0.1:5432/app\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n')
+    const order = []
+    const commands = []
+    const context = {
+      repoRoot: dir, env: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }, flags: { noInfra: true }, log() {},
+      dbMarker: 'init-fixture', dbMigrationsMarker: 'migrations-fixture', migrationsFingerprint: 'fixture',
+      assertDatabaseWriteAllowedImpl: async () => ({ remote: false }),
+      assertEncryptionCompatibleImpl: async ({ env }) => { order.push('preflight'); return { status: 'empty', settings: env } },
+      async fillFreshInstallEncryptionKeyImpl(options) {
+        order.push('fill')
+        assert.equal(options.envPath, path.join(app, '.env'))
+        options.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'filled-key'
+        return { status: 'filled', key: 'filled-key' }
+      },
+      runStreamingImpl(_command, args, options) {
+        order.push(args.join(' '))
+        commands.push(options.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY)
+        return 0
+      },
+    }
+    await databaseStep.apply(context)
+    assert.deepEqual(order.slice(0, 2), ['preflight', 'fill'])
+    assert.ok(commands.length >= 2)
+    assert.ok(commands.every(key => key === 'filled-key'))
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
