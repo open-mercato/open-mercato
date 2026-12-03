@@ -1,21 +1,5 @@
 # Upgrade Notes
 
-## Apps can narrow the shipped locale set (#10954)
-
-`@open-mercato/shared/lib/i18n/server` (and `/locale-registry`) exports `restrictLocales(codes)`, the counterpart of `registerLocales`. It sets an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales, always keeping `defaultLocale` and the shipped order:
-
-```ts
-import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
-
-restrictLocales(['en', 'pl'])
-```
-
-Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
-
-Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
-
-See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
-
 ## Re-seeding sales status dictionaries keeps tenant-set colors and icons
 
 `mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
@@ -7594,3 +7578,19 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## Apps can narrow the shipped locale set (#10954)
+
+`@open-mercato/shared/lib/i18n/server` (and `/locale-registry`) exports `restrictLocales(codes)`, the counterpart of `registerLocales`. It sets an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales, always keeping `defaultLocale` and the shipped order:
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
+
+Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
+
+See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
